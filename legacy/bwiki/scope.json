@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "source": {
+    "api_url": "https://wiki.biligame.com/eldenring/api.php",
+    "base_page_url": "https://wiki.biligame.com/eldenring/",
+    "robots_url": "https://wiki.biligame.com/robots.txt",
+    "user_agent": "EldenRing-RAG-Crawler/0.1"
+  },
+  "request_policy": {
+    "delay_seconds": 120.0,
+    "jitter_seconds": 60.0,
+    "timeout_seconds": 30,
+    "batch_size": 1,
+    "link_page_size": 100,
+    "max_requests_per_run": 10,
+    "max_response_bytes": 10485760
+  },
+  "scope": {
+    "世界": [
+      "Map",
+      "Map/地下",
+      "世界观",
+      "文本一览"
+    ],
+    "生物": [
+      "BOSS一览",
+      "小怪一览",
+      "NPC目录"
+    ],
+    "物品": [
+      "武器一览",
+      "防具一览",
+      "护符一览",
+      "物品一览",
+      "法术一览",
+      "战灰一览"
+    ],
+    "数据": [
+      "数值一览",
+      "机制"
+    ],
+    "攻略": [
+      "任务线目录",
+      "PVE攻略",
+      "PVP攻略",
+      "副本一览"
+    ]
+  },
+  "fixed_pages": {
+    "职业": [
+      "流浪骑士",
+      "剑士",
+      "勇者",
+      "盗贼",
+      "观星者",
+      "预言家",
+      "武士",
+      "囚犯",
+      "密使",
+      "一贫如洗"
+    ]
+  },
+  "excluded_titles": [
+    "联机匹配"
+  ],
+  "excluded_prefixes": [
+    "特殊:",
+    "Special:",
+    "用户:",
+    "User:",
+    "用户讨论:",
+    "User talk:",
+    "文件:",
+    "File:",
+    "图像:",
+    "Image:",
+    "MediaWiki:",
+    "模板:",
+    "Template:",
+    "模块:",
+    "Module:",
+    "分类:",
+    "Category:"
+  ]
+}

@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/raw/
+data/cleaned/
+data/manifest.json
+data/state.json
+data/policy/
+logs/
+tools/
+data/sources/
+data/classified/
+data/normalized/
+data/manifests/
+data/reports/
