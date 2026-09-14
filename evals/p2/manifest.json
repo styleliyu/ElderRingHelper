@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "golden_set_version": "p2-longtail-2026-09-13",
+  "status": "pre_registered_frozen_acceptance",
+  "schema_path": "schemas/rag/p2-golden-set.schema.json",
+  "schema_sha256": "ce38a96a5a889df92d490164ae6d489bb9af436cebd6de20a2cc11fa84351a66",
+  "plan_path": "evals/p2/experiment-plan.yaml",
+  "plan_sha256": "7e7c975e6b944b45db5d42866f364cb5d9b7b36554be09f87114fb91a7ce0e2f",
+  "split_policy": {
+    "dev_records": 32,
+    "acceptance_records": 16,
+    "total_records": 48,
+    "strata": 8,
+    "dev_per_stratum": 4,
+    "acceptance_per_stratum": 2,
+    "p1_acceptance_unchanged": true,
+    "p1_acceptance_sha256": "c803e3bdf03487cce30bfb8cacac197a14f572b0e398ab9a18121b0f85e5a9e1"
+  },
+  "files": {
+    "dev": {
+      "path": "evals/p2/dev.jsonl",
+      "records": 32,
+      "sha256": "bea1876436e2bc44f17038c9401cdeb646a7fa3707f90c50f08fbca9ed479102"
+    },
+    "acceptance": {
+      "path": "evals/p2/acceptance.jsonl",
+      "records": 16,
+      "sha256": "dac231a0de0d3635480cfac1ccfe4d5b61b22f92857d7a6ccadb01b1d21d21b0",
+      "frozen": true
+    }
+  },
+  "source_snapshot": {
+    "p1_build_id": "p1-4529453fc01e697b",
+    "p1_build_manifest_sha256": "321ebb24791299573cf52a057c0f9fbba11a8337997188f2a34ce76078d5d4a1",
+    "p1_database_sha256": "b7917ab5b1ef467dbdc6b567ac57f4b487ec31d25315d4eeb8dcb743c3440672",
+    "p1_chunks_sha256": "498d4953b998fdeeeea8e5aececaa7f02c0911f4db9c17076eebf6098004f3cc",
+    "p1_baseline_report_sha256": "ceecf0339f16207bc8611af90d1a51385881574cbee7fef848f297fbd67e8060",
+    "p1_evaluation_report_sha256": "b65374b3edb881da10baeb497eea8dcd640cb0b496541c4b5486ca89ce4b66bc",
+    "p1_code_sha256": "aaf7bb8c6f89df8ea5297c0dd106db89f13dbccec262c6265a6fb8f59f9d96fb",
+    "p1_acceptance_sha256": "c803e3bdf03487cce30bfb8cacac197a14f572b0e398ab9a18121b0f85e5a9e1",
+    "game_version": "exe 2.7.1.0; Steam build 25080141"
+  },
+  "distribution": {
+    "primary_stratum": {
+      "exact_name_alias": 6,
+      "item_detail_acquisition": 6,
+      "theme_type_stat": 6,
+      "location_association": 6,
+      "character_relationship_lore": 6,
+      "multi_keyword_intersection": 6,
+      "empty_ambiguity": 6,
+      "base_dlc_identity_pve_boundary": 6
+    },
+    "challenge_type": {
+      "semantic_entity_description": 6,
+      "implicit_attribute": 12,
+      "semantic_location_context": 6,
+      "relationship_paraphrase": 6,
+      "multi_concept": 6,
+      "negative_semantic": 6,
+      "scope_boundary": 6
+    }
+  }
+}

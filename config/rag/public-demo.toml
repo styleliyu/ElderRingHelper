@@ -1,0 +1,9 @@
+schema_version = 1
+profile = "public-demo"
+
+[content]
+scope = "public-demo"
+allow_proprietary_text = false
+source = "release-manifest"
+release_manifest = "demo/public_data/release-manifest.json"
+

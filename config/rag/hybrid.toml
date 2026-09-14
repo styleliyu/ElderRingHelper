@@ -1,0 +1,23 @@
+schema_version = 1
+config_version = "p2-hybrid-v1-experimental"
+
+# Formal serving remains off until P2-T4's frozen acceptance gate passes.
+enabled = false
+mode = "rrf"
+rrf_k = 20
+fetch_k = 20
+vector_search_k = 200
+output_k = 20
+
+[channels]
+bm25 = 1.0
+vector = 1.0
+
+[guards]
+# P1 exact/entity, generic fallback, empty and ambiguity routes remain
+# lexical/structured-only.  These are semantic routes where vector recall is
+# allowed to add candidates; all request scope filters are still applied by
+# each channel before fusion.
+vector_intents = ["multi_keyword", "structured_filter", "acquisition", "theme", "location"]
+skip_empty = true
+skip_ambiguous = true

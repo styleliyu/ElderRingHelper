@@ -1,0 +1,1286 @@
+"""One read-only search service used by every P1 interface."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import replace
+import inspect
+from pathlib import Path
+import json
+import time
+from typing import Any, Literal, Mapping
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from elden_rag import __version__
+from elden_rag.config import Profile, load_config, resolve_data_access
+from elden_rag.retrieval import (
+    BM25Retriever,
+    ExactRetriever,
+    QueryPlanner,
+    MentionResolver,
+    SearchRequest,
+    StructuredRetriever,
+    fold_candidates,
+    fuse_candidates,
+    paginate_groups,
+)
+from elden_rag.retrieval.base import Candidate
+from elden_rag.retrieval.evidence_hydrator import EvidenceHydrator
+from elden_rag.retrieval.hybrid import HybridConfig, HybridEngine, vector_route_allowed
+from elden_rag.retrieval.vector import VectorRetriever
+from elden_rag.retrieval.embedding import (
+    EmbeddingCandidate,
+    EmbeddingError,
+    EmbeddingProtocol,
+    SentenceTransformerEmbeddingAdapter,
+)
+from elden_rag.retrieval.pagination import filter_hash
+from elden_rag.retrieval.query import normalize_user_query
+from elden_rag.storage import ReadOnlyRepository
+
+
+API_SCHEMA_VERSION = "p1-search-v1"
+
+_TOP_LEVEL_TIMING_STAGES = (
+    "planning",
+    "p1_retrieval",
+    "vector",
+    "fusion",
+    "evidence_hydration",
+    "folding_and_pagination",
+    "response_projection",
+)
+
+
+class _SearchTiming:
+    """Low-overhead, opt-in timing recorder for the P2.4 protocol."""
+
+    def __init__(self, enabled: bool) -> None:
+        self.enabled = bool(enabled)
+        self._started = time.perf_counter() if self.enabled else None
+        self._top: dict[str, float] = {}
+        self._sub: dict[str, dict[str, float]] = {}
+
+    def begin(self) -> float | None:
+        return time.perf_counter() if self.enabled else None
+
+    def end(self, name: str, started: float | None) -> None:
+        if not self.enabled or started is None:
+            return
+        self._top[name] = max(0.0, (time.perf_counter() - started) * 1000.0)
+
+    def end_sub(
+        self,
+        parent: str,
+        name: str,
+        started: float | None,
+        *,
+        accumulate: bool = False,
+    ) -> None:
+        if not self.enabled or started is None:
+            return
+        value = max(0.0, (time.perf_counter() - started) * 1000.0)
+        values = self._sub.setdefault(parent, {})
+        values[name] = values.get(name, 0.0) + value if accumulate else value
+
+    def set_sub(self, parent: str, name: str, value: float | int | None) -> None:
+        if not self.enabled:
+            return
+        self._sub.setdefault(parent, {})[name] = max(0.0, float(value or 0.0))
+
+    def ensure_sub(self, parent: str, name: str) -> None:
+        if self.enabled:
+            self._sub.setdefault(parent, {}).setdefault(name, 0.0)
+
+    def diagnostics(self) -> dict[str, Any]:
+        if not self.enabled or self._started is None:
+            return {}
+        total = max(0.0, (time.perf_counter() - self._started) * 1000.0)
+        top = {
+            name: max(0.0, float(self._top.get(name, 0.0)))
+            for name in _TOP_LEVEL_TIMING_STAGES
+        }
+        accounted = sum(top.values())
+        unattributed = total - accounted
+        ratio = abs(unattributed) / total if total > 0.0 else 0.0
+        return {
+            "stage_timing_version": "p2_4-stage-timing-v1",
+            "stage_timing_enabled": True,
+            "stage_timings_ms": {
+                **top,
+                "total": total,
+                "unattributed_ms": unattributed,
+            },
+            "substage_timings_ms": {
+                parent: {
+                    name: max(0.0, float(value))
+                    for name, value in sorted(values.items())
+                }
+                for parent, values in sorted(self._sub.items())
+            },
+            "timing_integrity": {
+                "top_level_sum_ms": accounted,
+                "unattributed_ms": unattributed,
+                "unattributed_ratio": ratio,
+                "within_total_5_percent": ratio <= 0.05,
+            },
+        }
+
+
+def _accepts_keyword(callable_obj: Any, name: str) -> bool:
+    try:
+        parameters = inspect.signature(callable_obj).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD or parameter.name == name
+        for parameter in parameters
+    )
+
+
+def _evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
+    raw_type = str(row.get("evidence_type") or "")
+    if raw_type == "chunk":
+        return entity_id in {str(value) for value in row.get("entity_ids") or ()}
+    if raw_type in {"relation", "relationship"}:
+        return entity_id in {
+            str(row.get("source_entity_id") or ""),
+            str(row.get("target_entity_id") or ""),
+        }
+    return str(row.get("entity_id") or "") == entity_id
+
+
+class IndexNotReady(RuntimeError):
+    """Raised when no validated immutable build can serve a request."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class EvidenceView(_Model):
+    evidence_id: str
+    chunk_id: str | None = None
+    entity_id: str | None = None
+    evidence_type: str
+    evidence_kind: str | None = None
+    text: str | None = None
+    source_refs: list[dict[str, Any]] = Field(default_factory=list)
+    game_version: str | None = None
+    strength: str | None = None
+    publicly_releasable: bool | None = None
+
+
+class ResultView(_Model):
+    group_id: str
+    entity_id: str
+    entity_type: str
+    display_name: str
+    score: float
+    channels: list[str]
+    matched_fields: list[str]
+    reasons: list[str]
+    variants: list[dict[str, Any]]
+    evidence: list[EvidenceView]
+
+
+class ResultGroup(_Model):
+    name: str
+    total: int
+    results: list[ResultView]
+
+
+class SearchResponse(_Model):
+    schema_version: str = API_SCHEMA_VERSION
+    build_id: str
+    status: Literal["ok", "no_results", "ambiguous"]
+    request: dict[str, Any]
+    query_plan: dict[str, Any]
+    total: int
+    group_totals: dict[str, int]
+    groups: list[ResultGroup]
+    weak_total: int
+    weak_results: list[ResultView]
+    next_cursor: str | None = None
+    retrieval_profile: str | None = None
+    backend: str | None = None
+    channel_latency_ms: dict[str, float] = Field(default_factory=dict)
+    degraded_reason: str | None = None
+
+
+class EntityResponse(_Model):
+    schema_version: str = API_SCHEMA_VERSION
+    build_id: str
+    status: Literal["found", "unknown_entity"]
+    entity: dict[str, Any] | None
+    evidence: list[EvidenceView]
+    relations: list[dict[str, Any]]
+
+
+class HealthResponse(_Model):
+    schema_version: str = API_SCHEMA_VERSION
+    build_id: str | None
+    status: Literal["ready", "not_ready"]
+    profile: str | None = None
+    detail: str | None = None
+    retrieval_profile: str | None = None
+    backend: str | None = None
+    degraded_reason: str | None = None
+
+
+class VersionResponse(_Model):
+    schema_version: str = API_SCHEMA_VERSION
+    build_id: str | None
+    application_version: str = __version__
+
+
+class SearchService:
+    """Coordinate planning, retrieval, fusion, folding and response projection."""
+
+    def __init__(
+        self,
+        repository: ReadOnlyRepository,
+        *,
+        profile: Profile = Profile.LOCAL_FULL,
+        owns_repository: bool = False,
+        hybrid_engine: HybridEngine | None = None,
+        vector_retriever: VectorRetriever | None = None,
+        evidence_hydrator: EvidenceHydrator | None = None,
+        detailed_timing: bool | None = None,
+        reuse_hydrated_evidence: bool = True,
+    ) -> None:
+        if profile is Profile.PUBLIC_DEMO and not repository.public_only:
+            raise ValueError("public-demo requires a public-only repository")
+        self.repository = repository
+        self.profile = profile
+        self._owns_repository = owns_repository
+        self.hybrid_engine = hybrid_engine
+        self.vector_retriever = vector_retriever
+        self.detailed_timing = bool(
+            getattr(getattr(hybrid_engine, "config", None), "stage_timing", False)
+            if detailed_timing is None
+            else detailed_timing
+        )
+        self.reuse_hydrated_evidence = bool(reuse_hydrated_evidence)
+        self.evidence_hydrator = evidence_hydrator or (
+            EvidenceHydrator(repository) if hybrid_engine is not None else None
+        )
+        self._owns_vector_retriever = False
+        # The resolver is built once from immutable repository metadata.  It
+        # is intentionally absent from the public request schema and can be
+        # removed to recover the historical P1 planner behavior.
+        self.planner = QueryPlanner(mention_resolver=MentionResolver(repository))
+        self.retrievers = {
+            "exact": ExactRetriever(repository),
+            "structured": StructuredRetriever(repository),
+            "bm25": BM25Retriever(repository),
+        }
+
+    @classmethod
+    def open(
+        cls,
+        *,
+        output_root: Path | str = Path("artifacts/rag"),
+        config_path: Path | str | None = None,
+        project_root: Path | str = Path.cwd(),
+        hybrid_config_path: Path | str | None = None,
+        vector_manifest_path: Path | str | None = None,
+        embedding_adapter: Any | None = None,
+        model_cache_dir: Path | str | None = None,
+        hybrid_enabled: bool | None = None,
+        detailed_timing: bool | None = None,
+        reuse_hydrated_evidence: bool = True,
+    ) -> "SearchService":
+        if config_path is None:
+            repository = ReadOnlyRepository.open_current(output_root)
+            profile = Profile.LOCAL_FULL
+        else:
+            config = load_config(config_path)
+            profile = config.profile
+        if profile is Profile.PUBLIC_DEMO:
+            assert config_path is not None
+            access = resolve_data_access(config, project_root=project_root)
+            assert access.release_manifest is not None
+            repository = ReadOnlyRepository.open_manifest(
+                access.release_manifest, public_only=True
+            )
+        else:
+            # The data environment remains mandatory for the local-full
+            # profile, while the derived SQLite root stays an explicit CLI/API
+            # option.  No public manifest is considered as a fallback.
+            if config_path is not None:
+                resolve_data_access(config, project_root=project_root)
+            repository = ReadOnlyRepository.open_current(output_root)
+        hybrid_engine: HybridEngine | None = None
+        vector_retriever: VectorRetriever | None = None
+        if hybrid_config_path is not None:
+            if profile is Profile.PUBLIC_DEMO and vector_manifest_path is not None:
+                raise ValueError("public-demo cannot attach a local vector manifest")
+            hybrid_config = HybridConfig.from_toml(hybrid_config_path)
+            hybrid_engine = HybridEngine(hybrid_config, enabled=hybrid_enabled)
+            if vector_manifest_path is not None and hybrid_engine.enabled:
+                # A disabled experiment must not initialize an optional model
+                # or backend merely because a manifest was supplied.
+                adapter = embedding_adapter
+                try:
+                    if adapter is None:
+                        manifest_path = Path(vector_manifest_path).resolve()
+                        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                        adapter = SentenceTransformerEmbeddingAdapter(
+                            EmbeddingCandidate.from_mapping(manifest["candidate"]),
+                            EmbeddingProtocol.from_mapping(manifest["protocol"]),
+                            model_cache_dir=model_cache_dir,
+                        )
+                    vector_retriever = VectorRetriever.open(
+                        repository,
+                        manifest_path=str(vector_manifest_path),
+                        adapter=adapter,
+                    )
+                except (EmbeddingError, ValueError, OSError, RuntimeError):
+                    # Optional vector initialization is an atomic boundary:
+                    # an absent model, bad sidecar or binding mismatch leaves
+                    # the service alive on the validated P1 path.
+                    vector_retriever = None
+            active = cls(
+                repository,
+                profile=profile,
+                owns_repository=True,
+                hybrid_engine=hybrid_engine,
+                vector_retriever=vector_retriever,
+                detailed_timing=detailed_timing,
+                reuse_hydrated_evidence=reuse_hydrated_evidence,
+            )
+            active._owns_vector_retriever = vector_retriever is not None
+            return active
+        return cls(
+            repository,
+            profile=profile,
+            owns_repository=True,
+            detailed_timing=detailed_timing,
+            reuse_hydrated_evidence=reuse_hydrated_evidence,
+        )
+
+    @property
+    def build_id(self) -> str:
+        return self.repository.build_id
+
+    def close(self) -> None:
+        if self._owns_vector_retriever and self.vector_retriever is not None:
+            store = getattr(self.vector_retriever, "store", None)
+            if store is not None and hasattr(store, "close"):
+                store.close()
+        if self._owns_repository:
+            self.repository.close()
+
+    def __enter__(self) -> "SearchService":
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        self.close()
+
+    def search(self, request: SearchRequest) -> SearchResponse:
+        timing = _SearchTiming(self.detailed_timing)
+        planning_started = timing.begin()
+        plan = self.planner.plan(request)
+        timing.end("planning", planning_started)
+        if plan.is_empty:
+            projection_started = timing.begin()
+            query_plan = self._plan_dict(plan.as_dict())
+            response = SearchResponse(
+                build_id=self.build_id,
+                status="no_results",
+                request=self._request_dict(request),
+                query_plan=query_plan,
+                total=0,
+                group_totals={},
+                groups=[],
+                weak_total=0,
+                weak_results=[],
+                retrieval_profile=(
+                    "hybrid"
+                    if self.hybrid_engine is not None and self.hybrid_engine.enabled
+                    else "p1"
+                ),
+                backend=(
+                    self.hybrid_engine.config.backend
+                    if self.hybrid_engine is not None and self.hybrid_engine.enabled
+                    else "p1"
+                ),
+            )
+            # Include response-model construction in the final top-level
+            # projection stage before serializing the timing payload.
+            timing.end("response_projection", projection_started)
+            self._attach_timing(response.query_plan, timing)
+            return response
+        assert plan.request is not None
+        # A form anchor is a result boundary for ordinary entity queries, but
+        # a relationship answer necessarily contains the other endpoint too.
+        # Applying the form-only filter to a relationship route used to drop
+        # that endpoint even when the confirmed relation row supported it.
+        form_boundary_ids = (
+            plan.form_anchor_ids if not plan.relationship_enabled else ()
+        )
+        p1_started = timing.begin()
+        raw: dict[str, list[Candidate]] = defaultdict(list)
+        relation_candidates = (
+            self._timed_formal_relation_candidates(
+                plan,
+                timing=timing,
+            )
+            if plan.relationship_enabled
+            else []
+        )
+        raw["structured"].extend(relation_candidates)
+        passes = plan.coverage_passes or ()
+        if not passes:
+            passes = ()
+        requests = [plan.request]
+        if passes:
+            requests = [
+                SearchRequest(
+                    step.query,
+                    entity_types=plan.request.entity_types,
+                    content_scope=plan.request.content_scope,
+                    stat_context=plan.request.stat_context,
+                    limit=plan.request.limit,
+                    require_all_terms=step.require_all_terms,
+                    filters=plan.request.filters,
+                    limit_per_group=plan.request.limit_per_group,
+                )
+                for step in passes
+            ]
+        channels = plan.channels
+        if relation_candidates:
+            channels = ()
+        elif plan.intent.value == "multi_keyword":
+            # Multi-keyword intersection is ranked from lexical term coverage.
+            # Structured rows describe one field at a time and add broad theme
+            # noise while repeating a full table scan for every fallback pass.
+            channels = ("exact", "bm25")
+        if plan.intent.value == "structured_filter" and plan.stat_context == "pvp":
+            # An explicit PvP numeric request must never fall back to lexical
+            # prose or shared/PvE evidence when no PvP structured row exists.
+            channels = ("structured",)
+        p22_admission = (
+            self.hybrid_engine is not None
+            and self.hybrid_engine.enabled
+            and self.hybrid_engine.config.admission_mode
+            in {"hard_anchor_competitive", "hard_anchor_rrf"}
+        )
+        p22_competitive_bm25 = (
+            p22_admission
+            and vector_route_allowed(plan, self.hybrid_engine.config)  # type: ignore[union-attr]
+        )
+        for pass_request in requests:
+            pass_has_candidates = False
+            for channel in channels:
+                channel_started = timing.begin()
+                skip_bm25_for_p1 = (
+                    (
+                        plan.intent.value in {"exact_entity", "ambiguous"}
+                        and raw["exact"]
+                    )
+                    or (
+                        plan.intent.value
+                        in {"acquisition", "theme", "structured_filter", "location"}
+                        and raw["structured"]
+                    )
+                )
+                if channel == "bm25" and skip_bm25_for_p1 and not p22_competitive_bm25:
+                    continue
+                retrieve_kwargs: dict[str, Any] = {}
+                if channel == "exact":
+                    if plan.form_anchor_ids:
+                        retrieve_kwargs = {
+                            "anchor_entity_ids": plan.form_anchor_ids,
+                            "anchor_kind": "form",
+                            "anchor_reason": "explicit form mention in long query",
+                        }
+                    elif plan.entity_anchor_ids:
+                        retrieve_kwargs = {
+                            "anchor_entity_ids": plan.entity_anchor_ids,
+                            "anchor_kind": "entity",
+                            "anchor_reason": "explicit entity mention in long query",
+                        }
+                candidates = self.retrievers[channel].retrieve(
+                    pass_request,
+                    **retrieve_kwargs,
+                )
+                candidates = self._annotate_admission(
+                    candidates,
+                    plan,
+                    channel=channel,
+                )
+                if channel == "bm25" and p22_competitive_bm25 and skip_bm25_for_p1:
+                    candidates = tuple(
+                        replace(
+                            candidate,
+                            diagnostics={
+                                **candidate.diagnostics,
+                                "p22_bm25_override": True,
+                            },
+                        )
+                        for candidate in candidates
+                    )
+                if form_boundary_ids:
+                    form_ids = set(form_boundary_ids)
+                    candidates = tuple(
+                        candidate
+                        for candidate in candidates
+                        if candidate.entity_id in form_ids
+                    )
+                if self.profile is Profile.PUBLIC_DEMO:
+                    candidates = tuple(
+                        projected
+                        for candidate in candidates
+                        if (projected := self._public_candidate(candidate)) is not None
+                    )
+                raw[channel].extend(candidates)
+                if plan.intent.value == "multi_keyword":
+                    pass_has_candidates = pass_has_candidates or (
+                        channel in {"exact", "bm25"} and bool(candidates)
+                    )
+                else:
+                    pass_has_candidates = pass_has_candidates or bool(candidates)
+                timing.end_sub(
+                    "p1_retrieval",
+                    channel,
+                    channel_started,
+                    accumulate=True,
+                )
+            # Coverage passes are an ordered fallback plan: once the full-term
+            # pass succeeds, executing every partial combination only adds
+            # noise and makes three-term searches several seconds slower.
+            if pass_has_candidates:
+                break
+        timing.end("p1_retrieval", p1_started)
+        for channel in ("exact", "structured", "bm25"):
+            timing.ensure_sub("p1_retrieval", channel)
+        degraded_reason: str | None = None
+        channel_latency_ms: dict[str, float] = {}
+        vector_allowed = False
+        vector_stage_started = timing.begin()
+        vector_subtimings: dict[str, float] = {}
+        vector_timing_available = False
+        if self.hybrid_engine is not None and self.hybrid_engine.enabled:
+            if self.vector_retriever is None:
+                degraded_reason = "vector backend is not attached"
+            else:
+                # Exact identity and formal relation routes are already
+                # resolved by protected P1 channels and must not be
+                # semantically displaced.
+                p22_admission = self.hybrid_engine.config.admission_mode in {
+                    "hard_anchor_competitive",
+                    "hard_anchor_rrf",
+                }
+                vector_allowed = vector_route_allowed(plan, self.hybrid_engine.config) and (
+                    p22_admission or not bool(raw["exact"])
+                )
+                if vector_allowed:
+                    started = time.perf_counter()
+                    try:
+                        timed_retrieve = getattr(
+                            self.vector_retriever, "retrieve_with_timings", None
+                        )
+                        if (
+                            self.detailed_timing
+                            and callable(timed_retrieve)
+                            and _accepts_keyword(timed_retrieve, "timing_sink")
+                        ):
+                            vector_timing_available = True
+                            vector_candidates = timed_retrieve(
+                                plan.request,
+                                timing_sink=vector_subtimings,
+                            )
+                        else:
+                            vector_candidates = self.vector_retriever.retrieve(plan.request)
+                    except Exception as exc:  # atomic route failure -> complete P1 fallback
+                        vector_allowed = False
+                        degraded_reason = f"vector route unavailable: {type(exc).__name__}"
+                    else:
+                        vector_candidates = self._annotate_admission(
+                            vector_candidates,
+                            plan,
+                            channel="vector",
+                        )
+                        if form_boundary_ids:
+                            form_ids = set(form_boundary_ids)
+                            vector_candidates = tuple(
+                                candidate
+                                for candidate in vector_candidates
+                                if candidate.entity_id in form_ids
+                        )
+                        raw["vector"].extend(vector_candidates)
+                    channel_latency_ms["vector"] = (time.perf_counter() - started) * 1000.0
+                    if self.detailed_timing and not vector_timing_available:
+                        # An injected legacy retriever may not expose internal
+                        # boundaries.  Attribute its measured call to the
+                        # store stage while retaining the complete vector time.
+                        vector_subtimings["store_search"] = channel_latency_ms["vector"]
+        timing.end("vector", vector_stage_started)
+        for name in ("embedding", "store_search"):
+            timing.set_sub("vector", name, vector_subtimings.get(name, 0.0))
+
+        if not vector_allowed and raw.get("bm25"):
+            # If a P2.2 semantic route cannot attach a working Vector result,
+            # remove only the BM25 candidates that were admitted beyond the
+            # frozen P1 skip rule before invoking the atomic P1 fallback.
+            raw["bm25"] = [
+                candidate
+                for candidate in raw["bm25"]
+                if not candidate.diagnostics.get("p22_bm25_override")
+            ]
+
+        fusion_started = timing.begin()
+        if self.hybrid_engine is not None:
+            fusion = self.hybrid_engine.fuse(
+                raw,
+                query=plan.normalized_query,
+                query_terms=plan.keywords,
+                relationship_enabled=plan.relationship_enabled,
+                build_id=self.build_id,
+                vector_allowed=vector_allowed,
+            )
+            main_candidates = fusion.candidates
+            weak_candidates = fusion.weak_candidates
+            backend = (
+                self.hybrid_engine.config.backend
+                if fusion.enabled
+                else "p1"
+            )
+        else:
+            fusion = fuse_candidates(
+                raw,
+                query=plan.normalized_query,
+                query_terms=plan.keywords,
+                relationship_enabled=plan.relationship_enabled,
+                build_id=self.build_id,
+            )
+            main_candidates = fusion.candidates
+            weak_candidates = fusion.weak_candidates
+            backend = "p1"
+        timing.end("fusion", fusion_started)
+
+        hydration = None
+        hydration_started = timing.begin()
+        if (
+            self.hybrid_engine is not None
+            and fusion.enabled
+            and self.hybrid_engine.config.evidence_hydration
+            and self.evidence_hydrator is not None
+        ):
+            hydration_callable = self.evidence_hydrator.hydrate
+            hydration_kwargs = {}
+            if self.detailed_timing and _accepts_keyword(hydration_callable, "collect_timings"):
+                hydration_kwargs["collect_timings"] = True
+            hydration = hydration_callable(
+                plan,
+                tuple((*main_candidates, *weak_candidates)),
+                **hydration_kwargs,
+            )
+            accepted = {candidate.entity_id: candidate for candidate in hydration.candidates}
+            main_candidates = tuple(
+                accepted[candidate.entity_id]
+                for candidate in main_candidates
+                if candidate.entity_id in accepted
+            )
+            weak_candidates = tuple(
+                accepted[candidate.entity_id]
+                for candidate in weak_candidates
+                if candidate.entity_id in accepted
+            )
+            if hydration.rejected and degraded_reason is None:
+                degraded_reason = "one or more candidates failed evidence hydration"
+        timing.end("evidence_hydration", hydration_started)
+        if hydration is not None:
+            hydration_stage_timings = hydration.diagnostics.get("stage_timings_ms", {})
+            if isinstance(hydration_stage_timings, Mapping):
+                for name in (
+                    "entity_prefetch",
+                    "supplemental_id_prefetch",
+                    "evidence_materialization_and_validation",
+                ):
+                    timing.set_sub(
+                        "evidence_hydration",
+                        name,
+                        hydration_stage_timings.get(name),
+                    )
+        for name in (
+            "entity_prefetch",
+            "supplemental_id_prefetch",
+            "evidence_materialization_and_validation",
+        ):
+            timing.ensure_sub("evidence_hydration", name)
+        folding_started = timing.begin()
+        all_candidates = tuple((*main_candidates, *weak_candidates))
+        entity_ids = tuple(dict.fromkeys(candidate.entity_id for candidate in all_candidates))
+        get_entities_many = getattr(self.repository, "get_entities_many", None)
+        if callable(get_entities_many):
+            entities = get_entities_many(entity_ids)
+        else:
+            entities = {
+                candidate.entity_id: self.repository.get_entity(candidate.entity_id)
+                for candidate in all_candidates
+            }
+        folded = fold_candidates(
+            main_candidates,
+            entities,
+            form_anchor_ids=form_boundary_ids,
+        )
+        weak_folded = fold_candidates(
+            weak_candidates,
+            entities,
+            form_anchor_ids=form_boundary_ids,
+        )
+        grouped: dict[str, tuple[Any, ...]] = folded.by_type()
+        if weak_folded.groups:
+            grouped["__weak__"] = weak_folded.groups
+        page = paginate_groups(
+            grouped,
+            limit_per_group=request.limit_per_group,
+            cursor=request.cursor,
+            build_id=self.build_id,
+            filter_hash_value=filter_hash(request),
+        )
+        timing.end("folding_and_pagination", folding_started)
+        result_groups: list[ResultGroup] = []
+        weak_results: list[ResultView] = []
+        projection_started = timing.begin()
+        evidence_ids = tuple(
+            dict.fromkeys(
+                evidence_id
+                for group in (*folded.groups, *weak_folded.groups)
+                for evidence_id in group.evidence_ids
+            )
+        )
+        projection_read_started = timing.begin()
+        evidence_map, projection_diagnostics = self._projection_evidence_map(
+            evidence_ids,
+            hydration=hydration,
+        )
+        timing.end_sub(
+            "response_projection",
+            "evidence_repository_read",
+            projection_read_started,
+        )
+        for name, group_page in page.groups.items():
+            projected = [
+                self._project_result(item, evidence_map=evidence_map)
+                for item in group_page.items
+            ]
+            if name == "__weak__":
+                weak_results = projected
+            else:
+                result_groups.append(
+                    ResultGroup(name=name, total=group_page.total, results=projected)
+                )
+        total = folded.total
+        status: Literal["ok", "no_results", "ambiguous"]
+        if plan.is_ambiguous:
+            status = "ambiguous"
+        elif total == 0:
+            status = "no_results"
+        else:
+            status = "ok"
+        plan_payload = self._plan_dict(plan.as_dict())
+        plan_diagnostics = dict(plan_payload.get("diagnostics", {}))
+        active_hybrid = bool(
+            self.hybrid_engine is not None and getattr(fusion, "enabled", False)
+        )
+        plan_diagnostics.update(
+            {
+                "retrieval_profile": "hybrid" if active_hybrid else "p1",
+                "backend": backend,
+                "vector_allowed": vector_allowed,
+                "vector_admitted": bool(raw.get("vector")),
+                "evidence_hydration": hydration.as_dict() if hydration is not None else None,
+                "admission_mode": (
+                    self.hybrid_engine.config.admission_mode
+                    if self.hybrid_engine is not None
+                    else "p1"
+                ),
+            }
+        )
+        if timing.enabled:
+            plan_diagnostics["evidence_projection"] = projection_diagnostics
+        plan_payload["diagnostics"] = plan_diagnostics
+        response = SearchResponse(
+            build_id=self.build_id,
+            status=status,
+            request=self._request_dict(request),
+            query_plan=plan_payload,
+            total=total,
+            group_totals={name: len(items) for name, items in folded.by_type().items()},
+            groups=result_groups,
+            weak_total=weak_folded.total,
+            weak_results=weak_results,
+            next_cursor=page.next_cursor,
+            retrieval_profile="hybrid" if active_hybrid else "p1",
+            backend=backend,
+            channel_latency_ms=channel_latency_ms,
+            degraded_reason=degraded_reason,
+        )
+        # Delay timing finalization until the response object exists so the
+        # measured projection stage includes model validation/construction.
+        timing.end("response_projection", projection_started)
+        self._attach_timing(response.query_plan, timing)
+        return response
+
+    def _timed_formal_relation_candidates(
+        self,
+        plan: Any,
+        *,
+        timing: _SearchTiming,
+    ) -> list[Candidate]:
+        started = timing.begin()
+        values = self._formal_relation_candidates(
+            plan.keywords,
+            query=plan.normalized_query,
+            entity_types=plan.entity_types,
+        )
+        timing.end_sub(
+            "p1_retrieval",
+            "structured",
+            started,
+            accumulate=True,
+        )
+        return values
+
+    def _formal_relation_candidates(
+        self,
+        keywords: tuple[str, ...],
+        *,
+        query: str | None = None,
+        entity_types: tuple[str, ...] = (),
+    ) -> list[Candidate]:
+        """Project confirmed relation rows for named or embedded endpoints.
+
+        Relationship questions are often phrased as ``半狼布莱泽侍奉的
+        主人`` rather than as a separator-delimited list.  Use exact alias
+        lookups for the extracted terms first, then inspect only the alias
+        metadata for aliases embedded in the normalized query.  This keeps
+        the route database-backed and deterministic without treating prose
+        co-occurrence as a relationship.
+        """
+
+        anchor_groups: list[set[str]] = [
+            {
+                str(row["entity_id"])
+                for row in self.repository.find_entities_by_alias(keyword, limit=20)
+            }
+            for keyword in keywords
+        ]
+        normalized_query = normalize_user_query(query or "")
+        if normalized_query:
+            embedded: dict[str, set[str]] = defaultdict(set)
+            for row in self.repository.iter_alias_records():
+                alias = str(row.get("normalized_alias") or "")
+                if alias and alias in normalized_query:
+                    embedded[alias].add(str(row["entity_id"]))
+            anchor_groups.extend(embedded.values())
+
+        # Overlapping aliases (for example a full title and its short form)
+        # are alternatives for one endpoint, not separate relation endpoints.
+        merged_groups: list[set[str]] = []
+        for group in anchor_groups:
+            if not group:
+                continue
+            overlaps = [existing for existing in merged_groups if existing & group]
+            if overlaps:
+                combined = set(group)
+                for existing in overlaps:
+                    combined.update(existing)
+                    merged_groups.remove(existing)
+                merged_groups.append(combined)
+            else:
+                merged_groups.append(set(group))
+        anchor_groups = merged_groups
+        anchor_ids = set().union(*anchor_groups) if anchor_groups else set()
+        if not anchor_ids:
+            return []
+        relations = {
+            str(row["relationship_id"]): row
+            for entity_id in anchor_ids
+            for row in self.repository.relations_for_entity(entity_id, limit=10000)
+            if str(row.get("certainty") or "").casefold() == "confirmed"
+            and (
+                len(anchor_groups) < 2
+                or all(
+                    {
+                        str(row["source_entity_id"]),
+                        str(row["target_entity_id"]),
+                    }
+                    & group
+                    for group in anchor_groups
+                )
+            )
+        }
+        candidates: list[Candidate] = []
+        for relationship_id, row in sorted(relations.items()):
+            endpoints = (str(row["source_entity_id"]), str(row["target_entity_id"]))
+            for entity_id in endpoints:
+                entity = self.repository.get_entity(entity_id)
+                if entity_types and (
+                    entity is None or str(entity.get("entity_type") or "") not in entity_types
+                ):
+                    continue
+                candidates.append(
+                    Candidate(
+                        entity_id=entity_id,
+                        channel="structured",
+                        matched_fields=("relationship",),
+                        raw_score=100.0,
+                        evidence_ids=(relationship_id,),
+                        build_id=self.build_id,
+                        reasons=(f"正式关系记录命中: {relationship_id}",),
+                        diagnostics={
+                            "relation_layer": "direct",
+                            "relationship_ids": (relationship_id,),
+                            "matched_terms": keywords,
+                        },
+                    )
+                )
+        return candidates
+
+    def get_entity(self, entity_id: str) -> EntityResponse:
+        entity = self.repository.get_entity(entity_id)
+        if entity is None:
+            return EntityResponse(
+                build_id=self.build_id,
+                status="unknown_entity",
+                entity=None,
+                evidence=[],
+                relations=[],
+            )
+        chunks = self.repository.chunks_for_entity(entity_id, limit=100)
+        evidence = [
+            self._project_evidence(str(chunk["evidence_id"]), entity_id=entity_id)
+            for chunk in chunks
+            if chunk.get("evidence_id")
+        ]
+        relations = list(self.repository.relations_for_entity(entity_id))
+        if self.profile is Profile.PUBLIC_DEMO:
+            relations = [self._public_relation(relation) for relation in relations]
+        return EntityResponse(
+            build_id=self.build_id,
+            status="found",
+            entity=entity,
+            evidence=[item for item in evidence if item is not None],
+            relations=relations,
+        )
+
+    def health(self) -> HealthResponse:
+        hybrid_enabled = self.hybrid_engine is not None and self.hybrid_engine.enabled
+        return HealthResponse(
+            build_id=self.build_id,
+            status="ready",
+            profile=self.profile.value,
+            retrieval_profile="hybrid" if hybrid_enabled else "p1",
+            backend=(self.hybrid_engine.config.backend if hybrid_enabled and self.hybrid_engine is not None else "p1"),
+            degraded_reason=(
+                "vector backend is not attached"
+                if hybrid_enabled and self.vector_retriever is None
+                else None
+            ),
+        )
+
+    def version(self) -> VersionResponse:
+        return VersionResponse(build_id=self.build_id)
+
+    def _project_result(
+        self,
+        group: Any,
+        *,
+        evidence_map: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> ResultView:
+        candidate = group.representative
+        evidence = [
+            self._project_evidence(
+                evidence_id,
+                entity_id=candidate.entity_id,
+                row=(evidence_map or {}).get(evidence_id),
+            )
+            for evidence_id in group.evidence_ids
+        ]
+        return ResultView(
+            group_id=group.group_id,
+            entity_id=group.entity_id,
+            entity_type=group.entity_type,
+            display_name=group.display_name,
+            score=group.score,
+            channels=list(candidate.channels),
+            matched_fields=list(candidate.matched_fields),
+            reasons=list(candidate.reasons),
+            variants=[variant.as_dict() for variant in group.variants],
+            evidence=[item for item in evidence if item is not None],
+        )
+
+    def _projection_evidence_map(
+        self,
+        evidence_ids: tuple[str, ...],
+        *,
+        hydration: Any | None,
+    ) -> tuple[dict[str, Mapping[str, Any]], dict[str, Any]]:
+        """Resolve projection rows, reusing only this request's hydration map."""
+
+        requested = tuple(dict.fromkeys(str(value) for value in evidence_ids if str(value)))
+        evidence_map: dict[str, Mapping[str, Any]] = {}
+        reused_ids: set[str] = set()
+        if hydration is not None and self.reuse_hydrated_evidence:
+            hydrated_rows = getattr(hydration, "evidence_rows_by_id", {})
+            if isinstance(hydrated_rows, Mapping):
+                for evidence_id in requested:
+                    row = hydrated_rows.get(evidence_id)
+                    if isinstance(row, Mapping):
+                        evidence_map[evidence_id] = row
+                        reused_ids.add(evidence_id)
+
+        repository_ids = tuple(value for value in requested if value not in reused_ids)
+        repository_batch_calls = 0
+        repository_single_calls = 0
+        if repository_ids:
+            get_many = getattr(self.repository, "get_evidence_many", None)
+            if callable(get_many):
+                loaded = get_many(repository_ids)
+                repository_batch_calls = 1
+                if isinstance(loaded, Mapping):
+                    evidence_map.update(
+                        {
+                            str(key): value
+                            for key, value in loaded.items()
+                            if isinstance(value, Mapping)
+                        }
+                    )
+            else:
+                get_one = getattr(self.repository, "get_evidence", None)
+                if callable(get_one):
+                    for evidence_id in repository_ids:
+                        value = get_one(evidence_id)
+                        repository_single_calls += 1
+                        if isinstance(value, Mapping):
+                            evidence_map[evidence_id] = value
+
+        return evidence_map, {
+            "requested_count": len(requested),
+            "reused_count": len(reused_ids),
+            "repository_read_count": len(repository_ids),
+            "repository_batch_calls": repository_batch_calls,
+            "repository_single_calls": repository_single_calls,
+            "missing_count": sum(value not in evidence_map for value in requested),
+            "reuse_enabled": bool(hydration is not None and self.reuse_hydrated_evidence),
+        }
+
+    @staticmethod
+    def _attach_timing_payload(
+        plan_diagnostics: dict[str, Any],
+        timing: _SearchTiming,
+    ) -> None:
+        if not timing.enabled:
+            return
+        plan_diagnostics.update(timing.diagnostics())
+
+    @classmethod
+    def _attach_timing(
+        cls,
+        plan_payload: dict[str, Any],
+        timing: _SearchTiming,
+    ) -> None:
+        if not timing.enabled:
+            return
+        diagnostics = dict(plan_payload.get("diagnostics", {}))
+        cls._attach_timing_payload(diagnostics, timing)
+        plan_payload["diagnostics"] = diagnostics
+
+    def _annotate_admission(
+        self,
+        candidates: tuple[Candidate, ...],
+        plan: Any,
+        *,
+        channel: str,
+    ) -> tuple[Candidate, ...]:
+        """Attach P2.2 admission facts without changing channel scores."""
+
+        if not candidates:
+            return ()
+        p22 = self.hybrid_engine is not None and self.hybrid_engine.config.admission_mode in {
+            "hard_anchor_competitive",
+            "hard_anchor_rrf",
+        }
+        if not p22:
+            return candidates
+        explicit_fields = set(
+            str(value)
+            for value in (getattr(plan, "diagnostics", {}).get("explicit_filter_fields", ()) or ())
+        )
+        # Request-level filters are not the only explicit structured facts.
+        # A dedicated natural-language theme route (for example, “带有火焰
+        # 属性”) is itself an explicit constraint.  Treat its structured
+        # rows as hard anchors while keeping incidental theme words on an
+        # entity-detail route competitive.
+        intent = str(
+            getattr(
+                getattr(plan, "intent", None),
+                "value",
+                getattr(plan, "intent", ""),
+            )
+        )
+        filters = getattr(plan, "filters", None)
+        if intent == "theme" and filters is not None:
+            explicit_fields.update(
+                field
+                for field in ("theme", "subtype", "relation")
+                if getattr(filters, field, None)
+            )
+        values: list[Candidate] = []
+        for candidate in candidates:
+            diagnostics = dict(candidate.diagnostics)
+            admission = "competitive"
+            reason = "rank-fusion competitive candidate"
+            if channel == "exact":
+                admission = "hard_anchor"
+                reason = "explicit exact/entity/form anchor"
+            elif channel == "structured":
+                direct = str(diagnostics.get("relation_layer") or "").casefold() in {
+                    "direct",
+                    "confirmed",
+                    "formal",
+                }
+                if direct:
+                    admission = "hard_anchor"
+                    reason = "confirmed structured relationship"
+                elif explicit_fields:
+                    admission = "hard_anchor"
+                    reason = "explicit structured filter"
+            diagnostics["admission_class"] = admission
+            diagnostics["admission_reason"] = reason
+            values.append(replace(candidate, diagnostics=diagnostics))
+        return tuple(values)
+
+    def _public_candidate(self, candidate: Candidate) -> Candidate | None:
+        evidence_ids = tuple(
+            evidence_id
+            for evidence_id in candidate.evidence_ids
+            if self.repository.get_evidence(evidence_id) is not None
+        )
+        if not evidence_ids:
+            return None
+        return Candidate(
+            entity_id=candidate.entity_id,
+            channel=candidate.channel,
+            matched_fields=candidate.matched_fields,
+            raw_score=candidate.raw_score,
+            evidence_ids=evidence_ids,
+            build_id=candidate.build_id,
+            reasons=candidate.reasons,
+            diagnostics=candidate.diagnostics,
+        )
+
+    def _project_evidence(
+        self,
+        evidence_id: str,
+        *,
+        entity_id: str | None = None,
+        row: Mapping[str, Any] | None = None,
+    ) -> EvidenceView | None:
+        row = row if row is not None else self.repository.get_evidence(evidence_id)
+        if row is None:
+            return None
+        if entity_id is not None and not _evidence_supports_entity(row, entity_id):
+            return None
+        if (
+            bool(getattr(self.repository, "public_only", False))
+            and row.get("publicly_releasable") is not None
+            and not bool(row.get("publicly_releasable"))
+        ):
+            return None
+        source_refs = row.get("source_refs") or row.get("sources") or []
+        if not isinstance(source_refs, list):
+            source_refs = list(source_refs) if isinstance(source_refs, tuple) else []
+        if self.profile is Profile.PUBLIC_DEMO:
+            source_refs = [self._public_source_ref(value) for value in source_refs]
+        resolved_id = str(
+            row.get("evidence_id")
+            or row.get("fact_id")
+            or row.get("stat_id")
+            or row.get("acquisition_id")
+            or row.get("relationship_id")
+            or evidence_id
+        )
+        return EvidenceView(
+            evidence_id=resolved_id,
+            chunk_id=row.get("chunk_id"),
+            entity_id=entity_id or row.get("entity_id"),
+            evidence_type=str(row.get("evidence_type", "unknown")),
+            evidence_kind=row.get("evidence_kind"),
+            text=row.get("text"),
+            source_refs=source_refs,
+            game_version=row.get("game_version"),
+            strength=row.get("evidence_strength"),
+            publicly_releasable=(
+                bool(row["publicly_releasable"])
+                if row.get("publicly_releasable") is not None
+                else None
+            ),
+        )
+
+    @staticmethod
+    def _public_source_ref(value: Any) -> dict[str, Any]:
+        if hasattr(value, "model_dump"):
+            value = value.model_dump(mode="json")
+        if not isinstance(value, Mapping):
+            return {}
+        allowed = ("source_id", "url", "revision", "record_ids")
+        return {key: value[key] for key in allowed if key in value and value[key] is not None}
+
+    @classmethod
+    def _public_relation(cls, relation: Mapping[str, Any]) -> dict[str, Any]:
+        value = dict(relation)
+        value["source_refs"] = [
+            cls._public_source_ref(item) for item in relation.get("source_refs", [])
+        ]
+        value["evidence"] = [
+            {
+                key: item[key]
+                for key in ("document_id", "source_record_ids", "source_url")
+                if key in item and item[key] is not None
+            }
+            for item in relation.get("evidence", [])
+            if isinstance(item, Mapping)
+        ]
+        return value
+
+    @staticmethod
+    def _request_dict(request: SearchRequest) -> dict[str, Any]:
+        return {
+            "query": request.query,
+            "entity_types": list(request.entity_types),
+            "content_scope": request.content_scope,
+            "stat_context": request.stat_context,
+            "limit": request.limit,
+            "limit_per_group": request.limit_per_group,
+            "require_all_terms": request.require_all_terms,
+            "filters": dict(request.filters.values()),
+            "cursor": request.cursor,
+        }
+
+    @staticmethod
+    def _plan_dict(value: dict[str, Any]) -> dict[str, Any]:
+        diagnostics = dict(value.get("diagnostics", {}))
+        if "config_path" in diagnostics:
+            diagnostics["config_path"] = "config/rag/query-rules.toml"
+        return {**value, "diagnostics": diagnostics}
+
+
+__all__ = [
+    "API_SCHEMA_VERSION",
+    "EntityResponse",
+    "EvidenceView",
+    "HealthResponse",
+    "IndexNotReady",
+    "ResultGroup",
+    "ResultView",
+    "SearchResponse",
+    "SearchService",
+    "VersionResponse",
+]

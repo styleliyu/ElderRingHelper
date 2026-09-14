@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elden-rag.local/schemas/relation-candidate-review.schema.json",
+  "title": "Human relationship candidate review intake",
+  "description": "An approved intake remains outside the P0 fact layer until separately incorporated and validated there.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "candidate_id", "decision", "reviewer", "reviewed_at", "note", "proposed_relationship"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "candidate_id": {"type": "string", "pattern": "^relation-candidate:[0-9a-f]{32}$"},
+    "decision": {"enum": ["approved_for_p0_review", "rejected"]},
+    "reviewer": {"type": "string", "minLength": 1},
+    "reviewed_at": {"type": "string", "format": "date-time"},
+    "note": {"type": "string", "minLength": 1},
+    "proposed_relationship": {
+      "oneOf": [
+        {"type": "null"},
+        {"$ref": "../../p0.schema.json#/$defs/character_relationship"}
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"decision": {"const": "approved_for_p0_review"}}},
+      "then": {"properties": {"proposed_relationship": {"type": "object"}}},
+      "else": {"properties": {"proposed_relationship": {"type": "null"}}}
+    }
+  ]
+}

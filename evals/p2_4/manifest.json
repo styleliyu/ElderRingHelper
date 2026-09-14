@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "manifest_version": "p2_4-hybrid-warm-path-v1",
+  "status": "pre_registered_frozen",
+  "plan_path": "evals/p2_4/experiment-plan.yaml",
+  "plan_sha256": "8c04464e1c76dd89a0141cffdac3d68f4df54218f59dba4f06b3b8f0374cabae",
+  "report_schema_path": "schemas/rag/p2_4-report.schema.json",
+  "report_schema_sha256": "e0580ae4e9e7d492eebb09609e3d65c684d8b39ea6bc639a760752cd578b9637",
+  "build_id": "p1-4529453fc01e697b",
+  "formal_profile": "p1",
+  "dev": {
+    "path": "evals/p2_1/dev.jsonl",
+    "records": 32,
+    "sha256": "26969450274622874bd8d96fd36a9dc2b8010847020810c0b92929f3f0d25942",
+    "split": "dev"
+  },
+  "p2_3_bindings": {
+    "plan_sha256": "38b762b907d5d6a49433228ef9c07802d69d8a6164f7f0362f3b17a71709e2d6",
+    "feasibility_report_sha256": "35be201dcf4df903ea0dd3271129d3c0d34a9de5a621f0d387f2f8d5a3263261",
+    "dev_report_sha256": "764ff82104ec33ac6b8e304c73e2b2b57e0865ff026bc44a11d224ea075499f6",
+    "vector_manifest_sha256": "4bcf63247591214c07085f70cfd1c82793c994c56cfdb66a4ae1ec76f58307eb"
+  },
+  "external_runtime": {
+    "storage": "external_local_runtime",
+    "runtime_manifest_sha256": "de6d6b08afdbef2ffa592a59e48efd385d3fd16450539f00532df568bd427a59",
+    "metadata_only_in_workspace": true
+  },
+  "thresholds": {
+    "warm_p95_ms_max": 138.42,
+    "cold_process_to_first_ms_max": 2000.0,
+    "peak_ram_gb_max": 8.0,
+    "working_disk_gb_max": 6.0,
+    "evidence_contract_failures_max": 0,
+    "status_errors_max": 0,
+    "forbidden_hits_max": 0,
+    "boundary_errors_max": 0
+  },
+  "acceptance": {
+    "storage": "external_sealed",
+    "path": null,
+    "sha256": null,
+    "schema_sha256": null,
+    "records": 0,
+    "metadata_only_in_workspace": true,
+    "provided_at_runtime": true,
+    "query_results_must_not_be_loaded_before_candidate": true
+  }
+}

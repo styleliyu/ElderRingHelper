@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "paths": {
+    "/v1/entities/{entity_id}": {
+      "get": ["200", "503"]
+    },
+    "/v1/health": {
+      "get": ["200", "503"]
+    },
+    "/v1/search": {
+      "post": ["200", "409", "422", "503"]
+    },
+    "/v1/version": {
+      "get": ["200"]
+    }
+  },
+  "schemas": [
+    "EntityResponse",
+    "ErrorResponse",
+    "HealthResponse",
+    "SearchBody",
+    "SearchResponse",
+    "VersionResponse"
+  ]
+}

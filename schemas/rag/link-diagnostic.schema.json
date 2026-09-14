@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elden-rag.local/schemas/link-diagnostic.schema.json",
+  "title": "Entity link diagnostic",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "chunk_id", "evidence_id", "status", "links", "conflicts"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "chunk_id": {"type": "string", "pattern": "^chunk:[0-9a-f]{32}$"},
+    "evidence_id": {"type": "string", "pattern": "^evidence:[0-9a-f]{32}$"},
+    "status": {"enum": ["linked", "unlinked", "conflict"]},
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entity_id", "method", "matched_value", "confidence"],
+        "properties": {
+          "entity_id": {"type": "string", "pattern": "^er:[^:]+:.+$"},
+          "method": {"enum": ["stable_game_id", "reviewed_document_anchor", "exact_name", "exact_alias"]},
+          "matched_value": {"type": "string", "minLength": 1},
+          "confidence": {"enum": [1.0, 0.95]}
+        }
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["matched_value", "candidate_entity_ids", "reason"],
+        "properties": {
+          "matched_value": {"type": "string", "minLength": 1},
+          "candidate_entity_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string", "pattern": "^er:[^:]+:.+$"}
+          },
+          "reason": {"enum": ["ambiguous_exact_term", "content_scope_mismatch"]}
+        }
+      }
+    }
+  }
+}

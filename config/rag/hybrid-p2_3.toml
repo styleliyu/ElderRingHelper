@@ -1,0 +1,32 @@
+schema_version = 3
+config_version = "p2_3-hybrid-feasibility-v1"
+
+# P2.3 remains experimental until dev and sealed acceptance both pass.
+enabled = false
+mode = "rrf"
+rrf_k = 60
+fetch_k = 20
+vector_search_k = 200
+output_k = 20
+protected_channels = ["exact", "structured", "bm25"]
+backend = "numpy_mmap_sidecar"
+admission_mode = "hard_anchor_competitive"
+evidence_hydration = true
+
+[channels]
+structured = 1.0
+bm25 = 1.0
+vector = 1.0
+
+[guards]
+vector_intents = [
+  "entity_detail",
+  "multi_keyword",
+  "structured_filter",
+  "acquisition",
+  "theme",
+  "location",
+]
+skip_empty = true
+skip_ambiguous = true
+

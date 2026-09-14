@@ -109,6 +109,35 @@ class PhaseOneTests(unittest.TestCase):
         self.assertEqual(len(documents), 10)
         self.assertEqual(stats["duplicate_starting_classes_skipped"], 1)
 
+    def test_goods_subcategory_is_resolved_by_stable_id(self) -> None:
+        stats = phase1.Counter()
+        documents = phase1.build_chinese_entities(
+            {"GoodsName.fmg": {"6050": "火焰啊，赐予我力量！"}},
+            "revision",
+            stats,
+            goods_subcategories={"6050": "祷告"},
+        )
+        self.assertEqual(documents[0]["subcategory"], "祷告")
+        self.assertEqual(documents[0]["metadata"]["classification_basis"], "local_regulation_param")
+
+    def test_param_defaults_are_used_for_classification(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "Magic.param.xml").write_text(
+                '<param><fields><field name="ezStateBehaviorType" defaultValue="1" />'
+                '</fields><rows><row id="6050" /></rows></param>',
+                encoding="utf-8",
+            )
+            (root / "EquipParamGoods.param.xml").write_text(
+                '<param><fields><field name="goodsType" defaultValue="7" />'
+                '<field name="isConsume" defaultValue="0" /></fields>'
+                '<rows><row id="226000" /></rows></param>',
+                encoding="utf-8",
+            )
+            resolved = phase1.load_goods_subcategories(root)
+        self.assertEqual(resolved["6050"], "祷告")
+        self.assertEqual(resolved["226000"], "骨灰")
+
 
 if __name__ == "__main__":
     unittest.main()

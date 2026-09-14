@@ -1,0 +1,47 @@
+schema_version = 1
+config_version = "p1-ranking-v2"
+
+[retrieval_limits]
+# Selected on the 96-query development split: 200, 500, and 1000 rows had
+# identical Recall@20 (0.9889); 200 had the best MRR and warm p95.
+bm25_max_scan_rows = 200
+
+[field_weights]
+# Exact names/aliases are intentionally much stronger than textual co-occurrence.
+exact_name_zh = 100.0
+exact_name_en = 100.0
+exact_alias = 95.0
+exact_shared_alias = 90.0
+exact_form_alias = 92.0
+exact_evidence_alias = 88.0
+
+# Structured rows explain a different field and therefore use independent
+# weights; they are not merged with BM25 scores in P1-T8.
+structured_theme = 80.0
+structured_theme_subtype = 82.0
+structured_theme_relation = 84.0
+structured_acquisition_location = 80.0
+structured_acquisition_region = 72.0
+structured_acquisition_type = 68.0
+structured_acquisition_entity = 58.0
+structured_stat = 78.0
+structured_stat_name = 56.0
+
+# BM25 is a channel-local raw score.  These multipliers only describe which
+# FTS-backed field matched and are recorded with every diagnostic.
+bm25_title = 2.0
+bm25_text = 1.0
+bm25_all_terms = 1.5
+bm25_entity_link = 0.25
+bm25_multiple_chunks = 0.05
+
+# Cross-channel ordering features.  These are applied only by P1-T10's
+# fusion layer; channel-local raw scores above are never compared directly.
+[fusion_weights]
+exact_match = 1000.0
+all_terms = 900.0
+direct_relation = 300.0
+cooccurrence_relation = 100.0
+channel_diversity = 20.0
+term_coverage = 10.0
+evidence_count = 0.1

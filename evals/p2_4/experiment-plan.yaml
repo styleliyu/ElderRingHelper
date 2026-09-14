@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_version": 1,
+  "plan_id": "p2_4-hybrid-warm-path-v1",
+  "status": "pre_registered_frozen",
+  "created_at": "2026-09-14",
+  "design_contract": {
+    "design_id": "ELDEN-RAG-P24-001",
+    "design_path": "docs/changes/p2-4-hybrid-warm-path/DESIGN.md",
+    "design_sha256": "7ab0da581f31709e9b37cf42b65e91119d5bcd13267d2c106295c95da5d29ac0",
+    "requirements": ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-006"]
+  },
+  "frozen_inputs": {
+    "build_id": "p1-4529453fc01e697b",
+    "formal_profile": "p1",
+    "dev_path": "evals/p2_1/dev.jsonl",
+    "dev_records": 32,
+    "dev_sha256": "26969450274622874bd8d96fd36a9dc2b8010847020810c0b92929f3f0d25942",
+    "p2_3_plan_path": "evals/p2_3/experiment-plan.yaml",
+    "p2_3_plan_sha256": "38b762b907d5d6a49433228ef9c07802d69d8a6164f7f0362f3b17a71709e2d6",
+    "p2_3_feasibility_report_path": "artifacts/rag/p1-4529453fc01e697b/reports/p2_3-feasibility-r2.json",
+    "p2_3_feasibility_report_sha256": "35be201dcf4df903ea0dd3271129d3c0d34a9de5a621f0d387f2f8d5a3263261",
+    "p2_3_dev_report_path": "artifacts/rag/p1-4529453fc01e697b/reports/p2_3-dev.json",
+    "p2_3_dev_report_sha256": "764ff82104ec33ac6b8e304c73e2b2b57e0865ff026bc44a11d224ea075499f6",
+    "p2_2_vector_manifest_path": "artifacts/rag/p1-4529453fc01e697b/p2_2/numpy_mmap_sidecar/vector-manifest.json",
+    "p2_2_vector_manifest_sha256": "4bcf63247591214c07085f70cfd1c82793c994c56cfdb66a4ae1ec76f58307eb",
+    "p2_3_candidate_warm_p95_ms": 146.68150001671165,
+    "p2_3_assets_read_only": true
+  },
+  "external_runtime": {
+    "storage": "external_local_runtime",
+    "runtime_manifest_path": null,
+    "runtime_manifest_sha256": "de6d6b08afdbef2ffa592a59e48efd385d3fd16450539f00532df568bd427a59",
+    "runtime_version": "p2_3-onnx-fp32-v1",
+    "model_sha256": "50a8f62a9b5d18e1ec17ae63e88d622b1e2028332e842fc17c80b458ac6f28e0",
+    "tokenizer_sha256": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
+    "metadata_only_in_workspace": true
+  },
+  "history": {
+    "p1_warm_p95_documented_ms": 69.21,
+    "p1_warm_p95_reported_ms": 50.5976,
+    "p2_3_candidate_warm_p95_ms": 146.68150001671165,
+    "p2_3_candidate_mrr_gain": 0.15621151644543452,
+    "p2_3_candidate_recall_at_20_gain": 0.07407407407407407,
+    "p2_3_candidate_cold_worst_ms": 1542.8256000159308,
+    "p2_3_candidate_peak_ram_gb": 0.247161865234375,
+    "p2_3_candidate_working_disk_gb": 0.12031732220202684,
+    "threshold_source": "fixed_p2_warm_gate_138_42_ms; no dynamic re-derivation"
+  },
+  "stages": [
+    {
+      "stage_id": "F0",
+      "kind": "freeze_input_and_baseline_audit",
+      "p2_3_assets_read_only": true,
+      "acceptance_queries_loaded": false
+    },
+    {
+      "stage_id": "F1",
+      "kind": "stage_timing_and_hypothesis_diagnostic",
+      "query_ids": [
+        "p2_1-dev-exact-01",
+        "p2_1-dev-exact-02",
+        "p2_1-dev-theme-01",
+        "p2_1-dev-relation-03",
+        "p2_1-dev-boundary-01"
+      ],
+      "slow_query_ids": ["p2_1-dev-exact-01", "p2_1-dev-exact-02"],
+      "representative_strata": ["theme", "relation", "boundary"],
+      "gate": {
+        "required_recall_at_20": 1.0,
+        "evidence_contract_pass_rate": 1.0,
+        "forbidden_hits_max": 0,
+        "boundary_errors_max": 0,
+        "status_accuracy": 1.0,
+        "timing_integrity_max_ratio": 0.05,
+        "h1_mean_saved_ms_min": 10.0
+      },
+      "on_failure": "hypothesis_rejected_and_stop"
+    },
+    {
+      "stage_id": "F2",
+      "kind": "single_materialization_equivalence",
+      "query_records": 32,
+      "required_tests": [
+        "hybrid_evidence_id_single_repository_read",
+        "readonly_hydrated_rows",
+        "frozen_32_query_field_equivalence",
+        "timing_disabled_p1_schema_behavior"
+      ],
+      "equivalence_fields": [
+        "actual_status",
+        "ranked_entity_ids",
+        "ranked_scores",
+        "evidence_ids",
+        "boundaries",
+        "degraded_reason"
+      ],
+      "on_failure": "stop_keep_p1"
+    },
+    {
+      "stage_id": "F3",
+      "kind": "single_fixed_full_dev_gate",
+      "query_records": 32,
+      "parameters": {
+        "rrf_k": 60,
+        "fetch_k": 20,
+        "vector_search_k": 200,
+        "output_k": 20,
+        "parameter_sweep": false
+      },
+      "gate": {
+        "macro_mrr_gain_min": 0.03,
+        "recall_at_20_gain_min": 0.03,
+        "evidence_contract_pass_rate": 1.0,
+        "forbidden_hits_max": 0,
+        "boundary_errors_max": 0,
+        "status_accuracy": 1.0,
+        "timing_integrity_max_ratio": 0.05
+      },
+      "candidate_count": 1,
+      "on_failure": "freeze_p2_3_without_candidate"
+    },
+    {
+      "stage_id": "F4",
+      "kind": "stable_independent_process_performance",
+      "warm_independent_processes": 3,
+      "cold_independent_processes": 5,
+      "execution_order": ["warm_1", "warm_2", "warm_3", "cold_1", "cold_2", "cold_3", "cold_4", "cold_5"],
+      "warm_measurement": "fixed_prewarm_then_32_dev_queries_p95",
+      "cold_measurement": "process_start_to_first_result",
+      "gate": {
+        "warm_p95_ms_max": 138.42,
+        "cold_process_to_first_ms_max": 2000.0,
+        "peak_ram_gb_max": 8.0,
+        "working_disk_gb_max": 6.0,
+        "required_cold_stages": [
+          "repository",
+          "model",
+          "vector_backend",
+          "search_service",
+          "first_request"
+        ]
+      },
+      "on_failure": "stop_keep_p1_without_extra_samples"
+    },
+    {
+      "stage_id": "F5",
+      "kind": "external_sealed_acceptance",
+      "precondition": "exactly_one_f3_candidate_and_passing_f4",
+      "storage": "external_sealed",
+      "single_final_gate_run": true,
+      "receipt_before_read": true,
+      "authorized_in_this_workspace": false
+    }
+  ],
+  "acceptance": {
+    "storage": "external_sealed",
+    "path": null,
+    "sha256": null,
+    "schema_sha256": null,
+    "records": 0,
+    "metadata_only_in_workspace": true,
+    "provided_at_runtime": true,
+    "query_results_must_not_be_loaded_before_candidate": true
+  },
+  "outputs": {
+    "f1_report": "artifacts/rag/p1-4529453fc01e697b/reports/p2_4-f1.json",
+    "dev_report": "artifacts/rag/p1-4529453fc01e697b/reports/p2_4-dev.json",
+    "performance_report": "artifacts/rag/p1-4529453fc01e697b/reports/p2_4-performance.json",
+    "acceptance_report": null
+  },
+  "prohibitions": [
+    "do_not_read_or_create_p2_4_acceptance_before_f3_and_f4",
+    "do_not_modify_p2_3_or_p2_2_frozen_assets",
+    "do_not_change_rrf_fetch_vector_or_output_parameters",
+    "do_not_enable_formal_hybrid_profile",
+    "do_not_run_parameter_grid",
+    "do_not_restore_qdrant_or_add_reranker",
+    "do_not_cache_evidence_across_requests_builds_or_profiles"
+  ]
+}

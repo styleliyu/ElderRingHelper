@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from elden_rag.application import API_SCHEMA_VERSION, SearchService
+from elden_rag.config import Profile
+from elden_rag.interfaces.api import create_app
+from elden_rag.interfaces.cli import main
+from elden_rag.retrieval import SearchRequest
+from elden_rag.retrieval.pagination import encode_cursor, filter_hash
+from elden_rag.storage import ReadOnlyRepository
+
+
+ROOT = Path(__file__).resolve().parents[3]
+ARTIFACTS = ROOT / "artifacts" / "rag"
+SNAPSHOT = Path(__file__).with_name("openapi-contract.snapshot.json")
+
+
+@pytest.fixture
+def service() -> SearchService:
+    repository = ReadOnlyRepository.open_current(ARTIFACTS)
+    active = SearchService(repository)
+    try:
+        yield active
+    finally:
+        repository.close()
+
+
+@pytest.fixture
+def client(service: SearchService) -> TestClient:
+    return TestClient(create_app(service))
+
+
+def _entity_order(payload: dict) -> list[str]:
+    return [
+        result["entity_id"]
+        for group in payload["groups"]
+        for result in group["results"]
+    ]
+
+
+def test_cli_and_api_share_order_evidence_and_version(
+    client: TestClient, capsys
+) -> None:
+    api = client.post(
+        "/v1/search", json={"query": "Ranni", "limit_per_group": 1}
+    )
+    assert api.status_code == 200
+    api_payload = api.json()
+
+    assert main(["search", "Ranni", "--limit-per-group", "1"]) == 0
+    cli_payload = json.loads(capsys.readouterr().out)
+
+    assert cli_payload["schema_version"] == API_SCHEMA_VERSION
+    assert cli_payload["build_id"] == api_payload["build_id"]
+    assert api_payload["query_plan"]["diagnostics"]["config_path"] == (
+        "config/rag/query-rules.toml"
+    )
+    assert _entity_order(cli_payload) == _entity_order(api_payload)
+    assert cli_payload["groups"][0]["results"][0]["evidence"] == (
+        api_payload["groups"][0]["results"][0]["evidence"]
+    )
+
+
+def test_business_statuses_and_entity_lookup_are_http_200(client: TestClient) -> None:
+    no_results = client.post(
+        "/v1/search", json={"query": "zzzxqvnonexistenttoken987654321"}
+    )
+    ambiguous = client.post("/v1/search", json={"query": "拉塔恩"})
+    unknown = client.get("/v1/entities/er:missing:1")
+
+    assert no_results.status_code == 200
+    assert no_results.json()["status"] == "no_results"
+    assert ambiguous.status_code == 200
+    assert ambiguous.json()["status"] == "ambiguous"
+    assert unknown.status_code == 200
+    assert unknown.json()["status"] == "unknown_entity"
+    assert unknown.json()["build_id"]
+
+
+def test_configured_empty_marker_returns_a_business_empty_result(service: SearchService) -> None:
+    response = service.search(SearchRequest("黄金树打印机"))
+
+    assert response.status == "no_results"
+    assert response.total == 0
+    assert response.query_plan["intent"] == "empty"
+
+
+def test_acquisition_anchor_keeps_type_word_and_relations_include_both_ends(
+    service: SearchService,
+) -> None:
+    item = service.search(SearchRequest("双头剑护符在哪里", entity_types=("talisman",)))
+    relation = service.search(SearchRequest("拉卡德是谁的孩子"))
+    item_ids = {result.entity_id for group in item.groups for result in group.results}
+    relation_ids = {
+        entity_id
+        for group in relation.groups
+        for result in group.results
+        for entity_id in (result.entity_id, *(variant["entity_id"] for variant in result.variants))
+    }
+
+    assert "er:accessory:2120" in item_ids
+    assert "er:npc:904710001" in relation_ids
+    assert "er:npc:902190000" in relation_ids
+    assert any(
+        evidence.evidence_id == "rel:rykard:child_of:radagon"
+        for group in relation.groups
+        for result in group.results
+        for evidence in result.evidence
+    )
+
+
+def test_invalid_and_stale_cursors_have_distinct_statuses(client: TestClient) -> None:
+    request = SearchRequest("Ranni", limit_per_group=1)
+    stale = encode_cursor(
+        build_id="p1-deadbeefdeadbeef",
+        filter_hash_value=filter_hash(request),
+        group="groups",
+    )
+
+    invalid_request = client.post("/v1/search", json={"query": " "})
+    invalid_cursor = client.post(
+        "/v1/search", json={"query": "Ranni", "cursor": "not-json"}
+    )
+    stale_cursor = client.post(
+        "/v1/search", json={"query": "Ranni", "limit_per_group": 1, "cursor": stale}
+    )
+
+    assert invalid_request.status_code == 422
+    assert invalid_request.json()["code"] == "invalid_request"
+    assert invalid_cursor.status_code == 422
+    assert invalid_cursor.json()["code"] == "invalid_cursor"
+    assert stale_cursor.status_code == 409
+    assert stale_cursor.json()["code"] == "cursor_mismatch"
+
+
+def test_grouped_cursor_preserves_totals_and_has_no_page_overlap(
+    client: TestClient,
+) -> None:
+    first = client.post(
+        "/v1/search", json={"query": "fire", "limit_per_group": 1}
+    ).json()
+    assert first["next_cursor"] is not None
+    second = client.post(
+        "/v1/search",
+        json={
+            "query": "fire",
+            "limit_per_group": 1,
+            "cursor": first["next_cursor"],
+        },
+    ).json()
+
+    assert second["group_totals"] == first["group_totals"]
+    assert set(_entity_order(first)).isdisjoint(_entity_order(second))
+
+
+def test_missing_index_is_503_but_version_remains_available(tmp_path: Path) -> None:
+    client = TestClient(create_app(output_root=tmp_path / "missing"))
+
+    health = client.get("/v1/health")
+    search = client.post("/v1/search", json={"query": "Ranni"})
+    version = client.get("/v1/version")
+
+    assert health.status_code == 503
+    assert search.status_code == 503
+    assert health.json()["code"] == "index_not_ready"
+    assert version.status_code == 200
+    assert version.json()["build_id"] is None
+    assert version.json()["schema_version"] == API_SCHEMA_VERSION
+
+
+def test_public_profile_cannot_read_restricted_text() -> None:
+    repository = ReadOnlyRepository.open_current(ARTIFACTS, public_only=True)
+    service = SearchService(repository, profile=Profile.PUBLIC_DEMO)
+    try:
+        response = service.search(SearchRequest("Ranni"))
+        entity = service.get_entity("er:npc:110600")
+    finally:
+        repository.close()
+
+    assert response.status == "no_results"
+    assert response.total == 0
+    assert entity.entity is not None
+    assert entity.entity["description"] is None
+    assert entity.entity["source_refs"] == []
+    assert entity.evidence == []
+    assert "quote" not in json.dumps(entity.relations, ensure_ascii=False)
+    assert '"path"' not in json.dumps(entity.relations, ensure_ascii=False)
+
+
+def test_openapi_contract_matches_snapshot(client: TestClient) -> None:
+    document = client.get("/v1/openapi.json").json()
+    expected = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    actual_paths = {
+        path: {
+            method: sorted(
+                status
+                for status in definition["responses"]
+                if status in set(statuses)
+            )
+            for method, statuses in methods.items()
+            for definition in [document["paths"][path][method]]
+        }
+        for path, methods in expected["paths"].items()
+    }
+    available_schemas = document["components"]["schemas"]
+
+    assert actual_paths == expected["paths"]
+    assert all(name in available_schemas for name in expected["schemas"])

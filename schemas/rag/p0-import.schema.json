@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.invalid/elden-rag/p0-import.schema.json",
+  "title": "Elden RAG P0 read-only import contract",
+  "oneOf": [
+    {"$ref": "#/$defs/input_manifest"},
+    {"$ref": "#/$defs/import_report"}
+  ],
+  "$defs": {
+    "input_file": {
+      "type": "object",
+      "required": ["role", "path", "sha256", "size_bytes", "mtime_ns"],
+      "properties": {
+        "role": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "size_bytes": {"type": "integer", "minimum": 0},
+        "mtime_ns": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "input_manifest": {
+      "type": "object",
+      "required": ["schema_version", "files"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "files": {"type": "array", "items": {"$ref": "#/$defs/input_file"}}
+      },
+      "additionalProperties": false
+    },
+    "rejected_record": {
+      "type": "object",
+      "required": ["role", "line", "code", "message"],
+      "properties": {
+        "role": {"type": "string"},
+        "line": {"type": "integer", "minimum": 0},
+        "code": {"type": "string"},
+        "message": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "import_report": {
+      "type": "object",
+      "required": ["schema_version", "status", "counts", "gaps", "rejected", "input_manifest"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "status": {"enum": ["accepted", "rejected"]},
+        "counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "gaps": {"type": "array", "items": {"type": "string"}},
+        "rejected": {"type": "array", "items": {"$ref": "#/$defs/rejected_record"}},
+        "input_manifest": {"$ref": "#/$defs/input_manifest"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

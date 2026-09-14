@@ -1,0 +1,850 @@
+"""Read-only access to one validated SQLite build."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import unicodedata
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any, Iterator
+from urllib.parse import quote
+
+
+class RepositoryVersionError(RuntimeError):
+    """Raised when a database and its selected manifest do not agree."""
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise RepositoryVersionError(f"invalid manifest {path}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise RepositoryVersionError(f"manifest must be an object: {path}")
+    return value
+
+
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+class ReadOnlyRepository:
+    """A query-only repository bound to one immutable build manifest.
+
+    The connection is opened with SQLite's ``mode=ro`` URI and
+    ``PRAGMA query_only``.  No public method exposes an INSERT/UPDATE/DELETE
+    interface; callers receive ordinary dictionaries with JSON columns decoded
+    for convenience.
+    """
+
+    _JSON_COLUMNS: dict[str, frozenset[str]] = {
+        "entities": frozenset({"source_refs_json"}),
+        "aliases": frozenset(),
+        "facts": frozenset({"payload_json", "source_refs_json"}),
+        "stats": frozenset({
+            "damage_types_json",
+            "requirements_json",
+            "scaling_json",
+            "status_buildup_json",
+            "source_refs_json",
+        }),
+        "acquisitions": frozenset({
+            "requirements_json",
+            "prerequisites_json",
+            "source_tags_json",
+            "source_refs_json",
+        }),
+        "relations": frozenset({"evidence_json", "source_refs_json"}),
+        "chunks": frozenset({
+            "document_ids_json",
+            "document_spans_json",
+            "overlap_document_ids_json",
+            "entity_ids_json",
+            "sources_json",
+        }),
+        "chunk_entities": frozenset(),
+        "sources": frozenset({"record_ids_json"}),
+    }
+
+    def __init__(
+        self,
+        database_path: Path | str,
+        *,
+        manifest_path: Path | str | None = None,
+        public_only: bool = False,
+    ) -> None:
+        self.database_path = Path(database_path).resolve()
+        self.public_only = public_only
+        if not self.database_path.is_file():
+            raise RepositoryVersionError(f"database does not exist: {self.database_path}")
+        self.manifest_path = (
+            Path(manifest_path).resolve()
+            if manifest_path is not None
+            else self.database_path.parent.parent / "current-manifest.json"
+        )
+        self._current_manifest = _read_json(self.manifest_path)
+        self._manifest_root = self.manifest_path.parent
+        if "active_build_id" not in self._current_manifest:
+            # A per-build manifest is also a valid explicit selection.  Its
+            # database_path is rooted at the output directory one level above
+            # the build directory.
+            build_id = self._current_manifest.get("build_id")
+            if not isinstance(build_id, str):
+                raise RepositoryVersionError("manifest has no build ID")
+            self._manifest_root = self.manifest_path.parent.parent
+            self._current_manifest = {
+                **self._current_manifest,
+                "active_build_id": build_id,
+            }
+        self._validate_selected_path()
+        uri = f"file:{quote(self.database_path.as_posix(), safe='/:%') }?mode=ro"
+        try:
+            # FastAPI executes synchronous handlers in worker threads.  This
+            # connection is immutable/query-only, so cross-thread reads are
+            # safe and never broaden the repository's write boundary.
+            self._connection = sqlite3.connect(uri, uri=True, check_same_thread=False)
+            self._connection.row_factory = sqlite3.Row
+            self._connection.execute("PRAGMA query_only = ON")
+            self._connection.execute("PRAGMA foreign_keys = ON")
+            self._validate_database()
+        except sqlite3.Error as exc:
+            self.close()
+            raise RepositoryVersionError(f"cannot open read-only database: {exc}") from exc
+
+    @classmethod
+    def open_current(
+        cls, output_root: Path | str, *, public_only: bool = False
+    ) -> "ReadOnlyRepository":
+        root = Path(output_root).resolve()
+        manifest = _read_json(root / "current-manifest.json")
+        database = manifest.get("database_path")
+        if not isinstance(database, str) or not database:
+            raise RepositoryVersionError("current manifest has no database_path")
+        database_path = (root / database).resolve()
+        if not database_path.is_relative_to(root):
+            raise RepositoryVersionError("current manifest database escapes output root")
+        return cls(
+            database_path,
+            manifest_path=root / "current-manifest.json",
+            public_only=public_only,
+        )
+
+    @classmethod
+    def open_manifest(
+        cls, manifest_path: Path | str, *, public_only: bool = False
+    ) -> "ReadOnlyRepository":
+        """Open an explicitly selected manifest without searching local data."""
+
+        path = Path(manifest_path).resolve()
+        manifest = _read_json(path)
+        database = manifest.get("database_path")
+        if not isinstance(database, str) or not database:
+            raise RepositoryVersionError("selected manifest has no database_path")
+        root = path.parent if "active_build_id" in manifest else path.parent.parent
+        database_path = (root / database).resolve()
+        if not database_path.is_relative_to(root):
+            raise RepositoryVersionError("selected manifest database escapes manifest root")
+        return cls(database_path, manifest_path=path, public_only=public_only)
+
+    @property
+    def build_id(self) -> str:
+        value = self._current_manifest.get("active_build_id")
+        if not isinstance(value, str):
+            raise RepositoryVersionError("current manifest has no active_build_id")
+        return value
+
+    @property
+    def manifest(self) -> dict[str, Any]:
+        return dict(self._current_manifest)
+
+    def close(self) -> None:
+        connection = getattr(self, "_connection", None)
+        if connection is not None:
+            connection.close()
+            self._connection = None
+
+    def __enter__(self) -> "ReadOnlyRepository":
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        self.close()
+
+    def get_entity(self, entity_id: str) -> dict[str, Any] | None:
+        value = self._one("entities", "entity_id = ?", (entity_id,))
+        return self._redact_entity(value)
+
+    def get_entities_many(self, entity_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Resolve a bounded set of entities with one query per SQL batch."""
+
+        ids = self._normalise_id_batch(entity_ids)
+        result: dict[str, dict[str, Any]] = {}
+        for batch in self._batches(ids):
+            placeholders = ",".join("?" for _ in batch)
+            rows = self._connection.execute(
+                f"""
+                SELECT * FROM entities
+                WHERE build_id = ? AND entity_id IN ({placeholders})
+                ORDER BY entity_id
+                """,
+                (self.build_id, *batch),
+            ).fetchall()
+            for row in rows:
+                value = self._redact_entity(self._decode_row("entities", row))
+                if value is not None:
+                    result[str(value["entity_id"])] = value
+        return {entity_id: result[entity_id] for entity_id in ids if entity_id in result}
+
+    def get_chunk(self, chunk_id: str) -> dict[str, Any] | None:
+        predicate = "chunk_id = ?"
+        if self.public_only:
+            predicate += " AND publicly_releasable = 1"
+        return self._one("chunks", predicate, (chunk_id,))
+
+    def get_evidence(self, evidence_id: str) -> dict[str, Any] | None:
+        """Resolve a stable evidence or structured-row ID for response projection."""
+
+        chunk_predicate = "(evidence_id = ? OR chunk_id = ?)"
+        if self.public_only:
+            chunk_predicate += " AND publicly_releasable = 1"
+        chunk = self._one("chunks", chunk_predicate, (evidence_id, evidence_id))
+        if chunk is not None:
+            return {"evidence_type": "chunk", **chunk}
+        for table, key, evidence_type in (
+            ("facts", "fact_id", "fact"),
+            ("stats", "stat_id", "stat"),
+            ("acquisitions", "acquisition_id", "acquisition"),
+            ("relations", "relationship_id", "relation"),
+        ):
+            value = self._one(table, f"{key} = ?", (evidence_id,))
+            if value is not None:
+                return {"evidence_type": evidence_type, **value}
+        return None
+
+    def get_evidence_many(self, evidence_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Resolve evidence IDs in bounded table batches, preserving precedence."""
+
+        ids = self._normalise_id_batch(evidence_ids)
+        if not ids:
+            return {}
+        by_input: dict[str, dict[str, Any]] = {}
+        # ``get_evidence`` gives chunks precedence over structured rows.  Do
+        # the same here, while allowing callers to pass either evidence_id or
+        # chunk_id.
+        chunk_rows: dict[str, dict[str, Any]] = {}
+        structured_rows: dict[str, dict[str, Any]] = {}
+        for batch in self._batches(ids):
+            placeholders = ",".join("?" for _ in batch)
+            predicate = (
+                f"(evidence_id IN ({placeholders}) OR chunk_id IN ({placeholders}))"
+            )
+            if self.public_only:
+                predicate += " AND publicly_releasable = 1"
+            rows = self._connection.execute(
+                f"SELECT * FROM chunks WHERE build_id = ? AND {predicate}",
+                (self.build_id, *batch, *batch),
+            ).fetchall()
+            for row in rows:
+                value = {"evidence_type": "chunk", **self._decode_row("chunks", row)}
+                chunk_rows[str(value.get("evidence_id") or "")] = value
+                chunk_rows[str(value.get("chunk_id") or "")] = value
+
+        for table, key, evidence_type in (
+            ("facts", "fact_id", "fact"),
+            ("stats", "stat_id", "stat"),
+            ("acquisitions", "acquisition_id", "acquisition"),
+            ("relations", "relationship_id", "relation"),
+        ):
+            for batch in self._batches(ids):
+                placeholders = ",".join("?" for _ in batch)
+                rows = self._connection.execute(
+                    f"SELECT * FROM {table} WHERE build_id = ? AND {key} IN ({placeholders})",
+                    (self.build_id, *batch),
+                ).fetchall()
+                for row in rows:
+                    value = {"evidence_type": evidence_type, **self._decode_row(table, row)}
+                    structured_rows[str(value.get(key) or "")] = value
+
+        for evidence_id in ids:
+            value = chunk_rows.get(evidence_id) or structured_rows.get(evidence_id)
+            if value is not None:
+                by_input[evidence_id] = value
+        return by_input
+
+    def get_relation(self, relationship_id: str) -> dict[str, Any] | None:
+        return self._one("relations", "relationship_id = ?", (relationship_id,))
+
+    def find_entities_by_alias(self, alias: str, *, limit: int = 50) -> tuple[dict[str, Any], ...]:
+        self._validate_limit(limit)
+        normalized = " ".join(unicodedata.normalize("NFKC", alias).casefold().split())
+        rows = self._connection.execute(
+            """
+            SELECT DISTINCT e.*
+            FROM aliases AS a
+            JOIN entities AS e ON e.entity_id = a.entity_id
+            WHERE a.build_id = ? AND a.normalized_alias = ?
+            ORDER BY e.entity_id
+            LIMIT ?
+            """,
+            (self.build_id, normalized, limit),
+        ).fetchall()
+        return tuple(self._redact_entity(self._decode_row("entities", row)) for row in rows)
+
+    def find_alias_matches(self, alias: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
+        """Return exact alias hits with their alias type and matched spelling."""
+
+        self._validate_limit(limit)
+        normalized = " ".join(unicodedata.normalize("NFKC", alias).casefold().split())
+        rows = self._connection.execute(
+            """
+            SELECT a.entity_id AS matched_entity_id,
+                   a.alias AS matched_alias,
+                   a.alias_type AS matched_alias_type,
+                   e.*
+            FROM aliases AS a
+            JOIN entities AS e ON e.entity_id = a.entity_id
+            WHERE a.build_id = ? AND a.normalized_alias = ?
+            ORDER BY a.alias_type, a.entity_id, a.alias_id
+            LIMIT ?
+            """,
+            (self.build_id, normalized, limit),
+        ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            value = dict(row)
+            value["entity"] = self._decode_row("entities", row)
+            result.append(
+                {
+                    "entity_id": str(value["matched_entity_id"]),
+                    "alias": str(value["matched_alias"]),
+                    "alias_type": str(value["matched_alias_type"]),
+                    "entity": self._redact_entity(value["entity"]),
+                }
+            )
+        return tuple(result)
+
+    def find_alias_mentions(
+        self,
+        query: str,
+        *,
+        limit: int = 1000,
+    ) -> tuple[dict[str, Any], ...]:
+        """Return aliases contained in one query without materializing the alias table."""
+
+        self._validate_limit(limit)
+        normalized = "".join(
+            " ".join(unicodedata.normalize("NFKC", query).casefold().split()).split()
+        )
+        if not normalized:
+            return ()
+        rows = self._connection.execute(
+            """
+            SELECT a.entity_id AS matched_entity_id,
+                   a.alias AS matched_alias,
+                   a.alias_type AS matched_alias_type,
+                   e.entity_id,
+                   e.identity_id,
+                   e.form_id,
+                   e.identity_primary,
+                   e.name_zh,
+                   e.name_en
+            FROM aliases AS a
+            JOIN entities AS e ON e.entity_id = a.entity_id
+            WHERE a.build_id = ?
+              AND length(replace(a.normalized_alias, ' ', '')) >= 2
+              AND instr(?, replace(a.normalized_alias, ' ', '')) > 0
+            ORDER BY length(replace(a.normalized_alias, ' ', '')) DESC,
+                     a.normalized_alias,
+                     a.alias_type,
+                     a.entity_id,
+                     a.alias_id
+            LIMIT ?
+            """,
+            (self.build_id, normalized, limit),
+        ).fetchall()
+        return tuple(
+            {
+                "entity_id": str(row["matched_entity_id"]),
+                "alias": str(row["matched_alias"]),
+                "alias_type": str(row["matched_alias_type"]),
+                "entity": {
+                    "entity_id": str(row["entity_id"]),
+                    "identity_id": row["identity_id"],
+                    "form_id": row["form_id"],
+                    "identity_primary": bool(row["identity_primary"]),
+                    "name_zh": row["name_zh"],
+                    "name_en": row["name_en"],
+                },
+            }
+            for row in rows
+        )
+
+    def non_primary_form_entities(self) -> tuple[dict[str, Any], ...]:
+        """Return compact metadata needed for derived form suffix mentions."""
+
+        rows = self._connection.execute(
+            """
+            SELECT entity_id, identity_id, form_id, identity_primary, name_zh, name_en
+            FROM entities
+            WHERE build_id = ? AND form_id IS NOT NULL AND identity_primary = 0
+            ORDER BY entity_id
+            """,
+            (self.build_id,),
+        ).fetchall()
+        return tuple(
+            {
+                "entity_id": str(row["entity_id"]),
+                "identity_id": row["identity_id"],
+                "form_id": row["form_id"],
+                "identity_primary": False,
+                "name_zh": row["name_zh"],
+                "name_en": row["name_en"],
+            }
+            for row in rows
+        )
+
+    def find_entities_by_name(self, name: str, *, limit: int = 50) -> tuple[dict[str, Any], ...]:
+        self._validate_limit(limit)
+        normalized = " ".join(unicodedata.normalize("NFKC", name).casefold().split())
+        rows = self._connection.execute(
+            """
+            SELECT * FROM entities
+            WHERE build_id = ? AND (name_zh_normalized = ? OR name_en_normalized = ?)
+            ORDER BY entity_id
+            LIMIT ?
+            """,
+            (self.build_id, normalized, normalized, limit),
+        ).fetchall()
+        return tuple(self._redact_entity(self._decode_row("entities", row)) for row in rows)
+
+    def iter_aliases(self) -> Iterator[str]:
+        """Yield normalized-source alias values in stable ID order."""
+
+        for row in self._connection.execute(
+            "SELECT alias FROM aliases WHERE build_id = ? ORDER BY alias_id",
+            (self.build_id,),
+        ):
+            yield str(row[0])
+
+    def iter_alias_records(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
+        """Yield alias identity rows for deterministic structured anchoring."""
+
+        sql = """
+            SELECT alias_id, entity_id, alias, normalized_alias, alias_type
+            FROM aliases
+            WHERE build_id = ?
+            ORDER BY alias_id
+        """
+        parameters: tuple[Any, ...] = (self.build_id,)
+        if limit is not None:
+            self._validate_limit(limit)
+            sql += " LIMIT ?"
+            parameters += (limit,)
+        for row in self._connection.execute(sql, parameters):
+            yield dict(row)
+
+    def iter_entities(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
+        """Iterate entities in stable ID order for offline channel indexes."""
+
+        for entity in self._iter_table("entities", limit=limit):
+            yield self._redact_entity(entity)
+
+    def iter_retrieval_entities(self) -> Iterator[dict[str, Any]]:
+        """Yield entity ranking metadata without decoding unused source JSON."""
+
+        rows = self._connection.execute(
+            """
+            SELECT entity_id, game_id, entity_type, name_zh, name_en,
+                   identity_id, form_id, identity_primary, is_dlc
+            FROM entities
+            WHERE build_id = ?
+            ORDER BY rowid
+            """,
+            (self.build_id,),
+        )
+        for row in rows:
+            value = dict(row)
+            value["identity_primary"] = bool(value["identity_primary"])
+            value["is_dlc"] = bool(value["is_dlc"])
+            yield value
+
+    def iter_retrieval_facts(self) -> Iterator[dict[str, Any]]:
+        """Yield only fact columns consumed by StructuredRetriever."""
+
+        rows = self._connection.execute(
+            """
+            SELECT fact_id, entity_id, fact_type, theme, subtype, relation,
+                   basis, evidence, include_in_build
+            FROM facts
+            WHERE build_id = ?
+            ORDER BY rowid
+            """,
+            (self.build_id,),
+        )
+        for row in rows:
+            yield dict(row)
+
+    def iter_retrieval_acquisitions(self) -> Iterator[dict[str, Any]]:
+        """Yield only acquisition columns consumed by StructuredRetriever."""
+
+        rows = self._connection.execute(
+            """
+            SELECT acquisition_id, entity_id, region, location,
+                   acquisition_type, source_entity_id, earliest_stage,
+                   is_repeatable, local_param_row_id, source_flag_id,
+                   source_record_id, verification_status
+            FROM acquisitions
+            WHERE build_id = ?
+            ORDER BY rowid
+            """,
+            (self.build_id,),
+        )
+        for row in rows:
+            yield dict(row)
+
+    def iter_retrieval_stats(self) -> Iterator[dict[str, Any]]:
+        """Yield numeric fields without decoding unused structured payloads."""
+
+        rows = self._connection.execute(
+            """
+            SELECT stat_id, entity_id, game_version, context,
+                   requirements_json, weight, fp_cost, stamina_cost,
+                   upgrade_level, affinity
+            FROM stats
+            WHERE build_id = ?
+            ORDER BY rowid
+            """,
+            (self.build_id,),
+        )
+        for row in rows:
+            value = dict(row)
+            raw_requirements = value.pop("requirements_json")
+            value["requirements"] = (
+                None if raw_requirements is None else json.loads(raw_requirements)
+            )
+            yield value
+
+    def iter_facts(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
+        yield from self._iter_table("facts", limit=limit)
+
+    def iter_stats(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
+        yield from self._iter_table("stats", limit=limit)
+
+    def iter_acquisitions(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
+        yield from self._iter_table("acquisitions", limit=limit)
+
+    def search_chunks_fts(self, match_query: str, *, limit: int = 200) -> tuple[dict[str, Any], ...]:
+        """Read FTS candidates with their linked entity and BM25 diagnostic.
+
+        FTS is an external-content projection, so the returned chunk is always
+        joined back to ``chunks``.  No FTS row is allowed to become a fact on
+        its own; callers may discard unlinked chunks while preserving the
+        channel diagnostic.
+        """
+
+        self._validate_limit(limit)
+        if not isinstance(match_query, str) or not match_query.strip():
+            return ()
+        try:
+            rows = self._connection.execute(
+                """
+                SELECT c.*,
+                       e.entity_id AS matched_entity_id,
+                       e.entity_type AS matched_entity_type,
+                       e.is_dlc AS matched_entity_is_dlc,
+                       ce.method AS matched_link_method,
+                       ce.matched_value AS matched_value,
+                       bm25(chunks_fts) AS bm25_score
+                FROM chunks_fts
+                JOIN chunks AS c ON c.rowid = chunks_fts.rowid
+                               AND c.build_id = ?
+                LEFT JOIN chunk_entities AS ce
+                       ON ce.build_id = c.build_id AND ce.chunk_id = c.chunk_id
+                LEFT JOIN entities AS e
+                       ON e.build_id = ce.build_id AND e.entity_id = ce.entity_id
+                WHERE chunks_fts MATCH ?
+                  AND (? = 0 OR c.publicly_releasable = 1)
+                ORDER BY bm25(chunks_fts), c.chunk_id, COALESCE(e.entity_id, '')
+                LIMIT ?
+                """,
+                (self.build_id, match_query, int(self.public_only), limit),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise ValueError(f"invalid FTS query: {exc}") from exc
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            values = self._decode_row("chunks", row)
+            values["matched_entity_id"] = row["matched_entity_id"]
+            values["matched_entity_type"] = row["matched_entity_type"]
+            values["matched_entity_is_dlc"] = row["matched_entity_is_dlc"]
+            values["matched_link_method"] = row["matched_link_method"]
+            values["matched_value"] = row["matched_value"]
+            values["bm25_score"] = float(row["bm25_score"])
+            result.append(values)
+        return tuple(result)
+
+    def chunks_for_entity(self, entity_id: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
+        self._validate_limit(limit)
+        rows = self._connection.execute(
+            """
+            SELECT c.*
+            FROM chunks AS c
+            JOIN chunk_entities AS ce
+              ON ce.build_id = c.build_id AND ce.chunk_id = c.chunk_id
+            WHERE ce.build_id = ? AND ce.entity_id = ?
+              AND (? = 0 OR c.publicly_releasable = 1)
+            ORDER BY c.chunk_id
+            LIMIT ?
+            """,
+            (self.build_id, entity_id, int(self.public_only), limit),
+        ).fetchall()
+        return tuple(self._decode_row("chunks", row) for row in rows)
+
+    def chunks_for_entities(
+        self,
+        entity_ids: Iterable[str],
+        *,
+        limit: int = 100,
+    ) -> dict[str, tuple[dict[str, Any], ...]]:
+        """Read chunks for many entities with bounded SQL batches.
+
+        ``limit`` is applied independently for each entity, matching
+        ``chunks_for_entity`` while avoiding a query round trip per candidate.
+        """
+
+        self._validate_limit(limit)
+        ids = self._normalise_id_batch(entity_ids)
+        grouped: dict[str, list[dict[str, Any]]] = {entity_id: [] for entity_id in ids}
+        for batch in self._batches(ids):
+            placeholders = ",".join("?" for _ in batch)
+            rows = self._connection.execute(
+                f"""
+                SELECT ce.entity_id AS linked_entity_id, c.*
+                FROM chunks AS c
+                JOIN chunk_entities AS ce
+                  ON ce.build_id = c.build_id AND ce.chunk_id = c.chunk_id
+                WHERE ce.build_id = ? AND ce.entity_id IN ({placeholders})
+                  AND (? = 0 OR c.publicly_releasable = 1)
+                ORDER BY ce.entity_id, c.chunk_id
+                """,
+                (self.build_id, *batch, int(self.public_only)),
+            ).fetchall()
+            for row in rows:
+                entity_id = str(row["linked_entity_id"])
+                if entity_id in grouped and len(grouped[entity_id]) < limit:
+                    value = self._decode_row("chunks", row)
+                    value.pop("linked_entity_id", None)
+                    grouped[entity_id].append(value)
+        return {entity_id: tuple(grouped[entity_id]) for entity_id in ids}
+
+    def facts_for_entities(self, entity_ids: Iterable[str]) -> dict[str, tuple[dict[str, Any], ...]]:
+        return self._structured_rows_for_entities("facts", "fact_id", entity_ids)
+
+    def stats_for_entities(self, entity_ids: Iterable[str]) -> dict[str, tuple[dict[str, Any], ...]]:
+        return self._structured_rows_for_entities("stats", "stat_id", entity_ids)
+
+    def acquisitions_for_entities(
+        self, entity_ids: Iterable[str]
+    ) -> dict[str, tuple[dict[str, Any], ...]]:
+        return self._structured_rows_for_entities("acquisitions", "acquisition_id", entity_ids)
+
+    def relations_for_entity(self, entity_id: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
+        self._validate_limit(limit)
+        rows = self._connection.execute(
+            """
+            SELECT * FROM relations
+            WHERE build_id = ? AND (source_entity_id = ? OR target_entity_id = ?)
+            ORDER BY relationship_id
+            LIMIT ?
+            """,
+            (self.build_id, entity_id, entity_id, limit),
+        ).fetchall()
+        return tuple(self._decode_row("relations", row) for row in rows)
+
+    def relations_for_entities(
+        self,
+        entity_ids: Iterable[str],
+        *,
+        limit: int = 10000,
+    ) -> dict[str, tuple[dict[str, Any], ...]]:
+        self._validate_limit(limit)
+        ids = self._normalise_id_batch(entity_ids)
+        grouped: dict[str, list[dict[str, Any]]] = {entity_id: [] for entity_id in ids}
+        for batch in self._batches(ids):
+            placeholders = ",".join("?" for _ in batch)
+            rows = self._connection.execute(
+                f"""
+                SELECT * FROM relations
+                WHERE build_id = ?
+                  AND (source_entity_id IN ({placeholders})
+                       OR target_entity_id IN ({placeholders}))
+                ORDER BY relationship_id
+                """,
+                (self.build_id, *batch, *batch),
+            ).fetchall()
+            for row in rows:
+                value = self._decode_row("relations", row)
+                endpoints = {
+                    str(value.get("source_entity_id") or ""),
+                    str(value.get("target_entity_id") or ""),
+                }
+                for entity_id in endpoints.intersection(grouped):
+                    if len(grouped[entity_id]) < limit:
+                        relationship_id = str(value.get("relationship_id") or "")
+                        if relationship_id and all(
+                            str(item.get("relationship_id") or "") != relationship_id
+                            for item in grouped[entity_id]
+                        ):
+                            grouped[entity_id].append(value)
+        return {entity_id: tuple(grouped[entity_id]) for entity_id in ids}
+
+    def iter_chunks(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
+        sql = "SELECT * FROM chunks WHERE build_id = ?"
+        parameters: tuple[Any, ...] = (self.build_id,)
+        if self.public_only:
+            sql += " AND publicly_releasable = 1"
+        sql += " ORDER BY chunk_id"
+        if limit is not None:
+            self._validate_limit(limit)
+            sql += " LIMIT ?"
+            parameters += (limit,)
+        for row in self._connection.execute(sql, parameters):
+            yield self._decode_row("chunks", row)
+
+    def counts(self) -> dict[str, int]:
+        tables = (
+            "sources",
+            "entities",
+            "aliases",
+            "facts",
+            "stats",
+            "acquisitions",
+            "relations",
+            "chunks",
+            "chunk_entities",
+        )
+        return {
+            table: int(
+                self._connection.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE build_id = ?", (self.build_id,)
+                ).fetchone()[0]
+            )
+            for table in tables
+        }
+
+    def _validate_selected_path(self) -> None:
+        expected = self._current_manifest.get("database_path")
+        if not isinstance(expected, str):
+            raise RepositoryVersionError("current manifest has no database_path")
+        expected_path = (self._manifest_root / expected).resolve()
+        if expected_path != self.database_path:
+            raise RepositoryVersionError(
+                f"database path/version mismatch: manifest={expected_path}, requested={self.database_path}"
+            )
+        expected_hash = self._current_manifest.get("database_sha256")
+        if isinstance(expected_hash, str) and _hash_file(self.database_path) != expected_hash:
+            raise RepositoryVersionError("database hash does not match current manifest")
+
+    def _validate_database(self) -> None:
+        row = self._connection.execute(
+            "SELECT build_id, schema_version, manifest_sha256, manifest_json FROM build_manifest"
+        ).fetchone()
+        if row is None:
+            raise RepositoryVersionError("database has no build_manifest row")
+        if row["build_id"] != self.build_id or row["schema_version"] != 1:
+            raise RepositoryVersionError("database build ID or schema version does not match current manifest")
+        if row["manifest_sha256"] != self._current_manifest.get("manifest_sha256"):
+            raise RepositoryVersionError("database semantic manifest hash does not match current manifest")
+        try:
+            payload = json.loads(row["manifest_json"])
+        except json.JSONDecodeError as exc:
+            raise RepositoryVersionError("database manifest_json is invalid") from exc
+        semantic_hash = hashlib.sha256(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        if semantic_hash != row["manifest_sha256"]:
+            raise RepositoryVersionError("database semantic manifest hash is corrupt")
+        if self._connection.execute("PRAGMA query_only").fetchone()[0] != 1:
+            raise RepositoryVersionError("repository connection is not query-only")
+
+    def _one(self, table: str, predicate: str, parameters: tuple[Any, ...]) -> dict[str, Any] | None:
+        row = self._connection.execute(
+            f"SELECT * FROM {table} WHERE build_id = ? AND {predicate}",
+            (self.build_id, *parameters),
+        ).fetchone()
+        return self._decode_row(table, row) if row is not None else None
+
+    def _iter_table(self, table: str, *, limit: int | None) -> Iterator[dict[str, Any]]:
+        sql = f"SELECT * FROM {table} WHERE build_id = ? ORDER BY rowid"
+        parameters: tuple[Any, ...] = (self.build_id,)
+        if limit is not None:
+            self._validate_limit(limit)
+            sql += " LIMIT ?"
+            parameters += (limit,)
+        for row in self._connection.execute(sql, parameters):
+            yield self._decode_row(table, row)
+
+    def _decode_row(self, table: str, row: sqlite3.Row) -> dict[str, Any]:
+        values = dict(row)
+        for column in self._JSON_COLUMNS.get(table, frozenset()):
+            raw = values.get(column)
+            values[column.removesuffix("_json")] = None if raw is None else json.loads(raw)
+            del values[column]
+        return values
+
+    def _redact_entity(self, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None or not self.public_only:
+            return value
+        return {**value, "description": None, "source_refs": []}
+
+    @staticmethod
+    def _validate_limit(limit: int) -> None:
+        if type(limit) is not int or limit < 1 or limit > 10000:
+            raise ValueError("limit must be an integer between 1 and 10000")
+
+    @staticmethod
+    def _normalise_id_batch(values: Iterable[str]) -> tuple[str, ...]:
+        result = tuple(dict.fromkeys(str(value) for value in values if str(value)))
+        if len(result) > 10000:
+            raise ValueError("batch ID count must not exceed 10000")
+        return result
+
+    @staticmethod
+    def _batches(values: tuple[str, ...], size: int = 400) -> Iterator[tuple[str, ...]]:
+        for offset in range(0, len(values), size):
+            yield values[offset : offset + size]
+
+    def _structured_rows_for_entities(
+        self,
+        table: str,
+        id_column: str,
+        entity_ids: Iterable[str],
+    ) -> dict[str, tuple[dict[str, Any], ...]]:
+        ids = self._normalise_id_batch(entity_ids)
+        grouped: dict[str, list[dict[str, Any]]] = {entity_id: [] for entity_id in ids}
+        for batch in self._batches(ids):
+            placeholders = ",".join("?" for _ in batch)
+            rows = self._connection.execute(
+                f"""
+                SELECT * FROM {table}
+                WHERE build_id = ? AND entity_id IN ({placeholders})
+                ORDER BY entity_id, {id_column}
+                """,
+                (self.build_id, *batch),
+            ).fetchall()
+            for row in rows:
+                value = self._decode_row(table, row)
+                entity_id = str(value.get("entity_id") or "")
+                if entity_id in grouped:
+                    grouped[entity_id].append(value)
+        return {entity_id: tuple(grouped[entity_id]) for entity_id in ids}
+
+
+# Keep the implementation name explicit while offering the neutral name used
+# by callers that treat this as the project's SQLite repository boundary.
+SQLiteRepository = ReadOnlyRepository

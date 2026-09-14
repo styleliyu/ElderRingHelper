@@ -1,0 +1,18 @@
+schema_version = 1
+config_version = "p2-reranker-v1-disabled"
+
+# P2-T4 retained the formal P1 profile because Hybrid exceeded its latency gate.
+# No Reranker model is selected, downloaded, or loaded on the serving path.
+enabled = false
+backend = "none"
+max_candidates = 0
+
+[gate]
+requires_formal_hybrid = true
+minimum_macro_mrr_gain = 0.02
+maximum_warm_p95_increment_ms = 500.0
+maximum_total_warm_p95_ms = 2000.0
+
+[decision]
+status = "not_triggered"
+reason = "Hybrid was not admitted; reranking cannot repair Qdrant filter latency or a Top20 recall miss."

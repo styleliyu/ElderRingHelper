@@ -1,0 +1,376 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.invalid/elden-rag/p2-experiment-plan.schema.json",
+  "title": "Elden RAG P2 pre-registered Hybrid experiment plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "schema_version",
+    "plan_id",
+    "status",
+    "created_at",
+    "design_contract",
+    "scope",
+    "datasets",
+    "baseline",
+    "model_candidates",
+    "embedding_protocol",
+    "retrieval_protocol",
+    "metrics",
+    "resource_budget",
+    "stop_rules",
+    "acceptance_policy",
+    "reproducibility",
+    "outputs"
+  ],
+  "properties": {
+    "$schema": {"type": "string", "minLength": 1},
+    "schema_version": {"const": 1},
+    "plan_id": {"const": "p2-hybrid-v1"},
+    "status": {"const": "pre_registered"},
+    "created_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "design_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requirements", "decisions", "invariants", "verification"],
+      "properties": {
+        "requirements": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "decisions": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "invariants": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "verification": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_embedding_candidates",
+        "p2_query_total",
+        "p2_dev_queries",
+        "p2_acceptance_queries",
+        "p1_acceptance_unchanged",
+        "p1_strata_distribution",
+        "non_goals"
+      ],
+      "properties": {
+        "max_embedding_candidates": {"const": 3},
+        "p2_query_total": {"const": 48},
+        "p2_dev_queries": {"const": 32},
+        "p2_acceptance_queries": {"const": 16},
+        "p1_acceptance_unchanged": {"const": true},
+        "p1_strata_distribution": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["strata", "per_stratum_total", "dev_per_stratum", "acceptance_per_stratum"],
+          "properties": {
+            "strata": {"const": 8},
+            "per_stratum_total": {"const": 6},
+            "dev_per_stratum": {"const": 4},
+            "acceptance_per_stratum": {"const": 2}
+          }
+        },
+        "non_goals": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+      }
+    },
+    "datasets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["p1_dev", "p1_acceptance", "p2_dev", "p2_acceptance", "p1_chunks", "chunk_schema"],
+      "properties": {
+        "p1_dev": {"$ref": "#/$defs/datasetFile"},
+        "p1_acceptance": {"$ref": "#/$defs/datasetFile"},
+        "p2_dev": {"$ref": "#/$defs/datasetFile"},
+        "p2_acceptance": {"$ref": "#/$defs/datasetFile"},
+        "p1_chunks": {"$ref": "#/$defs/datasetFile"},
+        "chunk_schema": {"$ref": "#/$defs/datasetFile"}
+      }
+    },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "build_id",
+        "build_manifest_path",
+        "build_manifest_sha256",
+        "baseline_report_path",
+        "baseline_report_sha256",
+        "evaluation_report_path",
+        "evaluation_report_sha256",
+        "code_sha256",
+        "database_sha256",
+        "acceptance_sha256",
+        "replay_status",
+        "metrics"
+      ],
+      "properties": {
+        "build_id": {"const": "p1-4529453fc01e697b"},
+        "build_manifest_path": {"type": "string", "minLength": 1},
+        "build_manifest_sha256": {"$ref": "#/$defs/sha256"},
+        "baseline_report_path": {"type": "string", "minLength": 1},
+        "baseline_report_sha256": {"$ref": "#/$defs/sha256"},
+        "evaluation_report_path": {"type": "string", "minLength": 1},
+        "evaluation_report_sha256": {"$ref": "#/$defs/sha256"},
+        "code_sha256": {"$ref": "#/$defs/sha256"},
+        "database_sha256": {"$ref": "#/$defs/sha256"},
+        "acceptance_sha256": {"$ref": "#/$defs/sha256"},
+        "replay_status": {"enum": ["verified", "pending"]},
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name_recall_at_5", "overall_recall_at_20", "macro_mrr", "citation_coverage", "warm_p95_ms", "cold_first_query_ms"],
+          "properties": {
+            "name_recall_at_5": {"type": "number", "minimum": 0, "maximum": 1},
+            "overall_recall_at_20": {"type": "number", "minimum": 0, "maximum": 1},
+            "macro_mrr": {"type": "number", "minimum": 0, "maximum": 1},
+            "citation_coverage": {"type": "number", "minimum": 0, "maximum": 1},
+            "warm_p95_ms": {"type": "number", "minimum": 0},
+            "cold_first_query_ms": {"type": "number", "minimum": 0}
+          }
+        }
+      }
+    },
+    "model_candidates": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": {"$ref": "#/$defs/modelCandidate"}
+    },
+    "embedding_protocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backend",
+        "device",
+        "dtype",
+        "document_text_projection",
+        "query_text_projection",
+        "metadata_not_embedded",
+        "normalization",
+        "similarity",
+        "max_input_tokens",
+        "query_instruction_modes",
+        "primary_batch_size",
+        "fallback_batch_sizes",
+        "cache_key_fields",
+        "weights_not_in_repository"
+      ],
+      "properties": {
+        "backend": {"const": "sentence-transformers"},
+        "device": {"const": "cpu"},
+        "dtype": {"const": "float32"},
+        "document_text_projection": {"const": "title + newline + text"},
+        "query_text_projection": {"const": "raw query or registered instruction prefix + raw query"},
+        "metadata_not_embedded": {"const": true},
+        "normalization": {"const": "l2"},
+        "similarity": {"const": "cosine"},
+        "max_input_tokens": {"const": 512},
+        "query_instruction_modes": {
+          "type": "array",
+          "minItems": 2,
+          "items": {"enum": ["plain", "official_zh_retrieval_instruction"]},
+          "uniqueItems": true
+        },
+        "official_zh_retrieval_instruction": {"type": "string", "minLength": 1},
+        "primary_batch_size": {"const": 32},
+        "fallback_batch_sizes": {
+          "type": "array",
+          "items": {"type": "integer", "minimum": 1},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "cache_key_fields": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "weights_not_in_repository": {"const": true}
+      }
+    },
+    "retrieval_protocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "same_chunk_universe",
+        "filtering",
+        "vector_top_k_search_space",
+        "output_k",
+        "fusion",
+        "rrf_k_search_space",
+        "channel_fetch_k_search_space",
+        "reranker"
+      ],
+      "properties": {
+        "same_chunk_universe": {"const": true},
+        "filtering": {"const": "apply content scope, entity type, and stat context before top-k"},
+        "vector_top_k_search_space": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "uniqueItems": true},
+        "output_k": {"const": 20},
+        "fusion": {"const": "rrf"},
+        "rrf_k_search_space": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "uniqueItems": true},
+        "channel_fetch_k_search_space": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "uniqueItems": true},
+        "reranker": {"const": "not evaluated in P2-T1 or P2-T2; conditional gate only in P2-T5"}
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["primary_gate", "quality_alternative", "non_regression", "required_report_fields"],
+      "properties": {
+        "primary_gate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "split", "formula", "threshold", "rule"],
+          "properties": {
+            "name": {"const": "hybrid_macro_mrr_gain"},
+            "split": {"const": "p2/acceptance"},
+            "formula": {"type": "string", "minLength": 1},
+            "threshold": {"const": 0.03},
+            "rule": {"type": "string", "minLength": 1}
+          }
+        },
+        "quality_alternative": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "threshold", "rule"],
+          "properties": {
+            "name": {"const": "hybrid_recall_at_20_gain"},
+            "threshold": {"const": 0.03},
+            "rule": {"type": "string", "minLength": 1}
+          }
+        },
+        "non_regression": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "operator", "threshold"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "operator": {"type": "string", "minLength": 1},
+              "threshold": {}
+            }
+          }
+        },
+        "required_report_fields": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+      }
+    },
+    "resource_budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["machine", "execution", "limits"],
+      "properties": {
+        "machine": {"type": "object", "additionalProperties": {"type": ["string", "number", "integer"]}},
+        "execution": {"const": "one candidate at a time; no remote inference"},
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_peak_ram_gb", "max_working_disk_gb", "max_total_wall_clock_hours"],
+          "properties": {
+            "max_peak_ram_gb": {"const": 8},
+            "max_working_disk_gb": {"const": 6},
+            "max_total_wall_clock_hours": {"const": 8}
+          }
+        }
+      }
+    },
+    "stop_rules": {"type": "array", "minItems": 4, "items": {"type": "string", "minLength": 1}},
+    "acceptance_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selection_split", "gate_split", "acceptance_frozen", "p1_acceptance_read_only", "single_final_gate_run"],
+      "properties": {
+        "selection_split": {"const": "p2/dev"},
+        "gate_split": {"const": "p2/acceptance"},
+        "acceptance_frozen": {"const": true},
+        "p1_acceptance_read_only": {"const": true},
+        "single_final_gate_run": {"const": true}
+      }
+    },
+    "reproducibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["random_seed", "chunk_order", "cache_directory", "cache_key_includes", "deterministic_algorithms"],
+      "properties": {
+        "random_seed": {"const": 0},
+        "chunk_order": {"const": "chunk_id ascending"},
+        "cache_directory": {"type": "string", "minLength": 1},
+        "cache_key_includes": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "deterministic_algorithms": {"const": true}
+      }
+    },
+    "outputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candidate_report", "hybrid_report", "final_manifest", "weights_policy"],
+      "properties": {
+        "candidate_report": {"type": "string", "minLength": 1},
+        "hybrid_report": {"type": "string", "minLength": 1},
+        "final_manifest": {"type": "string", "minLength": 1},
+        "weights_policy": {"const": "model weights remain outside the repository and are never copied into evals or Git"}
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "gitRevision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "datasetFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "records", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "records": {"type": "integer", "minimum": 1},
+        "sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "modelCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_id",
+        "model_id",
+        "revision",
+        "model_card_url",
+        "size_source_url",
+        "license",
+        "license_source_url",
+        "license_checked_on",
+        "language_capability",
+        "embedding_dimension",
+        "max_sequence_length",
+        "parameter_count_m_approx",
+        "repository_size_mb_approx",
+        "weights_size_mb_approx",
+        "resource_estimate",
+        "selection_status",
+        "exclusion_reason"
+      ],
+      "properties": {
+        "candidate_id": {"type": "string", "pattern": "^bge-(small|base|large)-zh-v1-5$"},
+        "model_id": {"type": "string", "minLength": 1},
+        "revision": {"$ref": "#/$defs/gitRevision"},
+        "model_card_url": {"type": "string", "pattern": "^https://huggingface\\.co/"},
+        "size_source_url": {"type": "string", "pattern": "^https://huggingface\\.co/"},
+        "license": {"const": "MIT"},
+        "license_source_url": {"type": "string", "pattern": "^https://huggingface\\.co/"},
+        "license_checked_on": {"const": "2026-09-13"},
+        "language_capability": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "embedding_dimension": {"type": "integer", "minimum": 1},
+        "max_sequence_length": {"type": "integer", "minimum": 1},
+        "parameter_count_m_approx": {"type": "number", "minimum": 0},
+        "repository_size_mb_approx": {"type": "number", "minimum": 0},
+        "weights_size_mb_approx": {"type": "number", "minimum": 0},
+        "resource_estimate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["peak_ram_gb", "working_disk_gb", "corpus_cache_mb", "basis"],
+          "properties": {
+            "peak_ram_gb": {"type": "number", "minimum": 0},
+            "working_disk_gb": {"type": "number", "minimum": 0},
+            "corpus_cache_mb": {"type": "number", "minimum": 0},
+            "basis": {"type": "string", "minLength": 1}
+          }
+        },
+        "selection_status": {"const": "shortlisted"},
+        "exclusion_reason": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+schema_version = 1
+rule_version = "p1-chunk-v1"
+publicly_releasable = false
+
+[atomic]
+max_chars = 800
+overlap_chars = 80
+
+[dialogue]
+scene_suffix_digits = 3
+max_messages = 8
+max_chars = 320
+overlap_messages = 1

@@ -1,0 +1,245 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-09-12",
+  "license": "项目内人工校对数据；仅用于本地知识库",
+  "usage_restrictions": "关系结论必须与列出的游戏原文一同使用；不得把 plot_inference 展示为游戏直接陈述。",
+  "description": "小型、高可信人物关系层。关系结论只使用列出的本地游戏原文；direct_fact 表示原文直接陈述，plot_inference 表示由相邻语境、说话者归属或玩法任务链推导。",
+  "relationship_types": {
+    "same_identity": {"category": "identity", "directionality": "symmetric"},
+    "child_of": {"category": "kinship", "directionality": "directed"},
+    "sibling_of": {"category": "kinship", "directionality": "symmetric"},
+    "spouse_of": {"category": "spouse", "directionality": "symmetric"},
+    "serves": {"category": "allegiance", "directionality": "directed"},
+    "mentor_of": {"category": "mentorship", "directionality": "directed"},
+    "hostile_to": {"category": "hostility", "directionality": "directed"},
+    "quest_associated_with": {"category": "quest", "directionality": "symmetric"},
+    "key_event_co_participant": {"category": "key_event", "directionality": "symmetric"}
+  },
+  "records": [
+    {
+      "relationship_id": "rel:radagon:same_identity:marika",
+      "source_entity_id": "er:npc:902190000",
+      "relationship_type": "same_identity",
+      "target_entity_id": "er:npc:160700",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:世界交互:21121000", "quote": "告诉他“拉达冈就是玛莉卡”"}]
+    },
+    {
+      "relationship_id": "rel:ranni:child_of:rennala",
+      "source_entity_id": "er:npc:110600",
+      "relationship_type": "child_of",
+      "target_entity_id": "er:npc:120000",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:goods:8199", "quote": "据说就在菈妮的母亲──蕾娜菈身边。"}]
+    },
+    {
+      "relationship_id": "rel:radahn:child_of:rennala",
+      "source_entity_id": "er:npc:904730000",
+      "relationship_type": "child_of",
+      "target_entity_id": "er:npc:120000",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:goods:192", "quote": "拉塔恩是蕾娜菈与拉达冈的其中一位子嗣。"}]
+    },
+    {
+      "relationship_id": "rel:radahn:child_of:radagon",
+      "source_entity_id": "er:npc:904730000",
+      "relationship_type": "child_of",
+      "target_entity_id": "er:npc:902190000",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:goods:192", "quote": "拉塔恩是蕾娜菈与拉达冈的其中一位子嗣。"}]
+    },
+    {
+      "relationship_id": "rel:rykard:child_of:rennala",
+      "source_entity_id": "er:npc:904710001",
+      "relationship_type": "child_of",
+      "target_entity_id": "er:npc:120000",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:goods:194", "quote": "拉卡德是蕾娜菈与拉达冈的其中一位子嗣。"}]
+    },
+    {
+      "relationship_id": "rel:rykard:child_of:radagon",
+      "source_entity_id": "er:npc:904710001",
+      "relationship_type": "child_of",
+      "target_entity_id": "er:npc:902190000",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:goods:194", "quote": "拉卡德是蕾娜菈与拉达冈的其中一位子嗣。"}]
+    },
+    {
+      "relationship_id": "rel:malenia:child_of:marika",
+      "source_entity_id": "er:npc:902120000",
+      "relationship_type": "child_of",
+      "target_entity_id": "er:npc:160700",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:goods:196", "quote": "玛莲妮亚是玛莉卡女王与拉达冈生下的子嗣。"}]
+    },
+    {
+      "relationship_id": "rel:malenia:child_of:radagon",
+      "source_entity_id": "er:npc:902120000",
+      "relationship_type": "child_of",
+      "target_entity_id": "er:npc:902190000",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:goods:196", "quote": "玛莲妮亚是玛莉卡女王与拉达冈生下的子嗣。"}]
+    },
+    {
+      "relationship_id": "rel:mohg:sibling_of:morgott",
+      "source_entity_id": "er:npc:904800000",
+      "relationship_type": "sibling_of",
+      "target_entity_id": "er:npc:902130002",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:goods:195", "quote": "蒙格与蒙葛特是孪生兄弟，"}]
+    },
+    {
+      "relationship_id": "rel:miquella:sibling_of:malenia",
+      "source_entity_id": "er:identity:miquella",
+      "relationship_type": "sibling_of",
+      "target_entity_id": "er:npc:902120000",
+      "confidence": 0.9,
+      "assertion_type": "plot_inference",
+      "inference_note": "原文明确两人由同一神祇所生；兄妹关系由共同亲代推导，原句未直接使用兄妹一词。",
+      "evidence": [{"document_id": "zhocn:goods:2954", "quote": "米凯拉与玛莲妮亚是由单一神祇所生的子嗣，"}]
+    },
+    {
+      "relationship_id": "rel:ranni:sibling_of:radahn",
+      "source_entity_id": "er:npc:110600",
+      "relationship_type": "sibling_of",
+      "target_entity_id": "er:npc:904730000",
+      "confidence": 0.98,
+      "assertion_type": "direct_fact",
+      "evidence": [
+        {"document_id": "zhocn:NPC对话:325030030", "quote": "“月之公主”菈妮──\n王夫拉达冈与第一任妻子蕾娜菈生下的其中一位孩子，"},
+        {"document_id": "zhocn:NPC对话:325030040", "quote": "她与拉塔恩将军、拉卡德司法官之间是兄妹关系。"}
+      ]
+    },
+    {
+      "relationship_id": "rel:ranni:sibling_of:rykard",
+      "source_entity_id": "er:npc:110600",
+      "relationship_type": "sibling_of",
+      "target_entity_id": "er:npc:904710001",
+      "confidence": 0.98,
+      "assertion_type": "direct_fact",
+      "evidence": [
+        {"document_id": "zhocn:NPC对话:325030030", "quote": "“月之公主”菈妮──\n王夫拉达冈与第一任妻子蕾娜菈生下的其中一位孩子，"},
+        {"document_id": "zhocn:NPC对话:325030040", "quote": "她与拉塔恩将军、拉卡德司法官之间是兄妹关系。"}
+      ]
+    },
+    {
+      "relationship_id": "rel:radagon:spouse_of:rennala",
+      "source_entity_id": "er:npc:902190000",
+      "relationship_type": "spouse_of",
+      "target_entity_id": "er:npc:120000",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:accessory:3070", "quote": "身为卡利亚的蕾娜菈的丈夫时，学习魔法；"}]
+    },
+    {
+      "relationship_id": "rel:radagon:spouse_of:marika",
+      "source_entity_id": "er:npc:902190000",
+      "relationship_type": "spouse_of",
+      "target_entity_id": "er:npc:160700",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:accessory:3070", "quote": "身为玛莉卡女王的丈夫时，学习祷告──"}]
+    },
+    {
+      "relationship_id": "rel:iji:serves:ranni",
+      "source_entity_id": "er:npc:122401",
+      "relationship_type": "serves",
+      "target_entity_id": "er:npc:110600",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:NPC对话:224151010", "quote": "我伊吉长年侍奉菈妮大人，不曾间断……"}]
+    },
+    {
+      "relationship_id": "rel:blaidd:serves:ranni",
+      "source_entity_id": "er:npc:121600",
+      "relationship_type": "serves",
+      "target_entity_id": "er:npc:110600",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:weapon:4060000", "quote": "发誓只侍奉菈妮一人的当下，\n这把剑就成为誓言之证，带有冰冷的魔力。"}]
+    },
+    {
+      "relationship_id": "rel:azur:mentor_of:sellen",
+      "source_entity_id": "er:npc:111100",
+      "relationship_type": "mentor_of",
+      "target_entity_id": "er:npc:131600",
+      "confidence": 0.85,
+      "assertion_type": "plot_inference",
+      "inference_note": "原句直接说明亚兹勒是说话者的师父；将该 TalkMsg 说话者归为瑟濂依赖对话组语境，本轮尚未解析 TalkParam 说话者 ID。",
+      "evidence": [{"document_id": "zhocn:NPC对话:316050020", "quote": "亚兹勒大师是辉石魔法的创始者，也是我的第一位师父。"}]
+    },
+    {
+      "relationship_id": "rel:malenia:hostile_to:radahn",
+      "source_entity_id": "er:npc:902120000",
+      "relationship_type": "hostile_to",
+      "target_entity_id": "er:npc:904730000",
+      "directionality": "symmetric",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "evidence": [{"document_id": "zhocn:地图交互:61040", "quote": "艾奥尼亚战争。\n拉塔恩、玛莲妮亚战成平手，\n猩红腐败之花怒放。"}]
+    },
+    {
+      "relationship_id": "rel:seluvis:hostile_to:ranni",
+      "source_entity_id": "er:npc:130700",
+      "relationship_type": "hostile_to",
+      "target_entity_id": "er:npc:110600",
+      "confidence": 0.9,
+      "assertion_type": "plot_inference",
+      "inference_note": "原文直接表达把菈妮变成傀儡的意图；将该意图规范化为敌对关系属于关系层推断。",
+      "evidence": [{"document_id": "zhocn:goods:8166", "quote": "让菈妮喝下吧。\n你我就能得到上乘的傀儡，\n尽情品味她的美。"}]
+    },
+    {
+      "relationship_id": "rel:iji:quest_associated_with:blaidd",
+      "source_entity_id": "er:npc:122401",
+      "relationship_type": "quest_associated_with",
+      "target_entity_id": "er:npc:121600",
+      "confidence": 0.85,
+      "assertion_type": "plot_inference",
+      "inference_note": "原文直接确认伊吉囚禁布莱泽；将两人标为任务关联是对该任务链的产品层归纳。",
+      "evidence": [{"document_id": "zhocn:goods:8189", "quote": "内容写着将布莱泽关进封印监牢的人，就是自己。"}]
+    },
+    {
+      "relationship_id": "rel:malenia:key_event_co_participant:radahn",
+      "source_entity_id": "er:npc:902120000",
+      "relationship_type": "key_event_co_participant",
+      "target_entity_id": "er:npc:904730000",
+      "confidence": 1.0,
+      "assertion_type": "direct_fact",
+      "event_name": "艾奥尼亚战争",
+      "evidence": [{"document_id": "zhocn:地图交互:61040", "quote": "艾奥尼亚战争。\n拉塔恩、玛莲妮亚战成平手，\n猩红腐败之花怒放。"}]
+    },
+    {
+      "relationship_id": "rel:ranni:key_event_co_participant:rykard",
+      "source_entity_id": "er:npc:110600",
+      "relationship_type": "key_event_co_participant",
+      "target_entity_id": "er:npc:904710001",
+      "confidence": 0.95,
+      "assertion_type": "direct_fact",
+      "event_name": "阴谋之夜",
+      "evidence": [{"document_id": "zhocn:goods:2080", "quote": "在阴谋之夜，拉卡德司法官以谢礼的名义，\n从菈妮手中收下此物。"}]
+    }
+  ],
+  "external_design_references": [
+    {
+      "repository": "https://github.com/y-sam/elden-ring-lore-graph",
+      "license": "CC0-1.0",
+      "usage": "仅参考关系作为一等断言、显式保留推断与来源的建模思想；未复制其关系数据。",
+      "reviewed_at": "2026-09-12"
+    },
+    {
+      "repository": "https://github.com/seihmd/eldengraph",
+      "license": "未声明",
+      "usage": "仅参考图形展示；不导入其由 GPT 生成且以名称对齐的节点和关系。",
+      "reviewed_at": "2026-09-12"
+    }
+  ]
+}

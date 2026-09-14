@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.invalid/elden-rag/p2_2-report.schema.json",
+  "title": "Elden RAG P2.2 benchmark report",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "report_version",
+    "task",
+    "status",
+    "split",
+    "evaluation",
+    "plan",
+    "build",
+    "performance",
+    "selection"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "report_version": {"enum": ["p2_2-hybrid-recovery-v1", "p2_2-final-v1"]},
+    "task": {"enum": ["P2.2-T3", "P2.2-T4", "P2.2-T5"]},
+    "status": {"enum": ["completed", "rejected", "blocked"]},
+    "split": {"enum": ["dev", "acceptance"]},
+    "evaluation": {
+      "type": "object",
+      "required": ["queries", "acceptance_used"],
+      "properties": {
+        "queries": {"type": "integer", "minimum": 0},
+        "acceptance_used": {"type": "boolean"}
+      }
+    },
+    "plan": {
+      "type": "object",
+      "required": ["path", "sha256", "plan_id", "design_sha256"]
+    },
+    "build": {"type": "object"},
+    "performance": {
+      "type": "object",
+      "required": [
+        "process_start_to_first_result_ms",
+        "startup_to_ready_ms",
+        "first_query_after_ready_ms",
+        "warm"
+      ]
+    },
+    "selection": {"type": "object"}
+  }
+}

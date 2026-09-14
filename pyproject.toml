@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "elden-rag"
+version = "0.1.0"
+description = "Local, evidence-first search and RAG for Elden Ring knowledge data."
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "fastapi>=0.116,<1",
+    "pydantic>=2.11,<3",
+    "uvicorn>=0.35,<1",
+]
+
+[project.scripts]
+elden-rag = "elden_rag.interfaces.cli:main"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.12,<3",
+    "jsonschema>=4.25,<5",
+    "numpy>=2.2,<3",
+    "pytest>=8.4,<9",
+]
+benchmark = [
+    "sentence-transformers>=3.4,<6",
+    "torch>=2.2,<3",
+]
+onnx = [
+    "onnxruntime>=1.22,<2",
+    "tokenizers>=0.21,<1",
+]
+vector = [
+    "qdrant-client>=1.14,<2",
+]
+
+[tool.uv]
+# The repository's default test suite includes the local-vector integrity tests.
+default-groups = ["dev", "vector"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/elden_rag"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers"

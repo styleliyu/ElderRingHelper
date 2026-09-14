@@ -1,6 +1,6 @@
 # 艾尔登法环本地知识库数据
 
-本项目用于个人 RAG 学习。当前流程使用 GitHub 数据快照，并补充从用户本地游戏安装只读提取的简体中文 DLC 文本；保留来源版本后进行本地分类和规范化，尚未生成向量或搭建 RAG。
+本项目用于个人 RAG 学习。当前流程使用 GitHub 数据快照，并补充从用户本地游戏安装只读提取的简体中文 DLC 文本；保留来源版本后进行本地分类和规范化，已完成 P1 可解释检索基线及 P2 系列 Hybrid 对比。P2.4 唯一候选已通过公开 dev、warm 和 cold 门禁，但外部 sealed acceptance 尚未创建或执行，因此正式路径仍冻结为 P1；Reranker 未触发，答案生成层尚未接入。
 
 ## 第一阶段数据源
 
@@ -54,4 +54,95 @@ python -m unittest discover -s tests -v
 python .\scripts\validate_phase1_dataset.py
 ```
 
-第二阶段将在检查第一阶段的分类、重复、空值、来源和许可证报告后，再进行文本切分、嵌入和检索索引构建。
+第二阶段已在第一阶段检查基础上完成文本切分、Embedding 对比、可关闭的本地向量索引、Hybrid 准入评测和阶段冻结；早期 P2/P2.1/P2.2 候选均未通过联合门禁，P2.4 已通过公开开发集与性能门禁但尚未进入 sealed acceptance，正式检索基线仍为 P1。答案生成按阶段和授权推进。
+
+当前正式/实验路径、构建版本、检索权重、切分、评测和性能参数集中记录在 [`docs/project/CURRENT-STATE.md`](docs/project/CURRENT-STATE.md)。
+
+## P0 数据增强
+
+P0 在保持 `data/normalized/documents.jsonl` 兼容的前提下，新增按稳定游戏 ID 对齐的中英文实体、带版本的 PvE 数值、获取信息、攻略评价、火焰主题标签，以及带逐字原文证据的小型人物关系层。当前使用本地 `regulation.bin` 的只读副本及中英文游戏文本，并接入 `er-archipelago` 从原版游戏数据派生、以完整物品 ID 对齐的位置记录；不导入许可证不明的位置清单或社区攻略。
+
+```powershell
+python .\scripts\build_p0_knowledge.py
+python .\scripts\validate_p0_knowledge.py
+```
+
+GitHub 补充源固定到审核过的提交和文件白名单，可使用
+`python .\scripts\fetch_p0_github_sources.py` 重建。下载清单包含位置事实，以及 Smithbox、ERDB、fromsoftware-rs 的许可证和解析依据；不会整仓下载或执行第三方代码。
+
+详细字段、分类依据、事实/观点边界及已知缺口见 [`docs/P0数据模型.md`](docs/P0数据模型.md)。
+
+人物关系输出位于 `data/p0/character_relationships.jsonl`，可视化草图位于 `data/p0/character_relationships.mmd`。每条边明确保存起点、关系类型、终点、方向、确定程度、直接事实或剧情推断、原文摘录和来源。首版是核心人物小样本，不代表完整剧情关系网。
+
+## 本地关键词检索
+
+无需向量数据库即可直接检索 P0 实体。结果按人物、职业、物品、生物和地点分组，综合中英文名称、别名、游戏原文描述、NPC 对话、世界文本、PvE 数值、获取位置与主题标签排序；第一阶段中已验证的10个初始职业作为只读补充结果，默认数值只读取 `shared` 和 `pve`，不会混入 PvP 专用记录。每条结果会返回原文摘录与 `source_refs`；同类型同名记录在展示层折叠，但 `variant_entity_ids` 仍保留全部稳定 ID。
+
+```powershell
+python .\scripts\search_p0_knowledge.py 火焰流
+python .\scripts\search_p0_knowledge.py "black flame" --limit 5
+python .\scripts\search_p0_knowledge.py 宁姆格福 --type "地点,物品"
+python .\scripts\search_p0_knowledge.py 出血构筑 --type 武器 --json
+python .\scripts\search_p0_knowledge.py 流浪骑士 --type 职业
+```
+
+“流”“流派”“构筑”只作为查询表达被移除，不把主题固定为火焰。常见伤害、异常状态和属性词支持中英文扩展，其他关键词仍按原文匹配。`config/p0_entity_overrides.json` 已校对 158 条核心人物与 Boss 映射；其中没有独立 `NpcName` 行的米凯拉与葛德文使用明确标注、无伪造游戏 ID 的游戏原文身份记录。共享身份别名与形态专属别名分开，NPC 对话和世界文本只会挂到身份主记录或明确匹配的形态，仍不推断说话者身份。文本输出优先显示关联原文及关联原因；同名本体/DLC 记录合并时会标为 `mixed`，不会误标成 DLC 独占。
+
+## 新检索应用工程基线
+
+新的 `elden-rag` 应用使用 Python 3.11 与 uv 管理独立环境。P1-T7 已在 P1-T6 的基础上加入版本化中文 FTS5/BM25 配置：开发集比较词语、双字和组合预切分，当前选择 `cjk-bigram-v1`；名称/别名精确索引始终独立保留。P1-T8 已将精确、结构化和 BM25 保持为三个可解释、互不暗中融合的召回通道；每个候选带有命中字段、通道分数、证据 ID、构建 ID 和诊断。离线构建通过完整性和引用校验后才切换当前 manifest，运行期仓储以只读模式打开：
+
+```powershell
+uv run elden-rag build
+```
+
+数据库位于 `artifacts/rag/{build_id}/knowledge.sqlite3`，当前版本由 `artifacts/rag/current-manifest.json` 指向；P0 构建与检索脚本保持不变。
+
+FTS 候选配置见 [`config/rag/lexical.toml`](config/rag/lexical.toml)，仅开发集可用于选择；可复现基准命令为：
+
+```powershell
+uv run elden-rag benchmark-fts
+```
+
+报告写入 `artifacts/rag/{build_id}/reports/fts-benchmark.json`，不使用验收集，也不实现最终 Retriever 排序。
+
+P1-T8 的字段权重见 [`config/rag/ranking.toml`](config/rag/ranking.toml)，只绑定开发集报告，不读取验收集调参。可复现三路通道报告命令为：
+
+```powershell
+uv run elden-rag benchmark-retrieval
+```
+
+报告写入 `artifacts/rag/{build_id}/reports/retriever-benchmark.json`；该报告保留逐查询候选、禁止结果和证据覆盖，并明确不做意图路由或跨路最终排序。默认数值结构化通道只读取 `shared/pve`，显式 `pvp` 不会回退到默认数值。
+
+## P2 本地向量索引（可选）
+
+P2.1 已完成实现和 dev-only 后端对比：P1 protected admission、证据补水、NumPy mmap 与扁平 Qdrant 对照后端均已接入，但 24 个候选没有一个通过完整质量/边界/性能联合门禁，因此未读取一次性 acceptance，正式路径继续保持 P1。已通过 `freeze-p2-1` 生成不可覆盖的结案报告与 manifest。具体执行记录和复现命令见 [`docs/changes/p2-1-hybrid-admission/EXECUTION.md`](docs/changes/p2-1-hybrid-admission/EXECUTION.md) 与 [`evals/README.md`](evals/README.md)。
+
+P2-T3 在冻结的 P1 build 上使用 T2 选定的 `BAAI/bge-small-zh-v1.5` revision 构建 Qdrant Local 派生索引。向量通道默认不参与 P1 服务；显式关闭时不加载 Qdrant 或模型，并回退到完整 P1 路径。索引按实体类型、base/DLC、stat context 和公开标记过滤，payload 不保存原文；打开索引时会核对全部 point、payload 和向量哈希。P2-T4 已在开发集比较 RRF/有限加权并完成一次冻结 acceptance 门禁；纯 P2 实体排序 Macro MRR 增益约 `+0.1202`，但离线证据契约审计确认 Hybrid 丢失了部分结构化证据，且 p95 约 `514.02 ms`，超过 `138.42 ms` 预算。因此完整质量门禁与总门禁均未通过。P2-T5 判定 Reranker 不触发、未下载重排模型，并将正式 profile 冻结为 P1。
+
+P2.2 已完成 Hybrid 修复实现：长句 entity/identity/form 锚点、显式 form 的 sibling 抑制、hard-anchor/competitive/weak 分层融合、批量证据补全、Structured/NumPy 过滤索引、local-only 模型启动与真实 cold 测量协议均已接入。匹配计划的 NumPy manifest 已从同模型、同 revision、同 chunk universe 的已校验投影生成并重新绑定 P2.2 filter index。真实 dev 将 9 个注册组合折叠为 3 个不同候选；质量增益、状态和边界通过，但 2 条证据契约失败，warm p95 为约 `159.98–188.01 ms`，cold 最差约 `7.44 s`，所以 `eligible_count=0`，外部 acceptance 未读取，正式 profile 继续保持 P1。完整执行记录见 [`docs/changes/p2-2-hybrid-recovery/EXECUTION.md`](docs/changes/p2-2-hybrid-recovery/EXECUTION.md)。
+
+```powershell
+uv run elden-rag build-vector-p2-2
+uv run elden-rag benchmark-hybrid-p2-2 --split dev `
+  --vector-manifest artifacts\rag\p1-4529453fc01e697b\p2_2\numpy_mmap_sidecar\vector-manifest.json `
+  --model-cache-dir D:\Tools\elden-rag\models
+uv run elden-rag freeze-p2-2
+```
+
+P2.2 acceptance 不是调参输入，只能在唯一 dev 候选锁定后从工作区外显式注入；缺少 sealed SHA/count/schema、已有 receipt/输出或候选未锁定时会 fail-closed。协议和复现说明见 [`evals/README.md`](evals/README.md) 与 [`docs/changes/p2-2-hybrid-recovery/DESIGN.md`](docs/changes/p2-2-hybrid-recovery/DESIGN.md)。
+
+P2.3 将 Embedding 运行时替换为本地 FP32 ONNX：四条可行性探针和冷启动门禁通过，完整 32 条 dev 的质量、证据和边界也通过，但 warm p95 `146.68 ms` 超过 `138.42 ms` 门槛，因此未锁定候选。P2.4 通过请求内证据复用降低重复仓储读取，在不改变排名参数和 32 条 dev 结果的前提下，将三个独立 warm 进程的最差 p95 降到 `122.925 ms`；五个独立 cold 进程最差 `1496.999 ms`，也低于 `2000 ms` 门槛。P2.4 仍保持 `enabled = false`，只有独立保管方准备外部 sealed metadata 并完成一次性验收后，才允许讨论正式切换。详见 [`docs/changes/p2-3-hybrid-feasibility/EXECUTION.md`](docs/changes/p2-3-hybrid-feasibility/EXECUTION.md) 与 [`docs/changes/p2-4-hybrid-warm-path/EXECUTION.md`](docs/changes/p2-4-hybrid-warm-path/EXECUTION.md)。
+
+模型权重和 uv 下载缓存应放在 D 盘，例如 `D:\Tools\elden-rag\models` 与 `D:\Tools\uv-cache`。构建命令、manifest、Hybrid 对比命令和报告见 [`evals/README.md`](evals/README.md)。P2 acceptance 已按一次性规则用于 Hybrid 门禁，没有用它调参。
+
+```powershell
+uv sync
+uv run pytest tests/rag -q
+uv run elden-rag --help
+uv run elden-rag config config/rag/public-demo.toml
+```
+
+默认同步组已包含完整测试所需的 `dev` 与 `vector` 依赖；只有重建或重跑开发集 benchmark 时才需要额外执行 `uv sync --group benchmark`。P2 acceptance 报告一旦存在便禁止覆盖，不能用该命令重复验收。
+
+`config/rag/local-full.toml` 只从 `ELDEN_RAG_DATA_ROOT` 读取本机完整数据位置；`config/rag/public-demo.toml` 只使用仓库内发布清单。两种配置不相互继承，缺失数据时也不会交叉回退。本机路径、密钥和本地覆盖配置不得提交，可放在环境变量或被忽略的 `config/rag/*.local.toml` 中。

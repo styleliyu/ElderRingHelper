@@ -1,0 +1,276 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_version": 1,
+  "plan_id": "p2_1-hybrid-admission-v1",
+  "status": "pre_registered_frozen",
+  "created_at": "2026-09-13",
+  "design_contract": {
+    "design_id": "ELDEN-RAG-P21-001",
+    "design_sha256": "41f5697cef95764173130b887deabc9ab0ee1b39525acc03f54a539b01efbbe0",
+    "requirements": [
+      "REQ-P21-001",
+      "REQ-P21-002",
+      "REQ-P21-003",
+      "REQ-P21-004",
+      "REQ-P21-005",
+      "REQ-P21-006"
+    ],
+    "decisions": [
+      "DEC-P21-001",
+      "DEC-P21-002",
+      "DEC-P21-003",
+      "DEC-P21-004"
+    ],
+    "invariants": [
+      "INV-P21-001",
+      "INV-P21-002",
+      "INV-P21-003",
+      "INV-P21-004"
+    ]
+  },
+  "scope": {
+    "total_records": 48,
+    "dev_records": 32,
+    "acceptance_records": 16,
+    "strata": 8,
+    "dev_per_stratum": 4,
+    "acceptance_per_stratum": 2,
+    "challenge_distribution": {
+      "semantic_entity_description": 6,
+      "implicit_attribute": 12,
+      "semantic_location_context": 6,
+      "relationship_paraphrase": 6,
+      "multi_concept": 6,
+      "negative_semantic": 6,
+      "scope_boundary": 6
+    },
+    "stratum_distribution": {
+      "exact_name_alias": 6,
+      "item_detail_acquisition": 6,
+      "theme_type_stat": 6,
+      "location_association": 6,
+      "character_relationship_lore": 6,
+      "multi_keyword_intersection": 6,
+      "empty_ambiguity": 6,
+      "base_dlc_identity_pve_boundary": 6
+    },
+    "p1_and_p2_assets_read_only": true,
+    "non_goals": [
+      "不修改 P1 冻结验收集、P1 Chunk、P1 排名和默认关闭配置",
+      "不把向量或模型依赖引入公共演示路径",
+      "不在 Hybrid admission 任务启用 Reranker",
+      "不使用验收集调参或回填答案"
+    ]
+  },
+  "datasets": {
+    "schema": {
+      "path": "schemas/rag/p2_1-golden-set.schema.json",
+      "records": 1,
+      "sha256": "06e60b7a0d462d17517980a236fb14b8342177572ef10eee2043008dace5bacb"
+    },
+    "dev": {
+      "path": "evals/p2_1/dev.jsonl",
+      "records": 32,
+      "sha256": "26969450274622874bd8d96fd36a9dc2b8010847020810c0b92929f3f0d25942"
+    },
+    "acceptance": {
+      "path": "evals/p2_1/acceptance.jsonl",
+      "records": 16,
+      "sha256": "a6f3fd45b198c74443b9d328ceb15e354faab5aaf1fa9699df53b0feeb6e8a3d",
+      "frozen": true
+    },
+    "p1_dev": {
+      "path": "evals/p1/dev.jsonl",
+      "records": 96,
+      "sha256": "3792b846ef661407301b8156b5ee39028000f77750993c32fcb348016cb88604"
+    },
+    "p1_acceptance": {
+      "path": "evals/p1/acceptance.jsonl",
+      "records": 64,
+      "sha256": "c803e3bdf03487cce30bfb8cacac197a14f572b0e398ab9a18121b0f85e5a9e1",
+      "read_only": true
+    },
+    "p2_dev": {
+      "path": "evals/p2/dev.jsonl",
+      "records": 32,
+      "sha256": "bea1876436e2bc44f17038c9401cdeb646a7fa3707f90c50f08fbca9ed479102",
+      "read_only": true
+    },
+    "p2_acceptance": {
+      "path": "evals/p2/acceptance.jsonl",
+      "records": 16,
+      "sha256": "dac231a0de0d3635480cfac1ccfe4d5b61b22f92857d7a6ccadb01b1d21d21b0",
+      "read_only": true,
+      "query_results_must_not_be_loaded": true
+    },
+    "p1_chunks": {
+      "path": "artifacts/rag/p1-4529453fc01e697b/chunks.jsonl",
+      "records": 13988,
+      "sha256": "498d4953b998fdeeeea8e5aececaa7f02c0911f4db9c17076eebf6098004f3cc"
+    },
+    "chunk_schema": {
+      "path": "schemas/rag/chunk.schema.json",
+      "records": 1,
+      "sha256": "fa3f90478babafb295c590b204ee3c93b0c99eeeded7c37e86df4fa380e63046"
+    }
+  },
+  "baseline": {
+    "build_id": "p1-4529453fc01e697b",
+    "build_manifest_path": "artifacts/rag/p1-4529453fc01e697b/build-manifest.json",
+    "build_manifest_sha256": "321ebb24791299573cf52a057c0f9fbba11a8337997188f2a34ce76078d5d4a1",
+    "database_sha256": "b7917ab5b1ef467dbdc6b567ac57f4b487ec31d25315d4eeb8dcb743c3440672",
+    "baseline_report_path": "artifacts/rag/p1-4529453fc01e697b/reports/p1-baseline.json",
+    "baseline_report_sha256": "ceecf0339f16207bc8611af90d1a51385881574cbee7fef848f297fbd67e8060",
+    "evaluation_report_path": "artifacts/rag/p1-4529453fc01e697b/reports/p1-evaluation.json",
+    "evaluation_report_sha256": "b65374b3edb881da10baeb497eea8dcd640cb0b496541c4b5486ca89ce4b66bc",
+    "p1_acceptance_name_recall_at_5": 1.0,
+    "p1_acceptance_overall_recall_at_20": 0.9830508474576272,
+    "p1_acceptance_citation_coverage": 1.0
+  },
+  "model_candidates": [
+    {
+      "candidate_id": "bge-small-zh-v1-5",
+      "model_id": "BAAI/bge-small-zh-v1.5",
+      "revision": "7999e1d3359715c523056ef9478215996d62a620",
+      "license": "MIT",
+      "embedding_dimension": 512,
+      "max_sequence_length": 512,
+      "weights_outside_repository": true
+    },
+    {
+      "candidate_id": "bge-base-zh-v1-5",
+      "model_id": "BAAI/bge-base-zh-v1.5",
+      "revision": "f03589ceff5aac7111bd60cfc7d497ca17ecac65",
+      "license": "MIT",
+      "embedding_dimension": 768,
+      "max_sequence_length": 512,
+      "weights_outside_repository": true
+    },
+    {
+      "candidate_id": "bge-large-zh-v1-5",
+      "model_id": "BAAI/bge-large-zh-v1.5",
+      "revision": "79e7739b6ab944e86d6171e44d24c997fc1e0116",
+      "license": "MIT",
+      "embedding_dimension": 1024,
+      "max_sequence_length": 512,
+      "weights_outside_repository": true
+    }
+  ],
+  "embedding_protocol": {
+    "protocol_version": "p2_1-embedding-v1",
+    "backend": "sentence-transformers",
+    "device": "cpu",
+    "dtype": "float32",
+    "document_text_projection": "title + newline + text",
+    "query_text_projection": "raw query or registered instruction prefix + raw query",
+    "metadata_not_embedded": true,
+    "normalization": "l2",
+    "similarity": "cosine",
+    "max_input_tokens": 512,
+    "query_instruction_modes": ["plain", "official_zh_retrieval_instruction"],
+    "official_zh_retrieval_instruction": "为这个句子生成表示以用于检索相关文章：",
+    "primary_batch_size": 32,
+    "fallback_batch_sizes": [16, 8, 4],
+    "cache_directory": "D:/Tools/elden-rag/cache/{build_id}/{candidate_id}/",
+    "weights_directory": "D:/Tools/elden-rag/models/",
+    "cache_key_fields": [
+      "plan_id",
+      "build_id",
+      "chunk_schema_sha256",
+      "chunk_id",
+      "model_id",
+      "revision",
+      "protocol_version",
+      "dtype",
+      "max_input_tokens"
+    ]
+  },
+  "backend_protocol": {
+    "comparison_required": true,
+    "backends": [
+      {
+        "backend_id": "numpy_mmap_sidecar",
+        "manifest_version": "p2_1-numpy-mmap-v1",
+        "payload_policy": "read_only_sidecar_without_text_or_source_refs",
+        "filter_policy": "scope_and_stat_filters_before_and_after_scoring",
+        "tie_break": "score_desc_chunk_id_asc_point_id_asc"
+      },
+      {
+        "backend_id": "qdrant_flat_payload",
+        "manifest_version": "p2_1-qdrant-flat-v1",
+        "payload_policy": "flat_metadata_without_text_or_source_refs",
+        "filter_policy": "scope_and_stat_filters_in_backend_and_after_scoring",
+        "tie_break": "score_desc_chunk_id_asc_point_id_asc"
+      }
+    ],
+    "same_vectors_same_query_same_filters": true,
+    "search_k": [20, 50, 100, 200],
+    "output_k": 20
+  },
+  "hybrid_protocol": {
+    "fusion": "protected_p1_plus_rrf_incremental_vector",
+    "protected_channels": ["exact", "structured", "bm25"],
+    "vector_channel": "vector",
+    "rrf_k": [20, 60, 100],
+    "channel_fetch_k": [20, 50, 100, 200],
+    "vector_intents": [
+      "entity_detail",
+      "multi_keyword",
+      "structured_filter",
+      "acquisition",
+      "theme",
+      "location"
+    ],
+    "skip_empty": true,
+    "skip_ambiguous": true,
+    "reranker": "off",
+    "strict_evidence_hydration": true,
+    "public_demo_vector": false
+  },
+  "metrics": {
+    "quality_gate": {
+      "macro_mrr_gain_threshold": 0.03,
+      "recall_at_20_gain_threshold": 0.03,
+      "split": "p2_1/acceptance"
+    },
+    "non_regression": {
+      "p1_acceptance_name_recall_at_5_min": 1.0,
+      "p1_acceptance_overall_recall_at_20_min": 0.9830508474576272,
+      "citation_coverage_min": 1.0,
+      "boundary_errors_max": 0,
+      "invalid_or_missing_relationship_evidence_max": 0,
+      "pvp_contamination_max": 0,
+      "warm_p95_ms_max": 138.42,
+      "cold_first_query_ms_max": 2000.0
+    },
+    "resource_limits": {
+      "peak_ram_gb_max": 8,
+      "working_disk_gb_max": 6,
+      "total_wall_clock_hours_max": 8
+    }
+  },
+  "acceptance_policy": {
+    "selection_split": "p2_1/dev",
+    "gate_split": "p2_1/acceptance",
+    "acceptance_frozen": true,
+    "single_final_gate_run": true,
+    "receipt_before_execution": true,
+    "alternate_output_roots_rejected": true,
+    "failed_gate_policy": "remove_vector_and_keep_p1"
+  },
+  "reproducibility": {
+    "random_seed": 0,
+    "chunk_order": "chunk_id ascending",
+    "deterministic_algorithms": true,
+    "no_remote_inference": true,
+    "model_cache_root": "D:/Tools/elden-rag/models/",
+    "artifact_root": "artifacts/rag/{build_id}/p2_1/"
+  },
+  "outputs": {
+    "dev_report": "artifacts/rag/{build_id}/reports/p2_1-dev.json",
+    "acceptance_report": "artifacts/rag/{build_id}/reports/p2_1-acceptance.json",
+    "receipt": "artifacts/rag/{build_id}/p2_1/acceptance-receipt.json",
+    "decision_report": "artifacts/rag/{build_id}/reports/p2_1-decision.json",
+    "weights_policy": "model weights remain under D:/Tools/elden-rag/models and never enter Git"
+  }
+}

@@ -1,0 +1,9 @@
+schema_version = 1
+profile = "local-full"
+
+[content]
+scope = "local-full"
+allow_proprietary_text = true
+source = "environment"
+root_env = "ELDEN_RAG_DATA_ROOT"
+

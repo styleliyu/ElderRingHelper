@@ -27,6 +27,7 @@ API_DATA = API_DIR / "api" / "public" / "data"
 LOCAL_GAME_DIR = SOURCES / "eldenring-local-game"
 LOCAL_DLC_ITEM_DIR = LOCAL_GAME_DIR / "zhocn" / "item_dlc02-msgbnd-dcx"
 LOCAL_DLC_MENU_DIR = LOCAL_GAME_DIR / "zhocn" / "menu_dlc02-msgbnd-dcx"
+LOCAL_PARAM_DIR = SOURCES / "eldenring-local-params" / "extracted"
 
 REPOSITORIES = {
     "elden-ring-msg": {
@@ -252,6 +253,7 @@ def build_chinese_entities(
     doc_prefix: str = "zhocn",
     metadata_extra: dict[str, Any] | None = None,
     include_magic: bool = False,
+    goods_subcategories: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     specs = [
         ("Goods", "物品", "普通物品", ["Info", "Caption", "Info2"]),
@@ -286,12 +288,20 @@ def build_chinese_entities(
             if is_online_related(text):
                 stats["online_records_skipped"] += 1
                 continue
+            resolved_subcategory = (
+                goods_subcategories.get(str(record_id), subcategory)
+                if prefix == "Goods" and goods_subcategories
+                else subcategory
+            )
+            metadata = {"game_text_id": str(record_id), **(metadata_extra or {})}
+            if resolved_subcategory != subcategory:
+                metadata["classification_basis"] = "local_regulation_param"
             docs.append(
                 make_document(
                     doc_id=f"{doc_prefix}:{prefix.lower()}:{record_id}",
                     title=title,
                     category=category,
-                    subcategory=subcategory,
+                    subcategory=resolved_subcategory,
                     text=text,
                     language="zh-CN",
                     repo=repo,
@@ -299,10 +309,49 @@ def build_chinese_entities(
                     relative_path=relative_path,
                     source_table="+".join(used_tables),
                     source_ids=[str(record_id)],
-                    metadata={"game_text_id": str(record_id), **(metadata_extra or {})},
+                    metadata=metadata,
                 )
             )
     return docs
+
+
+def load_goods_subcategories(param_dir: Path = LOCAL_PARAM_DIR) -> dict[str, str]:
+    """Resolve Goods records from local Param IDs instead of guessing from names."""
+    result: dict[str, str] = {}
+    magic_path = param_dir / "Magic.param.xml"
+    goods_path = param_dir / "EquipParamGoods.param.xml"
+    if not magic_path.exists() or not goods_path.exists():
+        return result
+    magic_root = ET.parse(magic_path).getroot()
+    magic_defaults = {
+        field.get("name", ""): field.get("defaultValue", "")
+        for field in magic_root.findall("./fields/field")
+    }
+    for row in magic_root.findall("./rows/row"):
+        record_id = row.get("id")
+        behavior_type = row.get(
+            "ezStateBehaviorType", magic_defaults.get("ezStateBehaviorType")
+        )
+        if record_id and behavior_type in {"0", "1"}:
+            result[record_id] = "魔法" if behavior_type == "0" else "祷告"
+    goods_root = ET.parse(goods_path).getroot()
+    goods_defaults = {
+        field.get("name", ""): field.get("defaultValue", "")
+        for field in goods_root.findall("./fields/field")
+    }
+    for row in goods_root.findall("./rows/row"):
+        record_id = row.get("id")
+        if not record_id or record_id in result:
+            continue
+        goods_type = row.get("goodsType", goods_defaults.get("goodsType"))
+        is_consume = row.get("isConsume", goods_defaults.get("isConsume"))
+        if goods_type == "7":
+            result[record_id] = "骨灰"
+        elif goods_type in {"2", "14"}:
+            result[record_id] = "材料"
+        elif is_consume == "1":
+            result[record_id] = "消耗品"
+    return result
 
 
 def build_paired_texts(
@@ -550,8 +599,15 @@ def main() -> int:
     menu_tables = load_fmg_tables(MSG_MENU)
     dlc_item_tables = load_fmg_xml_tables(LOCAL_DLC_ITEM_DIR, stats=stats)
     dlc_menu_tables = load_fmg_xml_tables(LOCAL_DLC_MENU_DIR, stats=stats)
+    goods_subcategories = load_goods_subcategories()
+    stats["goods_records_classified_by_local_param"] = len(goods_subcategories)
 
-    documents = build_chinese_entities(item_tables, commits["elden-ring-msg"], stats)
+    documents = build_chinese_entities(
+        item_tables,
+        commits["elden-ring-msg"],
+        stats,
+        goods_subcategories=goods_subcategories,
+    )
     documents += build_paired_texts(menu_tables, commits["elden-ring-msg"], stats, "LoadingTitle.fmg", "LoadingText.fmg", "攻略", "加载提示")
     documents += build_paired_texts(menu_tables, commits["elden-ring-msg"], stats, "TutorialTitle.fmg", "TutorialBody.fmg", "攻略", "教程")
     documents += build_single_texts(menu_tables, commits["elden-ring-msg"], stats, "TalkMsg.fmg", "生物", "NPC对话", deduplicate=True)
@@ -575,6 +631,7 @@ def main() -> int:
         doc_prefix="zhocn-dlc",
         metadata_extra=dlc_metadata,
         include_magic=True,
+        goods_subcategories=goods_subcategories,
     )
     dlc_menu_args = {
         "repo": "eldenring-local-game",
@@ -655,6 +712,7 @@ def main() -> int:
             "对话来自游戏文本 ID，尚未可靠映射到具体 NPC。",
             "攻略仅包含游戏内教程和加载提示，不包含玩家撰写的流程攻略。",
             "DLC 文本来自用户本地游戏安装，属于游戏专有内容，仅用于个人学习。",
+            "物品子分类优先使用本地 regulation Param；缺少对应参数行时保留普通物品。",
         ],
     }
     write_json(REPORTS / "quality_report.json", quality)

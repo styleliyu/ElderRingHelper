@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "golden_set_version": "p1-initial-2026-09-12",
+  "status": "initial_human_judgments",
+  "schema_path": "schemas/rag/golden-set.schema.json",
+  "split_policy": {
+    "dev_ratio": 0.6,
+    "acceptance_ratio": 0.4,
+    "strata": 8,
+    "queries_per_stratum": 20
+  },
+  "files": {
+    "dev": {
+      "path": "evals/p1/dev.jsonl",
+      "records": 96,
+      "sha256": "3792b846ef661407301b8156b5ee39028000f77750993c32fcb348016cb88604"
+    },
+    "acceptance": {
+      "path": "evals/p1/acceptance.jsonl",
+      "records": 64,
+      "sha256": "c803e3bdf03487cce30bfb8cacac197a14f572b0e398ab9a18121b0f85e5a9e1",
+      "frozen": true
+    }
+  },
+  "source_snapshot": {
+    "baseline_commit": "374801972258a321235d861b60276e7ce71fdb8a",
+    "p0_quality_report": "data/p0/quality_report.json",
+    "p0_schema_version": 1,
+    "game_version": "exe 2.7.1.0; Steam build 25080141"
+  },
+  "baseline_report": {
+    "path": "evals/p1/legacy-baseline.json",
+    "records": 160,
+    "sha256": "c2058b1855fc7d3b146373421ebc0c60a00813c788ac233ae745e8212d60e387"
+  },
+  "baseline_semantics": "legacy_behavior_reference_only_not_new_application_metrics"
+}

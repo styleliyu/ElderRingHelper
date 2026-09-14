@@ -1,0 +1,19 @@
+schema_version = 1
+config_version = "p1-lexical-v1"
+selected_candidate = "cjk-bigram-v1"
+index_title = true
+benchmark_k = 20
+cold_repetitions = 1
+warm_repetitions = 5
+
+[fts5]
+tokenizer = "unicode61 remove_diacritics 0"
+
+[candidates.unicode61-word-v1]
+strategy = "word"
+
+[candidates.cjk-bigram-v1]
+strategy = "bigram"
+
+[candidates.cjk-hybrid-v1]
+strategy = "hybrid"

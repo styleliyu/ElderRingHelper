@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-09-11",
+  "game_version": "exe 2.7.1.0; Steam build 25080141",
+  "sources": {
+    "local_game_zh_text": {
+      "kind": "fact",
+      "language": "zh-CN",
+      "path": "data/sources/eldenring-local-game/zhocn/item_dlc02-msgbnd-dcx",
+      "revision": "sha256:f1e4a3ec1c410f5095eb44ec422f47325074b069f60b10eb7fff469ba3dce9bc",
+      "license": "游戏专有内容",
+      "usage_restrictions": "仅限用户个人学习和本地 RAG；不得重新分发游戏文本。"
+    },
+    "local_game_en_text": {
+      "kind": "fact",
+      "language": "en-US",
+      "path": "data/sources/eldenring-local-game-en/engus/item_dlc02-msgbnd-dcx",
+      "revision": "sha256:9e8ce62da854a7f6aef51da5e37c0e9bb26d7a40d88898b7076ce7081d209d96",
+      "license": "游戏专有内容",
+      "usage_restrictions": "仅限用户个人学习和本地 RAG；不得重新分发游戏文本。"
+    },
+    "local_regulation": {
+      "kind": "fact",
+      "language": null,
+      "path": "data/sources/eldenring-local-params",
+      "revision": "sha256:766521f9508de3a3532df61c45a1c2d93340f1ff7ed8306ab20df761712ca2ab",
+      "license": "游戏专有内容；参数定义由 WitchyBND/Paramdex（GPL-3.0）辅助解析",
+      "usage_restrictions": "仅限用户个人学习和本地 RAG；不要分发 regulation.bin 或提取后的完整参数。"
+    },
+    "er_archipelago_locations": {
+      "kind": "fact",
+      "language": "en-US",
+      "path": "data/sources/github-p0/er_archipelago",
+      "revision": "b8173e6a6e3e58137ee11ffd8d6b3a91148917cb",
+      "captured_at": "2026-09-11",
+      "game_version": null,
+      "license": "MIT；位置事实由作者从原版游戏 Param/FMG/MSB/EMEVD 派生",
+      "usage_restrictions": "仅用于用户个人学习和本地 RAG；不重新分发游戏资源，不采用 Archipelago 随机化进度规则。"
+    }
+  }
+}

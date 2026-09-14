@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-09-11",
+  "sources": {
+    "er_archipelago": {
+      "repository": "4laric/er-archipelago",
+      "revision": "b8173e6a6e3e58137ee11ffd8d6b3a91148917cb",
+      "license": "MIT",
+      "role": "derived_location_facts",
+      "files": [
+        "LICENSE",
+        "PROVENANCE.md",
+        "greenfield/eldenring/_gen_stamp.json",
+        "greenfield/eldenring/check_lots_table.json",
+        "greenfield/eldenring/tables/data.py",
+        "greenfield/eldenring/tables/item_ids.py",
+        "greenfield/eldenring/tables/location_tags.py",
+        "greenfield/eldenring/tables/boss_data.py",
+        "greenfield/eldenring/tables/boss_drops.py",
+        "greenfield/eldenring/tables/enemy_names.py",
+        "greenfield/eldenring/tables/shop_data.py"
+      ],
+      "usage_restrictions": "MIT 代码与生成表可使用；底层艾尔登法环事实仅用于用户个人学习和本地 RAG，不重新分发游戏资源。不要把 Archipelago 的随机化进度规则当作原版路线事实。"
+    },
+    "smithbox": {
+      "repository": "vawser/Smithbox",
+      "revision": "a19038cd021e042f7ececf88514e8d25eca4d820",
+      "license": "MIT",
+      "role": "local_extraction_tool_reference",
+      "files": [
+        "LICENSE",
+        "README.md"
+      ],
+      "usage_restrictions": "仅保存许可证和使用说明作为本地只读提取工具候选；本轮不下载二进制，也不执行第三方代码。"
+    },
+    "fromsoftware_rs": {
+      "repository": "vswarte/fromsoftware-rs",
+      "revision": "16d266146bcc7e896ac0d9a2c020e0d4c07baf52",
+      "license": "MIT OR Apache-2.0",
+      "role": "stable_item_id_encoding_reference",
+      "files": [
+        "LICENSE-ASL2",
+        "LICENSE-MIT",
+        "README.md",
+        "crates/eldenring/src/cs/item_id.rs"
+      ],
+      "usage_restrictions": "仅将高四位类别、低 28 位 Param ID 的公开实现作为 ID 解码依据。"
+    },
+    "erdb": {
+      "repository": "EldenRingDatabase/erdb",
+      "revision": "e2028a6e044b920a471388fb4e1c468b31b64350",
+      "license": "MIT",
+      "role": "schema_and_param_aggregation_reference",
+      "files": [
+        "LICENSE",
+        "README.md",
+        "pyproject.toml"
+      ],
+      "usage_restrictions": "项目最后提交较旧；只作模型和聚合方式参考，不将其输出当作当前游戏版本事实。"
+    }
+  }
+}

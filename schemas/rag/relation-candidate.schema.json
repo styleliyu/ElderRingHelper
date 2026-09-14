@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elden-rag.local/schemas/relation-candidate.schema.json",
+  "title": "Unconfirmed relationship candidate",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "candidate_id", "source_entity_id", "target_entity_id",
+    "evidence_id", "chunk_id", "method", "evidence_strength", "status",
+    "proposed_relationship_type", "matching_confirmed_relationship_ids"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "candidate_id": {"type": "string", "pattern": "^relation-candidate:[0-9a-f]{32}$"},
+    "source_entity_id": {"type": "string", "pattern": "^er:[^:]+:.+$"},
+    "target_entity_id": {"type": "string", "pattern": "^er:[^:]+:.+$"},
+    "evidence_id": {"type": "string", "pattern": "^evidence:[0-9a-f]{32}$"},
+    "chunk_id": {"type": "string", "pattern": "^chunk:[0-9a-f]{32}$"},
+    "method": {"const": "chunk_entity_cooccurrence"},
+    "evidence_strength": {"const": "cooccurrence"},
+    "status": {"const": "unconfirmed"},
+    "proposed_relationship_type": {"type": "null"},
+    "matching_confirmed_relationship_ids": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    }
+  }
+}

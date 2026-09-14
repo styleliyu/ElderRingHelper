@@ -1,6 +1,11 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.codegraph/
+.venv/
+.env
+config/rag/*.local.toml
+artifacts/rag/
 data/raw/
 data/cleaned/
 data/manifest.json
@@ -13,3 +18,4 @@ data/classified/
 data/normalized/
 data/manifests/
 data/reports/
+data/p0/
