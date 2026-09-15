@@ -1,0 +1,32 @@
+# 项目文档导航
+
+文档按用途分为当前状态、架构与评测、阶段设计记录以及数据工具说明。需要了解项目现状时，优先阅读“当前状态”；历史阶段文档用于追溯决策，不代表当前启用配置。
+
+## 当前状态与设计
+
+- [当前项目参数与状态](project/CURRENT-STATE.md)：正式 profile、冻结参数、已完成门禁和待决事项。
+- [系统总体设计](project/DESIGN.md)：检索、证据、回答和降级边界。
+- [执行台账](project/EXECUTION.md)：各阶段实现与验证记录。
+- [P1 冻结基线](project/P1-BASELINE.md)：正式词法检索基线。
+
+## 架构与最终评测
+
+- [系统架构](architecture/OVERVIEW.md)：组件关系、运行路径和公开演示边界。
+- [P1–P3 最终评测](evaluation/P3-FINAL.md)：最终指标、失败案例和复现方法。
+
+## Hybrid 阶段记录
+
+`changes/` 中每个阶段均包含冻结设计和执行记录：
+
+- `p2-1-hybrid-admission`：结构化证据感知准入。
+- `p2-2-hybrid-recovery`：准入修复与验收隔离。
+- `p2-3-hybrid-feasibility`：本地 ONNX 可行性恢复。
+- `p2-4-hybrid-warm-path`：warm 路径性能优化。
+- `p2-5-hybrid-repair`：融合保护、地点召回和关系证据修复。
+
+## 数据与工具
+
+- [P0 数据增强模型](P0数据模型.md)：实体、数值、位置和关系数据边界。
+- [WitchyBND 使用指南](WitchyBND使用指南.md)：本地游戏文件解包流程。
+- [评测集说明](../evals/README.md)：dev/acceptance 隔离和评测入口。
+- [公开演示说明](../demo/README.md)：本地完整模式与发布安全模式。

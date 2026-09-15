@@ -11,7 +11,7 @@
 | P3 回答 | 64 条冻结验收全部通过；事实 claim 引用覆盖率 `1.0000`，无证据陈述 `0` |
 | 公开演示 | 5 条代表旅程，合成短数据、只读 SQLite、同源 `/v1` API、启动前发布审计 |
 
-[系统架构](docs/architecture/OVERVIEW.md) · [最终评测与失败案例](docs/evaluation/P3-FINAL.md) · [公开演示](demo/README.md) · [当前冻结状态](docs/project/CURRENT-STATE.md)
+[文档导航](docs/README.md) · [系统架构](docs/architecture/OVERVIEW.md) · [最终评测与失败案例](docs/evaluation/P3-FINAL.md) · [公开演示](demo/README.md) · [当前冻结状态](docs/project/CURRENT-STATE.md)
 
 ## 第一阶段数据源
 
@@ -35,11 +35,17 @@
 ## 目录
 
 ```text
-docs/               使用说明
+config/             数据、检索、排序和运行 profile 配置
+demo/               本地完整模式与合成公开演示
+docs/               当前状态、架构、评测和历史设计记录
+evals/              分阶段 dev/acceptance 数据与冻结清单
 legacy/bwiki/       已停用的 BWIKI 采集程序与配置，仅作归档
-scripts/            第一阶段构建与验证程序
+schemas/            数据、评测和回答 JSON Schema
+scripts/            数据构建、验证与审计入口
+src/elden_rag/      RAG 应用源码
 tests/              自动测试
 tools/              本地解包工具缓存，不进入 Git
+artifacts/rag/      可重建的索引、模型投影和评测报告，不进入 Git
 data/
 ├── sources/        GitHub 快照与本地游戏 DLC 提取源，不进入 Git
 ├── classified/     世界、生物、物品、数据、攻略、职业分类 JSONL

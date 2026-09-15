@@ -1,21 +1,39 @@
+# Python environments and caches
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 .codegraph/
 .venv/
+
+# Local configuration
 .env
 config/rag/*.local.toml
+
+# Generated RAG builds and local inputs
 artifacts/rag/
-data/raw/
-data/cleaned/
-data/manifest.json
-data/state.json
-data/policy/
 logs/
 tools/
+data/raw/
+data/cleaned/
 data/sources/
 data/classified/
 data/normalized/
 data/manifests/
 data/reports/
 data/p0/
+data/policy/
+data/manifest.json
+data/state.json
+
+# Runtime sidecars and editor leftovers
+*.sqlite3-shm
+*.sqlite3-wal
+*.tmp
+*.bak
+*.orig
+*.rej
+*~
