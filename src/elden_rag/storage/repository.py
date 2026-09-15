@@ -200,6 +200,27 @@ class ReadOnlyRepository:
                     result[str(value["entity_id"])] = value
         return {entity_id: result[entity_id] for entity_id in ids if entity_id in result}
 
+    def aliases_for_entity(self, entity_id: str) -> tuple[dict[str, Any], ...]:
+        """Return the stable display aliases used by an entity detail view."""
+
+        rows = self._connection.execute(
+            """
+            SELECT alias_id, entity_id, alias, normalized_alias, alias_type
+            FROM aliases
+            WHERE build_id = ? AND entity_id = ?
+            ORDER BY
+              CASE alias_type
+                WHEN 'name_zh' THEN 0
+                WHEN 'name_en' THEN 1
+                ELSE 2
+              END,
+              alias_type,
+              alias_id
+            """,
+            (self.build_id, entity_id),
+        ).fetchall()
+        return tuple(dict(row) for row in rows)
+
     def get_chunk(self, chunk_id: str) -> dict[str, Any] | None:
         predicate = "chunk_id = ?"
         if self.public_only:

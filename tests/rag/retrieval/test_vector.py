@@ -206,6 +206,36 @@ def test_vector_retriever_applies_entity_filters_and_disabled_fallback(tmp_path:
     assert VectorRetriever.disabled(_FixtureRepository()).retrieve("测试") == ()
 
 
+def test_vector_retriever_can_defer_entity_type_filter_until_after_semantic_top_k(
+    tmp_path: Path,
+) -> None:
+    chunks, vectors, entities, stats = _fixture_inputs()
+    result = _builder(tmp_path).build(chunks, vectors, entities=entities, stats_by_entity=stats)
+    with VectorStore.open(result.manifest_path) as store:
+        retriever = VectorRetriever(
+            _FixtureRepository(),
+            store=store,
+            adapter=_FixtureAdapter(),
+            search_k=3,
+        )
+        candidates = retriever.retrieve(
+            SearchRequest(
+                "测试",
+                entity_types=("incantation",),
+                content_scope="all",
+                stat_context="any",
+                limit=10,
+            ),
+            post_filter_entity_types=True,
+        )
+
+    assert [candidate.entity_id for candidate in candidates] == ["entity:pvp"]
+    assert candidates[0].diagnostics["vector_rank"] == 2
+    assert candidates[0].diagnostics["vector_hits_returned"] == 3
+    assert candidates[0].diagnostics["vector_entity_type_filter"] == "post_filter"
+    assert candidates[0].diagnostics["vector_requested_entity_types"] == ("incantation",)
+
+
 def test_vector_store_detects_payload_tampering(tmp_path: Path) -> None:
     chunks, vectors, entities, stats = _fixture_inputs()
     result = _builder(tmp_path).build(chunks, vectors, entities=entities, stats_by_entity=stats)

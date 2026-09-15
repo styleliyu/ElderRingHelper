@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
+import math
 from pathlib import Path
+import re
 from typing import Mapping
 import os
 import tomllib
@@ -20,8 +22,31 @@ class DataSource(str, Enum):
     RELEASE_MANIFEST = "release-manifest"
 
 
+class ProviderKind(str, Enum):
+    """Provider implementations understood by the P3 configuration boundary."""
+
+    DISABLED = "disabled"
+    FAKE = "fake"
+    REMOTE = "remote"
+
+
 class ConfigurationError(ValueError):
     """Raised when a configuration file violates the runtime contract."""
+
+
+@dataclass(frozen=True, slots=True)
+class AnsweringConfig:
+    """Provider selection without storing any credential value."""
+
+    enabled: bool = False
+    provider: ProviderKind = ProviderKind.DISABLED
+    model: str | None = None
+    timeout_seconds: float = 30.0
+    max_retries: int = 1
+    retry_backoff_seconds: float = 0.0
+    remote_enabled: bool = False
+    allow_proprietary_text: bool = False
+    api_key_env: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +58,13 @@ class RuntimeConfig:
     data_source: DataSource
     root_env: str | None = None
     release_manifest: Path | None = None
+    answering: AnsweringConfig = field(default_factory=AnsweringConfig)
+
+    @property
+    def provider_config(self) -> AnsweringConfig:
+        """Compatibility name for callers that call the section provider config."""
+
+        return self.answering
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +76,7 @@ class DataAccess:
     release_manifest: Path | None
 
 
-_ROOT_KEYS = {"schema_version", "profile", "content"}
+_ROOT_KEYS = {"schema_version", "profile", "content", "answering"}
 _CONTENT_KEYS = {
     "scope",
     "allow_proprietary_text",
@@ -52,6 +84,18 @@ _CONTENT_KEYS = {
     "root_env",
     "release_manifest",
 }
+_ANSWERING_KEYS = {
+    "enabled",
+    "provider",
+    "model",
+    "timeout_seconds",
+    "max_retries",
+    "retry_backoff_seconds",
+    "remote_enabled",
+    "allow_proprietary_text",
+    "api_key_env",
+}
+_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 
 
 def _error(path: Path, field: str, message: str) -> ConfigurationError:
@@ -73,6 +117,157 @@ def _required_string(
     if not isinstance(result, str) or not result.strip():
         raise _error(path, f"{field}.{key}", "must be a non-empty string")
     return result
+
+
+def _optional_string(
+    value: Mapping[str, object], key: str, path: Path, field: str
+) -> str | None:
+    result = value.get(key)
+    if result is None:
+        return None
+    if not isinstance(result, str) or not result.strip():
+        raise _error(path, f"{field}.{key}", "must be a non-empty string when provided")
+    return result.strip()
+
+
+def _load_answering_config(
+    raw: object, *, profile: Profile, config_path: Path
+) -> AnsweringConfig:
+    if raw is None:
+        return AnsweringConfig()
+    if not isinstance(raw, dict):
+        raise _error(config_path, "answering", "must be a TOML table")
+    _expect_keys(raw, _ANSWERING_KEYS, config_path, "answering")
+
+    enabled = raw.get("enabled", False)
+    if type(enabled) is not bool:
+        raise _error(config_path, "answering.enabled", "must be a boolean")
+
+    provider_value = raw.get("provider", ProviderKind.DISABLED.value)
+    try:
+        provider = ProviderKind(provider_value)
+    except (TypeError, ValueError) as exc:
+        raise _error(
+            config_path,
+            "answering.provider",
+            "must be 'disabled', 'fake', or 'remote'",
+        ) from exc
+
+    model = _optional_string(raw, "model", config_path, "answering")
+    timeout = raw.get("timeout_seconds", 30.0)
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(float(timeout))
+        or not 0 < float(timeout) <= 300
+    ):
+        raise _error(
+            config_path,
+            "answering.timeout_seconds",
+            "must be a finite number greater than 0 and at most 300",
+        )
+
+    max_retries = raw.get("max_retries", 1)
+    if type(max_retries) is not int or not 0 <= max_retries <= 3:
+        raise _error(
+            config_path,
+            "answering.max_retries",
+            "must be an integer between 0 and 3",
+        )
+    retry_backoff = raw.get("retry_backoff_seconds", 0.0)
+    if (
+        isinstance(retry_backoff, bool)
+        or not isinstance(retry_backoff, (int, float))
+        or not math.isfinite(float(retry_backoff))
+        or not 0 <= float(retry_backoff) <= 5
+    ):
+        raise _error(
+            config_path,
+            "answering.retry_backoff_seconds",
+            "must be a finite number between 0 and 5",
+        )
+
+    remote_enabled = raw.get("remote_enabled", False)
+    if type(remote_enabled) is not bool:
+        raise _error(config_path, "answering.remote_enabled", "must be a boolean")
+    allow_proprietary = raw.get("allow_proprietary_text", False)
+    if type(allow_proprietary) is not bool:
+        raise _error(
+            config_path,
+            "answering.allow_proprietary_text",
+            "must be a boolean",
+        )
+    api_key_env = _optional_string(raw, "api_key_env", config_path, "answering")
+    if api_key_env is not None and not _ENV_NAME_RE.fullmatch(api_key_env):
+        raise _error(
+            config_path,
+            "answering.api_key_env",
+            "must be an uppercase environment variable name, not a secret",
+        )
+
+    if profile is Profile.PUBLIC_DEMO and allow_proprietary:
+        raise _error(
+            config_path,
+            "answering.allow_proprietary_text",
+            "public-demo must forbid proprietary text",
+        )
+    if provider is ProviderKind.DISABLED:
+        if enabled:
+            raise _error(
+                config_path,
+                "answering.enabled",
+                "must be false when provider is disabled",
+            )
+        if model is not None or remote_enabled or api_key_env is not None:
+            raise _error(
+                config_path,
+                "answering",
+                "disabled provider cannot declare a model, remote flag, or key environment",
+            )
+    elif provider is ProviderKind.FAKE:
+        if enabled and model is None:
+            raise _error(
+                config_path,
+                "answering.model",
+                "is required when fake provider is enabled",
+            )
+        if remote_enabled or api_key_env is not None:
+            raise _error(
+                config_path,
+                "answering",
+                "fake provider cannot use remote inference or an API key",
+            )
+    else:
+        if enabled and not remote_enabled:
+            raise _error(
+                config_path,
+                "answering.remote_enabled",
+                "must be true when remote provider is enabled",
+            )
+        if enabled and model is None:
+            raise _error(
+                config_path,
+                "answering.model",
+                "is required when remote provider is enabled",
+            )
+        if enabled and api_key_env is None:
+            raise _error(
+                config_path,
+                "answering.api_key_env",
+                "must name the environment variable holding the remote key",
+            )
+
+    return AnsweringConfig(
+        enabled=enabled,
+        provider=provider,
+        model=model,
+        timeout_seconds=float(timeout),
+        max_retries=max_retries,
+        retry_backoff_seconds=float(retry_backoff),
+        remote_enabled=remote_enabled,
+        allow_proprietary_text=allow_proprietary,
+        api_key_env=api_key_env,
+    )
 
 
 def load_config(path: str | Path) -> RuntimeConfig:
@@ -190,6 +385,10 @@ def load_config(path: str | Path) -> RuntimeConfig:
                 "must stay within the repository",
             )
 
+    answering = _load_answering_config(
+        raw.get("answering"), profile=profile, config_path=config_path
+    )
+
     return RuntimeConfig(
         schema_version=schema_version,
         profile=profile,
@@ -198,7 +397,37 @@ def load_config(path: str | Path) -> RuntimeConfig:
         data_source=source,
         root_env=root_env if isinstance(root_env, str) else None,
         release_manifest=release_manifest,
+        answering=answering,
     )
+
+
+def resolve_provider_secret(
+    config: RuntimeConfig,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> str | None:
+    """Read a configured key only at the provider boundary.
+
+    The value is intentionally not included in ``RuntimeConfig`` and this
+    helper never logs, serializes, or embeds it in diagnostics.  P3-T1 does
+    not implement a remote provider; this function only defines the safe
+    lookup contract for a later optional adapter.
+    """
+
+    key_name = config.answering.api_key_env
+    if key_name is None:
+        return None
+    environment = os.environ if environ is None else environ
+    value = environment.get(key_name)
+    if not value:
+        raise ConfigurationError(
+            f"answering.api_key_env {key_name}: configured environment variable is missing"
+        )
+    return value
+
+
+# Short name used by integrations that treat the value as a provider secret.
+resolve_provider_key = resolve_provider_secret
 
 
 def resolve_data_access(
@@ -237,4 +466,3 @@ def resolve_data_access(
         data_root=None,
         release_manifest=manifest,
     )
-

@@ -41,6 +41,34 @@ _RELATION_TERMS: dict[str, frozenset[str]] = {
     "flame_skill": frozenset({"flame_skill", "火焰战技"}),
     "lore_or_appearance_only": frozenset({"lore_or_appearance_only", "外观", "传说"}),
 }
+_REGION_TERMS: dict[str, tuple[str, ...]] = {
+    "宁姆格福": ("Limgrave",),
+    "利耶尼亚": ("Liurnia",),
+    "盖利德": ("Caelid",),
+    "亚坛高原": ("Altus Plateau",),
+    "巨人山顶": ("Mountaintops of the Giants",),
+    "地下世界": ("Underground", "Ainsel River", "Siofra River"),
+    "蒙格温王朝": ("Mohgwyn Palace",),
+}
+_LOCATION_TERMS: dict[str, tuple[str, ...]] = {
+    "城": ("castle",),
+    "塔": ("tower",),
+    "沼泽": ("swamp", "marsh"),
+    "岸": ("shore",),
+    "河": ("river",),
+    "洞窟": ("cave",),
+    "遗迹": ("ruins",),
+    "井": ("well",),
+    "教堂": ("church",),
+    "大道": ("road",),
+    "墓地": ("graveyard",),
+    "大桥": ("bridge",),
+    "高原": ("plateau",),
+    "山顶": ("mountaintops",),
+    "断崖": ("cliff",),
+    "小黄金树": ("minor erdtree",),
+    "屋": ("shack",),
+}
 _STAT_CUES = frozenset({"重量", "weight", "fp", "法力", "专注", "耐力", "stamina", "属性", "数值", "攻击力", "要求", "需求"})
 
 
@@ -58,7 +86,46 @@ def _field_matches(query: str, value: Any, translations: frozenset[str] = frozen
     normalized = _norm(value)
     if normalized and (normalized in query or query in normalized):
         return True
-    return any(term and _norm(term) in query for term in translations)
+    normalized_query = _norm(query)
+    return any(
+        term
+        and (
+            _norm(term) in normalized_query
+            or normalized_query in _norm(term)
+            or _norm(term) in normalized
+            or normalized in _norm(term)
+        )
+        for term in translations
+    )
+
+
+def _query_aliases(
+    query: str,
+    mapping: Mapping[str, tuple[str, ...]],
+) -> tuple[str, ...]:
+    normalized = _norm(query)
+    return tuple(
+        alias
+        for key, aliases in mapping.items()
+        if _norm(key) in normalized
+        for alias in aliases
+    )
+
+
+def _query_expansions(request: SearchRequest) -> tuple[str, ...]:
+    """Add fixed bilingual metadata aliases for structured row lookup."""
+
+    values = [request.normalized_query]
+    values.extend(_query_aliases(request.normalized_query, _REGION_TERMS))
+    values.extend(_query_aliases(request.normalized_query, _LOCATION_TERMS))
+    for field, raw_value in request.filters.values():
+        value = str(raw_value)
+        values.append(value)
+        if field == "region":
+            values.extend(_REGION_TERMS.get(_norm(value), ()))
+        elif field == "location":
+            values.extend(_LOCATION_TERMS.get(_norm(value), ()))
+    return tuple(dict.fromkeys(value for value in values if _norm(value)))
 
 
 def _query_has_any(query: str, terms: frozenset[str]) -> bool:
@@ -158,6 +225,19 @@ class StructuredRetriever:
             "acquisitions": self._build_row_index(self._acquisitions),
             "stats": self._build_row_index(self._stats),
         }
+        # P2.5 multi-keyword acquisition repair needs to inspect a wider
+        # structured budget than ordinary P1, but it must not turn that
+        # budget into a scan of every fact/stat row that happens to share a
+        # common CJK bigram.  Keep field-specific immutable indexes for the
+        # metadata dimensions that can narrow an acquisition association.
+        self._acquisition_field_indexes = {
+            field: self._build_field_index(self._acquisitions, field)
+            for field in ("region", "location", "acquisition_type")
+        }
+        # Entity names and aliases are a second safe narrowing key.  Only
+        # multi-character CJK n-grams or meaningful Latin tokens are used;
+        # single-character CJK keys are too common to identify an entity.
+        self._entity_anchor_index = self._build_entity_anchor_index()
         self._index_stats = {
             name: {
                 "rows": len(rows),
@@ -184,9 +264,15 @@ class StructuredRetriever:
         )
 
     def retrieve(self, request: SearchRequest | str, **kwargs: Any) -> tuple[Candidate, ...]:
+        association_only = kwargs.pop("association_only", False)
+        if type(association_only) is not bool:
+            raise TypeError("association_only must be boolean")
         request = coerce_request(request, **kwargs)
         aggregates: dict[str, dict[str, Any]] = {}
-        facts, acquisitions, stats = self._candidate_rows(request)
+        facts, acquisitions, stats = self._candidate_rows(
+            request,
+            association_only=association_only,
+        )
         for row in facts:
             self._consider_fact(request, row, aggregates)
         for row in acquisitions:
@@ -267,16 +353,146 @@ class StructuredRetriever:
             }
         )
 
+    def _build_field_index(
+        self,
+        rows: tuple[Mapping[str, Any], ...],
+        field: str,
+    ) -> Mapping[str, tuple[int, ...]]:
+        by_token: dict[str, set[int]] = defaultdict(set)
+        for index, row in enumerate(rows):
+            for token in _index_tokens(row.get(field)):
+                by_token[token].add(index)
+        return MappingProxyType(
+            {key: tuple(sorted(values)) for key, values in by_token.items()}
+        )
+
+    def _build_entity_anchor_index(self) -> Mapping[str, tuple[str, ...]]:
+        by_token: dict[str, set[str]] = defaultdict(set)
+        for entity_id, entity in self._entities.items():
+            values = (
+                entity.get("name_zh"),
+                entity.get("name_en"),
+                *self._aliases.get(entity_id, ()),
+            )
+            for value in values:
+                for token in _index_tokens(value):
+                    if self._is_entity_anchor_token(token):
+                        by_token[token].add(str(entity_id))
+        return MappingProxyType(
+            {key: tuple(sorted(values)) for key, values in by_token.items()}
+        )
+
+    @staticmethod
+    def _is_entity_anchor_token(token: str) -> bool:
+        if not token:
+            return False
+        if any("\u3400" <= character <= "\u9fff" for character in token):
+            return len(token) >= 2
+        return len(token) >= 3
+
+    def _acquisition_query_field_terms(
+        self,
+        request: SearchRequest,
+        field: str,
+        mapping: Mapping[str, tuple[str, ...]],
+    ) -> tuple[str, ...]:
+        query = request.normalized_query
+        terms: list[str] = []
+        # Natural-language metadata cues, e.g. ``盖利德`` -> ``Caelid`` or
+        # ``教堂`` -> ``church``.
+        terms.extend(_query_aliases(query, mapping))
+        for key, aliases in mapping.items():
+            if _norm(key) in query:
+                terms.append(key)
+                terms.extend(aliases)
+            if any(_norm(alias) in query for alias in aliases):
+                terms.append(key)
+                terms.extend(aliases)
+        filter_value = getattr(request.filters, field, None)
+        if filter_value is not None:
+            value = str(filter_value)
+            terms.append(value)
+            terms.extend(mapping.get(_norm(value), ()))
+        return tuple(dict.fromkeys(value for value in terms if _norm(value)))
+
+    def _candidate_acquisition_rows(
+        self,
+        request: SearchRequest,
+    ) -> tuple[tuple[Mapping[str, Any], ...], bool]:
+        """Return a narrow acquisition row set for P2.5 association lookup.
+
+        The second return value says whether a recognized region/location
+        cue allowed safe narrowing.  If it is false, callers retain the
+        historical candidate-row path so theme-only and unfamiliar metadata
+        queries do not lose P1 structured behavior.
+        """
+
+        field_terms = {
+            field: self._acquisition_query_field_terms(
+                request,
+                field,
+                _REGION_TERMS if field == "region" else _LOCATION_TERMS,
+            )
+            for field in ("region", "location")
+        }
+        selected: set[int] = set()
+        narrowed = False
+        for field, terms in field_terms.items():
+            if not terms:
+                continue
+            narrowed = True
+            index = self._acquisition_field_indexes[field]
+            for term in terms:
+                for token in _index_tokens(term):
+                    selected.update(index.get(token, ()))
+
+        # Preserve entity-owned acquisition rows when a query names the item
+        # in addition to a region/location.  This matters for multilingual
+        # aliases whose acquisition row stores only English metadata.
+        query_tokens = {
+            token
+            for value in _query_expansions(request)
+            for token in _index_tokens(value)
+            if self._is_entity_anchor_token(token)
+        }
+        anchor_ids = {
+            entity_id
+            for token in query_tokens
+            for entity_id in self._entity_anchor_index.get(token, ())
+        }
+        if anchor_ids:
+            narrowed = True
+            selected.update(
+                row_index
+                for entity_id in anchor_ids
+                for row_index in self._row_indexes["acquisitions"]["by_entity"].get(entity_id, ())
+            )
+
+        if not narrowed:
+            return (), False
+        rows = self._acquisitions
+        return tuple(rows[index] for index in sorted(selected)), True
+
     def _candidate_rows(
         self,
         request: SearchRequest,
+        *,
+        association_only: bool = False,
     ) -> tuple[
         tuple[Mapping[str, Any], ...],
         tuple[Mapping[str, Any], ...],
         tuple[Mapping[str, Any], ...],
     ]:
-        query_tokens = set(_index_tokens(request.normalized_query))
-        for _, value in request.filters.values():
+        if association_only:
+            acquisition_rows, narrowed = self._candidate_acquisition_rows(request)
+            if narrowed:
+                # P2.5's association route is only a narrow supplement.  Do
+                # not let unrelated theme/stat rows consume its fixed
+                # structured fetch budget.
+                return (), acquisition_rows, ()
+
+        query_tokens: set[str] = set()
+        for value in _query_expansions(request):
             query_tokens.update(_index_tokens(value))
         entity_ids: set[str] = set()
         row_sets: dict[str, set[int]] = {}
@@ -430,10 +646,23 @@ class StructuredRetriever:
         query = request.normalized_query
         filters = request.filters
         anchor = self._entity_anchor(entity_id, query)
+        row_location = _norm(row.get("location"))
+        query_location_aliases = _query_aliases(query, _LOCATION_TERMS)
+        query_region_aliases = _query_aliases(query, _REGION_TERMS)
+        region_filter_aliases = frozenset(_REGION_TERMS.get(_norm(filters.region), ()))
+        location_filter_aliases = frozenset(_LOCATION_TERMS.get(_norm(filters.location), ()))
         hits: list[str] = []
-        if filters.location and not _field_matches(_norm(filters.location), row.get("location")):
+        if filters.location and not _field_matches(
+            _norm(filters.location),
+            row.get("location"),
+            location_filter_aliases,
+        ):
             return
-        if filters.region and not _field_matches(_norm(filters.region), row.get("region")):
+        if filters.region and not _field_matches(
+            _norm(filters.region),
+            row.get("region"),
+            region_filter_aliases,
+        ):
             return
         if filters.acquisition_type and not _field_matches(
             _norm(filters.acquisition_type), row.get("acquisition_type")
@@ -441,11 +670,21 @@ class StructuredRetriever:
             return
         if filters.location and _field_matches(_norm(filters.location), row.get("location")):
             hits.append("acquisition.location")
-        elif not filters.location and row.get("location") and _field_matches(query, row["location"]):
+        elif not filters.location and row.get("location") and (
+            _field_matches(query, row["location"])
+            or any(_norm(alias) in row_location for alias in query_location_aliases)
+        ):
             hits.append("acquisition.location")
-        if filters.region and _field_matches(_norm(filters.region), row.get("region")):
+        if filters.region and _field_matches(
+            _norm(filters.region),
+            row.get("region"),
+            region_filter_aliases,
+        ):
             hits.append("acquisition.region")
-        elif not filters.region and row.get("region") and _field_matches(query, row["region"]):
+        elif not filters.region and row.get("region") and (
+            _field_matches(query, row["region"])
+            or any(_norm(alias) in _norm(row.get("region")) for alias in query_region_aliases)
+        ):
             hits.append("acquisition.region")
         if filters.acquisition_type and _field_matches(_norm(filters.acquisition_type), row.get("acquisition_type")):
             hits.append("acquisition.type")

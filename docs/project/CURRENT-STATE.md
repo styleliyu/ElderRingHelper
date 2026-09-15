@@ -1,12 +1,12 @@
 # 当前项目参数与状态
 
-> 快照日期：2026-09-14。正式运行以仓库配置为准；`artifacts/rag/` 下报告是本机可复现证据，不进入 Git。
+> 快照日期：2026-09-15。正式运行以仓库配置为准；`artifacts/rag/` 下报告是本机可复现证据，不进入 Git。
 
 ## 当前结论
 
 - 正式检索路径是 **P1**：精确、结构化、BM25 三通道，可解释、只读、无远程服务。
-- P2.4 是当前唯一通过公开 dev 与稳定性能门禁的 Hybrid 候选，但 `enabled=false`；外部 sealed acceptance 尚未创建或执行，不能切换正式路径。
-- Reranker 为 `backend=none`、`max_candidates=0`，未触发；P3 自然语言答案生成尚未接入。
+- P2.4 已通过公开 dev 与稳定性能门禁；P2.5 修复候选的公开 dev、性能门禁和所有者认可的自编补充挑战均已通过，整体测试记为通过。独立 sealed acceptance 经所有者豁免且未执行；`enabled=false`，正式路径尚未切换。
+- Reranker 为 `backend=none`、`max_candidates=0`，未触发；P3-T1～T6 已完成 Answer/Evidence 契约、预算化 Bundle、结构化生成、引用审计、安全降级、共用 CLI/API、运行诊断和合成 public-demo。本地测试网页默认接入 4,246 个实体的 `local-full` 索引，并提供人物、物品、地点等实体详情页；`--profile public-demo` 仍严格限制为 5 个合成实体。P3-T7 的 64 条冻结答案评测、28 条事实对照、架构/作品集材料与最终自动审计已完成，等待项目所有者确认 P1–P3 收尾。真实厂商 SDK 未实现，也不是本阶段退出门禁。
 
 ## 工程与数据边界
 
@@ -37,7 +37,7 @@
 
 主要字段权重：精确中文/英文名 `100`，普通别名 `95`，形态别名 `92`，共享身份别名 `90`，证据别名 `88`；结构化主题/关系约 `80–84`，获取位置 `80`，默认数值 `78`；BM25 标题/正文为 `2.0/1.0`。最终融合特征以 exact match `1000`、all terms `900`、direct relation `300`、co-occurrence relation `100` 为主。完整值见 [`../../config/rag/ranking.toml`](../../config/rag/ranking.toml)。
 
-P1 冻结验收指标：名称 Recall@5 `1.0000`、综合 Recall@20 `0.9831`、Macro MRR `0.9633`、引用覆盖 `1.0000`；参考机器 cold first query `420.60 ms`、warm p95 `69.21 ms`。这些指标来自 64 条冻结 acceptance，不用于 P2 调参。
+P1 最终复验指标：名称 Recall@5 `1.0000`、综合 Recall@20 `0.9831`、Macro MRR `0.9718`、引用覆盖 `1.0000`；参考机器 cold first query `478.69 ms`、warm p95 `51.53 ms`，6 类边界计数均为 `0`。这些指标来自 64 条冻结 acceptance，不用于 P2 调参；历史 P1 基线及当时性能仍保留在 `P1-BASELINE.md`。
 
 ## 切分参数
 
@@ -67,7 +67,13 @@ P1 冻结验收指标：名称 Recall@5 `1.0000`、综合 Recall@20 `0.9831`、M
 
 公开 dev 共 32 条、8 个分层，每层 4 条。P2.4 质量结果为 Macro MRR `0.86744`（相对同次 P1 `+0.15621`）、Recall@20 `1.0`（`+0.07407`），证据合规/状态准确率 `1.0`，forbidden/boundary `0`。三个独立 warm 进程最差 p95 `122.925 ms <= 138.42 ms`；五个独立 cold 进程最差 `1496.999 ms <= 2000 ms`；峰值 RAM `0.2471 GiB`、工作盘 `1.1601 GiB`，均低于 `8/6 GiB` 门槛。
 
-上述结果只授权准备外部 sealed metadata。P2.4 acceptance 未执行、无 receipt，配置不得启用。完整参数和报告绑定见 [`../../config/rag/hybrid-p2_4.toml`](../../config/rag/hybrid-p2_4.toml) 与 [`../changes/p2-4-hybrid-warm-path/EXECUTION.md`](../changes/p2-4-hybrid-warm-path/EXECUTION.md)。
+上述结果只授权准备外部 sealed metadata。2026-09-15 所有者授权的非独立 16 条控制验收虽获得 MRR `+0.21190`、Recall@20 `+0.07143`，但出现 2 条证据契约失败、1 条关系边界错误，并使冻结 P1 acceptance 的 MRR 从 `0.97175` 降至 `0.92114`、Recall@20 从 `0.98305` 降至 `0.96610`。该运行明确不属于独立 F5，且门禁自身失败；配置不得启用。完整参数、失败样本和报告绑定见 [`../../config/rag/hybrid-p2_4.toml`](../../config/rag/hybrid-p2_4.toml) 与 [`../changes/p2-4-hybrid-warm-path/EXECUTION.md`](../changes/p2-4-hybrid-warm-path/EXECUTION.md)。
+
+## P2.5 Hybrid Repair（整体测试已通过，sealed 已豁免）
+
+P2.5 已作为独立阶段建立，不能称为 P2.4 修补。P2.4 已暴露的失败样本已降级为 `evals/p2_5/dev.jsonl` 的 `exposed_regression`，并加入此前未暴露的 `new_dev` 变体；P2.4 的 16 条控制集仍标记为 `loaded=false`、`rerun=false`、`reusable=false`。新配置 [`../../config/rag/hybrid-p2_5.toml`](../../config/rag/hybrid-p2_5.toml) 默认关闭，正式路径仍为 P1。
+
+当前修复覆盖三处：地点意图的语义 Top200 后置地点类型过滤、两个关系端点命中后的 confirmed direct relation evidence 补全，以及 hard-anchor competitive 融合保护；同时为多关键词获取关联增加了结构化字段索引。精确、结构化和可靠多关键词词法目标受保护，向量只竞争剩余槽位。新的公开 dev 已通过 `16/16`，P1 非回归 Recall@20 与冻结基线同为 `0.98305`；固定 3 warm/5 cold 性能门禁也通过，最差 warm p95 `129.042 ms`、最差 cold 首结果 `1438.540 ms`；16 条自编补充挑战的 Recall@20、证据契约和状态准确率均为 `1.0`，边界与关系错误为 `0`。项目所有者据此将 P2.5 整体测试记为通过，并豁免独立 sealed acceptance。sealed 未执行、未生成 receipt/report；正式 Hybrid 是否启用仍是单独决策，当前保持 P1。执行入口与绑定见 [`../changes/p2-5-hybrid-repair/EXECUTION.md`](../changes/p2-5-hybrid-repair/EXECUTION.md)。
 
 ## 评测与下一步
 
@@ -77,5 +83,10 @@ P1 冻结验收指标：名称 Recall@5 `1.0000`、综合 Recall@20 `0.9831`、M
 | P1 acceptance | 64 | 已冻结的 P1 验收 |
 | P2 dev / acceptance | 32 / 16 | 初始 P2 Hybrid 对比与一次性验收 |
 | P2.1 dev / acceptance | 32 / 16 | P2.1 原协议资产；后续版本只复用 dev，不复用 acceptance |
+| P2.5 dev / 自编补充挑战 | 16 / 16 | 两套质量测试与性能门禁均通过；独立 sealed 经所有者豁免、未执行 |
+| P3 dev | 6 | 结构化答案生成开发场景；不固定完整自然语言措辞 |
+| P3 acceptance | 64 | 引用、不确定性、冲突、故障和结构化降级门禁；synthetic/public-safe |
 
-当前下一步不是继续调参，而是由独立保管方准备 P2.4 sealed metadata，并在另行授权后执行一次性 acceptance。若不执行，系统保持 P1；若执行失败，同样保持 P1。P3 可以在保留该回退边界的前提下继续设计供应商无关的答案层。
+P3 冻结 acceptance 的 64 条案例全部通过：事实 claim 引用覆盖率 `1.0`、无证据陈述 `0`、状态/置信度/检索状态/错误阶段准确率均为 `1.0`；28 条成功 claim 已逐条对照合成证据，未支持 claim 为 `0`。结果绑定 fixture build `p3-acceptance-fixture-v1`、provider `p3-acceptance-fake` 与逐查询本地报告，详见 [`../evaluation/P3-FINAL.md`](../evaluation/P3-FINAL.md)。
+
+P2.5 整体测试已经完成，不再等待外部 sealed 输入。当前待办是项目所有者确认 P1–P3 收尾，以及另行决定是否把通过测试的 P2.5 Hybrid 切换为正式 profile；在收到明确启用授权前继续保持 P1。真实托管 Provider、P4 构筑推荐和 P5 事件还原均为另行设计/授权事项，不属于现有能力。

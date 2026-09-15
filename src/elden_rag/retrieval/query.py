@@ -124,8 +124,8 @@ def clean_relation_terms(value: str, *, stopwords: Iterable[str]) -> tuple[str, 
     # established that the query is a relationship request.  This prevents an
     # entity name such as ``黄金树的恩惠`` from being split during exact search.
     text = normalize_user_query(value)
-    text = re.sub(r"(?:是什么关系|什么关系|效忠谁|追随者|追随谁|是谁的孩子|共同参与的?事件|参与了什么关键事件|同一身份|敌对关系?|配偶关系?|关系)$", " ", text)
-    text = re.sub(r"(?:吗|呢|？|\?)$", " ", text)
+    text = re.sub(r"(?:吗|呢|？|\?)$", "", text)
+    text = re.sub(r"(?:是什么关系|什么关系|效忠谁|追随者|追随谁|是谁的孩子|共同参与的?事件|参与了什么关键事件|同一身份|敌对(?:关系)?|配偶(?:关系)?|关系)$", " ", text)
     text = re.sub(r"[和与及跟同、,，]", " ", text)
     return meaningful_terms(text, stopwords=stopwords)
 

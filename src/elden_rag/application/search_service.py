@@ -26,7 +26,7 @@ from elden_rag.retrieval import (
     paginate_groups,
 )
 from elden_rag.retrieval.base import Candidate
-from elden_rag.retrieval.evidence_hydrator import EvidenceHydrator
+from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator
 from elden_rag.retrieval.hybrid import HybridConfig, HybridEngine, vector_route_allowed
 from elden_rag.retrieval.vector import VectorRetriever
 from elden_rag.retrieval.embedding import (
@@ -151,6 +151,72 @@ def _evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
     return str(row.get("entity_id") or "") == entity_id
 
 
+def _structured_fact_for_evidence(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Project structured rows so answer Bundles cannot lose their facts."""
+
+    payload = row.get("payload")
+    if isinstance(payload, Mapping):
+        return dict(payload)
+    keys_by_type = {
+        "fact": (
+            "fact_id",
+            "fact_type",
+            "theme",
+            "subtype",
+            "relation",
+            "basis",
+            "evidence",
+            "include_in_build",
+        ),
+        "acquisition": (
+            "acquisition_id",
+            "region",
+            "location",
+            "acquisition_type",
+            "source_entity_id",
+            "requirements",
+            "prerequisites",
+            "earliest_stage",
+            "is_repeatable",
+        ),
+        "stat": (
+            "stat_id",
+            "game_version",
+            "context",
+            "damage_types",
+            "requirements",
+            "scaling",
+            "weight",
+            "fp_cost",
+            "stamina_cost",
+            "status_buildup",
+            "upgrade_level",
+            "affinity",
+        ),
+        "relation": (
+            "relationship_id",
+            "source_entity_id",
+            "target_entity_id",
+            "relationship_type",
+            "relationship_category",
+            "directionality",
+            "confidence",
+            "certainty",
+            "assertion_type",
+            "inference_note",
+            "event_name",
+            "evidence",
+        ),
+    }
+    raw_type = str(row.get("evidence_type") or "")
+    value = {
+        key: row[key]
+        for key in keys_by_type.get(raw_type, ())
+        if row.get(key) is not None
+    }
+    return value or None
+
+
 class IndexNotReady(RuntimeError):
     """Raised when no validated immutable build can serve a request."""
 
@@ -166,6 +232,7 @@ class EvidenceView(_Model):
     evidence_type: str
     evidence_kind: str | None = None
     text: str | None = None
+    structured_fact: dict[str, Any] | None = None
     source_refs: list[dict[str, Any]] = Field(default_factory=list)
     game_version: str | None = None
     strength: str | None = None
@@ -214,8 +281,13 @@ class EntityResponse(_Model):
     build_id: str
     status: Literal["found", "unknown_entity"]
     entity: dict[str, Any] | None
-    evidence: list[EvidenceView]
-    relations: list[dict[str, Any]]
+    aliases: list[dict[str, Any]] = Field(default_factory=list)
+    facts: list[dict[str, Any]] = Field(default_factory=list)
+    stats: list[dict[str, Any]] = Field(default_factory=list)
+    acquisitions: list[dict[str, Any]] = Field(default_factory=list)
+    evidence: list[EvidenceView] = Field(default_factory=list)
+    relations: list[dict[str, Any]] = Field(default_factory=list)
+    related_entities: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class HealthResponse(_Model):
@@ -227,12 +299,16 @@ class HealthResponse(_Model):
     retrieval_profile: str | None = None
     backend: str | None = None
     degraded_reason: str | None = None
+    answering_status: Literal["ready", "disabled", "unavailable"] | None = None
+    answering_provider: str | None = None
 
 
 class VersionResponse(_Model):
     schema_version: str = API_SCHEMA_VERSION
     build_id: str | None
     application_version: str = __version__
+    answer_schema_version: int = 1
+    answer_runtime_version: str = "p3-answer-runtime-v1"
 
 
 class SearchService:
@@ -379,7 +455,12 @@ class SearchService:
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         self.close()
 
-    def search(self, request: SearchRequest) -> SearchResponse:
+    def search(
+        self,
+        request: SearchRequest,
+        *,
+        evidence_contract: EvidenceContract | None = None,
+    ) -> SearchResponse:
         timing = _SearchTiming(self.detailed_timing)
         planning_started = timing.begin()
         plan = self.planner.plan(request)
@@ -423,10 +504,23 @@ class SearchService:
         )
         p1_started = timing.begin()
         raw: dict[str, list[Candidate]] = defaultdict(list)
+        p25_relation_supplement = bool(
+            self.hybrid_engine is not None
+            and self.hybrid_engine.enabled
+            and self.hybrid_engine.config.relation_endpoint_supplement
+        )
         relation_candidates = (
             self._timed_formal_relation_candidates(
                 plan,
                 timing=timing,
+                anchor_ids=(
+                    (
+                        *plan.entity_anchor_ids,
+                        *plan.form_anchor_ids,
+                    )
+                    if p25_relation_supplement
+                    else ()
+                ),
             )
             if plan.relationship_enabled
             else []
@@ -457,7 +551,20 @@ class SearchService:
             # Multi-keyword intersection is ranked from lexical term coverage.
             # Structured rows describe one field at a time and add broad theme
             # noise while repeating a full table scan for every fallback pass.
-            channels = ("exact", "bm25")
+            # P2.5 additionally admits the structured association route: a
+            # multi-keyword query can describe an acquisition location that is
+            # absent from the item's text (for example, a Chinese region and
+            # an English Church location in the immutable metadata).
+            p25_structured_association = bool(
+                self.hybrid_engine is not None
+                and self.hybrid_engine.enabled
+                and self.hybrid_engine.config.config_version.startswith("p2_5-")
+            )
+            channels = (
+                ("exact", "structured", "bm25")
+                if p25_structured_association
+                else ("exact", "bm25")
+            )
         if plan.intent.value == "structured_filter" and plan.stat_context == "pvp":
             # An explicit PvP numeric request must never fall back to lexical
             # prose or shared/PvE evidence when no PvP structured row exists.
@@ -503,8 +610,39 @@ class SearchService:
                             "anchor_kind": "entity",
                             "anchor_reason": "explicit entity mention in long query",
                         }
+                if (
+                    channel == "structured"
+                    and self.hybrid_engine is not None
+                    and self.hybrid_engine.enabled
+                    and self.hybrid_engine.config.config_version.startswith("p2_5-")
+                    and plan.intent.value == "multi_keyword"
+                    and _accepts_keyword(
+                        self.retrievers[channel].retrieve,
+                        "association_only",
+                    )
+                ):
+                    # P2.5's wide structured budget is for acquisition
+                    # associations.  Let the retriever use field indexes for
+                    # region/location rows while retaining its historical
+                    # route for multi-keyword theme queries.
+                    retrieve_kwargs["association_only"] = True
+                retrieval_request = pass_request
+                if (
+                    channel == "structured"
+                    and self.hybrid_engine is not None
+                    and self.hybrid_engine.enabled
+                    and self.hybrid_engine.config.config_version.startswith("p2_5-")
+                    and plan.intent.value == "multi_keyword"
+                ):
+                    retrieval_request = replace(
+                        pass_request,
+                        limit=max(
+                            pass_request.limit,
+                            self.hybrid_engine.config.vector_search_k,
+                        ),
+                    )
                 candidates = self.retrievers[channel].retrieve(
-                    pass_request,
+                    retrieval_request,
                     **retrieve_kwargs,
                 )
                 candidates = self._annotate_admission(
@@ -512,6 +650,28 @@ class SearchService:
                     plan,
                     channel=channel,
                 )
+                if (
+                    channel == "structured"
+                    and self.hybrid_engine is not None
+                    and self.hybrid_engine.enabled
+                    and self.hybrid_engine.config.config_version.startswith("p2_5-")
+                    and plan.intent.value == "multi_keyword"
+                ):
+                    acquisition_candidates = tuple(
+                        candidate
+                        for candidate in candidates
+                        if any(
+                            str(field).startswith("acquisition.")
+                            for field in candidate.matched_fields
+                        )
+                    )
+                    if acquisition_candidates:
+                        # The structured retriever may also return theme facts
+                        # for the same region.  Those facts are not the
+                        # acquisition association being asked for and can
+                        # consume the fixed structured fetch budget before a
+                        # valid location row reaches fusion.
+                        candidates = acquisition_candidates
                 if channel == "bm25" and p22_competitive_bm25 and skip_bm25_for_p1:
                     candidates = tuple(
                         replace(
@@ -554,6 +714,51 @@ class SearchService:
             # noise and makes three-term searches several seconds slower.
             if pass_has_candidates:
                 break
+        if plan.relationship_enabled and p25_relation_supplement:
+            # A relationship question can contain role words instead of a
+            # catalog alias (for example “半狼骑士…哪位女巫”).  When lexical or
+            # structured P1 retrieval has already returned both endpoints,
+            # close the database-backed relation loop before fusion so the
+            # endpoint entities carry the confirmed relation row as evidence.
+            endpoint_ids = tuple(
+                dict.fromkeys(
+                    candidate.entity_id
+                    for channel in ("exact", "structured", "bm25")
+                    for candidate in raw[channel]
+                )
+            )
+            endpoint_relation_candidates = self._timed_formal_relation_candidates(
+                plan,
+                timing=timing,
+                endpoint_ids=endpoint_ids,
+            )
+            existing_relation_keys = {
+                (candidate.entity_id, evidence_id)
+                for candidate in raw["structured"]
+                for evidence_id in candidate.diagnostics.get("relationship_ids", ())
+            }
+            supplemented: list[Candidate] = []
+            for candidate in endpoint_relation_candidates:
+                relation_ids = tuple(
+                    str(value)
+                    for value in candidate.diagnostics.get("relationship_ids", ())
+                    if str(value)
+                )
+                if any(
+                    (candidate.entity_id, relation_id) not in existing_relation_keys
+                    for relation_id in relation_ids
+                ):
+                    supplemented.append(candidate)
+                    existing_relation_keys.update(
+                        (candidate.entity_id, relation_id)
+                        for relation_id in relation_ids
+                    )
+            if supplemented:
+                # The structured channel has a fixed fetch budget.  Relation
+                # evidence is a protected supplement, so it must be visible
+                # before ordinary lexical rows rather than appended after the
+                # budget and discarded by RRF admission.
+                raw["structured"][0:0] = supplemented
         timing.end("p1_retrieval", p1_started)
         for channel in ("exact", "structured", "bm25"):
             timing.ensure_sub("p1_retrieval", channel)
@@ -579,6 +784,17 @@ class SearchService:
                 )
                 if vector_allowed:
                     started = time.perf_counter()
+                    location_post_filter = bool(
+                        self.hybrid_engine.config.location_entity_type_post_filter
+                        and plan.intent.value == "location"
+                    )
+                    vector_retrieve_kwargs: dict[str, Any] = {}
+                    retrieve_callable = getattr(self.vector_retriever, "retrieve", None)
+                    if location_post_filter and callable(retrieve_callable) and _accepts_keyword(
+                        retrieve_callable,
+                        "post_filter_entity_types",
+                    ):
+                        vector_retrieve_kwargs["post_filter_entity_types"] = True
                     try:
                         timed_retrieve = getattr(
                             self.vector_retriever, "retrieve_with_timings", None
@@ -589,12 +805,27 @@ class SearchService:
                             and _accepts_keyword(timed_retrieve, "timing_sink")
                         ):
                             vector_timing_available = True
+                            timed_vector_kwargs = dict(vector_retrieve_kwargs)
+                            if (
+                                "post_filter_entity_types" in timed_vector_kwargs
+                                and not _accepts_keyword(
+                                    timed_retrieve,
+                                    "post_filter_entity_types",
+                                )
+                            ):
+                                timed_vector_kwargs.pop("post_filter_entity_types", None)
+                            vector_request = self._vector_request(plan.request)
                             vector_candidates = timed_retrieve(
-                                plan.request,
+                                vector_request,
                                 timing_sink=vector_subtimings,
+                                **timed_vector_kwargs,
                             )
                         else:
-                            vector_candidates = self.vector_retriever.retrieve(plan.request)
+                            vector_request = self._vector_request(plan.request)
+                            vector_candidates = self.vector_retriever.retrieve(
+                                vector_request,
+                                **vector_retrieve_kwargs,
+                            )
                     except Exception as exc:  # atomic route failure -> complete P1 fallback
                         vector_allowed = False
                         degraded_reason = f"vector route unavailable: {type(exc).__name__}"
@@ -674,6 +905,10 @@ class SearchService:
             hydration_kwargs = {}
             if self.detailed_timing and _accepts_keyword(hydration_callable, "collect_timings"):
                 hydration_kwargs["collect_timings"] = True
+            if evidence_contract is not None:
+                if not _accepts_keyword(hydration_callable, "contract"):
+                    raise TypeError("evidence hydrator does not accept an explicit contract")
+                hydration_kwargs["contract"] = evidence_contract
             hydration = hydration_callable(
                 plan,
                 tuple((*main_candidates, *weak_candidates)),
@@ -794,6 +1029,15 @@ class SearchService:
                 "backend": backend,
                 "vector_allowed": vector_allowed,
                 "vector_admitted": bool(raw.get("vector")),
+                "vector_entity_type_filter": (
+                    "post_filter"
+                    if (
+                        self.hybrid_engine is not None
+                        and self.hybrid_engine.config.location_entity_type_post_filter
+                        and plan.intent.value == "location"
+                    )
+                    else "pre_filter"
+                ),
                 "evidence_hydration": hydration.as_dict() if hydration is not None else None,
                 "admission_mode": (
                     self.hybrid_engine.config.admission_mode
@@ -827,17 +1071,38 @@ class SearchService:
         self._attach_timing(response.query_plan, timing)
         return response
 
+    def _vector_request(self, request: SearchRequest) -> SearchRequest:
+        """Expose the configured semantic Top-K to the fusion stage.
+
+        P1 uses the request limit as its channel budget.  P2.5 has a separate
+        frozen ``vector_search_k`` budget: the vector channel must return all
+        semantic Top200 candidates so post-filtering and admission can decide
+        what belongs in the final Top20.  This only changes the private
+        request sent to the attached vector retriever.
+        """
+
+        if self.hybrid_engine is None:
+            return request
+        search_k = int(self.hybrid_engine.config.vector_search_k)
+        if search_k <= request.limit:
+            return request
+        return replace(request, limit=search_k)
+
     def _timed_formal_relation_candidates(
         self,
         plan: Any,
         *,
         timing: _SearchTiming,
+        anchor_ids: tuple[str, ...] = (),
+        endpoint_ids: tuple[str, ...] = (),
     ) -> list[Candidate]:
         started = timing.begin()
         values = self._formal_relation_candidates(
             plan.keywords,
             query=plan.normalized_query,
             entity_types=plan.entity_types,
+            anchor_ids=anchor_ids,
+            endpoint_ids=endpoint_ids,
         )
         timing.end_sub(
             "p1_retrieval",
@@ -853,8 +1118,10 @@ class SearchService:
         *,
         query: str | None = None,
         entity_types: tuple[str, ...] = (),
+        anchor_ids: tuple[str, ...] = (),
+        endpoint_ids: tuple[str, ...] = (),
     ) -> list[Candidate]:
-        """Project confirmed relation rows for named or embedded endpoints.
+        """Project curated relation rows for named or embedded endpoints.
 
         Relationship questions are often phrased as ``半狼布莱泽侍奉的
         主人`` rather than as a separator-delimited list.  Use exact alias
@@ -871,6 +1138,11 @@ class SearchService:
             }
             for keyword in keywords
         ]
+        anchor_groups.extend(
+            {str(entity_id)}
+            for entity_id in anchor_ids
+            if str(entity_id)
+        )
         normalized_query = normalize_user_query(query or "")
         if normalized_query:
             embedded: dict[str, set[str]] = defaultdict(set)
@@ -897,15 +1169,42 @@ class SearchService:
                 merged_groups.append(set(group))
         anchor_groups = merged_groups
         anchor_ids = set().union(*anchor_groups) if anchor_groups else set()
-        if not anchor_ids:
+        endpoint_id_set = {str(entity_id) for entity_id in endpoint_ids if str(entity_id)}
+        relation_lookup_ids = endpoint_id_set or anchor_ids
+        if not relation_lookup_ids:
             return []
         relations = {
             str(row["relationship_id"]): row
-            for entity_id in anchor_ids
+            for entity_id in relation_lookup_ids
             for row in self.repository.relations_for_entity(entity_id, limit=10000)
-            if str(row.get("certainty") or "").casefold() == "confirmed"
+            if (
+                (
+                    endpoint_id_set
+                    and {
+                        str(row.get("source_entity_id") or ""),
+                        str(row.get("target_entity_id") or ""),
+                    } <= endpoint_id_set
+                    and str(row.get("certainty") or "").casefold() == "confirmed"
+                    and str(row.get("assertion_type") or "") == "direct_fact"
+                )
+                or (
+                    not endpoint_id_set
+                    and (
+                        (
+                            str(row.get("certainty") or "").casefold() == "confirmed"
+                            and str(row.get("assertion_type") or "") == "direct_fact"
+                        )
+                        or (
+                            str(row.get("certainty") or "").casefold() == "high"
+                            and str(row.get("assertion_type") or "") == "plot_inference"
+                            and bool(row.get("inference_note"))
+                        )
+                    )
+                )
+            )
             and (
-                len(anchor_groups) < 2
+                endpoint_id_set
+                or len(anchor_groups) < 2
                 or all(
                     {
                         str(row["source_entity_id"]),
@@ -935,8 +1234,24 @@ class SearchService:
                         build_id=self.build_id,
                         reasons=(f"正式关系记录命中: {relationship_id}",),
                         diagnostics={
+                            "entity_type": (
+                                str(entity.get("entity_type") or "unknown")
+                                if isinstance(entity, Mapping)
+                                else "unknown"
+                            ),
                             "relation_layer": "direct",
                             "relationship_ids": (relationship_id,),
+                            "required_relationship_ids": (relationship_id,),
+                            "confirmed_relation": (
+                                str(row.get("certainty") or "").casefold() == "confirmed"
+                                and str(row.get("assertion_type") or "") == "direct_fact"
+                            ),
+                            "relation_endpoints": endpoints,
+                            "relation_candidate_source": (
+                                "p2_5_endpoint_supplement"
+                                if endpoint_id_set
+                                else "formal_alias"
+                            ),
                             "matched_terms": keywords,
                         },
                     )
@@ -950,9 +1265,13 @@ class SearchService:
                 build_id=self.build_id,
                 status="unknown_entity",
                 entity=None,
-                evidence=[],
-                relations=[],
             )
+        aliases = list(self.repository.aliases_for_entity(entity_id))
+        facts = list(self.repository.facts_for_entities((entity_id,)).get(entity_id, ()))
+        stats = list(self.repository.stats_for_entities((entity_id,)).get(entity_id, ()))
+        acquisitions = list(
+            self.repository.acquisitions_for_entities((entity_id,)).get(entity_id, ())
+        )
         chunks = self.repository.chunks_for_entity(entity_id, limit=100)
         evidence = [
             self._project_evidence(str(chunk["evidence_id"]), entity_id=entity_id)
@@ -961,13 +1280,51 @@ class SearchService:
         ]
         relations = list(self.repository.relations_for_entity(entity_id))
         if self.profile is Profile.PUBLIC_DEMO:
+            aliases = [self._public_detail_row(value) for value in aliases]
+            manifest = self.repository.manifest
+            if (
+                manifest.get("profile") == "public-demo"
+                and manifest.get("public_only") is True
+            ):
+                facts = [self._public_detail_row(value) for value in facts]
+                stats = [self._public_detail_row(value) for value in stats]
+                acquisitions = [
+                    self._public_detail_row(
+                        value,
+                        drop=("local_param_row_id", "source_flag_id", "source_record_id"),
+                    )
+                    for value in acquisitions
+                ]
+            else:
+                # Structured rows do not carry a per-row public-release bit.
+                # Only an audited public release manifest may expose them.
+                facts = []
+                stats = []
+                acquisitions = []
             relations = [self._public_relation(relation) for relation in relations]
+        endpoint_ids = {
+            str(value)
+            for relation in relations
+            for value in (
+                relation.get("source_entity_id"),
+                relation.get("target_entity_id"),
+            )
+            if value and str(value) != entity_id
+        }
+        related_entities = list(
+            self.repository.get_entities_many(sorted(endpoint_ids)).values()
+        )
         return EntityResponse(
             build_id=self.build_id,
             status="found",
             entity=entity,
+            aliases=aliases,
+            facts=facts,
+            stats=stats,
+            acquisitions=acquisitions,
             evidence=[item for item in evidence if item is not None],
             relations=relations,
+            related_entities=related_entities,
         )
 
     def health(self) -> HealthResponse:
@@ -1103,12 +1460,25 @@ class SearchService:
 
         if not candidates:
             return ()
-        p22 = self.hybrid_engine is not None and self.hybrid_engine.config.admission_mode in {
+        admission_enabled = self.hybrid_engine is not None and self.hybrid_engine.config.admission_mode in {
+            "protected_incremental",
             "hard_anchor_competitive",
             "hard_anchor_rrf",
         }
-        if not p22:
+        if not admission_enabled:
             return candidates
+        protected_incremental = (
+            self.hybrid_engine is not None
+            and self.hybrid_engine.config.admission_mode == "protected_incremental"
+        )
+        p25_repair = bool(
+            self.hybrid_engine is not None
+            and (
+                self.hybrid_engine.config.config_version.startswith("p2_5-")
+                or self.hybrid_engine.config.location_entity_type_post_filter
+                or self.hybrid_engine.config.relation_endpoint_supplement
+            )
+        )
         explicit_fields = set(
             str(value)
             for value in (getattr(plan, "diagnostics", {}).get("explicit_filter_fields", ()) or ())
@@ -1152,6 +1522,74 @@ class SearchService:
                 elif explicit_fields:
                     admission = "hard_anchor"
                     reason = "explicit structured filter"
+                elif (
+                    p25_repair
+                    and intent == "multi_keyword"
+                    and {"acquisition.region", "acquisition.location"}
+                    <= {str(value) for value in candidate.matched_fields}
+                ):
+                    # A multilingual acquisition association is a
+                    # deterministic structured anchor even when the item's
+                    # description contains none of the query's location
+                    # words.  Keep it ahead of semantic/lexical competition;
+                    # vector remains an incremental source only.
+                    admission = "hard_anchor"
+                    reason = "protected P2.5 structured acquisition association"
+                elif (protected_incremental or p25_repair) and intent in {
+                    "acquisition",
+                    "theme",
+                    "structured_filter",
+                    "location",
+                }:
+                    # These deterministic P1 routes are hard anchors in both
+                    # the protected-incremental mode and the P2.5 repair
+                    # mode.  P2.5 still lets non-anchor BM25/vector results
+                    # compete for the remaining output slots.
+                    admission = "hard_anchor"
+                    reason = "protected P1 structured route"
+            elif channel == "bm25" and (protected_incremental or p25_repair):
+                matched_fields = {str(value) for value in candidate.matched_fields}
+                all_terms = bool(diagnostics.get("all_terms")) or "all_terms" in matched_fields
+                # The lexical channel stores CJK bigrams for matching, while
+                # the planner exposes surface query phrases.  Prefer the
+                # producer's surface-term projection so a valid 2/3
+                # multi-keyword hit is not mistaken for one-third coverage.
+                matched_terms_raw = diagnostics.get(
+                    "surface_matched_terms",
+                    diagnostics.get("matched_terms", ()),
+                )
+                if isinstance(matched_terms_raw, str):
+                    matched_terms = {matched_terms_raw}
+                elif isinstance(matched_terms_raw, (tuple, list, set, frozenset)):
+                    matched_terms = {str(value) for value in matched_terms_raw if str(value)}
+                else:
+                    matched_terms = set()
+                query_terms = {
+                    str(value)
+                    for value in (getattr(plan, "keywords", ()) or ())
+                    if str(value)
+                }
+                required_terms = max(2, (2 * len(query_terms) + 2) // 3) if query_terms else 2
+                reliable_multi_keyword = (
+                    p25_repair
+                    and intent == "multi_keyword"
+                    and len(query_terms) >= 2
+                    and (
+                        (
+                            float(diagnostics.get("surface_term_coverage"))
+                            if diagnostics.get("surface_term_coverage") is not None
+                            else len(matched_terms & query_terms) / len(query_terms)
+                        )
+                        >= (required_terms / len(query_terms))
+                    )
+                )
+                if all_terms or reliable_multi_keyword:
+                    admission = "hard_anchor"
+                    reason = (
+                        "protected P1 full-term lexical anchor"
+                        if all_terms
+                        else "protected P1 multi-keyword lexical anchor"
+                    )
             diagnostics["admission_class"] = admission
             diagnostics["admission_reason"] = reason
             values.append(replace(candidate, diagnostics=diagnostics))
@@ -1214,12 +1652,15 @@ class SearchService:
             evidence_type=str(row.get("evidence_type", "unknown")),
             evidence_kind=row.get("evidence_kind"),
             text=row.get("text"),
+            structured_fact=_structured_fact_for_evidence(row),
             source_refs=source_refs,
             game_version=row.get("game_version"),
             strength=row.get("evidence_strength"),
             publicly_releasable=(
                 bool(row["publicly_releasable"])
                 if row.get("publicly_releasable") is not None
+                else True
+                if self.profile is Profile.PUBLIC_DEMO
                 else None
             ),
         )
@@ -1248,6 +1689,28 @@ class SearchService:
             for item in relation.get("evidence", [])
             if isinstance(item, Mapping)
         ]
+        return value
+
+    @classmethod
+    def _public_detail_row(
+        cls,
+        row: Mapping[str, Any],
+        *,
+        drop: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """Remove local-only provenance fields from public detail payloads."""
+
+        value = {
+            key: item
+            for key, item in row.items()
+            if key != "build_id" and key not in drop
+        }
+        if "source_refs" in value:
+            value["source_refs"] = [
+                cls._public_source_ref(item)
+                for item in value.get("source_refs", [])
+                if isinstance(item, Mapping)
+            ]
         return value
 
     @staticmethod

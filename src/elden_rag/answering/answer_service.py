@@ -1,0 +1,791 @@
+"""Application service connecting retrieval, Evidence Bundles and providers."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+import math
+import time
+from typing import Any, Protocol
+
+from elden_rag.application.search_service import SearchResponse
+from elden_rag.domain.answer import (
+    AnswerRequest,
+    AnswerResponse,
+    EvidenceBundle,
+    EvidenceSourceRef,
+    Evidence,
+    ModelMetadata,
+    ProviderOutput,
+    SearchRequestRef,
+)
+from elden_rag.retrieval import SearchRequest, StructuredFilters
+from elden_rag.retrieval.pagination import CursorError, CursorMismatch
+
+from .bundle import BundleDataScope, EvidenceBundleBuilder
+from .citations import CitationAuditPolicy, audit_citations
+from .fallback import build_structured_fallback
+from .generator import AnswerGenerator, GenerationConfig, GenerationResult
+from .providers.base import (
+    ProviderConfigurationError,
+    ProviderError,
+)
+
+
+class SearchServiceLike(Protocol):
+    """The small read-only retrieval surface needed by ``AnswerService``."""
+
+    build_id: str
+
+    def search(self, request: SearchRequest) -> SearchResponse:
+        ...
+
+
+class AnswerServiceConfigurationError(ValueError):
+    """Raised when a query answer has no configured retrieval service."""
+
+
+ANSWER_RUNTIME_VERSION = "p3-answer-runtime-v1"
+MAX_RETRIES = 3
+MAX_RETRY_BACKOFF_SECONDS = 5.0
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedAnswerInput:
+    bundle: EvidenceBundle
+    retrieval_response: SearchResponse | None = None
+
+
+def _coerce_request(
+    request: AnswerRequest | EvidenceBundle | SearchRequest | Mapping[str, Any] | str,
+) -> AnswerRequest:
+    if isinstance(request, AnswerRequest):
+        return request
+    if isinstance(request, EvidenceBundle):
+        return AnswerRequest(evidence_bundle=request)
+    if isinstance(request, SearchRequest):
+        return AnswerRequest(search_request=request)
+    if isinstance(request, str):
+        return AnswerRequest(query=request)
+    if isinstance(request, Mapping):
+        return AnswerRequest.model_validate(request)
+    raise TypeError(
+        "answer request must be AnswerRequest, EvidenceBundle, SearchRequest, a mapping, or a string"
+    )
+
+
+def _search_request(reference: SearchRequestRef) -> SearchRequest:
+    return SearchRequest(
+        query=reference.query,
+        entity_types=reference.entity_types,
+        content_scope=reference.content_scope,
+        stat_context=reference.stat_context,
+        limit=reference.limit,
+        limit_per_group=reference.limit_per_group,
+        require_all_terms=reference.require_all_terms,
+        filters=StructuredFilters.from_mapping(reference.filters),
+        cursor=reference.cursor,
+    )
+
+
+def _profile_value(service: Any) -> str | None:
+    value = getattr(service, "profile", None)
+    if value is None:
+        return None
+    text = str(getattr(value, "value", value)).strip()
+    return text or None
+
+
+def _scrub_bundle_sources(
+    bundle: EvidenceBundle,
+    *,
+    public_boundary: bool,
+) -> EvidenceBundle:
+    """Remove local file/path fields before a public or remote response."""
+
+    if not public_boundary or not bundle.evidence:
+        return bundle
+    scrubbed: list[Evidence] = []
+    for evidence in bundle.evidence:
+        refs: list[EvidenceSourceRef] = []
+        for source in evidence.source_refs:
+            updates = {"file": None, "path": None}
+            safe = source.model_copy(update=updates)
+            if not any(
+                (
+                    safe.source_id,
+                    safe.dataset,
+                    safe.record_ids,
+                    safe.repository_url,
+                    safe.url,
+                )
+            ):
+                safe = safe.model_copy(
+                    update={"source_id": f"redacted:{evidence.evidence_id}"}
+                )
+            refs.append(safe)
+        scrubbed.append(evidence.model_copy(update={"source_refs": tuple(refs)}))
+    return bundle.model_copy(update={"evidence": tuple(scrubbed)})
+
+
+def _confidence_for_output(output: ProviderOutput) -> str:
+    if output.status == "refused":
+        return "refused"
+    if output.status != "ok":
+        return "uncertain"
+    levels = {claim.confidence for claim in output.claims}
+    if "uncertain" in levels:
+        return "uncertain"
+    if "qualified" in levels:
+        return "qualified"
+    return "supported"
+
+
+def _response_from_generation(
+    bundle: EvidenceBundle,
+    result: GenerationResult,
+    *,
+    fallback: dict[str, Any] | None = None,
+    citation_policy: CitationAuditPolicy | None = None,
+) -> AnswerResponse:
+    output = result.output
+    generation_diagnostics = dict(result.diagnostics)
+    generation_diagnostics.setdefault("provider_status", output.status)
+    if output.refusal_reason is not None:
+        generation_diagnostics["refusal_present"] = True
+    audit = audit_citations(output, bundle, policy=citation_policy)
+    generation_diagnostics["citation_audit"] = audit.as_dict()
+    if output.status == "ok" and not audit.passed:
+        generation_diagnostics["provider_status"] = "rejected_by_citation_audit"
+        generation_diagnostics["citation_audit_failed"] = True
+        return AnswerResponse(
+            build_id=bundle.build_id,
+            query=bundle.query,
+            status="provider_error",
+            answer=None,
+            evidence=bundle.evidence,
+            claims=(),
+            confidence="uncertain",
+            retrieval_diagnostics=dict(bundle.diagnostics),
+            generation_diagnostics=generation_diagnostics,
+            model=result.model,
+            error={
+                "category": audit.error_category,
+                "message": audit.error_message,
+                "retryable": False,
+                "stage": "generation",
+            },
+            fallback=fallback,
+        )
+    if output.status != "ok" and fallback is not None:
+        generation_diagnostics["structured_fallback"] = True
+    visible_fallback = fallback if output.status != "ok" else None
+    return AnswerResponse(
+        build_id=bundle.build_id,
+        query=bundle.query,
+        status=output.status,
+        answer=output.answer,
+        evidence=bundle.evidence,
+        claims=output.claims if output.status == "ok" else (),
+        confidence=_confidence_for_output(output),
+        retrieval_diagnostics=dict(bundle.diagnostics),
+        generation_diagnostics=generation_diagnostics,
+        model=result.model,
+        error=None,
+        fallback=visible_fallback,
+    )
+
+
+def _model_metadata(generator: AnswerGenerator) -> ModelMetadata | None:
+    return generator.metadata
+
+
+class AnswerService:
+    """Build a bundle when needed, then invoke one replaceable generator.
+
+    Retrieval and generation remain separate: a provider is never given a
+    search service, and an existing bundle is consumed as-is.  Provider output
+    is audited locally before it can become a factual answer; failures retain
+    a structured-search projection instead of inventing a natural-language
+    fallback.
+    """
+
+    service_version = "p3-answer-service-v1"
+
+    def __init__(
+        self,
+        provider: Any | None = None,
+        *,
+        search_service: SearchServiceLike | None = None,
+        bundle_builder: EvidenceBundleBuilder | None = None,
+        generator: AnswerGenerator | None = None,
+        generation_config: GenerationConfig | None = None,
+        providers: Mapping[str, Any] | None = None,
+        citation_policy: CitationAuditPolicy | Mapping[str, Any] | None = None,
+        remote: bool = False,
+        allow_proprietary_text: bool = False,
+    ) -> None:
+        if generator is not None and (provider is not None or generation_config is not None):
+            raise ValueError("generator cannot be combined with provider or generation_config")
+        if type(remote) is not bool or type(allow_proprietary_text) is not bool:
+            raise TypeError("remote and allow_proprietary_text must be booleans")
+        self.search_service = search_service
+        self.remote = remote
+        self.allow_proprietary_text = allow_proprietary_text
+        self.bundle_builder = bundle_builder or EvidenceBundleBuilder(
+            remote=remote,
+            allow_proprietary_text=allow_proprietary_text,
+        )
+        self.generator = generator or AnswerGenerator(
+            provider,
+            config=generation_config,
+        )
+        if citation_policy is None:
+            self.citation_policy = CitationAuditPolicy()
+        elif isinstance(citation_policy, CitationAuditPolicy):
+            self.citation_policy = citation_policy
+        elif isinstance(citation_policy, Mapping):
+            self.citation_policy = CitationAuditPolicy.from_mapping(citation_policy)
+        else:
+            raise TypeError("citation_policy must be CitationAuditPolicy or a mapping")
+        self.providers = dict(providers or {})
+        if any(not str(key).strip() for key in self.providers):
+            raise ValueError("provider registry keys must be non-empty")
+
+    @property
+    def provider(self) -> Any | None:
+        return self.generator.provider
+
+    @property
+    def metadata(self) -> ModelMetadata | None:
+        return _model_metadata(self.generator)
+
+    def _prepare_existing_bundle(self, bundle: EvidenceBundle) -> EvidenceBundle:
+        """Re-apply an explicit remote/public boundary before model access."""
+
+        public_scope = bundle.data_scope == "public-demo"
+        if not self.remote and not public_scope:
+            return bundle
+        filtered = self.bundle_builder.build(
+            bundle,
+            query=bundle.query,
+            build_id=bundle.build_id,
+            retrieval_profile=bundle.retrieval_profile,
+            data_scope=bundle.data_scope,
+            bundle_id=bundle.bundle_id,
+            public_only=True if public_scope else None,
+            remote=True if self.remote else None,
+            allow_proprietary_text=True if self.allow_proprietary_text else None,
+        )
+        filtered = _scrub_bundle_sources(
+            filtered,
+            public_boundary=self.remote or public_scope,
+        )
+        if not bundle.is_generatable and filtered.status == "ready":
+            filtered = filtered.model_copy(
+                update={
+                    "status": bundle.status,
+                    "diagnostics": {
+                        **filtered.diagnostics,
+                        "answer_gate": {
+                            "status": bundle.status,
+                            "reason": "upstream_bundle_ineligible",
+                            "provider_called": False,
+                        },
+                    },
+                }
+            )
+        return filtered
+
+    def _bundle_from_search_response(
+        self,
+        response: SearchResponse,
+        *,
+        query: str | None = None,
+    ) -> EvidenceBundle:
+        """Build a Bundle while retaining the immutable response for fallback."""
+
+        scope_value = _profile_value(self.search_service)
+        scope: BundleDataScope | None = (
+            scope_value if scope_value in {"local-full", "public-demo"} else None
+        )  # type: ignore[assignment]
+        bundle = self.bundle_builder.build(
+            response,
+            query=query,
+            build_id=response.build_id,
+            data_scope=scope,
+            public_only=True if scope == "public-demo" else None,
+            remote=True if self.remote else None,
+            allow_proprietary_text=True if self.allow_proprietary_text else None,
+        )
+        bundle = _scrub_bundle_sources(
+            bundle,
+            public_boundary=self.remote or scope == "public-demo",
+        )
+        if response.status == "ambiguous":
+            diagnostics = dict(bundle.diagnostics)
+            diagnostics["answer_gate"] = {
+                "status": "insufficient_evidence",
+                "reason": "ambiguous_query",
+                "provider_called": False,
+            }
+            bundle = bundle.model_copy(
+                update={
+                    "status": "insufficient_evidence",
+                    "diagnostics": diagnostics,
+                }
+            )
+        return bundle
+
+    def _prepare_request(self, request: AnswerRequest) -> _PreparedAnswerInput:
+        if request.evidence_bundle is not None:
+            return _PreparedAnswerInput(
+                bundle=self._prepare_existing_bundle(request.evidence_bundle),
+            )
+        if request.search_request is None:
+            raise AnswerServiceConfigurationError(
+                "answer request did not resolve to a search request or EvidenceBundle"
+            )
+        if self.search_service is None:
+            raise AnswerServiceConfigurationError(
+                "search_service is required when AnswerRequest has no EvidenceBundle"
+            )
+        response = self.search_service.search(_search_request(request.search_request))
+        return _PreparedAnswerInput(
+            bundle=self._bundle_from_search_response(response, query=request.query),
+            retrieval_response=response,
+        )
+
+    def _bundle_from_request(self, request: AnswerRequest) -> EvidenceBundle:
+        """Compatibility helper retained for callers inspecting the boundary."""
+
+        return self._prepare_request(request).bundle
+
+    def _generator_for(self, provider_id: str | None) -> AnswerGenerator:
+        if provider_id is None:
+            return self.generator
+        metadata = self.generator.metadata
+        if metadata is not None and metadata.provider_id == provider_id:
+            return self.generator
+        provider = self.providers.get(provider_id)
+        if provider is None:
+            raise ProviderConfigurationError("requested provider is not configured")
+        return AnswerGenerator(
+            provider,
+            prompt_builder=self.generator.prompt_builder,
+            config=self.generator.config,
+        )
+
+    def _fallback_payload(
+        self,
+        bundle: EvidenceBundle,
+        retrieval_response: SearchResponse | None,
+        *,
+        reason: str,
+        error_category: str | None = None,
+    ) -> dict[str, Any]:
+        public_boundary = self.remote or bundle.data_scope == "public-demo"
+        allowed_ids = (
+            bundle.evidence_ids
+            if public_boundary
+            else None
+        )
+        return build_structured_fallback(
+            retrieval_response or bundle,
+            reason=reason,
+            error_category=error_category,
+            bundle=bundle,
+            query=bundle.query,
+            build_id=bundle.build_id,
+            allowed_evidence_ids=allowed_ids,
+            public_only=public_boundary,
+        )
+
+    def _error_response(
+        self,
+        bundle: EvidenceBundle,
+        generator: AnswerGenerator,
+        error: ProviderError,
+        *,
+        retrieval_response: SearchResponse | None = None,
+    ) -> AnswerResponse:
+        prompt = generator.build_prompt(bundle)
+        diagnostics = generator.diagnostics_for(
+            bundle,
+            prompt=prompt,
+            invoked=True,
+        )
+        diagnostics["error_category"] = error.code
+        diagnostics["provider_error"] = True
+        diagnostics["stage"] = "generation"
+        diagnostics["structured_fallback"] = True
+        return AnswerResponse(
+            build_id=bundle.build_id,
+            query=bundle.query,
+            status="provider_error",
+            answer=None,
+            evidence=bundle.evidence,
+            claims=(),
+            confidence="uncertain",
+            retrieval_diagnostics=dict(bundle.diagnostics),
+            generation_diagnostics=diagnostics,
+            model=_model_metadata(generator),
+            error=error.as_answer_error(),
+            fallback=self._fallback_payload(
+                bundle,
+                retrieval_response,
+                reason=error.code,
+                error_category=error.code,
+            ),
+        )
+
+    @staticmethod
+    def _retrieval_error_category(error: Exception) -> str:
+        if isinstance(error, TimeoutError) or "timeout" in type(error).__name__.casefold():
+            return "retrieval_timeout"
+        if isinstance(error, (TypeError, ValueError, KeyError, AssertionError)):
+            return "retrieval_invalid"
+        return "retrieval_unavailable"
+
+    def _retrieval_error_response(
+        self,
+        request: AnswerRequest,
+        error: Exception,
+    ) -> AnswerResponse:
+        category = self._retrieval_error_category(error)
+        build_id = getattr(self.search_service, "build_id", None)
+        if build_id is None or not str(build_id).strip():
+            build_id = "unknown-build"
+        retryable = category in {"retrieval_timeout", "retrieval_unavailable"}
+        message = {
+            "retrieval_timeout": "retrieval request timed out",
+            "retrieval_unavailable": "retrieval service is unavailable",
+            "retrieval_invalid": "retrieval service returned invalid data",
+        }[category]
+        fallback = build_structured_fallback(
+            None,
+            reason=category,
+            error_category=category,
+            query=request.query,
+            build_id=str(build_id),
+        )
+        retrieval_diagnostics = {
+            "stage": "retrieval",
+            "retrieval_error": True,
+            "error_category": category,
+            "provider_called": False,
+            "fallback": "structured_search_unavailable",
+        }
+        generation_diagnostics = {
+            "stage": "retrieval",
+            "provider_invoked": False,
+            "structured_fallback": True,
+        }
+        return AnswerResponse(
+            build_id=str(build_id),
+            query=request.query or "unknown-query",
+            status="retrieval_error",
+            answer=None,
+            evidence=(),
+            claims=(),
+            confidence="uncertain",
+            retrieval_diagnostics=retrieval_diagnostics,
+            generation_diagnostics=generation_diagnostics,
+            model=None,
+            error={
+                "category": category,
+                "message": message,
+                "retryable": retryable,
+                "stage": "retrieval",
+            },
+            fallback=fallback,
+        )
+
+    def _answer_prepared(
+        self,
+        request: AnswerRequest,
+        prepared: _PreparedAnswerInput,
+        *,
+        timeout_seconds: float | None,
+    ) -> AnswerResponse:
+        bundle = prepared.bundle
+        fallback = (
+            self._fallback_payload(
+                bundle,
+                prepared.retrieval_response,
+                reason=bundle.status,
+            )
+            if not bundle.is_generatable
+            else None
+        )
+        timeout = request.timeout_seconds if timeout_seconds is None else timeout_seconds
+        if not bundle.is_generatable:
+            return _response_from_generation(
+                bundle,
+                self.generator.run(bundle, timeout_seconds=timeout),
+                fallback=fallback,
+                citation_policy=self.citation_policy,
+            )
+        try:
+            generator = self._generator_for(request.provider_id)
+        except ProviderError as error:
+            return self._error_response(
+                bundle,
+                self.generator,
+                error,
+                retrieval_response=prepared.retrieval_response,
+            )
+        try:
+            result = generator.run(bundle, timeout_seconds=timeout)
+        except ProviderError as error:
+            return self._error_response(
+                bundle,
+                generator,
+                error,
+                retrieval_response=prepared.retrieval_response,
+            )
+        return _response_from_generation(
+            bundle,
+            result,
+            fallback=self._fallback_payload(
+                bundle,
+                prepared.retrieval_response,
+                reason=(
+                    result.output.status
+                    if result.output.status != "ok"
+                    else "citation_audit_failed"
+                ),
+            ),
+            citation_policy=self.citation_policy,
+        )
+
+    def answer(
+        self,
+        request: AnswerRequest | EvidenceBundle | SearchRequest | Mapping[str, Any] | str,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> AnswerResponse:
+        """Return one structured answer response for a bundle or search request."""
+
+        normalized = _coerce_request(request)
+        try:
+            prepared = self._prepare_request(normalized)
+        except (CursorMismatch, CursorError):
+            # Cursor errors are transport-level request errors, not a model or
+            # retrieval outage; the CLI/API map them to their normal 409/422
+            # contract instead of turning them into a business answer status.
+            raise
+        except Exception as error:
+            return self._retrieval_error_response(normalized, error)
+        return self._answer_prepared(
+            normalized,
+            prepared,
+            timeout_seconds=timeout_seconds,
+        )
+
+    @staticmethod
+    def _validate_retry_options(
+        max_retries: int,
+        retry_backoff_seconds: float,
+    ) -> tuple[int, float]:
+        if type(max_retries) is not int or not 0 <= max_retries <= MAX_RETRIES:
+            raise ValueError(f"max_retries must be an integer between 0 and {MAX_RETRIES}")
+        if (
+            isinstance(retry_backoff_seconds, bool)
+            or not math.isfinite(float(retry_backoff_seconds))
+            or not 0.0 <= float(retry_backoff_seconds) <= MAX_RETRY_BACKOFF_SECONDS
+        ):
+            raise ValueError(
+                "retry_backoff_seconds must be finite and between 0 and "
+                f"{MAX_RETRY_BACKOFF_SECONDS:g}"
+            )
+        return max_retries, float(retry_backoff_seconds)
+
+    @staticmethod
+    def _with_runtime_diagnostics(
+        response: AnswerResponse,
+        *,
+        attempts: int,
+        max_retries: int,
+        retry_backoff_seconds: float,
+    ) -> AnswerResponse:
+        runtime = {
+            "runtime_version": ANSWER_RUNTIME_VERSION,
+            "attempts": attempts,
+            "retries": max(0, attempts - 1),
+            "max_retries": max_retries,
+            "retry_backoff_seconds": retry_backoff_seconds,
+            "bounded": True,
+        }
+        retrieval_diagnostics = dict(response.retrieval_diagnostics)
+        generation_diagnostics = dict(response.generation_diagnostics)
+        if response.error is not None and response.error.stage == "retrieval":
+            retrieval_diagnostics["answer_runtime"] = runtime
+        else:
+            generation_diagnostics["answer_runtime"] = runtime
+        return response.model_copy(
+            update={
+                "retrieval_diagnostics": retrieval_diagnostics,
+                "generation_diagnostics": generation_diagnostics,
+            }
+        )
+
+    def answer_with_retry(
+        self,
+        request: AnswerRequest | EvidenceBundle | SearchRequest | Mapping[str, Any] | str,
+        *,
+        timeout_seconds: float | None = None,
+        max_retries: int = 0,
+        retry_backoff_seconds: float = 0.0,
+    ) -> AnswerResponse:
+        """Answer with a bounded retry policy while preserving one Bundle per attempt.
+
+        Retrieval is retried only when it fails before a Bundle is available;
+        once retrieval succeeds, subsequent retries reuse the same prepared
+        Bundle.  Generation and retrieval errors remain explicit in the final
+        response and never expose provider payloads or exception chains.
+        """
+
+        max_retries, retry_backoff_seconds = self._validate_retry_options(
+            max_retries,
+            retry_backoff_seconds,
+        )
+        normalized = _coerce_request(request)
+        attempts = 0
+        max_attempts = max_retries + 1
+        response: AnswerResponse
+        prepared: _PreparedAnswerInput | None = None
+        while True:
+            attempts += 1
+            if prepared is None:
+                try:
+                    prepared = self._prepare_request(normalized)
+                except (CursorMismatch, CursorError):
+                    raise
+                except Exception as error:
+                    response = self._retrieval_error_response(normalized, error)
+                else:
+                    response = self._answer_prepared(
+                        normalized,
+                        prepared,
+                        timeout_seconds=timeout_seconds,
+                    )
+            else:
+                response = self._answer_prepared(
+                    normalized,
+                    prepared,
+                    timeout_seconds=timeout_seconds,
+                )
+            if (
+                response.error is None
+                or not response.error.retryable
+                or attempts >= max_attempts
+            ):
+                break
+            if retry_backoff_seconds:
+                delay = min(
+                    MAX_RETRY_BACKOFF_SECONDS,
+                    retry_backoff_seconds * (2 ** (attempts - 1)),
+                )
+                time.sleep(delay)
+        return self._with_runtime_diagnostics(
+            response,
+            attempts=attempts,
+            max_retries=max_retries,
+            retry_backoff_seconds=retry_backoff_seconds,
+        )
+
+    answer_with_retries = answer_with_retry
+
+    generate = answer
+    invoke = answer
+
+    def answer_bundle(
+        self,
+        bundle: EvidenceBundle,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> AnswerResponse:
+        """Convenience entry point for callers that already built a bundle."""
+
+        return self.answer(
+            AnswerRequest(evidence_bundle=bundle),
+            timeout_seconds=timeout_seconds,
+        )
+
+    def answer_from_search_response(
+        self,
+        response: SearchResponse,
+        *,
+        query: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> AnswerResponse:
+        """Build a Bundle from one frozen response and answer it."""
+
+        profile = _profile_value(self.search_service)
+        bundle = self.bundle_builder.build(
+            response,
+            query=query,
+            build_id=response.build_id,
+            data_scope=(profile if profile in {"local-full", "public-demo"} else None),
+            public_only=True if profile == "public-demo" else None,
+            remote=True if self.remote else None,
+            allow_proprietary_text=True if self.allow_proprietary_text else None,
+        )
+        bundle = _scrub_bundle_sources(
+            bundle,
+            public_boundary=self.remote or profile == "public-demo",
+        )
+        if response.status == "ambiguous":
+            bundle = bundle.model_copy(
+                update={
+                    "status": "insufficient_evidence",
+                    "diagnostics": {
+                        **bundle.diagnostics,
+                        "answer_gate": {
+                            "status": "insufficient_evidence",
+                            "reason": "ambiguous_query",
+                            "provider_called": False,
+                        },
+                    },
+                }
+            )
+        return self._answer_prepared(
+            AnswerRequest(evidence_bundle=bundle),
+            _PreparedAnswerInput(bundle=bundle, retrieval_response=response),
+            timeout_seconds=timeout_seconds,
+        )
+
+
+def answer_request(
+    request: AnswerRequest | EvidenceBundle | SearchRequest | Mapping[str, Any] | str,
+    *,
+    provider: Any | None = None,
+    search_service: SearchServiceLike | None = None,
+    generation_config: GenerationConfig | None = None,
+    citation_policy: CitationAuditPolicy | Mapping[str, Any] | None = None,
+    remote: bool = False,
+    allow_proprietary_text: bool = False,
+) -> AnswerResponse:
+    """Functional convenience wrapper around :class:`AnswerService`."""
+
+    return AnswerService(
+        provider,
+        search_service=search_service,
+        generation_config=generation_config,
+        citation_policy=citation_policy,
+        remote=remote,
+        allow_proprietary_text=allow_proprietary_text,
+    ).answer(request)
+
+
+__all__ = [
+    "ANSWER_RUNTIME_VERSION",
+    "AnswerService",
+    "AnswerServiceConfigurationError",
+    "MAX_RETRIES",
+    "MAX_RETRY_BACKOFF_SECONDS",
+    "CitationAuditPolicy",
+    "SearchServiceLike",
+    "answer_request",
+]

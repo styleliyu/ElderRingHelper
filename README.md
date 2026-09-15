@@ -1,6 +1,17 @@
 # 艾尔登法环本地知识库数据
 
-本项目用于个人 RAG 学习。当前流程使用 GitHub 数据快照，并补充从用户本地游戏安装只读提取的简体中文 DLC 文本；保留来源版本后进行本地分类和规范化，已完成 P1 可解释检索基线及 P2 系列 Hybrid 对比。P2.4 唯一候选已通过公开 dev、warm 和 cold 门禁，但外部 sealed acceptance 尚未创建或执行，因此正式路径仍冻结为 P1；Reranker 未触发，答案生成层尚未接入。
+这是一个证据优先、可解释、可回退的《艾尔登法环》本地检索与 RAG 工程作品集。项目从可独立运行的 P1 词法检索开始，用冻结黄金集决定 P2 Hybrid 是否值得采用，再在 P3 增加只消费 Evidence Bundle 的引用式回答、错误分层和公开合成演示。P1–P3 自动门禁现已完成；P2.5 的公开 dev、性能门禁和所有者认可的自编补充挑战均已通过，因此整体测试记为通过。原计划中的独立 sealed acceptance 经项目所有者豁免且未执行，正式检索仍保持 P1。系统不依赖真实厂商 SDK 即可完整复现，托管模型接入保留为可选后续集成。
+
+## 作品集速览
+
+| 能力 | 可核验结果 |
+|---|---|
+| P1 检索 | 名称 Recall@5 `1.0000`，综合 Recall@20 `0.9831`，结果引用覆盖率 `1.0000` |
+| P2 实验 | P2.5 整体测试通过：公开 dev `16/16`、性能门禁和自编补充挑战 `16/16` 均通过；独立 sealed 被所有者豁免，Hybrid 尚未切换为正式路径 |
+| P3 回答 | 64 条冻结验收全部通过；事实 claim 引用覆盖率 `1.0000`，无证据陈述 `0` |
+| 公开演示 | 5 条代表旅程，合成短数据、只读 SQLite、同源 `/v1` API、启动前发布审计 |
+
+[系统架构](docs/architecture/OVERVIEW.md) · [最终评测与失败案例](docs/evaluation/P3-FINAL.md) · [公开演示](demo/README.md) · [当前冻结状态](docs/project/CURRENT-STATE.md)
 
 ## 第一阶段数据源
 
@@ -54,7 +65,7 @@ python -m unittest discover -s tests -v
 python .\scripts\validate_phase1_dataset.py
 ```
 
-第二阶段已在第一阶段检查基础上完成文本切分、Embedding 对比、可关闭的本地向量索引、Hybrid 准入评测和阶段冻结；早期 P2/P2.1/P2.2 候选均未通过联合门禁，P2.4 已通过公开开发集与性能门禁但尚未进入 sealed acceptance，正式检索基线仍为 P1。答案生成按阶段和授权推进。
+第二阶段已在第一阶段检查基础上完成文本切分、Embedding 对比、可关闭的本地向量索引、Hybrid 准入评测和阶段冻结；早期 P2/P2.1/P2.2 候选均未通过联合门禁，P2.4 的原始候选通过公开开发集与性能门禁但未进入 sealed acceptance，P2.5 已修复地点召回、关系证据和 P1 锚点保护并通过新的公开 dev/性能门禁，正式检索基线仍为 P1。P3 已完成供应商无关答案契约、预算化 Bundle、结构化生成、引用审计、错误分层、安全降级、问答 CLI/API、运行诊断、合成公开数据、轻量演示以及最终冻结评测。真实厂商 SDK 不属于 P1–P3 退出门禁，当前公开验收保持无密钥、无网络可复现。
 
 当前正式/实验路径、构建版本、检索权重、切分、评测和性能参数集中记录在 [`docs/project/CURRENT-STATE.md`](docs/project/CURRENT-STATE.md)。
 
@@ -132,7 +143,19 @@ uv run elden-rag freeze-p2-2
 
 P2.2 acceptance 不是调参输入，只能在唯一 dev 候选锁定后从工作区外显式注入；缺少 sealed SHA/count/schema、已有 receipt/输出或候选未锁定时会 fail-closed。协议和复现说明见 [`evals/README.md`](evals/README.md) 与 [`docs/changes/p2-2-hybrid-recovery/DESIGN.md`](docs/changes/p2-2-hybrid-recovery/DESIGN.md)。
 
-P2.3 将 Embedding 运行时替换为本地 FP32 ONNX：四条可行性探针和冷启动门禁通过，完整 32 条 dev 的质量、证据和边界也通过，但 warm p95 `146.68 ms` 超过 `138.42 ms` 门槛，因此未锁定候选。P2.4 通过请求内证据复用降低重复仓储读取，在不改变排名参数和 32 条 dev 结果的前提下，将三个独立 warm 进程的最差 p95 降到 `122.925 ms`；五个独立 cold 进程最差 `1496.999 ms`，也低于 `2000 ms` 门槛。P2.4 仍保持 `enabled = false`，只有独立保管方准备外部 sealed metadata 并完成一次性验收后，才允许讨论正式切换。详见 [`docs/changes/p2-3-hybrid-feasibility/EXECUTION.md`](docs/changes/p2-3-hybrid-feasibility/EXECUTION.md) 与 [`docs/changes/p2-4-hybrid-warm-path/EXECUTION.md`](docs/changes/p2-4-hybrid-warm-path/EXECUTION.md)。
+P2.3 将 Embedding 运行时替换为本地 FP32 ONNX：四条可行性探针和冷启动门禁通过，完整 32 条 dev 的质量、证据和边界也通过，但 warm p95 `146.68 ms` 超过 `138.42 ms` 门槛，因此未锁定候选。P2.4 通过请求内证据复用降低重复仓储读取，在不改变排名参数和 32 条 dev 结果的前提下，将三个独立 warm 进程的最差 p95 降到 `122.925 ms`；五个独立 cold 进程最差 `1496.999 ms`，也低于 `2000 ms` 门槛。2026-09-15 所有者授权的非独立 16 条控制验收虽有质量增益，但因证据契约、关系边界和 P1 非回归失败而未通过；它也不满足独立 sealed F5 条件。P2.4 继续保持 `enabled = false`。详见 [`docs/changes/p2-3-hybrid-feasibility/EXECUTION.md`](docs/changes/p2-3-hybrid-feasibility/EXECUTION.md) 与 [`docs/changes/p2-4-hybrid-warm-path/EXECUTION.md`](docs/changes/p2-4-hybrid-warm-path/EXECUTION.md)。
+
+P2.5 是独立的 Hybrid Repair 阶段，不是 P2.4 修补：已暴露样本降级为回归/dev，并加入新的公开语义变体。修复包括地点语义 Top200 后置类型过滤、两个关系端点命中后的 confirmed relation evidence 补全、exact/structured/可靠多关键词 hard-anchor 保护，以及获取关联的结构化字段索引；向量只竞争剩余 Top20 槽位。P2.5 新配置仍为 `enabled = false`，正式路径保持 P1。公开 dev 与固定 3 warm/5 cold 性能门禁复现时，必须显式提供已冻结的本地 FP32 ONNX runtime manifest：
+
+```powershell
+uv run elden-rag benchmark-hybrid-p2-5 `
+  --runtime-manifest <external-p2-3-onnx-runtime-manifest>
+uv run elden-rag benchmark-hybrid-p2-5-performance `
+  --dev-report <selected-p2-5-dev-report> `
+  --runtime-manifest <external-p2-3-onnx-runtime-manifest>
+```
+
+本轮公开 dev 已通过 `16/16`，性能门禁最差 warm p95 `129.042 ms`、最差 cold 首结果 `1438.540 ms`，所有者认可的 16 条自编补充挑战也全部通过。项目所有者决定以这些证据将 P2.5 整体测试记为通过，并豁免原计划中的独立 sealed acceptance；sealed receipt/report 未生成，不宣称执行过独立盲验。该决定不等同于启用 Hybrid，当前正式路径仍为 P1。详见 [`config/rag/hybrid-p2_5.toml`](config/rag/hybrid-p2_5.toml) 与 [`docs/changes/p2-5-hybrid-repair/EXECUTION.md`](docs/changes/p2-5-hybrid-repair/EXECUTION.md)。
 
 模型权重和 uv 下载缓存应放在 D 盘，例如 `D:\Tools\elden-rag\models` 与 `D:\Tools\uv-cache`。构建命令、manifest、Hybrid 对比命令和报告见 [`evals/README.md`](evals/README.md)。P2 acceptance 已按一次性规则用于 Hybrid 门禁，没有用它调参。
 
@@ -146,3 +169,19 @@ uv run elden-rag config config/rag/public-demo.toml
 默认同步组已包含完整测试所需的 `dev` 与 `vector` 依赖；只有重建或重跑开发集 benchmark 时才需要额外执行 `uv sync --group benchmark`。P2 acceptance 报告一旦存在便禁止覆盖，不能用该命令重复验收。
 
 `config/rag/local-full.toml` 只从 `ELDEN_RAG_DATA_ROOT` 读取本机完整数据位置；`config/rag/public-demo.toml` 只使用仓库内发布清单。两种配置不相互继承，缺失数据时也不会交叉回退。本机路径、密钥和本地覆盖配置不得提交，可放在环境变量或被忽略的 `config/rag/*.local.toml` 中。
+
+## P3 公开演示
+
+本地测试网页位于 [`demo/README.md`](demo/README.md)。运行 `uv run python -m demo.server` 默认打开本机 `local-full` 完整索引，并支持从检索结果进入人物、物品、地点等实体详情页；如需 5 条合成数据的发布安全演示，先重建并扫描公开投影，再使用 `uv run python -m demo.server --profile public-demo` 显式启动。
+
+![公开演示界面](docs/architecture/demo-public.png)
+
+## 最终审计
+
+本机具备完整 P0 输入和冻结 build 时，可一键重跑锁文件、编译、全量测试、P1 acceptance、公开数据重建、发布扫描、64 条 P3 acceptance 与设计漂移审计：
+
+```powershell
+.\scripts\run_final_audit.ps1
+```
+
+本机已有忽略的 P1/P2 冻结报告时，可使用 `-ReuseFrozenStageReports` 跳过 P1 重跑；缺少这些报告时脚本会明确失败。只有公开仓库数据时，应按[最终评测报告](docs/evaluation/P3-FINAL.md)中的公开流程独立验证 P3 协议、重建 public-demo 并执行发布扫描。逐查询结果写入忽略的 `artifacts/rag/p1-4529453fc01e697b/reports/final-audit.json` 和 `p3-answer-acceptance.json`。

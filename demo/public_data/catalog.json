@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "release_id": "p3-public-demo-v1",
+  "catalog_version": "public-demo-catalog-v1",
+  "source": {
+    "source_id": "demo:public-catalog",
+    "kind": "fact",
+    "path": "demo/public_data/catalog.json",
+    "dataset": "elden-rag-public-demo",
+    "file": "catalog.json",
+    "license": "CC0-1.0",
+    "repository_url": "https://public.example.invalid/elden-rag-demo",
+    "revision": "p3-public-demo-v1",
+    "captured_at": "2026-09-15",
+    "game_version": "demo-synthetic-1",
+    "usage_restrictions": "Synthetic public-safe records; not a game text dump.",
+    "url": "https://public.example.invalid/elden-rag-demo"
+  },
+  "entities": [
+    {
+      "entity_id": "demo:character:moon-scholar",
+      "game_id": "demo-character-001",
+      "entity_type": "character",
+      "subcategory": "demo-npc",
+      "name_zh": "月冠学者",
+      "name_en": "Mooncrest Scholar",
+      "aliases": ["月冠"],
+      "is_dlc": false,
+      "description": "合成演示角色：在雾谷观测台记录月相。"
+    },
+    {
+      "entity_id": "demo:weapon:ember-blade",
+      "game_id": "demo-weapon-001",
+      "entity_type": "weapon",
+      "subcategory": "demo-weapon",
+      "name_zh": "焰星短刃",
+      "name_en": "Emberstar Blade",
+      "aliases": ["焰星", "短刃"],
+      "is_dlc": false,
+      "description": "合成演示武器：带有火焰主题的短刃。"
+    },
+    {
+      "entity_id": "demo:location:mist-observatory",
+      "game_id": "demo-location-001",
+      "entity_type": "location",
+      "subcategory": "demo-location",
+      "name_zh": "雾谷观测台",
+      "name_en": "Mistvale Observatory",
+      "aliases": ["雾谷", "观测台"],
+      "is_dlc": false,
+      "description": "合成演示地点：连接人物、主题和获取位置的公开样本。"
+    },
+    {
+      "entity_id": "demo:creature:glass-stag",
+      "game_id": "demo-creature-001",
+      "entity_type": "creature",
+      "subcategory": "demo-creature",
+      "name_zh": "晶角鹿",
+      "name_en": "Glass-antler Stag",
+      "aliases": ["晶角"],
+      "is_dlc": false,
+      "description": "合成演示生物：在雾谷边缘留下晶光。"
+    },
+    {
+      "entity_id": "demo:shield:tide-shield",
+      "game_id": "demo-shield-001",
+      "entity_type": "shield",
+      "subcategory": "demo-shield",
+      "name_zh": "潮纹盾",
+      "name_en": "Tide-mark Shield",
+      "aliases": ["潮纹"],
+      "is_dlc": false,
+      "description": "合成演示装备：用于展示第二个主题标签。"
+    }
+  ],
+  "facts": [
+    {
+      "fact_id": "demo:fact:ember-fire",
+      "entity_id": "demo:weapon:ember-blade",
+      "theme": "fire",
+      "subtype": "fire_ability",
+      "relation": "fire_ability",
+      "basis": "synthetic public-demo label",
+      "evidence": "合成公开标签：火焰主题。",
+      "include_in_build": true
+    },
+    {
+      "fact_id": "demo:fact:tide-magma",
+      "entity_id": "demo:shield:tide-shield",
+      "theme": "magma",
+      "subtype": "lore_or_appearance_only",
+      "relation": "lore_or_appearance_only",
+      "basis": "synthetic public-demo label",
+      "evidence": "合成公开标签：熔岩色纹理。",
+      "include_in_build": true
+    }
+  ],
+  "acquisitions": [
+    {
+      "acquisition_id": "demo:acquisition:ember-blade",
+      "entity_id": "demo:weapon:ember-blade",
+      "region": "雾谷",
+      "location": "雾谷观测台",
+      "acquisition_type": "demo_cache",
+      "earliest_stage": "public-demo",
+      "is_repeatable": false,
+      "local_param_row_id": "demo-public-cache-001",
+      "source_record_id": "demo-acquisition-001",
+      "source_tags": ["synthetic", "public-safe"],
+      "verification_status": "confirmed"
+    }
+  ],
+  "chunks": [
+    {
+      "chunk_id": "demo:chunk:moon-scholar",
+      "evidence_id": "demo:evidence:moon-scholar",
+      "content_type": "character_profile",
+      "category": "character",
+      "subcategory": "demo-npc",
+      "title": "月冠学者",
+      "text": "公开演示摘要：月冠学者在雾谷观测台记录月相。",
+      "entity_ids": ["demo:character:moon-scholar"],
+      "evidence_kind": "original_text",
+      "evidence_strength": "direct"
+    },
+    {
+      "chunk_id": "demo:chunk:ember-blade",
+      "evidence_id": "demo:evidence:ember-blade",
+      "content_type": "item_description",
+      "category": "item",
+      "subcategory": "demo-weapon",
+      "title": "焰星短刃",
+      "text": "公开演示摘要：焰星短刃以火焰刃纹照亮雾谷观测台。",
+      "entity_ids": ["demo:weapon:ember-blade"],
+      "evidence_kind": "original_text",
+      "evidence_strength": "direct"
+    },
+    {
+      "chunk_id": "demo:chunk:mist-observatory",
+      "evidence_id": "demo:evidence:mist-observatory",
+      "content_type": "location",
+      "category": "world",
+      "subcategory": "demo-location",
+      "title": "雾谷观测台",
+      "text": "公开演示摘要：雾谷观测台是月冠学者观察潮汐与火光的合成地点。",
+      "entity_ids": [
+        "demo:location:mist-observatory",
+        "demo:character:moon-scholar"
+      ],
+      "evidence_kind": "original_text",
+      "evidence_strength": "direct"
+    },
+    {
+      "chunk_id": "demo:chunk:glass-stag",
+      "evidence_id": "demo:evidence:glass-stag",
+      "content_type": "world_text",
+      "category": "creature",
+      "subcategory": "demo-creature",
+      "title": "晶角鹿",
+      "text": "公开演示摘要：晶角鹿会在雾谷边缘留下可追踪的晶光。",
+      "entity_ids": ["demo:creature:glass-stag"],
+      "evidence_kind": "original_text",
+      "evidence_strength": "direct"
+    },
+    {
+      "chunk_id": "demo:chunk:tide-shield",
+      "evidence_id": "demo:evidence:tide-shield",
+      "content_type": "item_description",
+      "category": "item",
+      "subcategory": "demo-shield",
+      "title": "潮纹盾",
+      "text": "公开演示摘要：潮纹盾以蓝灰纹理展示熔岩色主题的对照样本。",
+      "entity_ids": ["demo:shield:tide-shield"],
+      "evidence_kind": "original_text",
+      "evidence_strength": "direct"
+    }
+  ]
+}

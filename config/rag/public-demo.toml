@@ -7,3 +7,8 @@ allow_proprietary_text = false
 source = "release-manifest"
 release_manifest = "demo/public_data/release-manifest.json"
 
+[answering]
+enabled = false
+provider = "disabled"
+max_retries = 1
+retry_backoff_seconds = 0.0

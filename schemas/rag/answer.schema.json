@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.invalid/elden-rag/answer.schema.json",
+  "title": "Elden RAG P3 answer and provider contracts",
+  "oneOf": [
+    { "$ref": "#/$defs/evidence" },
+    { "$ref": "#/$defs/evidenceBundle" },
+    { "$ref": "#/$defs/searchRequestRef" },
+    { "$ref": "#/$defs/answerRequest" },
+    { "$ref": "#/$defs/answerClaim" },
+    { "$ref": "#/$defs/providerOutput" },
+    { "$ref": "#/$defs/answerResponse" }
+  ],
+  "$defs": {
+    "evidenceSourceRef": {
+      "type": "object",
+      "properties": {
+        "source_id": { "type": ["string", "null"] },
+        "kind": { "enum": ["fact", "opinion", null] },
+        "captured_at": { "type": ["string", "null"], "format": "date" },
+        "dataset": { "type": ["string", "null"] },
+        "file": { "type": ["string", "null"] },
+        "path": { "type": ["string", "null"] },
+        "record_ids": { "type": "array", "items": { "type": "string" } },
+        "repository_url": { "type": ["string", "null"] },
+        "revision": { "type": ["string", "null"] },
+        "table": { "type": ["string", "null"] },
+        "url": { "type": ["string", "null"] },
+        "license": { "type": ["string", "null"] },
+        "usage_restrictions": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["source_id"] },
+        { "required": ["dataset"] },
+        { "required": ["file"] },
+        { "required": ["path"] },
+        { "required": ["record_ids"], "properties": { "record_ids": { "minItems": 1 } } },
+        { "required": ["repository_url"] },
+        { "required": ["url"] }
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "required": [
+        "schema_version", "evidence_id", "evidence_type", "evidence_kind",
+        "source_refs", "publicly_releasable"
+      ],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "evidence_id": { "type": "string", "minLength": 1 },
+        "chunk_id": { "type": ["string", "null"] },
+        "entity_id": { "type": ["string", "null"] },
+        "entity_ids": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "evidence_type": {
+          "enum": [
+            "description", "npc_dialogue", "world_text", "location", "entity_name",
+            "alias", "acquisition", "theme_tag", "stat", "relationship",
+            "structured_fact", "text", "fact", "chunk", "relation"
+          ]
+        },
+        "evidence_kind": { "enum": ["original_text", "structured_fact", "relationship"] },
+        "text": { "type": ["string", "null"] },
+        "structured_fact": { "type": ["object", "null"] },
+        "source_refs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/evidenceSourceRef" }
+        },
+        "game_version": { "type": ["string", "null"] },
+        "data_version": { "type": ["string", "null"] },
+        "build_id": { "type": ["string", "null"] },
+        "strength": { "enum": ["direct", "cooccurrence", "inference"] },
+        "publicly_releasable": { "type": "boolean" }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["entity_id"] },
+        { "required": ["entity_ids"], "properties": { "entity_ids": { "minItems": 1 } } }
+      ],
+      "allOf": [
+        {
+          "anyOf": [
+            { "required": ["text"], "properties": { "text": { "type": "string", "minLength": 1 } } },
+            { "required": ["structured_fact"], "properties": { "structured_fact": { "type": "object", "minProperties": 1 } } }
+          ]
+        }
+      ]
+    },
+    "evidenceBundle": {
+      "type": "object",
+      "required": ["schema_version", "bundle_id", "query", "build_id"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "bundle_id": { "type": "string", "minLength": 1 },
+        "query": { "type": "string", "minLength": 1 },
+        "build_id": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["ready", "no_evidence", "insufficient_evidence"] },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
+        "retrieval_profile": { "type": "string", "minLength": 1 },
+        "data_scope": { "enum": ["local-full", "public-demo", null] },
+        "diagnostics": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "searchRequestRef": {
+      "type": "object",
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string", "minLength": 1 },
+        "entity_types": { "type": "array", "items": { "type": "string" } },
+        "content_scope": { "enum": ["all", "base", "dlc"] },
+        "stat_context": { "enum": ["any", "default_pve", "shared", "pve", "pvp"] },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "limit_per_group": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "require_all_terms": { "type": "boolean" },
+        "filters": { "type": "object" },
+        "cursor": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "answerRequest": {
+      "type": "object",
+      "required": ["schema_version"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "query": { "type": ["string", "null"] },
+        "search_request": { "anyOf": [{ "$ref": "#/$defs/searchRequestRef" }, { "type": "null" }] },
+        "evidence_bundle": { "anyOf": [{ "$ref": "#/$defs/evidenceBundle" }, { "type": "null" }] },
+        "provider_id": { "type": ["string", "null"] },
+        "timeout_seconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 300 }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["query"] },
+        { "required": ["search_request"] },
+        { "required": ["evidence_bundle"] }
+      ]
+    },
+    "answerClaim": {
+      "type": "object",
+      "required": ["schema_version", "claim_id", "text", "evidence_ids"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "claim_id": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1 },
+        "evidence_ids": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "confidence": { "enum": ["supported", "qualified", "uncertain"] }
+      },
+      "additionalProperties": false
+    },
+    "providerOutput": {
+      "type": "object",
+      "required": ["schema_version", "status"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "status": { "enum": ["ok", "no_evidence", "insufficient_evidence", "refused"] },
+        "answer": { "type": ["string", "null"] },
+        "claims": { "type": "array", "items": { "$ref": "#/$defs/answerClaim" } },
+        "refusal_reason": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "modelMetadata": {
+      "type": "object",
+      "required": ["provider_id", "model_id", "protocol_version"],
+      "properties": {
+        "provider_id": { "type": "string", "minLength": 1 },
+        "model_id": { "type": "string", "minLength": 1 },
+        "protocol_version": { "type": "string", "minLength": 1 },
+        "revision": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "answerError": {
+      "type": "object",
+      "required": ["category", "message", "retryable"],
+      "properties": {
+        "category": {
+          "enum": [
+            "provider_disabled", "provider_timeout", "provider_unavailable",
+            "invalid_output", "forged_citation", "provider_configuration",
+            "citation_missing", "citation_unsupported", "retrieval_timeout",
+            "retrieval_unavailable", "retrieval_invalid"
+          ]
+        },
+        "message": { "type": "string", "minLength": 1 },
+        "retryable": { "type": "boolean" },
+        "stage": { "enum": ["retrieval", "generation"] }
+      },
+      "additionalProperties": false
+    },
+    "answerResponse": {
+      "type": "object",
+      "required": ["schema_version", "build_id", "query", "status", "confidence"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "build_id": { "type": "string", "minLength": 1 },
+        "query": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["ok", "no_evidence", "insufficient_evidence", "refused", "provider_error", "retrieval_error"] },
+        "answer": { "type": ["string", "null"] },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
+        "claims": { "type": "array", "items": { "$ref": "#/$defs/answerClaim" } },
+        "confidence": { "enum": ["supported", "qualified", "uncertain", "refused"] },
+        "retrieval_diagnostics": { "type": "object" },
+        "generation_diagnostics": { "type": "object" },
+        "model": { "anyOf": [{ "$ref": "#/$defs/modelMetadata" }, { "type": "null" }] },
+        "error": { "anyOf": [{ "$ref": "#/$defs/answerError" }, { "type": "null" }] },
+        "fallback": { "type": ["object", "null"] }
+      },
+      "additionalProperties": false
+    }
+  }
+}

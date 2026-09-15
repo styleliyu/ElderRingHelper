@@ -1,4 +1,4 @@
-"""FastAPI transport for the shared P1 SearchService."""
+"""FastAPI transport for the shared search and answer services."""
 
 from __future__ import annotations
 
@@ -13,12 +13,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from elden_rag.application import (
     API_SCHEMA_VERSION,
+    ANSWER_RUNTIME_VERSION,
+    AnswerRuntime,
     EntityResponse,
     HealthResponse,
     SearchResponse,
     SearchService,
     VersionResponse,
 )
+from elden_rag.config import ConfigurationError, load_config
+from elden_rag.domain.answer import AnswerRequest, AnswerResponse
 from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import RepositoryVersionError
@@ -76,6 +80,24 @@ class SearchBody(BaseModel):
         )
 
 
+class DiagnosticsResponse(BaseModel):
+    """Operator-safe runtime state; no paths, secrets or evidence text."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: str = ANSWER_RUNTIME_VERSION
+    build_id: str | None = None
+    status: Literal["ready", "not_ready"]
+    retrieval: dict[str, Any] = Field(default_factory=dict)
+    answering: dict[str, Any] = Field(default_factory=dict)
+
+
+# Keep the transport name available to integrations while the domain model
+# remains the single source of request validation and schema semantics.
+AnswerBody = AnswerRequest
+DiagnosticResponse = DiagnosticsResponse
+
+
 def _error(
     *, code: str, message: str, status_code: int, build_id: str | None = None
 ) -> JSONResponse:
@@ -88,6 +110,8 @@ def _error(
 def create_app(
     service: SearchService | None = None,
     *,
+    answer_service: Any | None = None,
+    answer_runtime: AnswerRuntime | None = None,
     output_root: Path | str = Path("artifacts/rag"),
     config_path: Path | str | None = None,
     project_root: Path | str = Path.cwd(),
@@ -96,17 +120,30 @@ def create_app(
 
     startup_error: str | None = None
     owns_service = service is None
+    runtime_config = None
     if service is None:
         try:
+            if config_path is not None:
+                runtime_config = load_config(config_path)
             service = SearchService.open(
                 output_root=output_root,
                 config_path=config_path,
                 project_root=project_root,
             )
-        except (RepositoryVersionError, FileNotFoundError, OSError, ValueError):
+        except (ConfigurationError, RepositoryVersionError, FileNotFoundError, OSError, ValueError):
             # Keep absolute paths and manifest internals out of HTTP errors.
             # The CLI retains the detailed local diagnostic for operators.
             startup_error = "validated search index is unavailable"
+    elif config_path is not None:
+        runtime_config = load_config(config_path)
+
+    if answer_runtime is not None and answer_service is not None:
+        raise ValueError("answer_runtime cannot be combined with answer_service")
+    if answer_runtime is None:
+        if answer_service is not None:
+            answer_runtime = AnswerRuntime(answer_service)
+        elif service is not None:
+            answer_runtime = AnswerRuntime.from_config(service, runtime_config)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -118,13 +155,14 @@ def create_app(
                 active.close()
 
     app = FastAPI(
-        title="Elden RAG Search API",
+        title="Elden RAG Search and Answer API",
         version="1.0.0",
         openapi_url="/v1/openapi.json",
         docs_url="/v1/docs",
         lifespan=lifespan,
     )
     app.state.search_service = service
+    app.state.answer_runtime = answer_runtime
     app.state.startup_error = startup_error
 
     def require_service() -> SearchService:
@@ -133,6 +171,15 @@ def create_app(
             raise HTTPException(
                 status_code=503,
                 detail=app.state.startup_error or "search index is not ready",
+            )
+        return active
+
+    def require_answer_runtime() -> AnswerRuntime:
+        active = app.state.answer_runtime
+        if active is None:
+            raise HTTPException(
+                status_code=503,
+                detail=app.state.startup_error or "answer runtime is not ready",
             )
         return active
 
@@ -204,6 +251,21 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return active.search(request)
 
+    @app.post(
+        "/v1/answer",
+        response_model=AnswerResponse,
+        responses={
+            422: {"model": ErrorResponse, "description": "Invalid request"},
+            503: {"model": ErrorResponse, "description": "Index or answer runtime not ready"},
+        },
+    )
+    def answer(body: AnswerRequest) -> AnswerResponse:
+        runtime = require_answer_runtime()
+        try:
+            return runtime.answer(body, timeout_seconds=body.timeout_seconds)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @app.get(
         "/v1/entities/{entity_id}",
         response_model=EntityResponse,
@@ -225,7 +287,36 @@ def create_app(
                 message=app.state.startup_error or "search index is not ready",
                 status_code=503,
             )
-        return active.health()
+        response = active.health()
+        runtime = app.state.answer_runtime
+        if runtime is not None:
+            answering = runtime.diagnostics().get("answering", {})
+            response = response.model_copy(
+                update={
+                    "answering_status": answering.get("status"),
+                    "answering_provider": answering.get("provider_id"),
+                }
+            )
+        return response
+
+    @app.get("/v1/diagnostics", response_model=DiagnosticsResponse)
+    def diagnostics() -> DiagnosticsResponse:
+        runtime = app.state.answer_runtime
+        if runtime is None:
+            return DiagnosticsResponse(
+                status="not_ready",
+                build_id=(
+                    app.state.search_service.build_id
+                    if app.state.search_service is not None
+                    else None
+                ),
+                retrieval={
+                    "status": "not_ready",
+                    "detail": app.state.startup_error or "search index is not ready",
+                },
+                answering={"status": "not_ready"},
+            )
+        return DiagnosticsResponse.model_validate(runtime.diagnostics())
 
     @app.get("/v1/version", response_model=VersionResponse)
     def version() -> VersionResponse:
@@ -235,4 +326,14 @@ def create_app(
     return app
 
 
-__all__ = ["ErrorResponse", "FilterBody", "SearchBody", "create_app"]
+__all__ = [
+    "AnswerRequest",
+    "AnswerBody",
+    "AnswerResponse",
+    "DiagnosticResponse",
+    "DiagnosticsResponse",
+    "ErrorResponse",
+    "FilterBody",
+    "SearchBody",
+    "create_app",
+]

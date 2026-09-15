@@ -87,6 +87,11 @@ def test_relationship_layer_is_opt_in_and_scope_context_are_parsed() -> None:
     assert relationship.relationship_enabled
     assert relationship.keywords == ("菈妮", "伊吉")
 
+    question = planner.plan("赛尔维斯与菈妮敌对吗")
+    assert question.intent is QueryIntent.RELATIONSHIP
+    assert question.relationship_enabled
+    assert question.keywords == ("赛尔维斯", "菈妮")
+
     ordinary = planner.plan("黑刀")
     assert ordinary.relationship_enabled is False
 

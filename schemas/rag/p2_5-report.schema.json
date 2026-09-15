@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.invalid/elden-rag/p2_5-report.schema.json",
+  "title": "Elden RAG P2.5 hybrid repair report",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "report_version",
+    "status",
+    "formal_profile",
+    "acceptance_authorized",
+    "bindings"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "report_version": {
+      "enum": ["p2_5-dev-v1", "p2_5-performance-v1", "p2_5-acceptance-v1"]
+    },
+    "status": {"enum": ["passed", "selected", "no_candidate", "failed"]},
+    "formal_profile": {"const": "p1"},
+    "acceptance_authorized": {"type": "boolean"},
+    "acceptance_executed": {"type": "boolean"},
+    "bindings": {"type": "object"}
+  }
+}

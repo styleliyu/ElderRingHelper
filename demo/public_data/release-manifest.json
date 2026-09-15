@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "active_build_id": "p1-50c5798eaa5fa226",
+  "build_id": "p1-50c5798eaa5fa226",
+  "profile": "public-demo",
+  "release_id": "p3-public-demo-v1",
+  "database_path": "public-demo.sqlite3",
+  "database_sha256": "601b06e6c3f9dfdf292da6c036bda1c6a3c061c27a36417d600a4a6ff4520ce7",
+  "manifest_sha256": "95a212a4d4809c8e8dce1059fc9849ef1f5ac5e6aa015635a02fd0ca128918ac",
+  "source_catalog_path": "catalog.json",
+  "source_catalog_sha256": "50c5798eaa5fa2269b1a9bad1677b8dbaa2adb6ea39aa13b142bf6a2129a5baa",
+  "public_only": true,
+  "counts": {
+    "sources": 1,
+    "entities": 5,
+    "aliases": 17,
+    "facts": 2,
+    "stats": 0,
+    "acquisitions": 1,
+    "relations": 0,
+    "chunks": 5,
+    "chunk_entities": 6
+  }
+}

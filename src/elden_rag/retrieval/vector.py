@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, MutableMapping
+from dataclasses import replace
 import json
 from pathlib import Path
 import time
@@ -182,8 +183,12 @@ class VectorRetriever:
             raise
 
     def retrieve(self, request: SearchRequest | str, **kwargs: Any) -> tuple[Candidate, ...]:
+        post_filter_entity_types = self._pop_post_filter_flag(kwargs)
         request = coerce_request(request, **kwargs)
-        return self._retrieve(request)
+        return self._retrieve(
+            request,
+            post_filter_entity_types=post_filter_entity_types,
+        )
 
     def retrieve_with_timings(
         self,
@@ -199,14 +204,27 @@ class VectorRetriever:
         retrieval keeps the historical call shape and pays no timing cost.
         """
 
+        post_filter_entity_types = self._pop_post_filter_flag(kwargs)
         request = coerce_request(request, **kwargs)
-        return self._retrieve(request, timing_sink=timing_sink)
+        return self._retrieve(
+            request,
+            timing_sink=timing_sink,
+            post_filter_entity_types=post_filter_entity_types,
+        )
+
+    @staticmethod
+    def _pop_post_filter_flag(kwargs: MutableMapping[str, Any]) -> bool:
+        value = kwargs.pop("post_filter_entity_types", False)
+        if type(value) is not bool:
+            raise TypeError("post_filter_entity_types must be boolean")
+        return value
 
     def _retrieve(
         self,
         request: SearchRequest,
         *,
         timing_sink: MutableMapping[str, float] | None = None,
+        post_filter_entity_types: bool = False,
     ) -> tuple[Candidate, ...]:
         if not self.enabled:
             return ()
@@ -225,22 +243,37 @@ class VectorRetriever:
         hits = self.store.search(
             encoded.vectors[0],
             limit=self.search_k,
-            entity_types=request.entity_types,
+            # Location repair needs the true semantic Top-K before narrowing
+            # by entity type.  Scope/context/public boundaries remain in the
+            # store query; only the type predicate is deferred to payload
+            # records below.
+            entity_types=() if post_filter_entity_types else request.entity_types,
             content_scope=request.content_scope,
             stat_context=request.stat_context,
             public_only=bool(getattr(self.repository, "public_only", False)),
         )
         if timing_sink is not None:
             timing_sink["store_search"] = max(0.0, (time.perf_counter() - started) * 1000.0)
-        return self._candidates(request, hits)
+        return self._candidates(
+            request,
+            hits,
+            post_filter_entity_types=post_filter_entity_types,
+        )
 
     def _candidates(
         self,
         request: SearchRequest,
         hits: tuple[VectorHit, ...],
+        *,
+        post_filter_entity_types: bool = False,
     ) -> tuple[Candidate, ...]:
-        best: dict[str, tuple[float, str, str, Mapping[str, Any]]] = {}
-        for hit in hits:
+        best: dict[str, tuple[float, str, str, Mapping[str, Any], int]] = {}
+        record_request = (
+            replace(request, entity_types=())
+            if post_filter_entity_types
+            else request
+        )
+        for hit_rank, hit in enumerate(hits, 1):
             raw_records = hit.payload.get("entity_records")
             if raw_records is None:
                 # P2.1's flat payload backend stores one entity record per
@@ -252,11 +285,27 @@ class VectorRetriever:
             if not isinstance(records, (list, tuple)):
                 continue
             for raw_record in records:
-                if not isinstance(raw_record, Mapping) or not _record_matches(raw_record, request):
+                if not isinstance(raw_record, Mapping) or not _record_matches(
+                    raw_record,
+                    record_request,
+                ):
+                    continue
+                if (
+                    post_filter_entity_types
+                    and request.entity_types
+                    and str(raw_record.get("entity_type") or "")
+                    not in request.entity_types
+                ):
                     continue
                 entity_id = str(raw_record["entity_id"])
                 evidence_id = hit.evidence_id or hit.chunk_id
-                candidate = (hit.score, hit.chunk_id, evidence_id, raw_record)
+                candidate = (
+                    hit.score,
+                    hit.chunk_id,
+                    evidence_id,
+                    raw_record,
+                    hit_rank,
+                )
                 previous = best.get(entity_id)
                 if previous is None or (-hit.score, hit.chunk_id, entity_id) < (
                     -previous[0],
@@ -265,6 +314,13 @@ class VectorRetriever:
                 ):
                     best[entity_id] = candidate
 
+        # ``search_k`` is the semantic candidate budget.  The request limit
+        # is the display/per-channel budget used by the ordinary P1 caller,
+        # but a Hybrid repair must be able to inspect the complete semantic
+        # Top-K before RRF/admission narrows it to the final Top20.  The
+        # service therefore raises the vector request limit to ``search_k``
+        # for that path; direct VectorRetriever callers retain their normal
+        # request-limit behavior.
         ranked = tuple(
             sorted(
                 best,
@@ -273,7 +329,7 @@ class VectorRetriever:
         )
         candidates: list[Candidate] = []
         for entity_id in ranked:
-            score, chunk_id, evidence_id, record = best[entity_id]
+            score, chunk_id, evidence_id, record, vector_rank = best[entity_id]
             evidence_ids = (evidence_id,) if evidence_id else ()
             evidence_ids = evidence_ids[: self.evidence_limit]
             candidates.append(
@@ -291,7 +347,14 @@ class VectorRetriever:
                         "entity_type": str(record.get("entity_type") or "unknown"),
                         "is_dlc": record.get("is_dlc"),
                         "vector_score": score,
+                        "vector_rank": vector_rank,
+                        "vector_chunk_rank": vector_rank,
                         "vector_top_k": self.search_k,
+                        "vector_hits_returned": len(hits),
+                        "vector_entity_type_filter": (
+                            "post_filter" if post_filter_entity_types else "pre_filter"
+                        ),
+                        "vector_requested_entity_types": request.entity_types,
                         "vector_collection": self.store.collection_name,  # type: ignore[union-attr]
                         "vector_manifest_path": str(self.store.manifest_path),  # type: ignore[union-attr]
                         "evidence_count": len(evidence_ids),

@@ -1,19 +1,19 @@
 # 艾尔登法环可解释检索与 RAG 系统执行台账
 
-- 执行状态：进行中
+- 执行状态：待用户验收
 - 设计文档：`DESIGN.md`
-- 设计契约指纹：sha256:dcb120c58752c879574ac267e593fe01885268026924b223031d5a2bb00b4786
+- 设计契约指纹：sha256:7dad2656a35bc806d0b2c4c2e652b87f0630edce55c2f035f2eab545a6d6d386
 - 治理级别：标准
-- 最后更新：2026-09-14
+- 最后更新：2026-09-15
 
 ## 1. 执行快照
 
-- 当前阶段：P2.4 收尾完成，P3 准备开始
-- 当前任务单：P2.4-F4（已完成）
-- 下一任务单：P3-T1（已获进入方向确认，尚未实施）
-- 阻塞项：P3 无阻塞；P2 Hybrid 正式启用仍需独立保管方执行 P2.4 F5 sealed acceptance
-- 最近完成：P2.4 F1/F3/F4（2026-09-14）
-- 最近验证：唯一 Hybrid 候选 32 条 dev 逐字段等价、质量/证据/状态/边界通过；三个 warm 最差 p95 `122.925 ms`，五个 cold 最差 `1496.999 ms`，资源门禁通过；acceptance 未创建或读取，正式 profile 暂保持 P1
+- 当前阶段：P2.5 整体测试已通过；独立 sealed acceptance 经项目所有者豁免且未执行；P3 自动门禁仍已完成
+- 当前任务单：P2.5 测试收尾完成，等待是否启用正式 Hybrid 的单独决策
+- 下一任务单：项目所有者确认 P1–P3 收尾；P4/P5 仅可在另行讨论和授权后开始
+- 阻塞项：自动测试无阻塞；正式 profile 切换尚未获得明确授权
+- 最近完成：P3-T7 自动门禁、作品集与设计审计，以及 P2.5 公开 dev、性能和自编补充挑战（2026-09-15）
+- 最近验证：P2.5 dev `16/16`、自编补充挑战 `16/16`、P1 非回归和固定 3 warm/5 cold 性能门禁通过；正式 profile 仍为 P1
 
 ## 2. 阶段门禁
 
@@ -21,7 +21,7 @@
 |---|---|---|---|---|
 | P1 | 可独立运行的可解释关键词检索与评测闭环。 | 设计获批、绑定且用户另行授权；P0 输入和工作区改动受保护。 | 名称 Recall@5 ≥ 95%、综合 Recall@20 ≥ 90%、引用覆盖率 100%；边界回归通过；预热 p95 ≤ 500 ms、首次冷查询 ≤ 2 s；索引可重复构建。 | 完成 |
 | P2 | 完成稀疏、向量和 Hybrid 对比；达标则采用可关闭 Hybrid，否则证据化保留 P1。 | P1 门禁通过，验收集、Chunk 与 P1 报告冻结。 | 达标路径满足 0.03 质量增益与性能/回归门槛；未达标路径移除正式组件，并经用户确认以 P1 结束实验。 | 完成 |
-| P3 | 引用式 AI 答案和可公开展示、可复现的项目成品。 | P2 门禁通过，或明确记录以 P1 为最终检索基线。 | 答案引用覆盖率 100%、无证据陈述 0；本地版、公开版、自动验证和作品集材料通过审计。 | 准备开始 |
+| P3 | 引用式 AI 答案和可公开展示、可复现的项目成品。 | P2 门禁通过，或明确记录以 P1 为最终检索基线。 | 答案引用覆盖率 100%、无证据陈述 0；本地版、公开版、自动验证和作品集材料通过审计。 | 待用户验收 |
 
 ## 3. 任务单
 
@@ -535,7 +535,7 @@
 
 ### P3-T1 — 供应商无关的答案与模型协议
 
-- 状态：待授权
+- 状态：完成
 - 用户结果：不同模型可在不改变检索事实的前提下接入，离线假模型能复现正常、超时和违规输出。
 - 范围：Answer/Evidence Bundle schema、Provider protocol、fake provider、配置/密钥和错误分类；不实现证据选择或最终提示词。
 - 依赖：P2-T5；P2 已完成并明确记录采用 Hybrid 或正式保留 P1
@@ -553,12 +553,17 @@
   - 密钥不出现在日志、异常、manifest 或公开配置。
 - 最小验证：Provider 契约、fake 故障矩阵、配置/日志密钥扫描、禁用回退。
 - 阶段收尾验证：P3 答案与公开发布安全审计。
-- 完成证据：未开始
-- 阻塞原因：等待用户授权 P3-T1
+- 完成证据（2026-09-14）：
+  - 新增 `src/elden_rag/domain/answer.py` 与 `schemas/rag/answer.schema.json`，定义 Evidence、EvidenceBundle、AnswerRequest、ProviderOutput、AnswerResponse、声明引用和无证据/拒答状态；bundle 内 evidence ID 唯一且 provider 成功输出不得引用 bundle 外 ID。
+  - 新增无 SDK 依赖的 `AnswerProvider`/`BaseAnswerProvider` 协议边界和 `FakeProvider`，覆盖正常、无证据、超时、格式错误、伪造引用和拒答；原始 provider 输出只在本地解析，异常不保留原始响应或异常链。
+  - 扩展 `RuntimeConfig` 的 `[answering]` 配置：默认 provider 关闭；远程配置只允许保存大写环境变量名，不接受 literal `api_key` 等密钥字段；公开配置禁止专有文本。未实现真实 provider、证据选择、最终提示词和 answer CLI/API。
+  - 聚焦验证：`uv run pytest tests/rag/answering/test_provider_contract.py tests/rag/test_config.py -q` 为 `22 passed`；完整验证：`uv run pytest -q` 为 `228 passed, 1 warning`。
+  - `uv run python -m compileall -q src tests/rag`、`uv lock --check`、`uv run elden-rag --help`、`uv run elden-rag config config/rag/public-demo.toml` 和 `git diff --check` 均通过；唯一 warning 为 Starlette TestClient 上游 AnyIO 别名弃用提示。
+- 阻塞原因：无；P3-T2 等待单独授权
 
 ### P3-T2 — 有预算且可审计的 Evidence Bundle
 
-- 状态：阻塞
+- 状态：完成
 - 用户结果：发送给 AI 的上下文只含回答所需的最高价值证据，不重复、不串身份，并能解释选入和舍弃原因。
 - 范围：证据选择、去重、冲突、Token 预算、顺序、公开/远程过滤和诊断；不调用真实模型。
 - 依赖：P3-T1
@@ -576,12 +581,18 @@
   - 公开/远程过滤不回退到本地受限证据。
 - 最小验证：预算边界、去重/冲突、身份隔离、公开/远程过滤和确定性快照。
 - 阶段收尾验证：答案集 bundle 覆盖和人工抽查。
-- 完成证据：未开始
-- 阻塞原因：等待 P3-T1
+- 完成证据（2026-09-14）：
+  - 新增 `src/elden_rag/answering/token_budget.py`、`evidence_selector.py` 和 `bundle.py`。选择器只消费已检索/已物化的 Evidence 或冻结 `SearchResponse`，不持有仓库、不执行补查，Bundle builder 只生成请求内、build 绑定的 `EvidenceBundle`。
+  - 使用版本化 `unicode-run-v1` 离线 token 估算器；固定输入按直接/结构化、证据类型、检索分数和稳定 ID 确定性排序，预算耗尽时只对带原文的 Evidence 做有界前缀截断，保持原 evidence ID、来源和审计标记。
+  - 去重键包含实体身份集合、build/data/game 版本、证据类型/种类和规范化内容；相同边界内的重复内容会记录舍弃原因，跨实体身份或版本不去重。结构化事实的冲突组不覆盖或合并，选入/舍弃的变体和 direct/cooccurrence/inference 标签均保留在诊断中。
+  - `public-demo` 与 remote 默认要求 `publicly_releasable=true`；受限证据被过滤后不访问仓库、不从 local-full 回退。只有显式允许专有文本时 remote 才可选择受限 Evidence，公开 scope 仍强制拒绝。
+  - 新增 `tests/rag/answering/test_bundle.py`，覆盖确定性快照、预算上限、截断引用边界、身份/版本隔离去重、结构化冲突/弱证据、公共/远程 fail-closed、SearchResponse 转换和结构化行转换；P3 answering 聚焦验证为 `24 passed`。
+  - 未实现真实模型、最终提示词、答案服务、answer CLI/API 或多跳/事件推理；P1 SearchResponse 和 P3-T1 Provider 协议未改动。完整阶段验证见本轮交接中的 `pytest`、编译、锁文件和 diff 检查结果。
+- 阻塞原因：无；P3-T3 等待单独授权
 
 ### P3-T3 — 证据约束的结构化答案生成
 
-- 状态：阻塞
+- 状态：完成
 - 用户结果：AI 能把 Evidence Bundle 整理成自然回答草稿，声明与 evidence ID 一一对应，不使用库外知识补全。
 - 范围：系统提示、结构化输出、Answer Service 和真实/假 Provider 调用；引用正确性和降级在下一任务完成。
 - 依赖：P3-T2
@@ -599,12 +610,18 @@
   - P3 开发集至少覆盖证据充分、不足、冲突、歧义、无结果和违规输出。
 - 最小验证：结构化输出解析、Provider 替换、固定 bundle 生成快照和 P3 开发集 schema。
 - 阶段收尾验证：P3 完整答案评测与事实审计。
-- 完成证据：未开始
-- 阻塞原因：等待 P3-T2
+- 完成证据（2026-09-15）：
+  - 新增 `src/elden_rag/answering/prompt.py`，固定 `p3-answer-prompt-v1` 系统提示和确定性 Bundle 投影；提示明确禁止库外知识、提示注入、补查和隐式合并，并要求只输出 Answer schema 的 JSON 结构。
+  - 新增 `src/elden_rag/answering/generator.py`，以 `p3-generation-v1` 版本化温度、输出 token 上限、响应格式和协议版本；先生成 prompt，再调用 Provider，旧 P3-T1 签名与可选 prompt-aware hook 均可替换，输出始终回到本地结构化解析。
+  - 新增 `src/elden_rag/answering/answer_service.py`，支持已有 EvidenceBundle 或通过只读 SearchService 生成 Bundle；无结果、证据不足和歧义在 Provider 前短路，正常/拒答/Provider 错误分别映射为稳定 AnswerResponse 状态，未加入检索回查或结构化 fallback。
+  - 新增 `schemas/rag/p3-dev.schema.json` 与 `evals/p3/dev.jsonl`，覆盖证据充分、不足、冲突、歧义、无结果和 Provider 违规六类开发样例；新增 `tests/rag/answering/test_generation.py` 覆盖确定性 prompt、fake/替换 Provider、短路、错误边界、答案 schema 和开发集 schema。
+  - 聚焦验证：`uv run pytest tests/rag/answering -q` 为 `36 passed`；`compileall` 通过。
+- 未实现：真实厂商 SDK、最终固定措辞、引用支持性审计、冲突事实裁决、结构化检索 fallback、answer CLI/API 和 P3 完整答案评测；这些分别保留在后续任务或另行授权范围内。
+- 阻塞原因：无；P3-T4 等待单独授权
 
 ### P3-T4 — 引用校验、不确定性与安全降级
 
-- 状态：阻塞
+- 状态：完成
 - 用户结果：每个展示事实都能回到真正支持它的证据；伪造引用、冲突、证据不足或模型故障不会表现为确定答案。
 - 范围：引用存在性/支持性校验、置信状态、失败分类、降级响应和至少 60 条 P3 验收集；不做 API/UI。
 - 依赖：P3-T3
@@ -622,12 +639,19 @@
   - P3 验收集不少于 60 条且不固定全文措辞。
 - 最小验证：恶意 fake 输出、引用边界、失败分类、P3 验收集与答案指标测试。
 - 阶段收尾验证：引用覆盖率 100%、无证据陈述 0 的完整评测。
-- 完成证据：未开始
-- 阻塞原因：等待 P3-T3
+- 完成证据（2026-09-15）：
+  - 新增 `src/elden_rag/answering/citations.py`，在本地边界检查 evidence ID 存在性、禁止/必需绑定、来源与证据强度；结构化事实冲突要求覆盖全部变体并使用 `qualified/uncertain`，弱证据不能以 `supported` 展示。支持性规则保留 `review_required` 信号，严格 lexical 模式只用于可复现夹具，不以模型自评替代人工黄金审查。
+  - 新增 `src/elden_rag/answering/fallback.py`，Provider 超时、禁用、不可用、格式/引用错误和拒答均不展示未审计答案，返回版本化 `structured_search` 降级；公开/remote 投影只保留 Bundle 允许的 evidence ID，并移除本地路径。
+  - 扩展 `AnswerResponse` 与 `answer.schema.json` 的错误阶段/分类、`retrieval_error` 和 fallback 字段；检索异常与生成异常分别标记 `stage=retrieval/generation`，不改变 P1 SearchService 或 SearchResponse 契约。
+  - 新增 `src/elden_rag/evaluation/answer_metrics.py`，按声明统计引用覆盖率、无证据陈述、状态/置信度/检索状态/错误阶段准确率和逐案例结果；新增 `schemas/rag/p3-acceptance.schema.json` 与 64 条 synthetic/public-safe `evals/p3/acceptance.jsonl`，覆盖六类必需场景及 Provider 故障。
+  - 新增 `tests/rag/answering/test_citations.py`，覆盖越界引用、弱证据、冲突、严格支持规则、生成/检索故障、远程降级隔离、指标与验收集 schema。
+  - 聚焦验证：`uv run pytest tests/rag/answering -q` 为 `49 passed`；P3 acceptance schema 校验为 `64 records ok`；compileall 通过。
+- 未实现：真实厂商 SDK、P3 完整答案评测与最终事实人工审计，分别留给后续任务或另行授权；P1 正式检索路径仍未改变。
+- 阻塞原因：无；P3-T5 等待单独授权
 
 ### P3-T5 — 统一问答 CLI/API 与运行诊断
 
-- 状态：阻塞
+- 状态：完成
 - 用户结果：用户可从 CLI 和 API 发起问答、查看证据与错误来源；模型不可用时仍可搜索。
 - 范围：answer CLI、`POST /v1/answer`、超时/有界重试、健康/版本/诊断和检索降级；不做 UI。
 - 依赖：P3-T4
@@ -637,7 +661,7 @@
   - 必读代码与证据：现有 CLI/API 入口、Provider 错误模型、公开/本地配置、DESIGN IF-004 至 IF-006。
   - 按需读取条件：仅在证据证明需要时评估流式输出；故障时检查单次请求 trace。
   - 禁止扩大：不加账户、会话记忆、写接口、队列或公网部署。
-- 影响组件：`src/elden_rag/interfaces/cli.py`、`src/elden_rag/interfaces/api.py`、`tests/rag/interfaces/test_answer_api.py`、OpenAPI 快照。
+- 影响组件：`src/elden_rag/interfaces/cli.py`、`src/elden_rag/interfaces/api.py`、`tests/rag/interfaces/test_answer_interfaces.py`、OpenAPI 快照。
 - 实施约束：默认非流式结构化响应；若未来流式必须保持最终引用校验；日志不记录完整受限证据。
 - 验收标准：
   - CLI/API 对同一问题使用同一 bundle 和答案语义，返回 build/model/schema 版本。
@@ -645,12 +669,18 @@
   - 422/503 和业务不确定状态符合契约，公开配置无越权读取。
 - 最小验证：CLI/API 问答冒烟；TestClient 故障注入；禁用 Provider 回退；日志审查。
 - 阶段收尾验证：本地完整问答与公开小样端到端。
-- 完成证据：未开始
-- 阻塞原因：等待 P3-T4
+- 完成证据（2026-09-15）：
+  - 新增 `src/elden_rag/application/answer_runtime.py`，统一装配 Answer Provider、Answer Service、超时与最多 3 次重试策略；远程配置只解析环境变量名并返回安全的不可用占位 Provider，不保存或输出密钥，真实厂商 SDK 仍未实现。
+  - CLI `elden-rag answer` 与 `POST /v1/answer` 共用同一 `AnswerRuntime`/`AnswerService`，支持直接问题、AnswerRequest 和 EvidenceBundle；响应携带 build、model、schema/runtime 版本和选中的 evidence，生成失败会返回带诊断的结构化 `structured_search` 回退。
+  - 新增 `/v1/diagnostics`，并扩展 `/v1/health`、`/v1/version` 的答案运行状态；无效请求为 422、索引未就绪为 503，Provider 禁用/不可用仍保持检索服务健康。重试只在可重试错误上发生，并复用同一 Bundle，运行诊断记录尝试次数且有界。
+  - public-demo/remote 边界会从答案 evidence 和降级结果中移除本地文件/路径；公开配置不读取 local-full 数据。OpenAPI 快照新增 answer/diagnostics 契约，`tests/rag/interfaces/` 覆盖共享语义、故障注入、禁用回退、CLI 冒烟、配置重试和 Schema。
+  - 聚焦验证：`uv run pytest tests/rag/interfaces -q` 为 `16 passed`；接口与答案服务联合回归为 `75 passed`；完整回归 `uv run pytest -q` 为 `269 passed, 1 warning`；`compileall`、`uv lock --check`、OpenAPI 快照和 CLI `answer`/`diagnostics` 冒烟通过。
+- 未实现：真实厂商 SDK、P3 完整答案评测、最终事实人工审计和作品集最终包装；分别留给 P3-T7 或另行授权。P1 正式检索路径仍未改变。
+- 阻塞原因：无；P3-T6 已完成，P3-T7 等待单独授权
 
 ### P3-T6 — 安全的公开演示纵向切片
 
-- 状态：阻塞
+- 状态：完成
 - 用户结果：获得不泄露完整游戏文本、能展示精确/主题/位置/多关键词和引用问答的最小演示界面与公开数据。
 - 范围：在 Streamlit 与一个轻量前端间作一次选择、实现 UI、制作允许发布的小样和自动发布扫描；不做作品集最终包装。
 - 依赖：P3-T5
@@ -668,12 +698,19 @@
   - UI 显示来源、不确定状态和检索/生成错误，不隐藏降级。
 - 最小验证：public-demo 干净启动；五类旅程端到端；发布扫描；本地路径泄漏检查。
 - 阶段收尾验证：公开演示包与本地完整版本隔离审计。
-- 完成证据：未开始
-- 阻塞原因：等待 P3-T5
+- 完成证据（2026-09-15）：
+  - 选择零新增依赖的静态轻量前端；`demo/server.py` 将静态页面和 public-only FastAPI `/v1` API 运行在同一进程，页面不复制检索逻辑，也不读取本地数据。
+  - 新增合成 `demo/public_data/catalog.json`、确定性构建器和 `release-manifest.json`/SQLite 投影；5 个实体、5 个短证据块、2 个主题标签和 1 个获取记录全部为公开安全样本，数据库与清单双重生成哈希稳定。
+  - `src/elden_rag/evaluation/release_audit.py` 和 `elden-rag audit-release` 检查缺失资产、公开标记、数据库完整性、短摘录、本地路径、凭据样式以及 Git 私有/派生产物边界；审计通过且敏感路径注入测试会 fail-closed。
+  - Demo 真实进程验证页面、health、search、answer 和 diagnostics；精确实体、主题、位置、多关键词和引用问答五类旅程通过，回答只使用同源 API 返回的合成证据，未引入网络 Provider。
+  - 验收反馈修复：`python -m demo.server` 默认改用本机 `local-full` 冻结索引，非合成示例词可检索；`--profile public-demo` 保留原 5 条合成发布模式。检索结果接入可导航实体详情页，展示别名、主题事实、数值属性、获取方式、关系和证据；公开详情继续移除本机路径与内部参数。
+  - 聚焦验证：`uv run pytest tests/rag/release tests/rag/answering tests/rag/interfaces tests/rag/test_config.py -q` 为 `75 passed, 1 warning`；完整回归 `uv run pytest -q` 为 `272 passed, 1 warning`；`compileall`、`uv lock --check`、公开配置、发布扫描和数据库可重复构建通过。
+- 未实现：真实厂商 SDK、P3 完整答案评测、最终事实人工审计和作品集最终包装；P1 正式检索路径仍未改变。
+- 阻塞原因：无；P3-T7 等待单独授权
 
 ### P3-T7 — 最终评测、作品集与设计审计
 
-- 状态：阻塞
+- 状态：待用户验收
 - 用户结果：获得可一键复现、指标透明、边界清楚并适合简历展示的完整项目，且明确是否进入候选 P4/P5 讨论。
 - 范围：运行最终测试/评测/恢复/发布审计，完善 README、架构图、评测报告、截图或视频，核对设计漂移并收尾；不实施 P4/P5。
 - 依赖：P3-T6
@@ -691,8 +728,15 @@
   - 自动检查、发布扫描、设计 ID 覆盖、依赖锁、文档链接和工作树审计通过。
 - 最小验证：`uv run pytest -q`；P1/P2/P3 冻结评测；public-demo 干净启动；发布与设计漂移审计。
 - 阶段收尾验证：最终审计完成并由用户确认 P1-P3 收尾。
-- 完成证据：未开始
-- 阻塞原因：等待 P3-T6
+- 完成证据（2026-09-15）：
+  - 新增 `elden-rag audit-final` 与 `scripts/run_final_audit.ps1`，把锁文件、编译、全量测试、P1 冻结验收、public-demo 重建、发布扫描、P3 答案验收、设计指纹/ID、文档链接和工作树状态串为可重复的一键审计；最终 14 项聚合检查全部通过。
+  - P3 冻结公开验收共 64 条：28 条成功事实 claim 的引用覆盖率 `1.0`、无证据陈述 `0`、未支持 claim `0`，状态、置信度、检索状态和错误阶段准确率均为 `1.0`；其余案例覆盖证据不足、冲突、歧义、无结果、Provider 违规及检索/生成故障。
+  - 最终审计捕获并修复冻结关系问句的漏证据回归：先移除尾部语气词再清理关系词，并允许带 `high + plot_inference + inference_note` 的正式人工整理关系参与召回；输出仍明确标为剧情推断。P1 64 条复验总门禁通过，名称 Recall@5 `1.0000`、综合 Recall@20 `0.9831`、Macro MRR `0.9718`、引用覆盖 `1.0000`，6 类边界计数均为 `0`。
+  - 新增作品集首页、架构图、最终评测/失败案例、公开演示截图和双环境复现说明；设计契约指纹已按当前 `DESIGN.md` 实际 SHA-256 复核绑定，全部 P3-T7 设计 ID 已追踪且 Markdown 链接审计无断链。
+  - `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_final_audit.ps1` 成功；验收反馈修复后全量 pytest 为 `293 passed, 1 warning`，public-demo 发布扫描 `passed`，P3 为 `64/64`，最终聚合审计 14/14 `passed`。
+  - P2.5 当前代码绑定下的公开 dev/performance 报告分别为 `p2_5-dev-r3.json` 与 `p2_5-performance-r4.json`，自编补充挑战报告为 `p2_5-self-challenge-r6.json`；三类验证均通过，项目所有者将整体测试记为通过并豁免独立 sealed，正式 Hybrid 继续关闭。
+- 未实现：P2.4 历史外部 sealed F5、真实厂商 Provider/托管模型质量评测、线上部署、P4 构筑推荐和 P5 事件还原；P2.5 独立 sealed 被明确豁免而非执行。上述事项均不属于 P3-T7 退出门禁。
+- 阻塞原因：自动门禁无阻塞；等待项目所有者确认 P1–P3 收尾，并另行决定是否启用正式 Hybrid
 
 ## 4. 阶段完成证据
 
@@ -700,13 +744,13 @@
 |---|---|
 | P1 | `p1-4529453fc01e697b` 冻结验收门禁通过；详见 `docs/project/P1-BASELINE.md` 与 build reports。 |
 | P2 | P2-T1 预登记协议和 32/16 语义长尾集完成；P2-T2 完成 small/base dev 对比与 large 停止记录；P2-T3 完成可关闭的 Qdrant 向量索引、过滤、回退和 dev 单通道报告；P2-T4 完成 14 候选 Hybrid 对比及一次性 acceptance，实体排序 MRR 增益通过，但离线证据契约、状态/边界和 Qdrant Local 延迟门禁未通过；P2-T5 已记录 Reranker 不触发并冻结审计版 `p2-final-audited-v3.json`/`p2-manifest-audited-v3.json`，正式 profile 保留 P1。 |
-| P3 | 未开始 |
+| P3 | P3-T1～T7 自动门禁、最终评测、作品集和设计审计已完成；等待项目所有者确认阶段收尾。 |
 
 ## 5. 最终审计
 
-- 审计状态：未开始
+- 审计状态：自动检查通过，等待用户确认
 - 审计范围：设计 ID 覆盖、测试与构建、代表行为、安全与数据、兼容与恢复、设计漂移、文档和工作树
-- 审计证据：未开始
+- 审计证据：`artifacts/rag/p1-4529453fc01e697b/reports/final-audit.json`（本地可重建）、`docs/evaluation/P3-FINAL.md`、`docs/architecture/OVERVIEW.md`、`docs/architecture/demo-public.png`；最终聚合 14/14 通过
 
 ## 6. 执行规则
 
@@ -723,5 +767,5 @@
 
 - 批准人：用户（2026-09-12）
 - 批准状态：已批准
-- 实施授权：P1-T1、P1-T2、P1-T3、P1-T4、P1-T5、P1-T6、P1-T7、P1-T8、P1-T9、P1-T10、P1-T11、P1-T12 已授权并完成；P2-T1、P2-T2、P2-T3、P2-T4、P2-T5 及 P2.4 F1/F3/F4 已由用户请求授权并完成；用户已确认 P2.4 收尾后进入 P3，P3-T1 尚未实施
-- 残余风险：台账记录的设计契约指纹仍为 `dcb120...`，当前 `DESIGN.md` 实际 SHA-256 为 `7a493d...`，本任务未擅自重绑；向量单通道仍有负语义误命中，因此不能替代 P1 边界规则；P2 关系长尾仍有一种冻结 P1 planner 未覆盖的转述；Hybrid 只确认了实体排序 MRR 增益，证据契约、状态/边界和 Qdrant Local 延迟均未准入，正式 profile 已冻结为 P1。历史 P2 acceptance 的事前独占收据和 `peak_rss_bytes` 无法事后重建，且工作区仍有未提交/未跟踪改动，需在最终审计时处理。
+- 实施授权：P1-T1～T12 已授权并完成；P2-T1～T5 及 P2.4 F1/F3/F4 已授权并完成；用户已确认 P2.4 收尾后进入 P3，P3-T1～T7 均已分别请求授权并完成自动门禁，P3-T7 等待用户最终验收。
+- 残余风险：P2.4 所有者授权的非独立控制验收出现 2 条证据契约失败、1 条关系边界错误和 P1 非回归下降；P2.5 虽按所有者口径整体测试通过，但替代验收由实现者编写且经过失败后迭代，独立 sealed 已被豁免，因此不具备独立盲验强度。正式 profile 在单独授权前继续为 P1；真实厂商 SDK 和托管模型质量/成本/可用性没有评测；历史 P2 acceptance 的事前独占收据和 `peak_rss_bytes` 无法事后重建；公开演示只含合成短数据；工作区保留了未提交/未跟踪改动。P4/P5 仍只是候选方向，不是现有能力。

@@ -80,6 +80,35 @@ def test_business_statuses_and_entity_lookup_are_http_200(client: TestClient) ->
     assert unknown.status_code == 200
     assert unknown.json()["status"] == "unknown_entity"
     assert unknown.json()["build_id"]
+    assert unknown.json()["aliases"] == []
+    assert unknown.json()["stats"] == []
+
+
+def test_entity_detail_includes_aliases_stats_and_related_entities(
+    client: TestClient,
+) -> None:
+    weapon = client.get("/v1/entities/er:weapon:9060000")
+    character = client.get("/v1/entities/er:npc:110600")
+
+    assert weapon.status_code == 200
+    weapon_payload = weapon.json()
+    assert weapon_payload["status"] == "found"
+    assert weapon_payload["entity"]["name_en"] == "Moonveil"
+    assert {item["alias"] for item in weapon_payload["aliases"]} >= {
+        "名刀月隐",
+        "Moonveil",
+    }
+    assert weapon_payload["stats"][0]["requirements"] == {
+        "dexterity": 18,
+        "intelligence": 23,
+        "strength": 12,
+    }
+
+    assert character.status_code == 200
+    character_payload = character.json()
+    related_ids = {item["entity_id"] for item in character_payload["related_entities"]}
+    assert character_payload["relations"]
+    assert "er:npc:121600" in related_ids
 
 
 def test_configured_empty_marker_returns_a_business_empty_result(service: SearchService) -> None:
@@ -111,6 +140,30 @@ def test_acquisition_anchor_keeps_type_word_and_relations_include_both_ends(
         for group in relation.groups
         for result in group.results
         for evidence in result.evidence
+    )
+
+
+def test_relation_question_preserves_curated_plot_inference(service: SearchService) -> None:
+    response = service.search(SearchRequest("赛尔维斯与菈妮敌对吗"))
+    rows = [result for group in response.groups for result in group.results]
+    relation_evidence = [
+        evidence
+        for result in rows
+        for evidence in result.evidence
+        if evidence.evidence_id == "rel:seluvis:hostile_to:ranni"
+    ]
+
+    assert {result.entity_id for result in rows[:2]} == {
+        "er:npc:130700",
+        "er:npc:110600",
+    }
+    assert relation_evidence
+    assert all(
+        evidence.structured_fact is not None
+        and evidence.structured_fact["certainty"] == "high"
+        and evidence.structured_fact["assertion_type"] == "plot_inference"
+        and evidence.structured_fact["inference_note"]
+        for evidence in relation_evidence
     )
 
 
@@ -187,6 +240,9 @@ def test_public_profile_cannot_read_restricted_text() -> None:
     assert entity.entity is not None
     assert entity.entity["description"] is None
     assert entity.entity["source_refs"] == []
+    assert entity.facts == []
+    assert entity.stats == []
+    assert entity.acquisitions == []
     assert entity.evidence == []
     assert "quote" not in json.dumps(entity.relations, ensure_ascii=False)
     assert '"path"' not in json.dumps(entity.relations, ensure_ascii=False)

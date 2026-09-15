@@ -20,7 +20,7 @@ from elden_rag.retrieval.base import allowed_stat_contexts, content_scope_allows
 from elden_rag.retrieval.fusion import FusedCandidate
 
 
-EvidenceRelationshipMode = Literal["none", "confirmed_only"]
+EvidenceRelationshipMode = Literal["none", "confirmed_only", "direct_or_inference"]
 
 _CHUNK_EVIDENCE_TYPES = {
     "item_description": "description",
@@ -43,12 +43,29 @@ class EvidenceContract:
     minimum_evidence_count: int = 1
     source_required: bool = True
     relationship_mode: EvidenceRelationshipMode = "none"
+    required_relationship_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.minimum_evidence_count < 0:
             raise ValueError("minimum_evidence_count must be non-negative")
-        if self.relationship_mode not in {"none", "confirmed_only"}:
+        if self.relationship_mode not in {"none", "confirmed_only", "direct_or_inference"}:
             raise ValueError("unsupported relationship_mode")
+        object.__setattr__(
+            self,
+            "evidence_types",
+            tuple(dict.fromkeys(str(value) for value in self.evidence_types if str(value))),
+        )
+        object.__setattr__(
+            self,
+            "required_relationship_ids",
+            tuple(
+                dict.fromkeys(
+                    str(value)
+                    for value in self.required_relationship_ids
+                    if str(value)
+                )
+            ),
+        )
 
     @property
     def strict(self) -> bool:
@@ -86,6 +103,7 @@ class HydrationResult:
                 "minimum_evidence_count": self.contract.minimum_evidence_count,
                 "source_required": self.contract.source_required,
                 "relationship_mode": self.contract.relationship_mode,
+                "required_relationship_ids": list(self.contract.required_relationship_ids),
             },
             "evidence_by_entity": {
                 key: list(value) for key, value in sorted(self.evidence_by_entity.items())
@@ -103,7 +121,8 @@ def evidence_contract_for_plan(plan: Any) -> EvidenceContract:
     intent = str(getattr(getattr(plan, "intent", None), "value", getattr(plan, "intent", "generic")))
     filters = getattr(plan, "filters", None)
     stat_field = getattr(filters, "stat_field", None)
-    theme = getattr(filters, "theme", None) or getattr(filters, "subtype", None)
+    theme = getattr(filters, "theme", None)
+    subtype = getattr(filters, "subtype", None)
     relation = getattr(filters, "relation", None)
     # An entity-detail question may carry an inferred theme or statistic as a
     # retrieval hint, but its answer still needs entity-owned descriptive
@@ -112,12 +131,23 @@ def evidence_contract_for_plan(plan: Any) -> EvidenceContract:
         return EvidenceContract(intent, ("description", "entity_name", "alias"))
     if intent == "acquisition":
         return EvidenceContract(intent, ("acquisition",))
-    if intent == "theme" or theme:
+    if intent == "theme" or (theme and intent != "structured_filter"):
         return EvidenceContract(intent, ("theme_tag",))
     if intent == "structured_filter" and stat_field:
         return EvidenceContract(intent, ("stat",))
     if intent == "structured_filter" and relation:
         return EvidenceContract(intent, ("relationship",), relationship_mode="confirmed_only")
+    if intent == "structured_filter":
+        # A subtype/entity-type filter is a retrieval constraint, not proof
+        # that the entity owns a theme fact.  Item records commonly expose
+        # only item_description chunks, so asking the hydrator for theme_tag
+        # here would reject a correctly retrieved structured target.
+        if subtype:
+            return EvidenceContract(intent, ("description", "entity_name", "alias"))
+        return EvidenceContract(
+            intent,
+            ("description", "theme_tag", "acquisition", "location", "stat", "entity_name", "alias", "relationship"),
+        )
     if intent == "location":
         return EvidenceContract(intent, ("location",))
     if intent == "relationship":
@@ -164,6 +194,41 @@ def _supports_entity(raw: Mapping[str, Any], entity_id: str) -> bool:
             str(raw.get("target_entity_id") or ""),
         }
     return str(raw.get("entity_id") or "") == entity_id
+
+
+def _diagnostic_ids(value: Any) -> tuple[str, ...]:
+    if isinstance(value, str):
+        return (value,) if value else ()
+    if not isinstance(value, Iterable) or isinstance(value, Mapping):
+        return ()
+    return tuple(dict.fromkeys(str(item) for item in value if str(item)))
+
+
+def _required_relation_ids(
+    candidate: FusedCandidate,
+    *,
+    contract: EvidenceContract | None = None,
+) -> tuple[str, ...]:
+    """Read relation IDs explicitly required by a fused candidate.
+
+    Fusion keeps producer diagnostics under ``channel_diagnostics``.  Looking
+    in both places lets endpoint-supplement candidates survive either the P1
+    fusion or the rank-only Hybrid fusion without treating every incidental
+    relation provenance ID as a required answer contract.
+    """
+
+    values: list[str] = []
+    if contract is not None:
+        values.extend(contract.required_relationship_ids)
+    values.extend(_diagnostic_ids(candidate.diagnostics.get("required_relationship_ids")))
+    channel_diagnostics = candidate.diagnostics.get("channel_diagnostics")
+    if isinstance(channel_diagnostics, Mapping):
+        for raw in channel_diagnostics.values():
+            entries = raw if isinstance(raw, (list, tuple)) else (raw,)
+            for entry in entries:
+                if isinstance(entry, Mapping):
+                    values.extend(_diagnostic_ids(entry.get("required_relationship_ids")))
+    return tuple(dict.fromkeys(values))
 
 
 def _readonly_evidence_rows(
@@ -224,6 +289,7 @@ class EvidenceHydrator:
                 evidence_id
                 for candidate in values
                 for evidence_id in (
+                    *_required_relation_ids(candidate, contract=selected_contract),
                     *candidate.evidence_ids,
                     *supplemental.get(candidate.entity_id, ()),
                 )
@@ -268,6 +334,7 @@ class EvidenceHydrator:
                 candidate.entity_id,
                 selected_contract,
                 candidate_evidence_ids=candidate.evidence_ids,
+                required_relation_ids=_required_relation_ids(candidate, contract=selected_contract),
             )
             cached = self._cache.get(cache_key)
             if cached is not None:
@@ -511,7 +578,12 @@ class EvidenceHydrator:
             return (), "unknown_entity"
         if not self._entity_scope_allowed(entity, plan):
             return (), "entity_scope_mismatch"
-        evidence_ids = tuple(dict.fromkeys((*candidate.evidence_ids, *supplemental)))
+        required_relation_ids = _required_relation_ids(candidate, contract=contract)
+        evidence_ids = tuple(
+            dict.fromkeys(
+                (*required_relation_ids, *candidate.evidence_ids, *supplemental)
+            )
+        )
         qualifying: list[str] = []
         allowed = set(contract.evidence_types)
         for evidence_id in evidence_ids:
@@ -523,8 +595,14 @@ class EvidenceHydrator:
             if evidence_contract_type(raw) not in allowed:
                 continue
             qualifying.append(evidence_id)
-            if len(qualifying) >= max(contract.minimum_evidence_count, 1):
+            if (
+                len(qualifying) >= max(contract.minimum_evidence_count, 1)
+                and set(required_relation_ids).issubset(qualifying)
+            ):
                 break
+        if required_relation_ids and contract.relationship_mode in {"confirmed_only", "direct_or_inference"}:
+            if not set(required_relation_ids).issubset(qualifying):
+                return tuple(qualifying), "missing_required_relation_evidence"
         if len(qualifying) < contract.minimum_evidence_count:
             return tuple(qualifying), "missing_or_invalid_evidence"
         return tuple(qualifying), None
@@ -536,6 +614,7 @@ class EvidenceHydrator:
         contract: EvidenceContract,
         *,
         candidate_evidence_ids: Sequence[str] = (),
+        required_relation_ids: Sequence[str] = (),
     ) -> tuple[Any, ...]:
         return (
             str(getattr(self.repository, "build_id", "unknown-build")),
@@ -545,9 +624,11 @@ class EvidenceHydrator:
             contract.minimum_evidence_count,
             contract.source_required,
             contract.relationship_mode,
+            contract.required_relationship_ids,
             str(getattr(plan, "content_scope", "all")),
             str(getattr(plan, "stat_context", "any")),
             tuple(dict.fromkeys(str(value) for value in candidate_evidence_ids if str(value))),
+            tuple(dict.fromkeys(str(value) for value in required_relation_ids if str(value))),
         )
 
     def _cache_put(self, key: tuple[Any, ...], value: tuple[str, ...]) -> None:
@@ -571,7 +652,16 @@ class EvidenceHydrator:
         if not self._entity_scope_allowed(entity, plan):
             return (), "entity_scope_mismatch"
         supplied = tuple(str(value) for value in candidate.evidence_ids if str(value))
-        candidates = list(dict.fromkeys((*supplied, *self._supplemental_ids(entity_id, contract))))
+        required_relation_ids = _required_relation_ids(candidate, contract=contract)
+        candidates = list(
+            dict.fromkeys(
+                (
+                    *required_relation_ids,
+                    *supplied,
+                    *self._supplemental_ids(entity_id, contract),
+                )
+            )
+        )
         qualifying: list[str] = []
         seen: set[str] = set()
         for evidence_id in candidates:
@@ -586,8 +676,14 @@ class EvidenceHydrator:
             if evidence_contract_type(raw) not in set(contract.evidence_types):
                 continue
             qualifying.append(evidence_id)
-            if len(qualifying) >= max(contract.minimum_evidence_count, 1):
+            if (
+                len(qualifying) >= max(contract.minimum_evidence_count, 1)
+                and set(required_relation_ids).issubset(qualifying)
+            ):
                 break
+        if required_relation_ids and contract.relationship_mode in {"confirmed_only", "direct_or_inference"}:
+            if not set(required_relation_ids).issubset(qualifying):
+                return tuple(qualifying), "missing_required_relation_evidence"
         if len(qualifying) < contract.minimum_evidence_count:
             return tuple(qualifying), "missing_or_invalid_evidence"
         return tuple(qualifying), None
@@ -619,9 +715,23 @@ class EvidenceHydrator:
             requested = str(getattr(plan, "stat_context", "any"))
             if context not in allowed_stat_contexts(requested):  # type: ignore[arg-type]
                 return False
-        if raw_type == "relation" and contract.relationship_mode == "confirmed_only":
-            if str(raw.get("certainty") or "").casefold() != "confirmed":
+        if raw_type == "relation":
+            certainty = str(raw.get("certainty") or "").casefold()
+            assertion_type = str(raw.get("assertion_type") or "").casefold()
+            if contract.relationship_mode == "confirmed_only" and certainty != "confirmed":
                 return False
+            if contract.relationship_mode == "direct_or_inference":
+                if assertion_type == "direct_fact":
+                    if certainty != "confirmed":
+                        return False
+                elif assertion_type == "plot_inference":
+                    if (
+                        certainty != "high"
+                        or not str(raw.get("inference_note") or "").strip()
+                    ):
+                        return False
+                else:
+                    return False
         requested_scope = str(getattr(plan, "content_scope", "all"))
         if requested_scope != "all":
             # Chunks can intentionally have an unknown DLC bit; ownership is

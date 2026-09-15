@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.invalid/elden-rag/p2_5-golden-set.schema.json",
+  "title": "Elden RAG P2.5 hybrid repair query",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "query_id",
+    "split",
+    "sample_class",
+    "equivalence_group",
+    "query",
+    "intent",
+    "primary_stratum",
+    "challenge_type",
+    "data_scope",
+    "required_entity_ids",
+    "acceptable_entity_ids",
+    "forbidden_entity_ids",
+    "evidence_requirements",
+    "expected_status",
+    "notes"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "query_id": {
+      "type": "string",
+      "pattern": "^p2_5-(dev|acceptance)-[a-z0-9-]+-[0-9]{2}$"
+    },
+    "split": {"enum": ["dev", "acceptance"]},
+    "sample_class": {
+      "enum": ["exposed_regression", "new_dev", "independent_sealed"]
+    },
+    "equivalence_group": {
+      "type": "string",
+      "pattern": "^p2_5-eq-[a-z0-9-]+$"
+    },
+    "query": {"type": "string", "minLength": 1},
+    "intent": {
+      "enum": [
+        "exact_entity",
+        "entity_detail",
+        "acquisition",
+        "theme",
+        "structured_filter",
+        "location",
+        "relationship",
+        "lore",
+        "multi_keyword",
+        "empty",
+        "ambiguous"
+      ]
+    },
+    "primary_stratum": {
+      "enum": [
+        "exact_name_alias",
+        "item_detail_acquisition",
+        "theme_type_stat",
+        "location_association",
+        "character_relationship_lore",
+        "multi_keyword_intersection",
+        "empty_ambiguity",
+        "base_dlc_identity_pve_boundary"
+      ]
+    },
+    "challenge_type": {
+      "enum": [
+        "semantic_entity_description",
+        "implicit_attribute",
+        "semantic_location_context",
+        "relationship_paraphrase",
+        "multi_concept",
+        "negative_semantic",
+        "scope_boundary"
+      ]
+    },
+    "data_scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["content_scope", "stat_context"],
+      "properties": {
+        "content_scope": {"enum": ["all", "base", "dlc"]},
+        "stat_context": {"enum": ["default_pve", "pve", "pvp", "any"]}
+      }
+    },
+    "entity_type_filters": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "required_entity_ids": {"$ref": "#/$defs/entityIds"},
+    "acceptable_entity_ids": {"$ref": "#/$defs/entityIds"},
+    "forbidden_entity_ids": {"$ref": "#/$defs/entityIds"},
+    "evidence_requirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "minimum_evidence_count",
+        "source_required",
+        "evidence_types",
+        "relationship_mode",
+        "required_relationship_ids"
+      ],
+      "properties": {
+        "minimum_evidence_count": {"type": "integer", "minimum": 0},
+        "source_required": {"type": "boolean"},
+        "evidence_types": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "entity_name",
+              "alias",
+              "description",
+              "acquisition",
+              "stat",
+              "theme_tag",
+              "location",
+              "npc_dialogue",
+              "world_text",
+              "relationship"
+            ]
+          }
+        },
+        "relationship_mode": {
+          "enum": ["none", "confirmed_only", "direct_or_inference"]
+        },
+        "required_relationship_ids": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^rel:"},
+          "uniqueItems": true
+        }
+      }
+    },
+    "expected_status": {"enum": ["results", "empty", "ambiguous"]},
+    "notes": {"type": "string", "minLength": 1}
+  },
+  "$defs": {
+    "entityIds": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^er:"},
+      "uniqueItems": true
+    }
+  }
+}

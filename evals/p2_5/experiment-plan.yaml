@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_version": 1,
+  "plan_id": "p2_5-hybrid-repair-v1",
+  "status": "pre_registered_frozen",
+  "created_at": "2026-09-15",
+  "design_contract": {
+    "design_id": "ELDEN-RAG-P25-001",
+    "design_path": "docs/changes/p2-5-hybrid-repair/DESIGN.md",
+    "design_sha256": "e39c1383fc463ac927d2bedc958e7d27ac13a73ad77e680c81d7441cd88b5cad"
+  },
+  "frozen_inputs": {
+    "build_id": "p1-4529453fc01e697b",
+    "formal_profile": "p1",
+    "p1_build_manifest_sha256": "321ebb24791299573cf52a057c0f9fbba11a8337997188f2a34ce76078d5d4a1",
+    "p1_database_sha256": "b7917ab5b1ef467dbdc6b567ac57f4b487ec31d25315d4eeb8dcb743c3440672",
+    "p1_chunks_sha256": "498d4953b998fdeeeea8e5aececaa7f02c0911f4db9c17076eebf6098004f3cc",
+    "p1_acceptance_path": "evals/p1/acceptance.jsonl",
+    "p1_acceptance_sha256": "c803e3bdf03487cce30bfb8cacac197a14f572b0e398ab9a18121b0f85e5a9e1",
+    "p2_2_vector_manifest_path": "artifacts/rag/p1-4529453fc01e697b/p2_2/numpy_mmap_sidecar/vector-manifest.json",
+    "p2_2_vector_manifest_sha256": "4bcf63247591214c07085f70cfd1c82793c994c56cfdb66a4ae1ec76f58307eb",
+    "p2_4_control": {
+      "records": 16,
+      "status": "already_executed_and_exposed_failures_only",
+      "reusable_as_acceptance": false,
+      "rerun_forbidden": true
+    }
+  },
+  "external_runtime": {
+    "storage": "external_local_runtime",
+    "runtime_manifest_path": null,
+    "runtime_manifest_sha256": "de6d6b08afdbef2ffa592a59e48efd385d3fd16450539f00532df568bd427a59",
+    "runtime_version": "p2_3-onnx-fp32-v1",
+    "model_sha256": "50a8f62a9b5d18e1ec17ae63e88d622b1e2028332e842fc17c80b458ac6f28e0",
+    "tokenizer_sha256": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
+    "metadata_only_in_workspace": true
+  },
+  "datasets": {
+    "schema": {
+      "path": "schemas/rag/p2_5-golden-set.schema.json",
+      "sha256": "4d883b0a190801d321106241d0589c70603eafe4bf8e19852167a551e513a8ed"
+    },
+    "dev": {
+      "path": "evals/p2_5/dev.jsonl",
+      "split": "dev",
+      "records": 16,
+      "sha256": "4d866905dfac659540b6936af2d7b87eeae4d6f425e4600e633f34983cddc48c",
+      "sample_classes": {
+        "exposed_regression": 11,
+        "new_dev": 5
+      }
+    },
+    "acceptance": {
+      "storage": "external_sealed",
+      "path": null,
+      "sha256": null,
+      "records": 16,
+      "schema_sha256": "4d883b0a190801d321106241d0589c70603eafe4bf8e19852167a551e513a8ed",
+      "frozen": true,
+      "metadata_only_in_workspace": true,
+      "provided_at_runtime": true,
+      "independent_from_dev": true,
+      "must_not_reuse_p2_4_control": true,
+      "query_results_must_not_be_loaded_before_candidate": true
+    },
+    "p1_non_regression": {
+      "path": "evals/p1/acceptance.jsonl",
+      "records": 64,
+      "sha256": "c803e3bdf03487cce30bfb8cacac197a14f572b0e398ab9a18121b0f85e5a9e1",
+      "read_only": true
+    }
+  },
+  "repair_contract": {
+    "config_path": "config/rag/hybrid-p2_5.toml",
+    "config_sha256": "d1808a8de89531d2f99ba701ab8ec100e22856e81ecc855f92acf5c1e0e1719f",
+    "admission_mode": "hard_anchor_competitive",
+    "location_entity_type_filter": "post_filter_after_semantic_top200",
+    "relation_endpoint_supplement": "confirmed_direct_fact_when_both_endpoints_are_retrieved",
+    "p1_anchor_policy": "exact_structured_and_reliable_multi_keyword_lexical_are_hard",
+    "vector_policy": "competitive_incremental_only",
+    "output_k": 20,
+    "reranker": "off"
+  },
+  "hybrid_protocol": {
+    "mode": "rrf",
+    "rrf_k": 60,
+    "fetch_k": 20,
+    "vector_search_k": 200,
+    "output_k": 20,
+    "channel_weights": {
+      "structured": 1.0,
+      "bm25": 1.0,
+      "vector": 1.0
+    },
+    "vector_intents": [
+      "entity_detail",
+      "multi_keyword",
+      "structured_filter",
+      "acquisition",
+      "theme",
+      "location"
+    ],
+    "skip_empty": true,
+    "skip_ambiguous": true,
+    "evidence_hydration": true,
+    "stage_timing": true,
+    "parameter_sweep": false
+  },
+  "metrics": {
+    "dev_gate": {
+      "regression_recall_at_20_min": 1.0,
+      "new_dev_recall_at_20_min": 1.0,
+      "evidence_contract_pass_rate_min": 1.0,
+      "status_accuracy_min": 1.0,
+      "forbidden_hits_max": 0,
+      "boundary_errors_max": 0,
+      "missing_required_relationships_max": 0,
+      "invalid_relationship_evidence_max": 0
+    },
+    "p1_non_regression": {
+      "name_recall_at_5_min": 1.0,
+      "overall_recall_at_20_min": 0.9830508474576272,
+      "citation_coverage_min": 1.0,
+      "boundary_errors_max": 0,
+      "invalid_relationship_evidence_max": 0,
+      "missing_required_relationships_max": 0,
+      "protected_target_top20_min": 1.0
+    },
+    "performance_gate": {
+      "warm_independent_processes": 3,
+      "cold_independent_processes": 5,
+      "warm_p95_ms_max": 138.42,
+      "cold_process_to_first_ms_max": 2000.0,
+      "peak_ram_gb_max": 8.0,
+      "working_disk_gb_max": 6.0,
+      "timing_integrity_max_ratio": 0.05
+    }
+  },
+  "stages": [
+    {
+      "stage_id": "P0",
+      "kind": "freeze_and_validate_public_inputs",
+      "p2_4_acceptance_loaded": false,
+      "p2_4_acceptance_rerun": false
+    },
+    {
+      "stage_id": "P1",
+      "kind": "repair_regression_and_p1_non_regression",
+      "public_dev_records": 16,
+      "p1_baseline_records": 64,
+      "parameter_sweep": false
+    },
+    {
+      "stage_id": "P2",
+      "kind": "new_public_dev_gate",
+      "requires": ["P1", "one_fixed_p2_5_config"]
+    },
+    {
+      "stage_id": "P3",
+      "kind": "independent_warm_cold_performance_gate",
+      "requires": ["P2"],
+      "acceptance_authorized": false
+    },
+    {
+      "stage_id": "P4",
+      "kind": "independent_external_sealed_acceptance",
+      "requires": ["P2", "P3"],
+      "storage": "external_sealed",
+      "single_final_gate_run": true,
+      "authorized_in_this_workspace": false
+    }
+  ],
+  "acceptance_policy": {
+    "selection_split": "p2_5/dev",
+    "gate_split": "external/p2_5/acceptance",
+    "acceptance_storage": "external_sealed",
+    "single_final_gate_run": true,
+    "receipt_before_read": true,
+    "independent_from_public_dev": true,
+    "p2_4_control_reuse": false,
+    "failed_gate_policy": "keep_p1",
+    "success_policy": "atomic_enable_only_after_new_sealed_pass"
+  },
+  "outputs": {
+    "dev_report": "artifacts/rag/{build_id}/reports/p2_5-dev.json",
+    "performance_report": "artifacts/rag/{build_id}/reports/p2_5-performance.json",
+    "acceptance_report": "artifacts/rag/{build_id}/reports/p2_5-acceptance.json",
+    "receipt": "artifacts/rag/{build_id}/p2_5/p2_5-acceptance-receipt.json",
+    "decision_report": "artifacts/rag/{build_id}/reports/p2_5-decision.json"
+  },
+  "prohibitions": [
+    "do_not_call_this_a_p2_4_patch",
+    "do_not_rerun_or_reuse_the_executed_p2_4_16_row_control_set",
+    "do_not_load_or_create_p2_5_acceptance_in_the_workspace",
+    "do_not_run_a_parameter_grid",
+    "do_not_enable_formal_hybrid_profile_before_new_sealed_pass",
+    "do_not_change_p1_or_p2_4_frozen_assets",
+    "do_not_add_a_reranker"
+  ],
+  "report_schema": {
+    "path": "schemas/rag/p2_5-report.schema.json",
+    "sha256": "aaf43fa03a0e7e3d39d1643a5c1d43ac747b7e915c5bad00fdc5f6ee841f5e78"
+  }
+}

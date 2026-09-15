@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.invalid/elden-rag/p3-acceptance.schema.json",
+  "title": "Elden RAG P3 answer acceptance case",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "case_id",
+    "scenario",
+    "query",
+    "data_scope",
+    "expected_retrieval_status",
+    "provider_mode",
+    "expected_status",
+    "expected_confidence",
+    "required_evidence_ids",
+    "forbidden_evidence_ids",
+    "expected_error_stage",
+    "evidence_requirements",
+    "notes"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "case_id": { "type": "string", "pattern": "^p3-acceptance-[0-9]{3}$" },
+    "scenario": {
+      "enum": [
+        "evidence_sufficient",
+        "evidence_insufficient",
+        "conflict",
+        "ambiguous",
+        "no_results",
+        "provider_violation",
+        "provider_failure"
+      ]
+    },
+    "query": { "type": "string", "minLength": 1 },
+    "data_scope": { "enum": ["local-full", "public-demo"] },
+    "expected_retrieval_status": {
+      "enum": ["ready", "insufficient_evidence", "no_evidence", "ambiguous", "retrieval_error"]
+    },
+    "provider_mode": {
+      "enum": ["normal", "timeout", "invalid_format", "forged_citation", "unsupported_claim", "refusal", "disabled", "retrieval_error"]
+    },
+    "expected_status": {
+      "enum": ["ok", "no_evidence", "insufficient_evidence", "refused", "provider_error", "retrieval_error"]
+    },
+    "expected_confidence": {
+      "enum": ["supported", "qualified", "uncertain", "refused"]
+    },
+    "required_evidence_ids": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "forbidden_evidence_ids": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "expected_error_stage": {
+      "enum": ["retrieval", "generation", null]
+    },
+    "evidence_requirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minimum_claims", "citation_mode", "review_required"],
+      "properties": {
+        "minimum_claims": { "type": "integer", "minimum": 0 },
+        "citation_mode": {
+          "enum": ["exact_bundle", "all_conflict_variants", "no_claims"]
+        },
+        "review_required": { "type": "boolean" }
+      }
+    },
+    "notes": { "type": "string", "minLength": 1 }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": { "properties": { "scenario": { "const": "evidence_sufficient" } } },
+      "then": {
+        "properties": {
+          "expected_retrieval_status": { "const": "ready" },
+          "expected_status": { "const": "ok" },
+          "evidence_requirements": {
+            "properties": {
+              "minimum_claims": { "minimum": 1 },
+              "citation_mode": { "const": "exact_bundle" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "scenario": { "const": "conflict" } } },
+      "then": {
+        "properties": {
+          "expected_retrieval_status": { "const": "ready" },
+          "expected_status": { "const": "ok" },
+          "expected_confidence": { "const": "qualified" },
+          "evidence_requirements": {
+            "properties": {
+              "citation_mode": { "const": "all_conflict_variants" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "scenario": { "const": "provider_violation" } } },
+      "then": {
+        "properties": {
+          "provider_mode": { "const": "forged_citation" },
+          "expected_status": { "const": "provider_error" },
+          "expected_error_stage": { "const": "generation" },
+          "evidence_requirements": {
+            "properties": { "citation_mode": { "const": "no_claims" } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "scenario": { "const": "provider_failure" } } },
+      "then": {
+        "properties": {
+          "expected_error_stage": { "enum": ["retrieval", "generation"] },
+          "evidence_requirements": {
+            "properties": { "citation_mode": { "const": "no_claims" } }
+          }
+        }
+      }
+    }
+  ]
+}

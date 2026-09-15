@@ -377,6 +377,12 @@ def _build_fused_candidate(
         "identity_primary",
         "is_dlc",
         "fold_key",
+        "relationship_ids",
+        "required_relationship_ids",
+        "relation_endpoints",
+        "confirmed_relation",
+        "admission_class",
+        "admission_reason",
     ):
         value = next(
             (candidate.diagnostics.get(metadata_key) for candidate in candidates if metadata_key in candidate.diagnostics),

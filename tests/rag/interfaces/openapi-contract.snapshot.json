@@ -10,6 +10,12 @@
     "/v1/search": {
       "post": ["200", "409", "422", "503"]
     },
+    "/v1/answer": {
+      "post": ["200", "422", "503"]
+    },
+    "/v1/diagnostics": {
+      "get": ["200"]
+    },
     "/v1/version": {
       "get": ["200"]
     }
@@ -20,6 +26,9 @@
     "HealthResponse",
     "SearchBody",
     "SearchResponse",
-    "VersionResponse"
+    "VersionResponse",
+    "AnswerRequest",
+    "AnswerResponse",
+    "DiagnosticsResponse"
   ]
 }

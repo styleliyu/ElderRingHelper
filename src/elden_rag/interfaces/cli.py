@@ -9,8 +9,9 @@ import sys
 from typing import Sequence
 
 from elden_rag import __version__
-from elden_rag.application import SearchService
+from elden_rag.application import AnswerRuntime, SearchService
 from elden_rag.config import ConfigurationError, load_config, resolve_data_access
+from elden_rag.domain.answer import AnswerRequest, EvidenceBundle, SearchRequestRef
 from elden_rag.evaluation.acceptance import run_p1_acceptance
 from elden_rag.evaluation.hybrid_benchmark import (
     HybridBenchmarkError,
@@ -40,8 +41,16 @@ from elden_rag.evaluation.p24_warm_path import (
     run_p24_diagnostics,
     run_p24_performance,
 )
+from elden_rag.evaluation.p25_repair import (
+    P25RepairError,
+    run_p25_acceptance,
+    run_p25_dev,
+    run_p25_performance,
+)
 from elden_rag.evaluation.p2_freeze import P2FreezeError, freeze_p2
 from elden_rag.evaluation.p2_evidence import P2EvidenceAuditError, audit_p2_evidence
+from elden_rag.evaluation.release_audit import audit_release
+from elden_rag.evaluation.final_audit import FinalAuditError, run_final_audit
 from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import (
@@ -63,6 +72,73 @@ def _load_p24_samples(path: Path) -> list[dict[str, object]]:
     if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
         raise P24WarmPathError("P2.4 sample file must contain a JSON array of objects")
     return [dict(item) for item in value]
+
+
+def _load_p25_samples(path: Path) -> list[dict[str, object]]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise P25RepairError(f"invalid P2.5 sample file: {path}") from exc
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise P25RepairError("P2.5 sample file must contain a JSON array of objects")
+    return [dict(item) for item in value]
+
+
+def _load_json_object(path: Path) -> dict[str, object]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid answer input file: {path}") from exc
+    if not isinstance(value, dict):
+        raise ValueError("answer input file must contain a JSON object")
+    return dict(value)
+
+
+def _answer_request_from_args(args: argparse.Namespace) -> AnswerRequest:
+    input_path = getattr(args, "input_file", None)
+    if input_path is not None:
+        value = _load_json_object(input_path)
+        if "bundle_id" in value and "evidence_bundle" not in value:
+            value = {"evidence_bundle": value}
+        return AnswerRequest.model_validate(value)
+
+    bundle_path = getattr(args, "bundle", None)
+    if bundle_path is not None:
+        return AnswerRequest(
+            evidence_bundle=EvidenceBundle.model_validate(_load_json_object(bundle_path))
+        )
+
+    query = getattr(args, "query", None)
+    if query is None:
+        raise ValueError("answer requires a query, --input, or --bundle")
+    reference = SearchRequestRef(
+        query=query,
+        entity_types=tuple(getattr(args, "entity_type", ()) or ()),
+        content_scope=args.content_scope,
+        stat_context=args.stat_context,
+        limit=args.limit,
+        limit_per_group=args.limit_per_group,
+        require_all_terms=args.require_all_terms,
+        filters={
+            key: value
+            for key, value in {
+                "theme": args.theme,
+                "subtype": args.subtype,
+                "relation": args.relation,
+                "region": args.region,
+                "location": args.location,
+            }.items()
+            if value is not None
+        },
+        cursor=args.cursor,
+    )
+    return AnswerRequest(
+        search_request=reference,
+        timeout_seconds=(
+            args.timeout_seconds if args.timeout_seconds is not None else 30.0
+        ),
+        provider_id=args.provider_id,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -88,6 +164,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path.cwd(),
         help="repository root used for public release manifests",
     )
+    release_audit_parser = subparsers.add_parser(
+        "audit-release", help="audit the public-demo release boundary"
+    )
+    release_audit_parser.add_argument(
+        "--project-root", type=Path, default=Path.cwd()
+    )
+    release_audit_parser.add_argument("--report", type=Path, default=None)
+    final_audit_parser = subparsers.add_parser(
+        "audit-final", help="run the frozen P3 acceptance and aggregate the final P1-P3 audit"
+    )
+    final_audit_parser.add_argument(
+        "--project-root", type=Path, default=Path.cwd()
+    )
+    final_audit_parser.add_argument("--report", type=Path, default=None)
+    final_audit_parser.add_argument("--p3-report", type=Path, default=None)
     build_parser = subparsers.add_parser(
         "build", help="build and atomically publish one offline SQLite projection"
     )
@@ -345,6 +436,88 @@ def build_parser() -> argparse.ArgumentParser:
     p24_perf_parser.add_argument("--output-root", type=Path, default=Path("artifacts/rag"))
     p24_perf_parser.add_argument("--report", type=Path, default=None)
 
+    p25_dev_parser = subparsers.add_parser(
+        "benchmark-hybrid-p2-5",
+        aliases=("benchmark-p2-5", "benchmark-p25"),
+        help="run the fixed P2.5 hybrid repair dev and P1 non-regression gates",
+    )
+    p25_dev_parser.add_argument(
+        "--plan", type=Path, default=Path("evals/p2_5/experiment-plan.yaml")
+    )
+    p25_dev_parser.add_argument(
+        "--config", type=Path, default=Path("config/rag/hybrid-p2_5.toml")
+    )
+    p25_dev_parser.add_argument(
+        "--vector-manifest",
+        type=Path,
+        default=Path(
+            "artifacts/rag/p1-4529453fc01e697b/"
+            "p2_2/numpy_mmap_sidecar/vector-manifest.json"
+        ),
+    )
+    p25_dev_parser.add_argument("--runtime-manifest", type=Path, required=True)
+    p25_dev_parser.add_argument("--model-cache-dir", type=Path, default=None)
+    p25_dev_parser.add_argument("--output-root", type=Path, default=Path("artifacts/rag"))
+    p25_dev_parser.add_argument("--report", type=Path, default=None)
+
+    p25_perf_parser = subparsers.add_parser(
+        "benchmark-hybrid-p2-5-performance",
+        aliases=("benchmark-p2-5-performance", "benchmark-p25-performance"),
+        help="run the fixed three-warm/five-cold P2.5 performance gate",
+    )
+    p25_perf_parser.add_argument("--dev-report", type=Path, required=True)
+    p25_perf_parser.add_argument(
+        "--plan", type=Path, default=Path("evals/p2_5/experiment-plan.yaml")
+    )
+    p25_perf_parser.add_argument(
+        "--config", type=Path, default=Path("config/rag/hybrid-p2_5.toml")
+    )
+    p25_perf_parser.add_argument(
+        "--vector-manifest",
+        type=Path,
+        default=Path(
+            "artifacts/rag/p1-4529453fc01e697b/"
+            "p2_2/numpy_mmap_sidecar/vector-manifest.json"
+        ),
+    )
+    p25_perf_parser.add_argument("--runtime-manifest", type=Path, required=True)
+    p25_perf_parser.add_argument("--model-cache-dir", type=Path, default=None)
+    p25_perf_parser.add_argument("--warm-samples", type=Path, default=None)
+    p25_perf_parser.add_argument("--cold-samples", type=Path, default=None)
+    p25_perf_parser.add_argument("--output-root", type=Path, default=Path("artifacts/rag"))
+    p25_perf_parser.add_argument("--report", type=Path, default=None)
+
+    p25_acceptance_parser = subparsers.add_parser(
+        "benchmark-hybrid-p2-5-acceptance",
+        aliases=("benchmark-p2-5-acceptance", "benchmark-p25-acceptance"),
+        help="execute one explicitly supplied independent external P2.5 sealed acceptance",
+    )
+    p25_acceptance_parser.add_argument("--dev-report", type=Path, required=True)
+    p25_acceptance_parser.add_argument("--performance-report", type=Path, required=True)
+    p25_acceptance_parser.add_argument("--acceptance-path", type=Path, required=True)
+    p25_acceptance_parser.add_argument("--acceptance-sha256", required=True)
+    p25_acceptance_parser.add_argument("--acceptance-schema-sha256", required=True)
+    p25_acceptance_parser.add_argument("--acceptance-records", type=int, required=True)
+    p25_acceptance_parser.add_argument(
+        "--plan", type=Path, default=Path("evals/p2_5/experiment-plan.yaml")
+    )
+    p25_acceptance_parser.add_argument(
+        "--config", type=Path, default=Path("config/rag/hybrid-p2_5.toml")
+    )
+    p25_acceptance_parser.add_argument(
+        "--vector-manifest",
+        type=Path,
+        default=Path(
+            "artifacts/rag/p1-4529453fc01e697b/"
+            "p2_2/numpy_mmap_sidecar/vector-manifest.json"
+        ),
+    )
+    p25_acceptance_parser.add_argument("--runtime-manifest", type=Path, required=True)
+    p25_acceptance_parser.add_argument("--model-cache-dir", type=Path, default=None)
+    p25_acceptance_parser.add_argument("--output-root", type=Path, default=Path("artifacts/rag"))
+    p25_acceptance_parser.add_argument("--report", type=Path, default=None)
+    p25_acceptance_parser.add_argument("--receipt", type=Path, default=None)
+
 
     freeze_p2_parser = subparsers.add_parser(
         "freeze-p2",
@@ -431,6 +604,58 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--relation", default=None)
     search_parser.add_argument("--region", default=None)
     search_parser.add_argument("--location", default=None)
+    search_parser.add_argument("--require-all-terms", action="store_true")
+
+    answer_parser = subparsers.add_parser(
+        "answer", help="answer one query from the shared retrieval and answer runtime"
+    )
+    answer_parser.add_argument("query", nargs="?", help="natural-language query")
+    answer_parser.add_argument(
+        "--input",
+        "--request",
+        dest="input_file",
+        type=Path,
+        default=None,
+        help="JSON AnswerRequest or EvidenceBundle file",
+    )
+    answer_parser.add_argument(
+        "--bundle",
+        type=Path,
+        default=None,
+        help="JSON EvidenceBundle file (alternative to a query)",
+    )
+    answer_parser.add_argument("--output-root", type=Path, default=Path("artifacts/rag"))
+    answer_parser.add_argument("--config", type=Path, default=None)
+    answer_parser.add_argument("--project-root", type=Path, default=Path.cwd())
+    answer_parser.add_argument("--entity-type", action="append", default=[])
+    answer_parser.add_argument("--content-scope", choices=("all", "base", "dlc"), default="all")
+    answer_parser.add_argument(
+        "--stat-context",
+        choices=("any", "default_pve", "shared", "pve", "pvp"),
+        default="any",
+    )
+    answer_parser.add_argument("--limit", type=int, default=20)
+    answer_parser.add_argument("--limit-per-group", type=int, default=10)
+    answer_parser.add_argument("--require-all-terms", action="store_true")
+    answer_parser.add_argument("--cursor", default=None)
+    answer_parser.add_argument("--theme", default=None)
+    answer_parser.add_argument("--subtype", default=None)
+    answer_parser.add_argument("--relation", default=None)
+    answer_parser.add_argument("--region", default=None)
+    answer_parser.add_argument("--location", default=None)
+    answer_parser.add_argument("--provider-id", default=None)
+    answer_parser.add_argument("--timeout-seconds", type=float, default=None)
+    answer_parser.add_argument("--max-retries", type=int, default=None)
+    answer_parser.add_argument("--retry-backoff-seconds", type=float, default=None)
+
+    diagnostics_parser = subparsers.add_parser(
+        "diagnostics",
+        aliases=("diagnose",),
+        help="inspect safe retrieval/answer runtime diagnostics",
+    )
+    diagnostics_parser.add_argument("--output-root", type=Path, default=Path("artifacts/rag"))
+    diagnostics_parser.add_argument("--config", type=Path, default=None)
+    diagnostics_parser.add_argument("--project-root", type=Path, default=Path.cwd())
 
     serve_parser = subparsers.add_parser(
         "serve", help="serve the shared SearchService through FastAPI"
@@ -815,6 +1040,118 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
 
+    if args.command in {"benchmark-hybrid-p2-5", "benchmark-p2-5", "benchmark-p25"}:
+        try:
+            report = run_p25_dev(
+                output_root=args.output_root,
+                plan_path=args.plan,
+                config_path=args.config,
+                vector_manifest_path=args.vector_manifest,
+                model_cache_dir=args.model_cache_dir,
+                runtime_manifest_path=args.runtime_manifest,
+                report_path=args.report,
+            )
+        except (
+            P25RepairError,
+            ValueError,
+            FileNotFoundError,
+            OSError,
+            RuntimeError,
+        ) as exc:
+            print(f"P2.5 dev benchmark error: {exc}", file=sys.stderr)
+            return 2
+        print(
+            "P2.5 dev benchmark complete: "
+            f"status={report['status']}, "
+            f"selected={str(report['selection']['selected']).lower()}, "
+            f"report={report['report_path']}"
+        )
+        return 0
+
+    if args.command in {
+        "benchmark-hybrid-p2-5-performance",
+        "benchmark-p2-5-performance",
+        "benchmark-p25-performance",
+    }:
+        try:
+            warm_samples = (
+                _load_p25_samples(args.warm_samples)
+                if args.warm_samples is not None
+                else None
+            )
+            cold_samples = (
+                _load_p25_samples(args.cold_samples)
+                if args.cold_samples is not None
+                else None
+            )
+            report = run_p25_performance(
+                dev_report_path=args.dev_report,
+                plan_path=args.plan,
+                config_path=args.config,
+                vector_manifest_path=args.vector_manifest,
+                model_cache_dir=args.model_cache_dir,
+                runtime_manifest_path=args.runtime_manifest,
+                output_root=args.output_root,
+                report_path=args.report,
+                warm_samples=warm_samples,
+                cold_samples=cold_samples,
+            )
+        except (
+            P25RepairError,
+            ValueError,
+            FileNotFoundError,
+            OSError,
+            RuntimeError,
+        ) as exc:
+            print(f"P2.5 performance error: {exc}", file=sys.stderr)
+            return 2
+        print(
+            "P2.5 performance complete: "
+            f"status={report['status']}, "
+            f"joint_gate_passed={str(report['joint_gate_passed']).lower()}, "
+            f"report={report['report_path']}"
+        )
+        return 0
+
+    if args.command in {
+        "benchmark-hybrid-p2-5-acceptance",
+        "benchmark-p2-5-acceptance",
+        "benchmark-p25-acceptance",
+    }:
+        try:
+            report = run_p25_acceptance(
+                dev_report_path=args.dev_report,
+                performance_report_path=args.performance_report,
+                acceptance_path=args.acceptance_path,
+                acceptance_sha256=args.acceptance_sha256,
+                acceptance_schema_sha256=args.acceptance_schema_sha256,
+                acceptance_records=args.acceptance_records,
+                plan_path=args.plan,
+                config_path=args.config,
+                vector_manifest_path=args.vector_manifest,
+                model_cache_dir=args.model_cache_dir,
+                runtime_manifest_path=args.runtime_manifest,
+                output_root=args.output_root,
+                report_path=args.report,
+                receipt_path=args.receipt,
+            )
+        except (
+            P25RepairError,
+            ValueError,
+            FileNotFoundError,
+            OSError,
+            RuntimeError,
+        ) as exc:
+            print(f"P2.5 acceptance error: {exc}", file=sys.stderr)
+            return 2
+        print(
+            "P2.5 sealed acceptance complete: "
+            f"status={report['status']}, "
+            f"formal_profile={report['formal_profile_after_attempt']}, "
+            f"report={report['report_path']}"
+        )
+        return 0
+
     if args.command == "freeze-p2":
         try:
             frozen = freeze_p2(
@@ -905,6 +1242,96 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         return 0
 
+    if args.command == "answer":
+        try:
+            request = _answer_request_from_args(args)
+            runtime_config = load_config(args.config) if args.config is not None else None
+            with SearchService.open(
+                output_root=args.output_root,
+                config_path=args.config,
+                project_root=args.project_root,
+            ) as service:
+                runtime = AnswerRuntime.from_config(service, runtime_config)
+                response = runtime.answer(
+                    request,
+                    timeout_seconds=args.timeout_seconds,
+                    max_retries=args.max_retries,
+                    retry_backoff_seconds=args.retry_backoff_seconds,
+                )
+        except CursorMismatch as exc:
+            print(f"answer cursor mismatch: {exc}", file=sys.stderr)
+            return 3
+        except (
+            ConfigurationError,
+            CursorError,
+            RepositoryVersionError,
+            ValueError,
+            FileNotFoundError,
+            OSError,
+        ) as exc:
+            print(f"answer error: {exc}", file=sys.stderr)
+            return 2
+        print(response.model_dump_json())
+        return 0
+
+    if args.command == "audit-release":
+        report = audit_release(args.project_root)
+        payload = report.as_dict()
+        if args.report is not None:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        return 0 if report.ok else 1
+
+    if args.command == "audit-final":
+        try:
+            report = run_final_audit(
+                args.project_root,
+                report_path=args.report,
+                p3_report_path=args.p3_report,
+            )
+        except (FinalAuditError, FileNotFoundError, OSError, ValueError) as exc:
+            print(f"final audit error: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        return 0 if report["status"] == "passed" else 1
+
+    if args.command in {"diagnostics", "diagnose"}:
+        try:
+            runtime_config = load_config(args.config) if args.config is not None else None
+            service = SearchService.open(
+                output_root=args.output_root,
+                config_path=args.config,
+                project_root=args.project_root,
+            )
+        except ConfigurationError as exc:
+            print(f"diagnostics error: {exc}", file=sys.stderr)
+            return 2
+        except (RepositoryVersionError, FileNotFoundError, OSError, ValueError) as exc:
+            print(
+                json.dumps(
+                    {
+                        "schema_version": "p3-answer-runtime-v1",
+                        "build_id": None,
+                        "status": "not_ready",
+                        "retrieval": {"status": "not_ready"},
+                        "answering": {"status": "not_ready"},
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            return 0
+        try:
+            runtime = AnswerRuntime.from_config(service, runtime_config)
+            print(json.dumps(runtime.diagnostics(), ensure_ascii=False, sort_keys=True))
+        finally:
+            service.close()
+        return 0
+
     if args.command == "search":
         try:
             request = SearchRequest(
@@ -914,6 +1341,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 stat_context=args.stat_context,
                 limit=args.limit,
                 limit_per_group=args.limit_per_group,
+                require_all_terms=args.require_all_terms,
                 cursor=args.cursor,
                 filters=StructuredFilters(
                     theme=args.theme,

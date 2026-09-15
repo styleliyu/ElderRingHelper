@@ -72,6 +72,11 @@ class BM25Retriever:
         }
         match_query = self._match_query(terms, require_all=request.require_all_terms)
         rows = self.repository.search_chunks_fts(match_query, limit=self.max_scan_rows)
+        surface_terms = tuple(
+            self._normalize_for_match(term)
+            for term in request.normalized_query.split()
+            if self._normalize_for_match(term)
+        )
         aggregates: dict[str, dict[str, Any]] = {}
         for row in rows:
             entity_id = row.get("matched_entity_id")
@@ -100,6 +105,11 @@ class BM25Retriever:
             title_hit = any(term in normalized_title for term in matched_terms)
             text_hit = any(term in normalized_text for term in matched_terms)
             coverage = len(set(matched_terms)) / len(set(terms))
+            surface_matched_terms = tuple(
+                term
+                for term in surface_terms
+                if term in normalized_title or term in normalized_text
+            )
             multiplier = self.ranking.weight("bm25_text", 1.0)
             fields: list[str] = []
             if title_hit:
@@ -121,6 +131,7 @@ class BM25Retriever:
                     "evidence_ids": [],
                     "reasons": [],
                     "matched_terms": set(),
+                    "surface_matched_terms": set(),
                     "rows": 0,
                     "best_bm25": float(row.get("bm25_score", 0.0)),
                     "entity_type": row.get("matched_entity_type") or "unknown",
@@ -131,6 +142,7 @@ class BM25Retriever:
             current["score"] = max(float(current["score"]), score)
             current["matched_fields"].update(fields)
             current["matched_terms"].update(matched_terms)
+            current["surface_matched_terms"].update(surface_matched_terms)
             current["best_bm25"] = min(current["best_bm25"], float(row.get("bm25_score", 0.0)))
             evidence_id = str(row.get("evidence_id") or row.get("chunk_id"))
             if evidence_id and evidence_id not in current["evidence_ids"]:
@@ -161,6 +173,14 @@ class BM25Retriever:
                         "query_terms": terms,
                         "exact_anchor_ids": tuple(sorted(exact_anchor_ids)),
                         "matched_terms": tuple(sorted(aggregate["matched_terms"])),
+                        "surface_query_terms": surface_terms,
+                        "surface_matched_terms": tuple(sorted(aggregate["surface_matched_terms"])),
+                        "surface_term_coverage": (
+                            len(aggregate["surface_matched_terms"])
+                            / len(set(surface_terms))
+                            if surface_terms
+                            else 0.0
+                        ),
                         "row_count": aggregate["rows"],
                         "best_bm25": aggregate["best_bm25"],
                         "lexical_config_version": self.lexical.config_version,

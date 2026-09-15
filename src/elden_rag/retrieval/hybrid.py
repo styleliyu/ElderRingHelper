@@ -69,6 +69,14 @@ class HybridConfig:
     # versioned experiment config lets evaluators enable diagnostics without
     # changing the public request/response contract or the formal P1 profile.
     stage_timing: bool = False
+    # P2.5 location repair deliberately retrieves the semantic Top-K without
+    # applying the requested entity type, then applies that type to the
+    # returned payload records.  The default stays disabled so frozen P2.1-
+    # P2.4 configurations retain their original filter-before-search behavior.
+    location_entity_type_post_filter: bool = False
+    # Only the P2.5 repair profile may infer a confirmed relation from two
+    # already-retrieved endpoints.  The formal P1 path remains unchanged.
+    relation_endpoint_supplement: bool = False
 
     @classmethod
     def from_toml(cls, path: Path | str) -> "HybridConfig":
@@ -96,6 +104,8 @@ class HybridConfig:
             "admission_mode",
             "evidence_hydration",
             "stage_timing",
+            "location_entity_type_post_filter",
+            "relation_endpoint_supplement",
         }
         unknown = sorted(set(raw) - allowed)
         if unknown:
@@ -198,6 +208,19 @@ class HybridConfig:
         stage_timing = raw.get("stage_timing", False)
         if type(stage_timing) is not bool:
             raise HybridConfigError("Hybrid stage_timing must be boolean")
+        location_entity_type_post_filter = raw.get(
+            "location_entity_type_post_filter",
+            False,
+        )
+        if type(location_entity_type_post_filter) is not bool:
+            raise HybridConfigError(
+                "Hybrid location_entity_type_post_filter must be boolean"
+            )
+        relation_endpoint_supplement = raw.get("relation_endpoint_supplement", False)
+        if type(relation_endpoint_supplement) is not bool:
+            raise HybridConfigError(
+                "Hybrid relation_endpoint_supplement must be boolean"
+            )
         return cls(
             schema_version=int(schema_version),
             config_version=version,
@@ -218,6 +241,8 @@ class HybridConfig:
             admission_mode=admission_mode,
             evidence_hydration=evidence_hydration,
             stage_timing=stage_timing,
+            location_entity_type_post_filter=location_entity_type_post_filter,
+            relation_endpoint_supplement=relation_endpoint_supplement,
         )
 
     @property
@@ -248,6 +273,8 @@ class HybridConfig:
             "admission_mode": self.admission_mode,
             "evidence_hydration": self.evidence_hydration,
             "stage_timing": self.stage_timing,
+            "location_entity_type_post_filter": self.location_entity_type_post_filter,
+            "relation_endpoint_supplement": self.relation_endpoint_supplement,
         }
 
 
@@ -361,6 +388,18 @@ def _ranked_unique(values: Sequence[Candidate], *, fetch_k: int) -> tuple[tuple[
     return tuple(ranked)
 
 
+def _channel_fetch_k(config: HybridConfig, channel: str) -> int:
+    """Return the candidate budget for one Hybrid channel.
+
+    ``fetch_k`` is the lexical/structured RRF budget.  The semantic channel
+    has an explicitly separate ``vector_search_k`` budget; truncating it to
+    ``fetch_k`` would make a valid vector Top200 hit invisible before RRF or
+    P2.5 post-filter/admission can inspect it.
+    """
+
+    return config.vector_search_k if channel == "vector" else config.fetch_k
+
+
 def _best_diagnostic_value(candidates: Sequence[Candidate], key: str) -> Any:
     for candidate in candidates:
         if key in candidate.diagnostics:
@@ -374,7 +413,10 @@ def _term_coverage(candidates: Sequence[Candidate], query_terms: Sequence[str]) 
         return 0.0
     matched: set[str] = set()
     for candidate in candidates:
-        values = candidate.diagnostics.get("matched_terms", ())
+        values = candidate.diagnostics.get(
+            "surface_matched_terms",
+            candidate.diagnostics.get("matched_terms", ()),
+        )
         if isinstance(values, str):
             values = (values,)
         if isinstance(values, Iterable):
@@ -444,6 +486,16 @@ def _make_hybrid_candidate(
             for value in (candidate.diagnostics.get("matched_terms") or ())
             if _normalise(value)
         })),
+        "surface_matched_terms": tuple(sorted({
+            _normalise(value)
+            for candidate in candidates
+            for value in (
+                candidate.diagnostics.get("surface_matched_terms")
+                or candidate.diagnostics.get("matched_terms")
+                or ()
+            )
+            if _normalise(value)
+        })),
         "term_coverage": term_coverage,
         "relation_layer": layer,
         "evidence_count": len(evidence_ids),
@@ -457,13 +509,24 @@ def _make_hybrid_candidate(
         "identity_primary",
         "is_dlc",
         "fold_key",
+        "relationship_ids",
+        "required_relationship_ids",
+        "relation_endpoints",
+        "confirmed_relation",
+        "admission_class",
+        "admission_reason",
     ):
         value = _best_diagnostic_value(candidates, metadata_key)
         if value is not None:
             diagnostics[metadata_key] = value
     features = CandidateFeatures(
         exact_match=exact_match,
-        all_terms=False,
+        all_terms=any(
+            bool(candidate.diagnostics.get("all_terms"))
+            or "all_terms" in candidate.matched_fields
+            or bool(candidate.diagnostics.get("surface_all_terms"))
+            for candidate in candidates
+        ),
         term_coverage=term_coverage,
         relation_layer=layer,  # type: ignore[arg-type]
         channel_priority=0,
@@ -527,7 +590,10 @@ def fuse_ranked_candidates(
     scores: dict[str, float] = defaultdict(float)
     counts: dict[str, int] = {}
     for channel in sorted(selected, key=lambda item: _CHANNEL_ORDER[item]):
-        ranked = _ranked_unique(selected[channel], fetch_k=config.fetch_k)
+        ranked = _ranked_unique(
+            selected[channel],
+            fetch_k=_channel_fetch_k(config, channel),
+        )
         counts[channel] = len(ranked)
         weight = config.weight(channel)
         for rank, candidate in ranked:
@@ -637,7 +703,10 @@ def fuse_protected_candidates(
         build_id=selected_build,
     )
     vector_values = channels.get("vector", ())
-    ranked_vector = _ranked_unique(vector_values, fetch_k=config.fetch_k)
+    ranked_vector = _ranked_unique(
+        vector_values,
+        fetch_k=_channel_fetch_k(config, "vector"),
+    )
     vector_by_entity = {
         candidate.entity_id: (rank, candidate)
         for rank, candidate in ranked_vector
@@ -677,8 +746,15 @@ def fuse_protected_candidates(
         for channel, values in channels.items()
         if channel in {*config.protected_channels, "vector"}
     }
+    # The P1 result occupies the first output slots.  Vector-only entities may
+    # fill holes, but must never extend the response past output_k or reorder a
+    # reliable P1 result.  The previous implementation appended output_k
+    # semantic entities after the complete P1 list, which made the supposedly
+    # protected mode return more than the contractually allowed Top20.
+    protected_main = admitted_p1[: config.output_k]
+    remaining_slots = max(0, config.output_k - len(protected_main))
     return HybridFusionResult(
-        candidates=admitted_p1 + tuple(incremental[: config.output_k]),
+        candidates=protected_main + tuple(incremental[:remaining_slots]),
         weak_candidates=admitted_weak,
         build_id=selected_build,
         query=query,
@@ -755,6 +831,62 @@ def _mark_admission(
     return replace(candidate, diagnostics=diagnostics)
 
 
+def _location_semantic_guard(
+    hard: Sequence[FusedCandidate],
+    competitive: Sequence[FusedCandidate],
+    ranked_by_channel: Mapping[str, Sequence[tuple[int, Candidate]]],
+    *,
+    config: HybridConfig,
+) -> tuple[FusedCandidate, ...]:
+    """Keep post-filtered location semantics from losing the last slot.
+
+    A location query can have twenty lexical candidates with slightly larger
+    RRF contributions even though a valid location is present in the semantic
+    Top200.  The post-filtered semantic Top ``fetch_k`` is therefore a bounded
+    coverage guard: it may replace only the tail of the *competitive* pool.
+    Hard P1 anchors are never eligible for replacement, and the result remains
+    capped at ``output_k``.
+    """
+
+    hard_main = tuple(hard[: config.output_k])
+    slots = max(0, config.output_k - len(hard_main))
+    selected = list(competitive[:slots])
+    if (
+        not config.location_entity_type_post_filter
+        or slots == 0
+        or not selected
+    ):
+        return hard_main + tuple(selected)
+
+    vector_guard: list[str] = []
+    for rank, candidate in ranked_by_channel.get("vector", ()):
+        if rank > config.fetch_k:
+            break
+        if candidate.diagnostics.get("vector_entity_type_filter") == "post_filter":
+            vector_guard.append(candidate.entity_id)
+    if not vector_guard:
+        return hard_main + tuple(selected)
+
+    competitive_by_id = {candidate.entity_id: candidate for candidate in competitive}
+    guard_ids = set(vector_guard)
+    selected_ids = {candidate.entity_id for candidate in selected}
+    replacement_indexes = [
+        index
+        for index, candidate in enumerate(selected)
+        if candidate.entity_id not in guard_ids
+    ]
+    for entity_id in vector_guard:
+        candidate = competitive_by_id.get(entity_id)
+        if candidate is None or entity_id in selected_ids or not replacement_indexes:
+            continue
+        index = replacement_indexes.pop()
+        diagnostics = dict(candidate.diagnostics)
+        diagnostics["location_semantic_guard"] = True
+        selected[index] = replace(candidate, diagnostics=diagnostics)
+        selected_ids.add(entity_id)
+    return hard_main + tuple(selected)
+
+
 def fuse_hard_anchor_candidates(
     channel_results: Mapping[str | Channel, Iterable[Candidate]],
     *,
@@ -787,7 +919,10 @@ def fuse_hard_anchor_candidates(
     selected_build = build_id or (next(iter(builds)) if builds else None)
 
     ranked_by_channel = {
-        channel: _ranked_unique(values, fetch_k=config.fetch_k)
+        channel: _ranked_unique(
+            values,
+            fetch_k=_channel_fetch_k(config, channel),
+        )
         for channel, values in channels.items()
     }
     counts = {channel: len(values) for channel, values in ranked_by_channel.items()}
@@ -822,7 +957,6 @@ def fuse_hard_anchor_candidates(
         relationship_enabled=relationship_enabled,
         build_id=selected_build,
     )
-    hard_by_id = {candidate.entity_id: candidate for candidate in hard_result.candidates}
     hard: list[FusedCandidate] = []
     for base in hard_result.candidates:
         entries = tuple(
@@ -890,7 +1024,12 @@ def fuse_hard_anchor_candidates(
 
     competitive.sort(key=_hybrid_sort_key)
     weak.sort(key=_hybrid_sort_key)
-    main = tuple((*hard, *competitive)[: config.output_k])
+    main = _location_semantic_guard(
+        hard,
+        competitive,
+        ranked_by_channel,
+        config=config,
+    )
     return HybridFusionResult(
         candidates=main,
         weak_candidates=tuple(weak[: config.output_k]),
