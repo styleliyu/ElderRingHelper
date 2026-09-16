@@ -9,7 +9,13 @@ import sys
 from typing import Sequence
 
 from elden_rag import __version__
-from elden_rag.application import AnswerRuntime, SearchService
+from elden_rag.application import (
+    AnswerRuntime,
+    FacadeErrorCode,
+    KnowledgeFacade,
+    KnowledgeFacadeError,
+    SearchService,
+)
 from elden_rag.config import ConfigurationError, load_config, resolve_data_access
 from elden_rag.domain.answer import AnswerRequest, EvidenceBundle, SearchRequestRef
 from elden_rag.evaluation.acceptance import run_p1_acceptance
@@ -606,6 +612,14 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--location", default=None)
     search_parser.add_argument("--require-all-terms", action="store_true")
 
+    entity_parser = subparsers.add_parser(
+        "entity", help="show one entity from the validated build"
+    )
+    entity_parser.add_argument("entity_id")
+    entity_parser.add_argument("--output-root", type=Path, default=Path("artifacts/rag"))
+    entity_parser.add_argument("--config", type=Path, default=None)
+    entity_parser.add_argument("--project-root", type=Path, default=Path.cwd())
+
     answer_parser = subparsers.add_parser(
         "answer", help="answer one query from the shared retrieval and answer runtime"
     )
@@ -665,6 +679,16 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--project-root", type=Path, default=Path.cwd())
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8000)
+
+    mcp_stdio_parser = subparsers.add_parser(
+        "mcp-stdio",
+        help="run the read-only MCP server over stdio",
+    )
+    mcp_stdio_parser.add_argument(
+        "--output-root", type=Path, default=Path("artifacts/rag")
+    )
+    mcp_stdio_parser.add_argument("--config", type=Path, default=None)
+    mcp_stdio_parser.add_argument("--project-root", type=Path, default=Path.cwd())
     return parser
 
 
@@ -1252,12 +1276,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 project_root=args.project_root,
             ) as service:
                 runtime = AnswerRuntime.from_config(service, runtime_config)
-                response = runtime.answer(
+                facade = KnowledgeFacade(service, answer_runtime=runtime)
+                response = facade.answer(
                     request,
                     timeout_seconds=args.timeout_seconds,
                     max_retries=args.max_retries,
                     retry_backoff_seconds=args.retry_backoff_seconds,
                 )
+        except KnowledgeFacadeError as exc:
+            if exc.code is FacadeErrorCode.CURSOR_MISMATCH:
+                print(f"answer cursor mismatch: {exc.message}", file=sys.stderr)
+                return 3
+            print(f"answer error: {exc.message}", file=sys.stderr)
+            return 2
         except CursorMismatch as exc:
             print(f"answer cursor mismatch: {exc}", file=sys.stderr)
             return 3
@@ -1327,9 +1358,42 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         try:
             runtime = AnswerRuntime.from_config(service, runtime_config)
-            print(json.dumps(runtime.diagnostics(), ensure_ascii=False, sort_keys=True))
+            facade = KnowledgeFacade(service, answer_runtime=runtime)
+            print(
+                json.dumps(
+                    facade.diagnostics().model_dump(mode="json"),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
         finally:
             service.close()
+        return 0
+
+    if args.command == "entity":
+        try:
+            with SearchService.open(
+                output_root=args.output_root,
+                config_path=args.config,
+                project_root=args.project_root,
+            ) as service:
+                response = KnowledgeFacade(service).get_legacy_entity(args.entity_id)
+        except KnowledgeFacadeError as exc:
+            if exc.code is FacadeErrorCode.CURSOR_MISMATCH:
+                print(f"entity cursor mismatch: {exc.message}", file=sys.stderr)
+                return 3
+            print(f"entity error: {exc.message}", file=sys.stderr)
+            return 2
+        except (
+            ConfigurationError,
+            RepositoryVersionError,
+            ValueError,
+            FileNotFoundError,
+            OSError,
+        ) as exc:
+            print(f"entity error: {exc}", file=sys.stderr)
+            return 2
+        print(response.model_dump_json())
         return 0
 
     if args.command == "search":
@@ -1356,7 +1420,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config_path=args.config,
                 project_root=args.project_root,
             ) as service:
-                response = service.search(request)
+                response = KnowledgeFacade(service).search(request)
+        except KnowledgeFacadeError as exc:
+            if exc.code is FacadeErrorCode.CURSOR_MISMATCH:
+                print(f"cursor mismatch: {exc.message}", file=sys.stderr)
+                return 3
+            print(f"search error: {exc.message}", file=sys.stderr)
+            return 2
         except CursorMismatch as exc:
             print(f"cursor mismatch: {exc}", file=sys.stderr)
             return 3
@@ -1383,11 +1453,42 @@ def main(argv: Sequence[str] | None = None) -> int:
                 output_root=args.output_root,
                 config_path=args.config,
                 project_root=args.project_root,
+                mcp_host=args.host,
             )
             uvicorn.run(app, host=args.host, port=args.port)
         except (ConfigurationError, ValueError, OSError) as exc:
             print(f"serve error: {exc}", file=sys.stderr)
             return 2
+        return 0
+
+    if args.command == "mcp-stdio":
+        app = None
+        try:
+            from elden_rag.interfaces.api import create_app
+            from elden_rag.interfaces.mcp import run_mcp_stdio
+
+            # The stdio process owns only this service instance.  HTTP is
+            # intentionally not constructed, so no ASGI session manager or
+            # listener can be left behind in the subprocess.
+            app = create_app(
+                output_root=args.output_root,
+                config_path=args.config,
+                project_root=args.project_root,
+                mcp_http_enabled=False,
+            )
+            if not app.state.mcp_stdio_enabled or app.state.mcp_server is None:
+                print("mcp stdio error: stdio transport is disabled", file=sys.stderr)
+                return 2
+            if app.state.search_service is None:
+                print("mcp stdio error: search index is not ready", file=sys.stderr)
+                return 2
+            run_mcp_stdio(app.state.mcp_server)
+        except (ConfigurationError, ValueError, OSError, RuntimeError) as exc:
+            print(f"mcp stdio error: {exc}", file=sys.stderr)
+            return 2
+        finally:
+            if app is not None and app.state.search_service is not None:
+                app.state.search_service.close()
         return 0
 
     try:

@@ -12,3 +12,8 @@ enabled = false
 provider = "disabled"
 max_retries = 1
 retry_backoff_seconds = 0.0
+
+[mcp]
+enabled = true
+http_enabled = true
+stdio_enabled = true

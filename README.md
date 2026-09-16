@@ -180,6 +180,8 @@ uv run elden-rag config config/rag/public-demo.toml
 
 本地测试网页位于 [`demo/README.md`](demo/README.md)。运行 `uv run python -m demo.server` 默认打开本机 `local-full` 完整索引，并支持从检索结果进入人物、物品、地点等实体详情页；如需 5 条合成数据的发布安全演示，先重建并扫描公开投影，再使用 `uv run python -m demo.server --profile public-demo` 显式启动。
 
+P4 MCP 入口的 stdio、Streamable HTTP、配置开关和只读资源说明见 [`docs/project/MCP.md`](docs/project/MCP.md)。
+
 ![公开演示界面](docs/architecture/demo-public.png)
 
 ## 最终审计

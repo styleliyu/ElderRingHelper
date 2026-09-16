@@ -50,6 +50,32 @@ class AnsweringConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class McpConfig:
+    """Independent read-only MCP transport switches.
+
+    The default keeps the additive P4 entry available for existing profiles;
+    ``enabled`` is the rollback switch for both transports, while the two
+    transport flags can disable HTTP or stdio independently.
+    """
+
+    enabled: bool = True
+    http_enabled: bool = True
+    stdio_enabled: bool = True
+
+    @property
+    def http_available(self) -> bool:
+        return self.enabled and self.http_enabled
+
+    @property
+    def stdio_available(self) -> bool:
+        return self.enabled and self.stdio_enabled
+
+
+# Some integration code uses the protocol's all-caps spelling.
+MCPConfig = McpConfig
+
+
+@dataclass(frozen=True, slots=True)
 class RuntimeConfig:
     schema_version: int
     profile: Profile
@@ -59,6 +85,7 @@ class RuntimeConfig:
     root_env: str | None = None
     release_manifest: Path | None = None
     answering: AnsweringConfig = field(default_factory=AnsweringConfig)
+    mcp: McpConfig = field(default_factory=McpConfig)
 
     @property
     def provider_config(self) -> AnsweringConfig:
@@ -76,7 +103,7 @@ class DataAccess:
     release_manifest: Path | None
 
 
-_ROOT_KEYS = {"schema_version", "profile", "content", "answering"}
+_ROOT_KEYS = {"schema_version", "profile", "content", "answering", "mcp"}
 _CONTENT_KEYS = {
     "scope",
     "allow_proprietary_text",
@@ -95,6 +122,7 @@ _ANSWERING_KEYS = {
     "allow_proprietary_text",
     "api_key_env",
 }
+_MCP_KEYS = {"enabled", "http_enabled", "stdio_enabled"}
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 
 
@@ -270,6 +298,22 @@ def _load_answering_config(
     )
 
 
+def _load_mcp_config(raw: object, *, config_path: Path) -> McpConfig:
+    if raw is None:
+        return McpConfig()
+    if not isinstance(raw, dict):
+        raise _error(config_path, "mcp", "must be a TOML table")
+    _expect_keys(raw, _MCP_KEYS, config_path, "mcp")
+
+    values: dict[str, bool] = {}
+    for key in sorted(_MCP_KEYS):
+        value = raw.get(key, True)
+        if type(value) is not bool:
+            raise _error(config_path, f"mcp.{key}", "must be a boolean")
+        values[key] = value
+    return McpConfig(**values)
+
+
 def load_config(path: str | Path) -> RuntimeConfig:
     """Load and validate one profile; profiles never inherit from each other."""
 
@@ -388,6 +432,7 @@ def load_config(path: str | Path) -> RuntimeConfig:
     answering = _load_answering_config(
         raw.get("answering"), profile=profile, config_path=config_path
     )
+    mcp = _load_mcp_config(raw.get("mcp"), config_path=config_path)
 
     return RuntimeConfig(
         schema_version=schema_version,
@@ -398,6 +443,7 @@ def load_config(path: str | Path) -> RuntimeConfig:
         root_env=root_env if isinstance(root_env, str) else None,
         release_manifest=release_manifest,
         answering=answering,
+        mcp=mcp,
     )
 
 

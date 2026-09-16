@@ -23,11 +23,15 @@ def test_tracked_profiles_are_distinct_and_valid() -> None:
     assert local.data_source is DataSource.ENVIRONMENT
     assert local.allow_proprietary_text is True
     assert local.release_manifest is None
+    assert local.mcp.http_available is True
+    assert local.mcp.stdio_available is True
 
     assert public.profile is Profile.PUBLIC_DEMO
     assert public.data_source is DataSource.RELEASE_MANIFEST
     assert public.allow_proprietary_text is False
     assert public.root_env is None
+    assert public.mcp.http_available is True
+    assert public.mcp.stdio_available is True
 
 
 def test_local_profile_requires_its_environment_source_without_fallback() -> None:
