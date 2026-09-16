@@ -76,6 +76,8 @@ def test_streamable_http_mount_lists_tools_and_reads_both_resources() -> None:
         "answer_question",
         "get_entry_detail",
         "get_service_status",
+        "get_entry_graph",
+        "get_crafting_links",
     ]
     assert result["templates"] == [
         ("eldenring://entries/{entity_id}", "application/json")
@@ -88,7 +90,7 @@ def test_streamable_http_mount_lists_tools_and_reads_both_resources() -> None:
     assert result["entry"].mime_type == "application/json"
     assert entry_payload["schema_version"] == "entry-detail-v1"
     assert entry_payload["status"] == "ok"
-    assert entry_payload["data"]["entity"]["entity_id"] == "er:weapon:1010000"
+    assert entry_payload["data"]["entry"]["entity_id"] == "er:weapon:1010000"
     assert result["schema"].mime_type == "application/schema+json"
     assert json.loads(result["schema"].text)["properties"]["schema_version"] == {
         "const": "entry-detail-v1"

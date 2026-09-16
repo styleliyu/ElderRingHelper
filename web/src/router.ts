@@ -1,0 +1,70 @@
+export type Route =
+  | { kind: "search"; query: URLSearchParams }
+  | { kind: "entry"; entityId: string; query: URLSearchParams }
+  | { kind: "integrations"; query: URLSearchParams }
+  | { kind: "not-found"; path: string; query: URLSearchParams };
+
+export interface RouteResolution {
+  route: Route;
+  redirectTo?: string;
+}
+
+const DEFAULT_ROUTE = "#/search";
+
+function decodeSegment(value: string): string | null {
+  try {
+    const decoded = decodeURIComponent(value).trim();
+    return decoded || null;
+  } catch {
+    return null;
+  }
+}
+
+function splitHash(hash: string): { path: string; query: URLSearchParams } {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  const [path = "", query = ""] = raw.split("?", 2);
+  return { path: path.startsWith("/") ? path : `/${path}`, query: new URLSearchParams(query) };
+}
+
+export function entryHash(entityId: string): string {
+  return `#/entry/${encodeURIComponent(entityId)}`;
+}
+
+export function resolveRoute(hash: string): RouteResolution {
+  if (!hash || hash === "#" || hash === "#/") {
+    return { route: { kind: "search", query: new URLSearchParams() }, redirectTo: DEFAULT_ROUTE };
+  }
+
+  const { path, query } = splitHash(hash);
+  const legacyMatch = /^\/entity\/(.+)$/.exec(path);
+  if (legacyMatch) {
+    const entityId = decodeSegment(legacyMatch[1] ?? "");
+    if (entityId) {
+      const suffix = query.size ? `?${query.toString()}` : "";
+      return {
+        route: { kind: "entry", entityId, query },
+        redirectTo: `${entryHash(entityId)}${suffix}`,
+      };
+    }
+  }
+
+  if (path === "/search") return { route: { kind: "search", query } };
+  if (path === "/integrations") return { route: { kind: "integrations", query } };
+
+  const entryMatch = /^\/entry\/(.+)$/.exec(path);
+  if (entryMatch) {
+    const entityId = decodeSegment(entryMatch[1] ?? "");
+    if (entityId) return { route: { kind: "entry", entityId, query } };
+  }
+
+  return { route: { kind: "not-found", path, query } };
+}
+
+export function applyRouteRedirect(
+  resolution: RouteResolution,
+  location: Pick<Location, "pathname" | "search">,
+  history: Pick<History, "replaceState">,
+): void {
+  if (!resolution.redirectTo) return;
+  history.replaceState(null, "", `${location.pathname}${location.search}${resolution.redirectTo}`);
+}

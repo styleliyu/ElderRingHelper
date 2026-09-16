@@ -1,12 +1,12 @@
 # 当前项目参数与状态
 
-> 快照日期：2026-09-15。正式运行以仓库配置为准；`artifacts/rag/` 下报告是本机可复现证据，不进入 Git。
+> 快照日期：2026-09-17。正式运行以仓库配置为准；`artifacts/` 下报告与 build 是本机可复现证据，不进入 Git。
 
 ## 当前结论
 
 - 正式检索路径是 **P1**：精确、结构化、BM25 三通道，可解释、只读、无远程服务。
 - P2.4 已通过公开 dev 与稳定性能门禁；P2.5 修复候选的公开 dev、性能门禁和所有者认可的自编补充挑战均已通过，整体测试记为通过。独立 sealed acceptance 经所有者豁免且未执行；`enabled=false`，正式路径尚未切换。
-- Reranker 为 `backend=none`、`max_candidates=0`，未触发；P3-T1～T6 已完成 Answer/Evidence 契约、预算化 Bundle、结构化生成、引用审计、安全降级、共用 CLI/API、运行诊断和合成 public-demo。本地测试网页默认接入 4,246 个实体的 `local-full` 索引，并提供人物、物品、地点等实体详情页；`--profile public-demo` 仍严格限制为 5 个合成实体。P3-T7 的 64 条冻结答案评测、28 条事实对照、架构/作品集材料与最终自动审计已完成，等待项目所有者确认 P1–P3 收尾。真实厂商 SDK 未实现，也不是本阶段退出门禁。
+- Reranker 为 `backend=none`、`max_candidates=0`，未触发；P3 的 Answer/Evidence 契约、64 条冻结答案评测和公开演示已完成。P4–P6 现已完成统一只读门面、MCP stdio/HTTP、schema v2 类型化详情、机械数据、双向制作链、有界关系图和新 Web UI；旧 REST、schema v1 与 Demo 均保留并通过组合回滚。`public-demo` 仍严格受仓库发布清单约束。真实托管 Provider 未实现，也不属于已完成阶段的退出门禁。
 
 ## 工程与数据边界
 
@@ -19,6 +19,9 @@
 | SQLite | `artifacts/rag/{build_id}/knowledge.sqlite3`，运行期只读 |
 | 本地完整数据 | `local-full`，只读环境变量 `ELDEN_RAG_DATA_ROOT`，允许本地专有文本 |
 | 公开演示数据 | `public-demo`，只读仓库内 `demo/public_data/release-manifest.json`，禁止专有文本 |
+| 详情投影 | `artifacts/detail-v2/` 下独立 schema v2 build；不修改 RAG/schema v1 build |
+| MCP | 只读 stdio 与 `/mcp` Streamable HTTP；配置可独立关闭 |
+| Web UI | `web/` 源码；生产 build 位于忽略的 `web/dist/`，缺失时回退旧入口 |
 | 默认依赖组 | `dev`、`vector`；重跑模型 benchmark 才使用 `benchmark`，ONNX 使用独立 `onnx` 组 |
 
 `local-full` 与 `public-demo` 不继承、不互相回退。本机数据、模型、报告、工具缓存、密钥和 `*.local.toml` 均不提交。
@@ -89,4 +92,4 @@ P2.5 已作为独立阶段建立，不能称为 P2.4 修补。P2.4 已暴露的�
 
 P3 冻结 acceptance 的 64 条案例全部通过：事实 claim 引用覆盖率 `1.0`、无证据陈述 `0`、状态/置信度/检索状态/错误阶段准确率均为 `1.0`；28 条成功 claim 已逐条对照合成证据，未支持 claim 为 `0`。结果绑定 fixture build `p3-acceptance-fixture-v1`、provider `p3-acceptance-fake` 与逐查询本地报告，详见 [`../evaluation/P3-FINAL.md`](../evaluation/P3-FINAL.md)。
 
-P2.5 整体测试已经完成，不再等待外部 sealed 输入。当前待办是项目所有者确认 P1–P3 收尾，以及另行决定是否把通过测试的 P2.5 Hybrid 切换为正式 profile；在收到明确启用授权前继续保持 P1。真实托管 Provider、P4 构筑推荐和 P5 事件还原均为另行设计/授权事项，不属于现有能力。
+P1–P6 设计执行与最终审计已经完成，不再等待外部 sealed 输入。通过测试的 P2.5 Hybrid 是否切换为正式 profile 仍是单独产品决策；在收到明确启用授权前继续保持 P1。真实托管 Provider、更多资料映射和事件还原均属于后续独立设计，不计入现有能力。

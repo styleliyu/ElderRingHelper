@@ -1,0 +1,467 @@
+import { ApiClientError, type ApiClient } from "../api/client";
+import type { SearchEvidence, SearchResponse, SearchResult } from "../api/types";
+import { createStatePanel } from "../components/state-panel";
+import { entryHash } from "../router";
+import {
+  ENTITY_TYPES,
+  parseSearchState,
+  searchHash,
+  type SearchState,
+  toSearchRequest,
+  validateSearchState,
+} from "./state";
+
+interface SearchPageOptions {
+  api: Pick<ApiClient, "search">;
+  query: URLSearchParams;
+  navigate: (hash: string) => void;
+  currentUrl: () => string;
+  copyText?: (value: string) => Promise<void>;
+}
+
+function element<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function inputField(
+  labelText: string,
+  name: string,
+  value = "",
+  options: { type?: string; placeholder?: string; step?: string } = {},
+): HTMLLabelElement {
+  const label = element("label", "field");
+  const caption = element("span", "field__label", labelText);
+  const input = element("input");
+  input.name = name;
+  input.type = options.type ?? "text";
+  input.value = value;
+  if (options.placeholder) input.placeholder = options.placeholder;
+  if (options.step) input.step = options.step;
+  label.append(caption, input);
+  return label;
+}
+
+function selectField(
+  labelText: string,
+  name: string,
+  value: string,
+  choices: readonly (readonly [string, string])[],
+): HTMLLabelElement {
+  const label = element("label", "field");
+  const caption = element("span", "field__label", labelText);
+  const select = element("select");
+  select.name = name;
+  for (const [optionValue, optionLabel] of choices) {
+    const option = element("option", undefined, optionLabel);
+    option.value = optionValue;
+    option.selected = optionValue === value;
+    select.append(option);
+  }
+  label.append(caption, select);
+  return label;
+}
+
+function createSearchForm(state: SearchState): HTMLFormElement {
+  const form = element("form", "search-form");
+  form.noValidate = true;
+
+  const primary = element("div", "search-primary");
+  const queryLabel = element("label", "search-query");
+  queryLabel.append(element("span", "field__label", "检索词"));
+  const queryInput = element("input");
+  queryInput.type = "search";
+  queryInput.name = "query";
+  queryInput.required = true;
+  queryInput.autocomplete = "off";
+  queryInput.placeholder = "例如：暗月大剑、盖利德 获取、菈妮 布莱泽";
+  queryInput.value = state.query;
+  queryLabel.append(queryInput);
+  const submit = element("button", "button button--primary", "检索知识库");
+  submit.type = "submit";
+  primary.append(queryLabel, submit);
+
+  const quickFilters = element("div", "quick-filters");
+  quickFilters.append(
+    selectField("内容范围", "content_scope", state.contentScope, [
+      ["all", "本体 + DLC"],
+      ["base", "仅本体"],
+      ["dlc", "仅 DLC"],
+    ]),
+    selectField("数值语境", "stat_context", state.statContext, [
+      ["any", "自动"],
+      ["default_pve", "默认 PvE"],
+      ["shared", "共用"],
+      ["pve", "PvE"],
+      ["pvp", "PvP"],
+    ]),
+  );
+
+  const advanced = element("details", "advanced-filters");
+  const summary = element("summary", undefined, "实体类型与结构化筛选");
+  const hasAdvanced = state.entityTypes.length > 0 || Object.keys(state.filters).length > 0 || state.requireAllTerms;
+  advanced.open = hasAdvanced;
+
+  const typeFieldset = element("fieldset", "filter-fieldset");
+  typeFieldset.append(element("legend", undefined, "实体类型"));
+  const typeGrid = element("div", "type-grid");
+  for (const [value, labelText] of ENTITY_TYPES) {
+    const label = element("label", "check-field");
+    const checkbox = element("input");
+    checkbox.type = "checkbox";
+    checkbox.name = "entity_type";
+    checkbox.value = value;
+    checkbox.checked = state.entityTypes.includes(value);
+    label.append(checkbox, element("span", undefined, labelText));
+    typeGrid.append(label);
+  }
+  typeFieldset.append(typeGrid);
+
+  const structured = element("div", "structured-grid");
+  structured.append(
+    inputField("主题", "theme", state.filters.theme, { placeholder: "如：月、腐败" }),
+    inputField("子类型", "subtype", state.filters.subtype),
+    inputField("关系", "relation", state.filters.relation),
+    inputField("区域", "region", state.filters.region),
+    inputField("地点", "location", state.filters.location),
+    inputField("获取类型", "acquisition_type", state.filters.acquisition_type),
+    inputField("数值字段", "stat_field", state.filters.stat_field, { placeholder: "如：weight" }),
+    inputField("数值下限", "stat_min", state.filters.stat_min?.toString(), { type: "number", step: "any" }),
+    inputField("数值上限", "stat_max", state.filters.stat_max?.toString(), { type: "number", step: "any" }),
+  );
+
+  const allTerms = element("label", "check-field check-field--standalone");
+  const allTermsInput = element("input");
+  allTermsInput.type = "checkbox";
+  allTermsInput.name = "require_all_terms";
+  allTermsInput.checked = state.requireAllTerms;
+  allTerms.append(allTermsInput, element("span", undefined, "要求全部检索词命中"));
+
+  advanced.append(summary, typeFieldset, structured, allTerms);
+  const validation = element("p", "form-error");
+  validation.id = "search-form-error";
+  validation.setAttribute("role", "alert");
+  validation.hidden = true;
+  form.setAttribute("aria-describedby", validation.id);
+
+  const actions = element("div", "search-actions");
+  const reset = element("button", "button button--quiet", "清除筛选");
+  reset.type = "reset";
+  const copy = element("button", "button button--quiet", "复制当前链接");
+  copy.type = "button";
+  copy.dataset.action = "copy-url";
+  const copyStatus = element("span", "copy-status");
+  copyStatus.setAttribute("role", "status");
+  copyStatus.setAttribute("aria-live", "polite");
+  actions.append(reset, copy, copyStatus);
+
+  form.append(primary, quickFilters, advanced, validation, actions);
+  return form;
+}
+
+function optionalText(data: FormData, key: string): string | undefined {
+  const value = String(data.get(key) ?? "").trim();
+  return value || undefined;
+}
+
+function optionalNumber(data: FormData, key: string): number | undefined {
+  const value = optionalText(data, key);
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function stateFromForm(form: HTMLFormElement): SearchState {
+  const data = new FormData(form);
+  return {
+    query: String(data.get("query") ?? "").trim(),
+    entityTypes: data.getAll("entity_type").map(String),
+    contentScope: String(data.get("content_scope") ?? "all") as SearchState["contentScope"],
+    statContext: String(data.get("stat_context") ?? "any") as SearchState["statContext"],
+    requireAllTerms: data.get("require_all_terms") === "on",
+    filters: {
+      theme: optionalText(data, "theme"),
+      subtype: optionalText(data, "subtype"),
+      relation: optionalText(data, "relation"),
+      region: optionalText(data, "region"),
+      location: optionalText(data, "location"),
+      acquisition_type: optionalText(data, "acquisition_type"),
+      stat_field: optionalText(data, "stat_field"),
+      stat_min: optionalNumber(data, "stat_min"),
+      stat_max: optionalNumber(data, "stat_max"),
+    },
+  };
+}
+
+function sourceLabel(evidence: SearchEvidence): string {
+  const releasable = evidence.publicly_releasable
+    ?? evidence.source_refs.find((source) => typeof source.publicly_releasable === "boolean")?.publicly_releasable;
+  if (releasable === true) return "公开来源";
+  if (releasable === false) return "本地来源 · 路径受保护";
+  return evidence.source_refs.length ? "来源元数据已保护" : "来源信息已裁剪";
+}
+
+function evidenceSummary(evidence: SearchEvidence): string {
+  const text = evidence.text?.trim();
+  if (text) return text.length > 260 ? `${text.slice(0, 257)}…` : text;
+  if (evidence.structured_fact) {
+    const entries = Object.entries(evidence.structured_fact)
+      .filter(([key]) => !/(path|file|uri|root)/i.test(key))
+      .slice(0, 3)
+      .map(([key, value]) => `${key}: ${String(value)}`);
+    if (entries.length) return entries.join(" · ");
+  }
+  return "这条命中由结构化证据支持；当前响应未包含可展示正文。";
+}
+
+function renderEvidence(evidence: SearchEvidence): HTMLElement {
+  const item = element("li", "evidence-snippet");
+  const meta = element("div", "evidence-meta");
+  meta.append(
+    element("span", "evidence-kind", evidence.evidence_kind || evidence.evidence_type || "evidence"),
+    element("span", "source-label", sourceLabel(evidence)),
+  );
+  item.append(meta, element("p", undefined, evidenceSummary(evidence)));
+  return item;
+}
+
+function renderResultCard(result: SearchResult, weak = false): HTMLElement {
+  const card = element("article", weak ? "result-card result-card--weak" : "result-card");
+  const heading = element("div", "result-card__heading");
+  const title = element("h3");
+  const link = element("a", "result-link", result.display_name || result.entity_id);
+  link.href = entryHash(result.entity_id);
+  title.append(link);
+  heading.append(title, element("span", "entity-type", result.entity_type || "unknown"));
+  card.append(heading);
+
+  if (result.reasons.length) {
+    const reasons = element("ul", "reason-list");
+    for (const reason of result.reasons.slice(0, 3)) reasons.append(element("li", undefined, reason));
+    card.append(reasons);
+  }
+
+  const evidence = result.evidence.slice(0, 2);
+  if (evidence.length) {
+    const list = element("ul", "evidence-list");
+    list.setAttribute("aria-label", "证据摘要");
+    for (const item of evidence) list.append(renderEvidence(item));
+    card.append(list);
+  } else {
+    card.append(element("p", "muted result-card__notice", "当前响应没有可展示的证据摘要。"));
+  }
+  return card;
+}
+
+function statusNotice(kind: "ambiguous" | "degraded", title: string, message: string): HTMLElement {
+  const notice = element("section", `search-notice search-notice--${kind}`);
+  notice.setAttribute("role", "status");
+  notice.append(element("strong", undefined, title), element("p", undefined, message));
+  return notice;
+}
+
+function renderResponse(
+  target: HTMLElement,
+  response: SearchResponse,
+  state: SearchState,
+  nextPage: (cursor: string) => void,
+): void {
+  target.replaceChildren();
+  target.setAttribute("aria-busy", "false");
+
+  const meta = element("div", "result-meta");
+  const summary = element("div");
+  summary.append(
+    element("p", "eyebrow", "SEARCH RESULTS"),
+    element("h2", undefined, `${response.total} 条主要结果`),
+    element("p", "muted", `build ${response.build_id} · ${response.retrieval_profile ?? "standard"} · ${response.backend ?? "default"}`),
+  );
+  const stateTag = element("span", "result-status", response.status === "ok" ? "检索完成" : response.status === "ambiguous" ? "存在歧义" : "无主要结果");
+  meta.append(summary, stateTag);
+  target.append(meta);
+
+  if (response.status === "ambiguous") {
+    target.append(statusNotice("ambiguous", "查询存在多个合理解释", "请结合分组、命中原因与证据选择目标，或增加实体类型和地点筛选。"));
+  }
+  if (response.degraded_reason) {
+    target.append(statusNotice("degraded", "服务已降级但仍返回结果", response.degraded_reason));
+  }
+
+  if (response.groups.length === 0) {
+    target.append(createStatePanel({
+      kind: "empty",
+      title: response.status === "no_results" ? "没有找到主要结果" : "没有可展示的主要结果",
+      message: "尝试减少结构化筛选、切换本体/DLC 范围，或使用实体的中英文名称。",
+    }));
+  } else {
+    const groups = element("div", "result-groups");
+    for (const group of response.groups) {
+      const section = element("section", "result-group");
+      const heading = element("div", "result-group__heading");
+      heading.append(element("h2", undefined, group.name), element("span", "count-badge", String(group.total)));
+      const grid = element("div", "result-grid");
+      for (const result of group.results) grid.append(renderResultCard(result));
+      section.append(heading, grid);
+      groups.append(section);
+    }
+    target.append(groups);
+  }
+
+  if (response.weak_results.length || response.weak_total > 0) {
+    const weak = element("section", "weak-results");
+    const heading = element("div", "result-group__heading");
+    heading.append(element("h2", undefined, "低置信度候选"), element("span", "count-badge", String(response.weak_total)));
+    weak.append(heading, element("p", "muted", "这些候选未达到主要结果阈值，请结合证据谨慎判断。"));
+    const grid = element("div", "result-grid");
+    for (const result of response.weak_results) grid.append(renderResultCard(result, true));
+    weak.append(grid);
+    target.append(weak);
+  }
+
+  if (response.next_cursor) {
+    const pagination = element("nav", "pagination");
+    pagination.setAttribute("aria-label", "搜索结果分页");
+    const hint = element("p", "muted", state.cursor ? "当前为后续结果页；可使用浏览器返回上一页。" : "还有更多由服务排序的结果。" );
+    const next = element("button", "button button--secondary", "加载下一页");
+    next.type = "button";
+    next.addEventListener("click", () => nextPage(response.next_cursor as string));
+    pagination.append(hint, next);
+    target.append(pagination);
+  }
+}
+
+function errorState(error: unknown): { title: string; message: string } {
+  if (error instanceof ApiClientError) {
+    if (error.kind === "timeout") return { title: "检索超时", message: "服务没有在时限内响应。请稍后重试，当前 URL 状态已保留。" };
+    if (error.kind === "network") return { title: "无法连接服务", message: "请确认本地 API 已启动，然后重试。当前筛选和查询仍保留在 URL 中。" };
+    if (error.code === "cursor_mismatch" || error.code === "invalid_cursor") {
+      return { title: "分页游标已失效", message: "索引或筛选条件可能已变化。请返回第一页重新检索。" };
+    }
+    return { title: "检索请求失败", message: error.message };
+  }
+  return { title: "检索请求失败", message: "发生未知错误；当前 URL 状态已保留。" };
+}
+
+export function mountSearchPage(container: HTMLElement, options: SearchPageOptions): () => void {
+  let state = parseSearchState(options.query);
+  let requestController: AbortController | null = null;
+  let requestSequence = 0;
+  let disposed = false;
+
+  const workspace = element("div", "search-workspace");
+  const form = createSearchForm(state);
+  const results = element("section", "search-results");
+  results.setAttribute("aria-label", "检索结果");
+  results.setAttribute("aria-live", "polite");
+  workspace.append(form, results);
+  container.replaceChildren(workspace);
+
+  const validation = form.querySelector<HTMLElement>("#search-form-error");
+  const copyButton = form.querySelector<HTMLButtonElement>("[data-action=copy-url]");
+  const copyStatus = form.querySelector<HTMLElement>(".copy-status");
+
+  const navigate = (nextState: SearchState): void => {
+    state = nextState;
+    options.navigate(searchHash(nextState));
+  };
+
+  const run = async (nextState: SearchState): Promise<void> => {
+    const invalid = validateSearchState(nextState);
+    if (invalid) {
+      if (validation) {
+        validation.textContent = invalid;
+        validation.hidden = false;
+      }
+      form.querySelector<HTMLInputElement>("[name=query]")?.focus();
+      return;
+    }
+    if (validation) validation.hidden = true;
+    requestController?.abort();
+    const controller = new AbortController();
+    requestController = controller;
+    const sequence = ++requestSequence;
+    results.setAttribute("aria-busy", "true");
+    results.replaceChildren(createStatePanel({ kind: "loading", title: "正在检索", message: "正在查询实体、结构化事实与可用证据。" }));
+    try {
+      const response = await options.api.search<SearchResponse>(toSearchRequest(nextState), controller.signal);
+      if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+      renderResponse(results, response, nextState, (cursor) => {
+        const pageState = { ...nextState, cursor };
+        navigate(pageState);
+        void run(pageState);
+      });
+    } catch (error) {
+      if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+      results.setAttribute("aria-busy", "false");
+      const details = errorState(error);
+      const panel = createStatePanel({ kind: "error", title: details.title, message: details.message });
+      const retry = element("button", "button button--secondary", "重试");
+      retry.type = "button";
+      retry.addEventListener("click", () => void run(nextState));
+      panel.querySelector("div")?.append(retry);
+      results.replaceChildren(panel);
+    }
+  };
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const nextState = stateFromForm(form);
+    const invalid = validateSearchState(nextState);
+    if (invalid) {
+      if (validation) {
+        validation.textContent = invalid;
+        validation.hidden = false;
+      }
+      return;
+    }
+    navigate(nextState);
+    void run(nextState);
+  });
+
+  form.addEventListener("reset", (event) => {
+    event.preventDefault();
+    requestController?.abort();
+    const emptyState = parseSearchState(new URLSearchParams());
+    navigate(emptyState);
+    for (const input of form.querySelectorAll<HTMLInputElement>("input")) {
+      if (input.type === "checkbox") input.checked = false;
+      else input.value = "";
+    }
+    const scope = form.querySelector<HTMLSelectElement>("[name=content_scope]");
+    const context = form.querySelector<HTMLSelectElement>("[name=stat_context]");
+    if (scope) scope.value = "all";
+    if (context) context.value = "any";
+    const advanced = form.querySelector<HTMLDetailsElement>("details");
+    if (advanced) advanced.open = false;
+    if (validation) validation.hidden = true;
+    results.replaceChildren(createStatePanel({ kind: "empty", title: "从一个问题开始", message: "输入实体名称、地点、主题或关系；筛选条件会保存在可分享 URL 中。" }));
+  });
+
+  copyButton?.addEventListener("click", async () => {
+    if (!copyStatus) return;
+    try {
+      if (options.copyText) await options.copyText(options.currentUrl());
+      else await navigator.clipboard.writeText(options.currentUrl());
+      copyStatus.textContent = "链接已复制";
+    } catch {
+      copyStatus.textContent = "复制失败，请从地址栏复制";
+    }
+  });
+
+  if (state.query) {
+    void run(state);
+  } else {
+    results.append(createStatePanel({ kind: "empty", title: "从一个问题开始", message: "输入实体名称、地点、主题或关系；筛选条件会保存在可分享 URL 中。" }));
+  }
+
+  return () => {
+    disposed = true;
+    requestController?.abort();
+  };
+}

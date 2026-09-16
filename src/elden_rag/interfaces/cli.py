@@ -56,12 +56,15 @@ from elden_rag.evaluation.p25_repair import (
 from elden_rag.evaluation.p2_freeze import P2FreezeError, freeze_p2
 from elden_rag.evaluation.p2_evidence import P2EvidenceAuditError, audit_p2_evidence
 from elden_rag.evaluation.release_audit import audit_release
+from elden_rag.evaluation.detail_migration import audit_detail_migration
 from elden_rag.evaluation.final_audit import FinalAuditError, run_final_audit
 from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import (
     BuildIntegrityError,
     VectorStoreIntegrityError,
+    activate_detail_build,
+    build_crafting_sqlite,
     build_p22_vector_index_from_repository,
     build_sqlite,
 )
@@ -207,6 +210,52 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("config/rag/lexical.toml"),
         help="versioned FTS5 tokenizer configuration",
+    )
+    detail_build_parser = subparsers.add_parser(
+        "build-detail-v2",
+        help="build, gate and atomically publish the complete schema-v2 detail projection",
+    )
+    detail_build_parser.add_argument("--p0-root", type=Path, default=Path("data/p0"))
+    detail_build_parser.add_argument(
+        "--documents", type=Path, default=Path("data/normalized/documents.jsonl")
+    )
+    detail_build_parser.add_argument(
+        "--schema", type=Path, default=Path("schemas/p0.schema.json")
+    )
+    detail_build_parser.add_argument(
+        "--rag-build-dir",
+        type=Path,
+        default=Path("artifacts/rag/p1-4529453fc01e697b"),
+    )
+    detail_build_parser.add_argument(
+        "--output-root", type=Path, default=Path("artifacts/detail-v2")
+    )
+    detail_build_parser.add_argument(
+        "--param-root",
+        type=Path,
+        default=Path("data/sources/eldenring-local-params"),
+    )
+    detail_build_parser.add_argument(
+        "--source-manifest",
+        type=Path,
+        default=Path("data/sources/detail-structured/source_manifest.json"),
+    )
+    detail_build_parser.add_argument("--include-pvp", action="store_true")
+    detail_audit_parser = subparsers.add_parser(
+        "audit-detail-v2", help="run the schema-v2 migration and public-release gate"
+    )
+    detail_audit_parser.add_argument(
+        "--output-root", type=Path, default=Path("artifacts/detail-v2")
+    )
+    detail_audit_parser.add_argument("--build", dest="build_id", default=None)
+    detail_audit_parser.add_argument("--project-root", type=Path, default=Path.cwd())
+    detail_audit_parser.add_argument("--report", type=Path, default=None)
+    detail_activate_parser = subparsers.add_parser(
+        "activate-detail-v2", help="validate and atomically select an immutable schema-v2 build"
+    )
+    detail_activate_parser.add_argument("--build", dest="build_id", required=True)
+    detail_activate_parser.add_argument(
+        "--output-root", type=Path, default=Path("artifacts/detail-v2")
     )
     p22_vector_parser = subparsers.add_parser(
         "build-vector-p2-2",
@@ -698,6 +747,52 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command is None:
         parser.print_help()
+        return 0
+
+    if args.command == "build-detail-v2":
+        try:
+            result = build_crafting_sqlite(
+                p0_root=args.p0_root,
+                documents_path=args.documents,
+                schema_path=args.schema,
+                rag_build_dir=args.rag_build_dir,
+                output_root=args.output_root,
+                param_root=args.param_root,
+                source_manifest_path=args.source_manifest,
+                include_pvp=args.include_pvp,
+            )
+        except (ValueError, BuildIntegrityError, FileNotFoundError, OSError) as exc:
+            print(f"schema-v2 build error: {exc}", file=sys.stderr)
+            return 2
+        print(
+            "schema-v2 build complete: "
+            f"build_id={result.build_id}, quality_report={result.quality_report_path}"
+        )
+        return 0
+
+    if args.command == "audit-detail-v2":
+        report = audit_detail_migration(
+            args.output_root,
+            project_root=args.project_root,
+            build_id=args.build_id,
+        )
+        payload = report.as_dict()
+        if args.report is not None:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        return 0 if report.ok else 2
+
+    if args.command == "activate-detail-v2":
+        try:
+            current = activate_detail_build(args.output_root, args.build_id)
+        except (ValueError, BuildIntegrityError, FileNotFoundError, OSError) as exc:
+            print(f"schema-v2 activation error: {exc}", file=sys.stderr)
+            return 2
+        print(f"schema-v2 build activated: build_id={args.build_id}, manifest={current}")
         return 0
 
     if args.command == "build":

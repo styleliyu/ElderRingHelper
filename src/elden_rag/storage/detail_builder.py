@@ -1,0 +1,926 @@
+"""Deterministic schema-v2 builder for the typed mechanical detail projection."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import Field
+
+from elden_rag.domain.detail_mechanics import DETAIL_DATABASE_SCHEMA_VERSION
+from elden_rag.domain.p0 import SourceRef, StrictModel
+from elden_rag.domain.recipes import Recipe, RecipeEdge
+from elden_rag.ingest.detail_mechanics import (
+    DetailParamImporter,
+)
+from elden_rag.ingest.recipes import RecipeImporter
+from elden_rag.storage.sqlite_builder import (
+    BuildInputError,
+    BuildIntegrityError,
+    SQLiteBuilder,
+    _LoadedAssets,
+    _SourceCatalog,
+    _artifact_record,
+    _canonical,
+    _file_hash,
+    _json,
+)
+
+
+_ROOT = Path(__file__).resolve().parents[3]
+_DEFAULT_OUTPUT_ROOT = _ROOT / "artifacts" / "detail-v2"
+_DEFAULT_SCHEMA_PATH = Path(__file__).with_name("schema_v2.sql")
+_DEFAULT_RECIPES = _ROOT / "data" / "sources" / "detail-structured" / "recipes.jsonl"
+_DEFAULT_RECIPE_EDGES = _ROOT / "data" / "sources" / "detail-structured" / "recipe_edges.jsonl"
+_DEFAULT_UNLINKED_OUTPUTS = (
+    _ROOT / "data" / "sources" / "detail-structured" / "unlinked_recipe_outputs.jsonl"
+)
+_DEFAULT_RECIPE_SOURCE_MANIFEST = (
+    _ROOT / "data" / "sources" / "detail-structured" / "source_manifest.json"
+)
+DETAIL_QUALITY_SCHEMA_VERSION = "p5-detail-quality-v1"
+
+
+class DetailDataQualityReport(StrictModel):
+    """Deterministic migration-gate evidence for one schema-v2 build."""
+
+    schema_version: Literal["p5-detail-quality-v1"] = DETAIL_QUALITY_SCHEMA_VERSION
+    status: Literal["passed"] = "passed"
+    build_id: str = Field(pattern=r"^p5-[0-9a-f]{16}$")
+    game_version: str = Field(min_length=1)
+    counts: dict[str, int]
+    table_hashes: dict[str, str] = Field(min_length=1)
+    checks: tuple[str, ...] = Field(min_length=1)
+    mechanics_goldens: dict[str, Any] = Field(min_length=1)
+    crafting: dict[str, int | bool]
+    relations: dict[str, int]
+    rag_baseline: dict[str, Any]
+    public_boundary: dict[str, int]
+
+
+class DetailSQLiteBuildManifest(StrictModel):
+    """Published metadata for one immutable schema-v2 detail build."""
+
+    schema_version: Literal[2] = 2
+    build_id: str = Field(pattern=r"^p5-[0-9a-f]{16}$")
+    database_path: str = Field(min_length=1)
+    database_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    schema_sql_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    quality_report_path: str = Field(min_length=1)
+    quality_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    options: dict[str, Any]
+    input_manifest: dict[str, Any]
+    detail_input_manifest: dict[str, Any]
+    recipe_input_manifest: dict[str, Any] | None = None
+    source_artifacts: tuple[dict[str, Any], ...]
+    counts: dict[str, int]
+    table_hashes: dict[str, str] = Field(min_length=1)
+    rag_baseline: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class DetailSQLiteBuildResult:
+    """Paths and metadata returned after a successful v2 publication."""
+
+    build_id: str
+    database_path: Path
+    build_manifest_path: Path
+    quality_report_path: Path
+    current_manifest_path: Path
+    manifest: DetailSQLiteBuildManifest
+
+
+class DetailSQLiteBuilder(SQLiteBuilder):
+    """Build the existing projection plus allow-listed ``detail_records``.
+
+    The inherited v1 builder remains the default path.  This builder always
+    writes a separate schema-v2 directory and therefore cannot replace a v1
+    ``current-manifest.json`` by accident.
+    """
+
+    def __init__(
+        self,
+        p0_root: Path | str = _ROOT / "data" / "p0",
+        documents_path: Path | str = _ROOT / "data" / "normalized" / "documents.jsonl",
+        schema_path: Path | str = _ROOT / "schemas" / "p0.schema.json",
+        rag_build_dir: Path | str = _ROOT / "artifacts" / "rag" / "p1-4529453fc01e697b",
+        output_root: Path | str | None = None,
+        *,
+        param_root: Path | str = _ROOT / "data" / "sources" / "eldenring-local-params",
+        source_manifest_path: Path | str = _ROOT / "data" / "sources" / "detail-structured" / "source_manifest.json",
+        include_pvp: bool = False,
+        contexts: tuple[str, ...] = ("shared",),
+        verify_param_hash: bool = True,
+        include_crafting: bool = False,
+        recipes_path: Path | str | None = None,
+        recipe_edges_path: Path | str | None = None,
+        unlinked_outputs_path: Path | str | None = None,
+        recipe_source_manifest_path: Path | str | None = None,
+        verify_recipe_hash: bool = True,
+        schema_sql_path: Path | str | None = None,
+        lexical_config_path: Path | str | None = None,
+    ) -> None:
+        super().__init__(
+            p0_root=p0_root,
+            documents_path=documents_path,
+            schema_path=schema_path,
+            rag_build_dir=rag_build_dir,
+            output_root=output_root or _DEFAULT_OUTPUT_ROOT,
+            include_pvp=include_pvp,
+            schema_sql_path=schema_sql_path or _DEFAULT_SCHEMA_PATH,
+            lexical_config_path=lexical_config_path,
+        )
+        self.output_root = Path(output_root).resolve() if output_root else _DEFAULT_OUTPUT_ROOT.resolve()
+        self.schema_sql_path = Path(schema_sql_path or _DEFAULT_SCHEMA_PATH).resolve()
+        self.detail_importer = DetailParamImporter(
+            param_root=param_root,
+            source_manifest_path=source_manifest_path,
+            contexts=contexts,
+            verify_hash=verify_param_hash,
+        )
+        self.recipe_importer = None
+        if include_crafting or any(
+            value is not None
+            for value in (
+                recipes_path,
+                recipe_edges_path,
+                unlinked_outputs_path,
+                recipe_source_manifest_path,
+            )
+        ):
+            self.recipe_importer = RecipeImporter(
+                recipes_path or _DEFAULT_RECIPES,
+                recipe_edges_path or _DEFAULT_RECIPE_EDGES,
+                unlinked_outputs_path or _DEFAULT_UNLINKED_OUTPUTS,
+                recipe_source_manifest_path or _DEFAULT_RECIPE_SOURCE_MANIFEST,
+                verify_hash=verify_recipe_hash,
+            )
+
+    def build(self) -> DetailSQLiteBuildResult:
+        assets = self._load_assets()
+        recipe_import = None
+        entities = assets.snapshot.entities
+        if self.recipe_importer is not None:
+            recipe_import = self.recipe_importer.load(entities=entities)
+            if recipe_import.rejected:
+                first = recipe_import.rejected[0]
+                raise BuildInputError(
+                    f"recipe import rejected {len(recipe_import.rejected)} records; "
+                    f"first={first.record_id}: {first.reason}"
+                )
+            entities = self._with_supplemental_entities(
+                entities,
+                recipe_import.supplemental_entities,
+            )
+
+        detail_import = self.detail_importer.load(entities=entities)
+        if detail_import.rejected:
+            first = detail_import.rejected[0]
+            raise BuildInputError(
+                f"detail Param import rejected {len(detail_import.rejected)} records; "
+                f"first={first.entity_id}: {first.reason}"
+            )
+
+        build_id = self._detail_build_id(assets.build_id, detail_import, recipe_import)
+        build_snapshot = replace(assets.snapshot, entities=entities)
+        build_assets = replace(assets, snapshot=build_snapshot, build_id=build_id)
+        source_catalog = _SourceCatalog(build_id)
+        rows = self._prepare_rows(build_assets, source_catalog)
+        source_catalog.add_ref(self._local_source_ref())
+        if self.recipe_importer is not None:
+            source_catalog.add_refs(self.recipe_importer.source_refs)
+        rows["sources"] = list(source_catalog.rows.values())
+        rows["detail_records"] = [
+            self._detail_record_row(build_id, record)
+            for record in detail_import.records
+        ]
+        if recipe_import is not None:
+            rows["recipes"] = [
+                self._recipe_row(build_id, recipe) for recipe in recipe_import.recipes
+            ]
+            rows["recipe_ingredients"] = [
+                self._recipe_edge_row(build_id, edge) for edge in recipe_import.edges
+            ]
+        for key in rows:
+            rows[key].sort(
+                key=lambda row: tuple("" if value is None else str(value) for value in row)
+            )
+
+        counts = {name: len(value) for name, value in rows.items()}
+        counts["candidate_relations"] = len(assets.candidates)
+        counts["p0_documents"] = len(assets.snapshot.documents)
+        table_hashes = {
+            name: hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+            for name, value in sorted(rows.items())
+        }
+        rag_baseline = self._rag_baseline(assets)
+        quality_report = self._quality_report(
+            build_id=build_id,
+            assets=assets,
+            detail_import=detail_import,
+            recipe_import=recipe_import,
+            counts=counts,
+            table_hashes=table_hashes,
+            rag_baseline=rag_baseline,
+        )
+        quality_bytes = (quality_report.model_dump_json(indent=2) + "\n").encode("utf-8")
+        quality_report_sha256 = hashlib.sha256(quality_bytes).hexdigest()
+        schema_bytes = self.schema_sql_path.read_bytes()
+        source_artifacts = self._source_artifacts(assets)
+        semantic_payload = {
+            "schema_version": DETAIL_DATABASE_SCHEMA_VERSION,
+            "build_id": build_id,
+            "database_path": f"{build_id}/knowledge.sqlite3",
+            "schema_sql_sha256": hashlib.sha256(schema_bytes).hexdigest(),
+            "quality_report_path": f"{build_id}/reports/data-quality.json",
+            "quality_report_sha256": quality_report_sha256,
+            "options": {
+                "base_build_id": assets.build_id,
+                "include_pvp": self.include_pvp,
+                "detail_schema_version": detail_import.manifest.schema_version,
+                "detail_whitelist_version": detail_import.manifest.whitelist_version,
+                "detail_game_version": detail_import.manifest.game_version,
+                "contexts": list(self.detail_importer.contexts),
+                "crafting_enabled": recipe_import is not None,
+            },
+            "input_manifest": assets.snapshot.report.input_manifest.model_dump(mode="json"),
+            "detail_input_manifest": detail_import.manifest.model_dump(mode="json"),
+            "source_artifacts": source_artifacts,
+            "counts": counts,
+            "table_hashes": table_hashes,
+            "rag_baseline": rag_baseline,
+        }
+        if recipe_import is not None:
+            semantic_payload["recipe_input_manifest"] = recipe_import.manifest.model_dump(mode="json")
+        manifest_sha256 = hashlib.sha256(_canonical(semantic_payload).encode("utf-8")).hexdigest()
+
+        self.output_root.mkdir(parents=True, exist_ok=True)
+        temp_root: Path | None = Path(
+            tempfile.mkdtemp(prefix=f".{build_id}-", dir=self.output_root)
+        )
+        temporary_db = temp_root / "knowledge.sqlite3"
+        try:
+            self._build_database(
+                temporary_db,
+                build_id,
+                manifest_sha256,
+                semantic_payload,
+                rows,
+            )
+            database_sha256 = _file_hash(temporary_db)
+            manifest = DetailSQLiteBuildManifest(
+                **semantic_payload,
+                database_sha256=database_sha256,
+                manifest_sha256=manifest_sha256,
+            )
+            temporary_manifest = temp_root / "build-manifest.json"
+            temporary_manifest.write_text(
+                manifest.model_dump_json(indent=2) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            temporary_quality = temp_root / "reports" / "data-quality.json"
+            temporary_quality.parent.mkdir(parents=True)
+            temporary_quality.write_bytes(quality_bytes)
+
+            build_dir = self._publish_immutable_build(temp_root, build_id)
+            temp_root = None
+            current_path = activate_detail_build(self.output_root, build_id)
+            return DetailSQLiteBuildResult(
+                build_id=build_id,
+                database_path=build_dir / "knowledge.sqlite3",
+                build_manifest_path=build_dir / "build-manifest.json",
+                quality_report_path=build_dir / "reports" / "data-quality.json",
+                current_manifest_path=current_path,
+                manifest=manifest,
+            )
+        finally:
+            if temp_root is not None:
+                shutil.rmtree(temp_root, ignore_errors=True)
+
+    @staticmethod
+    def _detail_build_id(
+        base_build_id: str,
+        detail_import: Any,
+        recipe_import: Any | None = None,
+    ) -> str:
+        seed = {
+            "base_build_id": base_build_id,
+            "detail_input_manifest": detail_import.manifest.model_dump(mode="json"),
+            "records": [record.record_id for record in detail_import.records],
+        }
+        if recipe_import is not None:
+            seed["recipe_input_manifest"] = recipe_import.manifest.model_dump(mode="json")
+            seed["recipes"] = [recipe.recipe_id for recipe in recipe_import.recipes]
+            seed["recipe_edges"] = [edge.relation_id for edge in recipe_import.edges]
+        return "p5-" + hashlib.sha256(_canonical(seed).encode("utf-8")).hexdigest()[:16]
+
+    def _rag_baseline(self, assets: _LoadedAssets) -> dict[str, Any]:
+        manifest_path = self.rag_build_dir / "build-manifest.json"
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise BuildInputError(f"invalid RAG build manifest: {exc}") from exc
+        if not isinstance(manifest, dict) or manifest.get("build_id") != assets.build_id:
+            raise BuildInputError("RAG build manifest does not match the selected base build")
+        counts = manifest.get("counts")
+        if not isinstance(counts, dict):
+            raise BuildInputError("RAG build manifest has no counts")
+        documents_sha256 = _file_hash(self.documents_path)
+        chunks_path = self.rag_build_dir / "chunks.jsonl"
+        chunks_sha256 = _file_hash(chunks_path)
+        declared_documents = next(
+            (
+                item
+                for item in manifest.get("input_manifest", {}).get("files", ())
+                if isinstance(item, dict) and item.get("role") == "documents"
+            ),
+            None,
+        )
+        declared_chunks = next(
+            (
+                item
+                for item in manifest.get("source_artifacts", ())
+                if isinstance(item, dict)
+                and str(item.get("path") or "").endswith("/chunks.jsonl")
+            ),
+            None,
+        )
+        if (
+            not isinstance(declared_documents, dict)
+            or declared_documents.get("sha256") != documents_sha256
+            or not isinstance(declared_chunks, dict)
+            or declared_chunks.get("sha256") != chunks_sha256
+        ):
+            raise BuildInputError("RAG documents or chunks differ from the selected base manifest")
+        if (
+            counts.get("chunks") != len(assets.chunks)
+            or counts.get("p0_documents") != len(assets.snapshot.documents)
+        ):
+            raise BuildInputError("RAG document/chunk counts differ from the selected base manifest")
+        return {
+            "build_id": assets.build_id,
+            "build_manifest_sha256": _file_hash(manifest_path),
+            "manifest_sha256": manifest.get("manifest_sha256"),
+            "database_sha256": manifest.get("database_sha256"),
+            "documents_sha256": documents_sha256,
+            "chunks_sha256": chunks_sha256,
+            "document_count": len(assets.snapshot.documents),
+            "chunk_count": len(assets.chunks),
+        }
+
+    @staticmethod
+    def _quality_report(
+        *,
+        build_id: str,
+        assets: _LoadedAssets,
+        detail_import: Any,
+        recipe_import: Any | None,
+        counts: dict[str, int],
+        table_hashes: dict[str, str],
+        rag_baseline: dict[str, Any],
+    ) -> DetailDataQualityReport:
+        records = tuple(detail_import.records)
+        shared = {
+            record.entity_id: record
+            for record in records
+            if record.context == "shared"
+        }
+        try:
+            moonveil = shared["er:weapon:9060000"]
+            shield = shared["er:weapon:21550000"]
+            spell = shared["er:goods:2004300"]
+            mechanics_goldens = {
+                "moonveil": {
+                    "physical_attack": moonveil.base["attack"]["physical"],
+                    "magic_attack": moonveil.base["attack"]["magic"],
+                    "dexterity_scaling": moonveil.scaling["base_attribute_scaling"]["dexterity"],
+                    "computed_status": moonveil.computed["status"],
+                    "formula_version": moonveil.computed["formula_version"],
+                },
+                "dlc_shield": {
+                    "detail_kind": shield.detail_kind,
+                    "flagged_kind": shield.base["flags"]["detail_kind"],
+                },
+                "dlc_sorcery": {
+                    "detail_kind": spell.detail_kind,
+                    "intelligence_requirement": spell.base["requirements"]["intelligence"],
+                    "computed_status": spell.computed["status"],
+                },
+            }
+        except (KeyError, TypeError) as exc:
+            raise BuildIntegrityError("representative mechanics golden is incomplete") from exc
+        expected_goldens = {
+            "moonveil": {
+                "physical_attack": 73.0,
+                "magic_attack": 87.0,
+                "dexterity_scaling": 0.5,
+                "computed_status": "partial",
+                "formula_version": "p5-t2-base-projection-v1",
+            },
+            "dlc_shield": {"detail_kind": "shield", "flagged_kind": "shield"},
+            "dlc_sorcery": {
+                "detail_kind": "sorcery",
+                "intelligence_requirement": 26.0,
+                "computed_status": "unavailable",
+            },
+        }
+        if mechanics_goldens != expected_goldens:
+            raise BuildIntegrityError("representative mechanics golden mismatch")
+
+        assertion_counts = {"direct_fact": 0, "plot_inference": 0}
+        for relationship in assets.snapshot.relationships:
+            assertion_counts[relationship.assertion_type] += 1
+            if relationship.assertion_type == "plot_inference" and (
+                not relationship.inference_note or not relationship.evidence
+            ):
+                raise BuildIntegrityError("plot inference relation lacks note or evidence")
+        if len(assets.snapshot.relationships) != 22:
+            raise BuildIntegrityError("reviewed relation count must equal 22")
+
+        ammo_records = len(
+            {record.entity_id for record in records if record.detail_kind == "ammo"}
+        )
+        crafting: dict[str, int | bool] = {
+            "enabled": recipe_import is not None,
+            "recipes": 0,
+            "recipe_edges": 0,
+            "supplemental_ammo": 0,
+            "ammo_detail_records": ammo_records,
+            "unmapped_unlocks": 0,
+        }
+        if recipe_import is not None:
+            crafting.update(
+                {
+                    "recipes": len(recipe_import.recipes),
+                    "recipe_edges": len(recipe_import.edges),
+                    "supplemental_ammo": len(recipe_import.supplemental_entities),
+                    "unmapped_unlocks": sum(
+                        recipe.unlock_status == "unmapped"
+                        for recipe in recipe_import.recipes
+                    ),
+                }
+            )
+            expected_crafting = {
+                "recipes": 187,
+                "recipe_edges": 458,
+                "supplemental_ammo": 39,
+                "ammo_detail_records": 39,
+                "unmapped_unlocks": 181,
+            }
+            if any(crafting[key] != value for key, value in expected_crafting.items()):
+                raise BuildIntegrityError("reviewed crafting migration counts do not match")
+
+        public_boundary = {
+            "local_only_detail_records": sum(
+                record.visibility == "local_only" for record in records
+            ),
+            "public_only_detail_records": sum(
+                record.visibility == "public_only" for record in records
+            ),
+            "local_only_recipes": sum(
+                recipe.visibility == "local_only"
+                for recipe in (() if recipe_import is None else recipe_import.recipes)
+            ),
+            "public_only_recipes": sum(
+                recipe.visibility == "public_only"
+                for recipe in (() if recipe_import is None else recipe_import.recipes)
+            ),
+            "local_only_recipe_edges": sum(
+                edge.visibility == "local_only"
+                for edge in (() if recipe_import is None else recipe_import.edges)
+            ),
+            "public_only_recipe_edges": sum(
+                edge.visibility == "public_only"
+                for edge in (() if recipe_import is None else recipe_import.edges)
+            ),
+        }
+        if any(
+            public_boundary[key]
+            for key in (
+                "public_only_detail_records",
+                "public_only_recipes",
+                "public_only_recipe_edges",
+            )
+        ):
+            raise BuildIntegrityError("local detail inputs unexpectedly contain public rows")
+
+        return DetailDataQualityReport(
+            build_id=build_id,
+            game_version=detail_import.manifest.game_version,
+            counts=counts,
+            table_hashes=table_hashes,
+            checks=(
+                "manifest_inputs_verified",
+                "table_rows_sorted_and_hashed",
+                "mechanics_goldens_verified",
+                "reviewed_relations_verified",
+                "crafting_counts_verified" if recipe_import is not None else "crafting_not_requested",
+                "rag_baseline_unchanged",
+                "local_visibility_boundary_verified",
+            ),
+            mechanics_goldens=mechanics_goldens,
+            crafting=crafting,
+            relations={"total": len(assets.snapshot.relationships), **assertion_counts},
+            rag_baseline=rag_baseline,
+            public_boundary=public_boundary,
+        )
+
+    def _publish_immutable_build(self, temp_root: Path, build_id: str) -> Path:
+        if temp_root.resolve().parent != self.output_root.resolve():
+            raise BuildIntegrityError("schema-v2 temporary build is outside output root")
+        build_dir = self.output_root / build_id
+        relative_files = (
+            Path("knowledge.sqlite3"),
+            Path("build-manifest.json"),
+            Path("reports/data-quality.json"),
+        )
+
+        def existing_matches() -> bool:
+            return all(
+                (build_dir / relative).is_file()
+                and _file_hash(build_dir / relative) == _file_hash(temp_root / relative)
+                for relative in relative_files
+            )
+
+        if build_dir.exists():
+            if not build_dir.is_dir() or not existing_matches():
+                raise BuildIntegrityError(
+                    f"immutable schema-v2 build already exists with different content: {build_id}"
+                )
+            shutil.rmtree(temp_root)
+            return build_dir
+        try:
+            os.replace(temp_root, build_dir)
+        except OSError as exc:
+            if build_dir.is_dir() and existing_matches():
+                shutil.rmtree(temp_root)
+                return build_dir
+            raise BuildIntegrityError(f"cannot atomically publish schema-v2 build: {exc}") from exc
+        return build_dir
+
+    def _source_artifacts(self, assets: _LoadedAssets) -> tuple[dict[str, Any], ...]:
+        paths = [self.detail_importer.source_manifest_path]
+        paths.extend(self.detail_importer.table_paths)
+        if self.recipe_importer is not None:
+            paths.extend(self.recipe_importer.source_paths)
+        paths = list(dict.fromkeys(paths))
+        return tuple(
+            _artifact_record(path, root=_ROOT)
+            for path in (*assets.source_paths, *paths)
+        )
+
+    def _local_source_ref(self) -> SourceRef:
+        raw = self.detail_importer.source_manifest
+        source = raw.get("canonical_source") if isinstance(raw, dict) else {}
+        source_hash = str(source.get("sha256") or "")
+        captured_at = str(raw.get("generated_at") or "2026-01-01")[:10]
+        try:
+            from datetime import date
+
+            captured = date.fromisoformat(captured_at)
+        except ValueError:
+            from datetime import date
+
+            captured = date(2026, 1, 1)
+        return SourceRef(
+            source_id="local_regulation",
+            kind="fact",
+            path="data/sources/eldenring-local-params",
+            revision="sha256:" + source_hash,
+            captured_at=captured,
+            game_version=self.detail_importer.game_version,
+            license="游戏专有内容；参数定义由 WitchyBND/Paramdex 辅助解析",
+            usage_restrictions="仅限用户个人学习和本地使用；不得重新分发完整参数或本地记录。",
+        )
+
+    @staticmethod
+    def _with_supplemental_entities(
+        entities: tuple[Any, ...], supplemental: tuple[Any, ...]
+    ) -> tuple[Any, ...]:
+        existing_ids = {entity.entity_id for entity in entities}
+        duplicate_ids = existing_ids.intersection(entity.entity_id for entity in supplemental)
+        if duplicate_ids:
+            raise BuildInputError(
+                "recipe supplements collide with existing entity IDs: "
+                + ", ".join(sorted(duplicate_ids)[:5])
+            )
+        return tuple(
+            sorted(
+                (*entities, *supplemental),
+                key=lambda entity: entity.entity_id,
+            )
+        )
+
+    @staticmethod
+    def _detail_record_row(build_id: str, record: Any) -> tuple[Any, ...]:
+        payload = record.model_dump(mode="json")
+        record_hash = hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
+        affinity = record.affinity
+        record_key = "|".join(
+            (
+                record.entity_id,
+                record.detail_kind,
+                record.game_version,
+                record.context,
+                "" if record.upgrade_level is None else str(record.upgrade_level),
+                "" if affinity is None else affinity,
+            )
+        )
+        return (
+            record.record_id,
+            build_id,
+            record.entity_id,
+            record.detail_kind,
+            record.game_version,
+            record.context,
+            record.upgrade_level,
+            affinity,
+            _json(record.base),
+            _json(record.multipliers),
+            _json(record.scaling),
+            None if record.computed is None else _json(record.computed),
+            _json(record.effects),
+            _json(record.source_refs),
+            record.visibility,
+            record_hash,
+            record_key,
+        )
+
+    @staticmethod
+    def _recipe_row(build_id: str, recipe: Recipe) -> tuple[Any, ...]:
+        payload = recipe.model_dump(mode="json")
+        payload.pop("unlock_hint_en", None)
+        recipe_hash = hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
+        return (
+            recipe.recipe_id,
+            build_id,
+            recipe.output_entity_id,
+            recipe.output_game_id,
+            recipe.output_name_zh,
+            recipe.output_name_en,
+            recipe.output_quantity,
+            recipe.game_version,
+            recipe.unlock_event_flag,
+            recipe.unlock_status,
+            recipe.unlock_entity_id,
+            _json(recipe.source_refs),
+            recipe.visibility,
+            recipe_hash,
+        )
+
+    @staticmethod
+    def _recipe_edge_row(build_id: str, edge: RecipeEdge) -> tuple[Any, ...]:
+        payload = edge.model_dump(mode="json")
+        edge_hash = hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
+        return (
+            edge.relation_id,
+            build_id,
+            edge.recipe_id,
+            edge.source_entity_id,
+            edge.target_entity_id,
+            edge.relation_type,
+            edge.quantity,
+            edge.output_quantity,
+            edge.game_version,
+            edge.unlock_event_flag,
+            _json(edge.source_refs),
+            edge.visibility,
+            edge_hash,
+        )
+
+    def _build_database(
+        self,
+        database_path: Path,
+        build_id: str,
+        manifest_sha256: str,
+        semantic_payload: dict[str, Any],
+        rows: dict[str, list[tuple[Any, ...]]],
+    ) -> None:
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = sqlite3.connect(database_path)
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA journal_mode = DELETE")
+            connection.execute("PRAGMA synchronous = FULL")
+            connection.executescript(self.schema_sql_path.read_text(encoding="utf-8"))
+            connection.execute(
+                "INSERT INTO build_manifest(build_id, schema_version, manifest_sha256, manifest_json) VALUES (?, ?, ?, ?)",
+                (build_id, DETAIL_DATABASE_SCHEMA_VERSION, manifest_sha256, _canonical(semantic_payload)),
+            )
+            base_rows = {
+                key: value
+                for key, value in rows.items()
+                if key not in {"detail_records", "recipes", "recipe_ingredients"}
+            }
+            SQLiteBuilder._insert_rows(connection, base_rows)
+            if rows["detail_records"]:
+                connection.executemany(
+                    "INSERT INTO detail_records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["detail_records"],
+                )
+            if rows.get("recipes"):
+                connection.executemany(
+                    "INSERT INTO recipes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["recipes"],
+                )
+            if rows.get("recipe_ingredients"):
+                connection.executemany(
+                    "INSERT INTO recipe_ingredients VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["recipe_ingredients"],
+                )
+            lexicon = self._lexicon_from_rows(rows["aliases"])
+            from elden_rag.storage.fts_builder import build_fts_index
+
+            fts_stats = build_fts_index(
+                connection,
+                self.lexical_config.selected_candidate,
+                lexicon=lexicon,
+                index_title=self.lexical_config.index_title,
+            )
+            if fts_stats.rows != len(rows["chunks"]):
+                raise BuildIntegrityError(
+                    f"FTS row count mismatch: {fts_stats.rows} != {len(rows['chunks'])}"
+                )
+            connection.commit()
+            if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise BuildIntegrityError("SQLite integrity_check failed")
+            foreign = connection.execute("PRAGMA foreign_key_check").fetchall()
+            if foreign:
+                raise BuildIntegrityError(f"SQLite foreign_key_check failed: {foreign[:3]}")
+            for table, expected in rows.items():
+                actual = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                if actual != len(expected):
+                    raise BuildIntegrityError(
+                        f"row count mismatch for {table}: {actual} != {len(expected)}"
+                    )
+        except sqlite3.Error as exc:
+            raise BuildIntegrityError(f"SQLite v2 build failed: {exc}") from exc
+        finally:
+            if connection is not None:
+                connection.close()
+
+    @staticmethod
+    def _lexicon_from_rows(rows: list[tuple[Any, ...]]) -> tuple[str, ...]:
+        # The v1 builder uses lexicon_from_aliases(row[3] for row in aliases).
+        from elden_rag.retrieval.tokenization import lexicon_from_aliases
+
+        return lexicon_from_aliases(row[3] for row in rows)
+
+
+def activate_detail_build(output_root: Path | str, build_id: str) -> Path:
+    """Validate and atomically select one already-published schema-v2 build."""
+
+    root = Path(output_root).resolve()
+    if (
+        not isinstance(build_id, str)
+        or not build_id.startswith("p5-")
+        or len(build_id) != 19
+        or any(char not in "0123456789abcdef" for char in build_id[3:])
+    ):
+        raise BuildInputError("schema-v2 build_id must match p5- plus 16 lowercase hex digits")
+    manifest_path = root / build_id / "build-manifest.json"
+    try:
+        manifest = DetailSQLiteBuildManifest.model_validate_json(
+            manifest_path.read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise BuildIntegrityError(f"invalid schema-v2 build manifest: {build_id}") from exc
+    if manifest.build_id != build_id:
+        raise BuildIntegrityError("schema-v2 build directory and manifest ID differ")
+    if (
+        manifest.database_path != f"{build_id}/knowledge.sqlite3"
+        or manifest.quality_report_path != f"{build_id}/reports/data-quality.json"
+    ):
+        raise BuildIntegrityError("schema-v2 manifest paths do not match build directory")
+
+    quality_path = (root / manifest.quality_report_path).resolve()
+    if not quality_path.is_relative_to(root) or not quality_path.is_file():
+        raise BuildIntegrityError("schema-v2 quality report is missing or escapes output root")
+    if _file_hash(quality_path) != manifest.quality_report_sha256:
+        raise BuildIntegrityError("schema-v2 quality report hash does not match manifest")
+    try:
+        quality = DetailDataQualityReport.model_validate_json(
+            quality_path.read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise BuildIntegrityError("schema-v2 quality report is invalid") from exc
+    if (
+        quality.build_id != build_id
+        or quality.counts != manifest.counts
+        or quality.table_hashes != manifest.table_hashes
+        or quality.rag_baseline != manifest.rag_baseline
+    ):
+        raise BuildIntegrityError("schema-v2 quality report does not match build manifest")
+
+    from elden_rag.storage.detail_repository import DetailReadOnlyRepository
+
+    with DetailReadOnlyRepository.open_manifest(manifest_path) as repository:
+        actual_counts = repository.counts()
+        for table, expected in manifest.counts.items():
+            if table in actual_counts and actual_counts[table] != expected:
+                raise BuildIntegrityError(
+                    f"schema-v2 repository count mismatch for {table}: "
+                    f"{actual_counts[table]} != {expected}"
+                )
+
+    current_payload = {
+        "schema_version": DETAIL_DATABASE_SCHEMA_VERSION,
+        "active_build_id": build_id,
+        "database_path": manifest.database_path,
+        "build_manifest_path": f"{build_id}/build-manifest.json",
+        "quality_report_path": manifest.quality_report_path,
+        "database_sha256": manifest.database_sha256,
+        "manifest_sha256": manifest.manifest_sha256,
+        "quality_report_sha256": manifest.quality_report_sha256,
+        "options": manifest.options,
+        "rag_baseline": manifest.rag_baseline,
+    }
+    root.mkdir(parents=True, exist_ok=True)
+    current_path = root / "current-manifest.json"
+    current_temp = root / f".current-manifest-{build_id}.tmp"
+    try:
+        current_temp.write_text(
+            _canonical(current_payload) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        os.replace(current_temp, current_path)
+    finally:
+        current_temp.unlink(missing_ok=True)
+    return current_path
+
+
+def build_detail_sqlite(
+    p0_root: Path | str = _ROOT / "data" / "p0",
+    documents_path: Path | str = _ROOT / "data" / "normalized" / "documents.jsonl",
+    schema_path: Path | str = _ROOT / "schemas" / "p0.schema.json",
+    rag_build_dir: Path | str = _ROOT / "artifacts" / "rag" / "p1-4529453fc01e697b",
+    output_root: Path | str | None = None,
+    **kwargs: Any,
+) -> DetailSQLiteBuildResult:
+    return DetailSQLiteBuilder(
+        p0_root=p0_root,
+        documents_path=documents_path,
+        schema_path=schema_path,
+        rag_build_dir=rag_build_dir,
+        output_root=output_root,
+        **kwargs,
+    ).build()
+
+
+class CraftingSQLiteBuilder(DetailSQLiteBuilder):
+    """Schema-v2 builder with the complete reviewed crafting projection."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs["include_crafting"] = True
+        super().__init__(*args, **kwargs)
+
+
+RecipeSQLiteBuilder = CraftingSQLiteBuilder
+CraftingDetailSQLiteBuilder = CraftingSQLiteBuilder
+
+
+def build_crafting_sqlite(
+    p0_root: Path | str = _ROOT / "data" / "p0",
+    documents_path: Path | str = _ROOT / "data" / "normalized" / "documents.jsonl",
+    schema_path: Path | str = _ROOT / "schemas" / "p0.schema.json",
+    rag_build_dir: Path | str = _ROOT / "artifacts" / "rag" / "p1-4529453fc01e697b",
+    output_root: Path | str | None = None,
+    **kwargs: Any,
+) -> DetailSQLiteBuildResult:
+    return CraftingSQLiteBuilder(
+        p0_root=p0_root,
+        documents_path=documents_path,
+        schema_path=schema_path,
+        rag_build_dir=rag_build_dir,
+        output_root=output_root,
+        **kwargs,
+    ).build()
+
+
+build_recipe_sqlite = build_crafting_sqlite
+
+
+__all__ = [
+    "DETAIL_QUALITY_SCHEMA_VERSION",
+    "DetailDataQualityReport",
+    "DetailSQLiteBuildManifest",
+    "DetailSQLiteBuildResult",
+    "DetailSQLiteBuilder",
+    "CraftingDetailSQLiteBuilder",
+    "CraftingSQLiteBuilder",
+    "RecipeSQLiteBuilder",
+    "build_detail_sqlite",
+    "build_crafting_sqlite",
+    "build_recipe_sqlite",
+    "activate_detail_build",
+]

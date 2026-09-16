@@ -6,11 +6,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from mcp.server import MCPServer
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.staticfiles import StaticFiles
 
 from elden_rag.application import (
     API_SCHEMA_VERSION,
@@ -25,8 +26,17 @@ from elden_rag.application import (
     SearchService,
     VersionResponse,
 )
-from elden_rag.config import ConfigurationError, McpConfig, load_config
+from elden_rag.config import (
+    ConfigurationError,
+    DetailConfig,
+    McpConfig,
+    UiConfig,
+    load_config,
+)
 from elden_rag.domain.answer import AnswerRequest, AnswerResponse
+from elden_rag.domain.crafting import CraftingLinks, CraftingRequest
+from elden_rag.domain.entry_detail import EntryDetail, EntryDetailRequest
+from elden_rag.domain.relation_graph import RelationGraph, RelationGraphRequest
 from elden_rag.interfaces.mcp import (
     MCP_HTTP_PATH,
     create_mcp_http_app,
@@ -89,6 +99,20 @@ class SearchBody(BaseModel):
         )
 
 
+class IntegrationCapabilities(BaseModel):
+    """Safe boolean-only projection used by the browser integration guide."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rest: bool
+    detail: bool
+    ui_enabled: bool
+    ui_available: bool
+    mcp_enabled: bool
+    mcp_http: bool
+    mcp_stdio: bool
+
+
 class DiagnosticsResponse(BaseModel):
     """Operator-safe runtime state; no paths, secrets or evidence text."""
 
@@ -97,8 +121,10 @@ class DiagnosticsResponse(BaseModel):
     schema_version: str = ANSWER_RUNTIME_VERSION
     build_id: str | None = None
     status: Literal["ready", "not_ready"]
+    profile: Literal["local-full", "public-demo"] | None = None
     retrieval: dict[str, Any] = Field(default_factory=dict)
     answering: dict[str, Any] = Field(default_factory=dict)
+    capabilities: IntegrationCapabilities
 
 
 # Keep the transport name available to integrations while the domain model
@@ -148,6 +174,20 @@ def _facade_error_status(code: FacadeErrorCode) -> int:
     }[code]
 
 
+def _query_include_values(values: list[str] | None) -> tuple[str, ...]:
+    """Accept repeated or comma-separated include query values."""
+
+    result: list[str] = []
+    for value in values or ():
+        for item in value.split(","):
+            text = item.strip()
+            if not text:
+                result.append(text)
+            elif text not in result:
+                result.append(text)
+    return tuple(result)
+
+
 def create_app(
     service: SearchService | None = None,
     *,
@@ -160,6 +200,10 @@ def create_app(
     mcp_server: MCPServer | None = None,
     mcp_enabled: bool | None = None,
     mcp_http_enabled: bool | None = None,
+    detail_enabled: bool | None = None,
+    ui_enabled: bool | None = None,
+    ui_default_entry: bool | None = None,
+    ui_dist: Path | str | None = None,
     mcp_host: str = "127.0.0.1",
 ) -> FastAPI:
     """Create an app; an unavailable index remains inspectable via health/version."""
@@ -207,6 +251,8 @@ def create_app(
         )
 
     mcp_config = runtime_config.mcp if runtime_config is not None else McpConfig()
+    detail_config = runtime_config.detail if runtime_config is not None else DetailConfig()
+    ui_config = runtime_config.ui if runtime_config is not None else UiConfig()
     effective_mcp_enabled = (
         mcp_config.enabled if mcp_enabled is None else mcp_enabled
     )
@@ -215,10 +261,27 @@ def create_app(
         if mcp_http_enabled is None
         else mcp_http_enabled
     )
+    effective_detail_enabled = (
+        detail_config.enabled if detail_enabled is None else detail_enabled
+    )
+    effective_ui_enabled = ui_config.enabled if ui_enabled is None else ui_enabled
+    effective_ui_default_entry = (
+        ui_config.default_entry
+        if ui_default_entry is None
+        else ui_default_entry
+    )
     if type(effective_mcp_enabled) is not bool:
         raise TypeError("mcp_enabled must be a boolean when provided")
     if type(effective_mcp_http_enabled) is not bool:
         raise TypeError("mcp_http_enabled must be a boolean when provided")
+    if type(effective_detail_enabled) is not bool:
+        raise TypeError("detail_enabled must be a boolean when provided")
+    if type(effective_ui_enabled) is not bool:
+        raise TypeError("ui_enabled must be a boolean when provided")
+    if type(effective_ui_default_entry) is not bool:
+        raise TypeError("ui_default_entry must be a boolean when provided")
+    if effective_ui_default_entry and not effective_ui_enabled:
+        raise ValueError("ui_default_entry requires ui_enabled")
     if not isinstance(mcp_host, str) or not mcp_host.strip():
         raise ValueError("mcp_host must be a non-empty string")
 
@@ -260,6 +323,11 @@ def create_app(
     app.state.knowledge_facade = facade
     app.state.startup_error = startup_error
     app.state.mcp_config = mcp_config
+    app.state.detail_config = detail_config
+    app.state.ui_config = ui_config
+    app.state.detail_enabled = effective_detail_enabled
+    app.state.ui_enabled = effective_ui_enabled
+    app.state.ui_default_entry = effective_ui_default_entry
     app.state.mcp_enabled = effective_mcp_enabled
     app.state.mcp_http_enabled = (
         effective_mcp_enabled and effective_mcp_http_enabled
@@ -269,6 +337,24 @@ def create_app(
     )
     app.state.mcp_server = active_mcp_server
     app.state.mcp_http_app = mcp_http_app
+
+    ui_dist_path = (
+        Path(ui_dist) if ui_dist is not None else Path(project_root) / "web" / "dist"
+    ).resolve()
+    ui_available = effective_ui_enabled and (ui_dist_path / "index.html").is_file()
+    app.state.ui_available = ui_available
+    app.state.ui_default_active = ui_available and effective_ui_default_entry
+    if app.state.ui_default_active:
+        @app.get("/", include_in_schema=False)
+        async def ui_default_entry_redirect() -> RedirectResponse:
+            return RedirectResponse(url="/ui/", status_code=307)
+
+    if ui_available:
+        app.mount(
+            "/ui",
+            StaticFiles(directory=ui_dist_path, html=True),
+            name="web-ui",
+        )
 
     if mcp_http_app is not None:
         # The inner SDK app uses ``/``; this fixed outer mount is the public
@@ -385,6 +471,94 @@ def create_app(
     def entity(entity_id: str) -> EntityResponse:
         return require_facade().get_legacy_entity(entity_id)
 
+    if effective_detail_enabled:
+
+        @app.get(
+            "/v1/entries/{entity_id}/detail",
+            response_model=EntryDetail,
+            responses={
+                404: {"model": ErrorResponse, "description": "Entry not found"},
+                422: error_responses[422],
+                503: error_responses[503],
+            },
+        )
+        def entry_detail(
+            entity_id: str,
+            game_version: str | None = None,
+            context: Literal["shared", "pve", "pvp"] | None = None,
+            upgrade_level: int | None = Query(default=None, ge=0),
+            affinity: str | None = None,
+            include: list[str] | None = Query(default=None),
+        ) -> EntryDetail:
+            try:
+                request = EntryDetailRequest(
+                    entity_id=entity_id,
+                    game_version=game_version,
+                    context=context,
+                    upgrade_level=upgrade_level,
+                    affinity=affinity,
+                    include=_query_include_values(include),
+                )
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return require_facade().get_entry_detail(request)
+
+        @app.get(
+            "/v1/entries/{entity_id}/relations",
+            response_model=RelationGraph,
+            responses={
+                404: {"model": ErrorResponse, "description": "Entry not found"},
+                409: error_responses[409],
+                422: error_responses[422],
+                503: error_responses[503],
+            },
+        )
+        def entry_relations(
+            entity_id: str,
+            depth: int = Query(default=1, ge=1, le=2),
+            limit: int = Query(default=50, ge=1, le=200),
+            cursor: str | None = None,
+        ) -> RelationGraph:
+            try:
+                request = RelationGraphRequest(
+                    entity_id=entity_id,
+                    depth=depth,
+                    limit=limit,
+                    cursor=cursor,
+                )
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return require_facade().get_entry_graph(request)
+
+        @app.get(
+            "/v1/entries/{entity_id}/crafting",
+            response_model=CraftingLinks,
+            responses={
+                404: {"model": ErrorResponse, "description": "Entry not found"},
+                409: error_responses[409],
+                422: error_responses[422],
+                503: error_responses[503],
+            },
+        )
+        def entry_crafting(
+            entity_id: str,
+            direction: Literal["inputs", "outputs", "both"] = "both",
+            game_version: str | None = None,
+            limit: int = Query(default=50, ge=1, le=200),
+            cursor: str | None = None,
+        ) -> CraftingLinks:
+            try:
+                request = CraftingRequest(
+                    entity_id=entity_id,
+                    direction=direction,
+                    game_version=game_version,
+                    limit=limit,
+                    cursor=cursor,
+                )
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return require_facade().get_crafting_links(request)
+
     @app.get(
         "/v1/health",
         response_model=HealthResponse,
@@ -395,8 +569,27 @@ def create_app(
 
     @app.get("/v1/diagnostics", response_model=DiagnosticsResponse)
     def diagnostics() -> DiagnosticsResponse:
+        active_facade = require_facade()
+        payload = active_facade.diagnostics().model_dump(mode="python")
+        profile = (
+            runtime_config.profile.value
+            if runtime_config is not None
+            else active_facade.profile
+        )
         return DiagnosticsResponse.model_validate(
-            require_facade().diagnostics().model_dump(mode="python")
+            {
+                **payload,
+                "profile": profile,
+                "capabilities": {
+                    "rest": True,
+                    "detail": app.state.detail_enabled,
+                    "ui_enabled": app.state.ui_enabled,
+                    "ui_available": app.state.ui_available,
+                    "mcp_enabled": app.state.mcp_enabled,
+                    "mcp_http": app.state.mcp_http_enabled,
+                    "mcp_stdio": app.state.mcp_stdio_enabled,
+                },
+            }
         )
 
     @app.get("/v1/version", response_model=VersionResponse)

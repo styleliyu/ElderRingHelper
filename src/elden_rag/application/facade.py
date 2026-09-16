@@ -28,6 +28,20 @@ from elden_rag.application.answer_runtime import (
     ANSWER_RUNTIME_VERSION,
     AnswerRuntime,
 )
+from elden_rag.application.crafting_service import (
+    CraftingDataError,
+    CraftingNotFound,
+    CraftingService,
+)
+from elden_rag.application.entry_detail_service import (
+    EntryDetailNotFound,
+    EntryDetailService,
+)
+from elden_rag.application.relation_graph_service import (
+    RelationGraphDataError,
+    RelationGraphNotFound,
+    RelationGraphService,
+)
 from elden_rag.application.search_service import (
     API_SCHEMA_VERSION,
     EntityResponse,
@@ -42,6 +56,13 @@ from elden_rag.domain.answer import (
     AnswerResponse,
     EvidenceBundle,
 )
+from elden_rag.domain.crafting import CraftingLinks, CraftingRequest
+from elden_rag.domain.entry_detail import (
+    EntryDetail,
+    EntryDetailRequest as DomainEntryDetailRequest,
+    EntryDetailResponse,
+)
+from elden_rag.domain.relation_graph import RelationGraph, RelationGraphRequest
 from elden_rag.retrieval import SearchRequest as DomainSearchRequest
 from elden_rag.retrieval import StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
@@ -291,6 +312,9 @@ class ServiceDiagnostics(_FacadeModel):
 SearchResult = SearchResponse
 AnswerResult = AnswerResponse
 EntityResult = EntityResponse
+EntryDetailResult = EntryDetail
+CraftingResult = CraftingLinks
+CraftingLinksResult = CraftingLinks
 ServiceStatus = HealthResponse
 ServiceStatusResponse = HealthResponse
 # Keep the established positional dataclass available under its familiar
@@ -300,7 +324,7 @@ AnswerRequest = DomainAnswerRequest
 AnswerRequestInput = DomainAnswerRequest
 SearchKnowledgeRequest = SearchRequestInput
 AnswerQuestionRequest = DomainAnswerRequest
-EntryDetailRequest = EntryRequest
+EntryDetailRequest = DomainEntryDetailRequest
 EntityRequest = EntryRequest
 ServiceStatusRequest = StatusRequest
 FacadeSearchRequest = SearchRequestInput
@@ -323,9 +347,38 @@ class KnowledgeFacade:
         *,
         answer_runtime: AnswerRuntime | None = None,
         startup_error: str | None = None,
+        entry_detail_service: EntryDetailService | None = None,
+        relation_graph_service: RelationGraphService | None = None,
+        crafting_service: CraftingService | None = None,
     ) -> None:
         self.search_service = search_service
         self._answer_runtime = answer_runtime
+        if entry_detail_service is not None and search_service is not None:
+            if entry_detail_service.search_service is not search_service:
+                raise ValueError(
+                    "entry_detail_service and search_service must reference the same service"
+                )
+        self._entry_detail_service = entry_detail_service or (
+            EntryDetailService(search_service) if search_service is not None else None
+        )
+        if relation_graph_service is not None and search_service is not None:
+            bound_search_service = getattr(relation_graph_service, "search_service", None)
+            if bound_search_service is not None and bound_search_service is not search_service:
+                raise ValueError(
+                    "relation_graph_service and search_service must reference the same service"
+                )
+        self._relation_graph_service = relation_graph_service or (
+            RelationGraphService(search_service) if search_service is not None else None
+        )
+        if crafting_service is not None and search_service is not None:
+            bound_search_service = getattr(crafting_service, "search_service", None)
+            if bound_search_service is not None and bound_search_service is not search_service:
+                raise ValueError(
+                    "crafting_service and search_service must reference the same service"
+                )
+        self._crafting_service = crafting_service or (
+            CraftingService(search_service) if search_service is not None else None
+        )
         self._startup_error = (
             "validated search index is unavailable" if startup_error else None
         )
@@ -384,6 +437,16 @@ class KnowledgeFacade:
                 profile=self.profile,
                 transport_code="invalid_cursor",
             )
+        if isinstance(exc, EntryDetailNotFound):
+            return self._error(FacadeErrorCode.NOT_FOUND)
+        if isinstance(exc, RelationGraphNotFound):
+            return self._error(FacadeErrorCode.NOT_FOUND)
+        if isinstance(exc, RelationGraphDataError):
+            return self._error(FacadeErrorCode.DATA_UNAVAILABLE)
+        if isinstance(exc, CraftingNotFound):
+            return self._error(FacadeErrorCode.NOT_FOUND)
+        if isinstance(exc, CraftingDataError):
+            return self._error(FacadeErrorCode.DATA_UNAVAILABLE)
         if isinstance(exc, (IndexNotReady, RepositoryVersionError, FileNotFoundError, OSError)):
             return self._error(FacadeErrorCode.INDEX_NOT_READY)
         if isinstance(exc, (ValidationError, TypeError, ValueError)):
@@ -441,6 +504,59 @@ class KnowledgeFacade:
         if isinstance(request, Mapping):
             return EntryRequest.model_validate(request)
         raise TypeError("entry request must be an EntryRequest, mapping, or string")
+
+    @staticmethod
+    def _coerce_entry_detail_request(
+        request: (
+            DomainEntryDetailRequest
+            | EntryRequest
+            | Mapping[str, Any]
+            | str
+        ),
+    ) -> DomainEntryDetailRequest:
+        if isinstance(request, DomainEntryDetailRequest):
+            return request
+        if isinstance(request, EntryRequest):
+            return DomainEntryDetailRequest(entity_id=request.entity_id)
+        if isinstance(request, str):
+            return DomainEntryDetailRequest(entity_id=request)
+        if isinstance(request, Mapping):
+            return DomainEntryDetailRequest.model_validate(request)
+        raise TypeError(
+            "detail request must be an EntryDetailRequest, EntryRequest, mapping, or string"
+        )
+
+    @staticmethod
+    def _coerce_relation_graph_request(
+        request: RelationGraphRequest | Mapping[str, Any] | str,
+    ) -> RelationGraphRequest:
+        if isinstance(request, RelationGraphRequest):
+            return request
+        if isinstance(request, str):
+            return RelationGraphRequest(entity_id=request)
+        if isinstance(request, Mapping):
+            return RelationGraphRequest.model_validate(request)
+        model_dump = getattr(request, "model_dump", None)
+        if callable(model_dump):
+            return RelationGraphRequest.model_validate(model_dump(mode="python"))
+        raise TypeError(
+            "relation graph request must be a RelationGraphRequest, mapping, or string"
+        )
+
+    @staticmethod
+    def _coerce_crafting_request(
+        request: CraftingRequest | Mapping[str, Any] | str,
+    ) -> CraftingRequest:
+        if isinstance(request, CraftingRequest):
+            return request
+        if isinstance(request, str):
+            return CraftingRequest(entity_id=request)
+        if isinstance(request, Mapping):
+            return CraftingRequest.model_validate(request)
+        model_dump = getattr(request, "model_dump", None)
+        if callable(model_dump):
+            return CraftingRequest.model_validate(model_dump(mode="python"))
+        raise TypeError("crafting request must be a CraftingRequest, mapping, or string")
 
     @staticmethod
     def _coerce_answer_request(
@@ -555,8 +671,79 @@ class KnowledgeFacade:
 
         return self.get_entity(request, require_found=True)
 
-    get_entry_detail = get_entry
     entity = get_entity
+
+    def _require_entry_detail_service(self) -> EntryDetailService:
+        if self._entry_detail_service is None:
+            raise self._error(FacadeErrorCode.INDEX_NOT_READY)
+        return self._entry_detail_service
+
+    def get_entry_detail(
+        self,
+        request: DomainEntryDetailRequest | EntryRequest | Mapping[str, Any] | str,
+    ) -> EntryDetail:
+        """Return the additive typed detail while leaving ``get_entity`` legacy."""
+
+        try:
+            normalized = self._coerce_entry_detail_request(request)
+        except Exception as exc:
+            raise self._map_exception(exc) from None
+        detail_service = self._require_entry_detail_service()
+        return self._invoke(
+            lambda: detail_service.get_detail(normalized),
+            expected_build_id=self.build_id,
+        )
+
+    get_typed_entry_detail = get_entry_detail
+    get_entry_detail_v1 = get_entry_detail
+
+    def _require_relation_graph_service(self) -> RelationGraphService:
+        if self._relation_graph_service is None:
+            raise self._error(FacadeErrorCode.INDEX_NOT_READY)
+        return self._relation_graph_service
+
+    def get_entry_graph(
+        self,
+        request: RelationGraphRequest | Mapping[str, Any] | str,
+    ) -> RelationGraph:
+        """Return a bounded reviewed relationship graph for one entry."""
+
+        try:
+            normalized = self._coerce_relation_graph_request(request)
+        except Exception as exc:
+            raise self._map_exception(exc) from None
+        graph_service = self._require_relation_graph_service()
+        return self._invoke(
+            lambda: graph_service.get_graph(normalized),
+            expected_build_id=self.build_id,
+        )
+
+    get_relation_graph = get_entry_graph
+    get_graph = get_entry_graph
+
+    def _require_crafting_service(self) -> CraftingService:
+        if self._crafting_service is None:
+            raise self._error(FacadeErrorCode.INDEX_NOT_READY)
+        return self._crafting_service
+
+    def get_crafting_links(
+        self,
+        request: CraftingRequest | Mapping[str, Any] | str,
+    ) -> CraftingLinks:
+        """Return the bounded product/material crafting projection."""
+
+        try:
+            normalized = self._coerce_crafting_request(request)
+        except Exception as exc:
+            raise self._map_exception(exc) from None
+        crafting_service = self._require_crafting_service()
+        return self._invoke(
+            lambda: crafting_service.get_crafting_links(normalized),
+            expected_build_id=self.build_id,
+        )
+
+    get_recipe_links = get_crafting_links
+    get_crafting = get_crafting_links
 
     def health(self) -> HealthResponse:
         """Return retrieval health plus the safe answering projection."""
@@ -702,7 +889,32 @@ class KnowledgeFacade:
     ) -> FacadeResult[EntityResponse]:
         return self._result(lambda: self.get_entry(request))
 
-    try_get_entry_detail = try_get_entry
+    def try_get_entry_detail(
+        self,
+        request: DomainEntryDetailRequest | EntryRequest | Mapping[str, Any] | str,
+    ) -> FacadeResult[EntryDetail]:
+        return self._result(lambda: self.get_entry_detail(request))
+
+    def try_get_entry_graph(
+        self,
+        request: RelationGraphRequest | Mapping[str, Any] | str,
+    ) -> FacadeResult[RelationGraph]:
+        return self._result(lambda: self.get_entry_graph(request))
+
+    try_get_relation_graph = try_get_entry_graph
+    try_get_graph = try_get_entry_graph
+
+    def try_get_crafting_links(
+        self,
+        request: CraftingRequest | Mapping[str, Any] | str,
+    ) -> FacadeResult[CraftingLinks]:
+        return self._result(lambda: self.get_crafting_links(request))
+
+    try_get_recipe_links = try_get_crafting_links
+    try_get_crafting = try_get_crafting_links
+
+    try_get_typed_entry_detail = try_get_entry_detail
+    try_get_entry_detail_v1 = try_get_entry_detail
 
     def try_health(self) -> FacadeResult[HealthResponse]:
         return self._result(self.health)
@@ -724,10 +936,27 @@ __all__ = [
     "AnswerResult",
     "AnswerResponse",
     "BusinessError",
+    "CraftingDataError",
+    "CraftingLinks",
+    "CraftingLinksResult",
+    "CraftingNotFound",
+    "CraftingRequest",
+    "CraftingResult",
+    "CraftingService",
     "EntityRequest",
     "EntityResult",
     "EntryRequest",
     "EntryDetailRequest",
+    "EntryDetailNotFound",
+    "EntryDetailResult",
+    "EntryDetail",
+    "EntryDetailResponse",
+    "EntryDetailService",
+    "RelationGraph",
+    "RelationGraphDataError",
+    "RelationGraphNotFound",
+    "RelationGraphRequest",
+    "RelationGraphService",
     "FacadeError",
     "FacadeErrorCode",
     "FacadeErrorPayload",

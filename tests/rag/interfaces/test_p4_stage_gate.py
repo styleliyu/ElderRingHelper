@@ -127,7 +127,7 @@ def test_frozen_success_matrix_matches_rest_mcp_and_cli(
         for row in answer_rows
     } == {tuple(item["evidence_id"] for item in rest_answer["evidence"])}
 
-    rest_detail = client.get(f"/v1/entities/{KNOWN_ENTITY_ID}").json()
+    rest_detail = client.get(f"/v1/entries/{KNOWN_ENTITY_ID}/detail").json()
     mcp_detail = _run(
         _call_mcp(
             facade,
@@ -140,24 +140,16 @@ def test_frozen_success_matrix_matches_rest_mcp_and_cli(
     detail_rows = (rest_detail, mcp_detail, cli_detail)
     assert {row["status"] for row in detail_rows} == {"found"}
     assert {row["build_id"] for row in detail_rows} == {facade.build_id}
-    assert {row["entity"]["entity_id"] for row in detail_rows} == {
-        KNOWN_ENTITY_ID
-    }
-    serialized_stats = {
-        json.dumps(
-            _without_sensitive_transport_fields(row["stats"]),
-            ensure_ascii=False,
-            sort_keys=True,
-        )
-        for row in detail_rows
-    }
-    assert serialized_stats == {
-        json.dumps(
-            _without_sensitive_transport_fields(rest_detail["stats"]),
-            ensure_ascii=False,
-            sort_keys=True,
-        )
-    }
+    assert rest_detail["entry"]["entity_id"] == KNOWN_ENTITY_ID
+    assert mcp_detail["entry"]["entity_id"] == KNOWN_ENTITY_ID
+    assert mcp_detail == rest_detail
+
+    # The old entity endpoint and CLI remain a separate compatibility wire.
+    legacy_rest = client.get(f"/v1/entities/{KNOWN_ENTITY_ID}").json()
+    assert main(["entity", KNOWN_ENTITY_ID]) == 0
+    legacy_cli = json.loads(capsys.readouterr().out)
+    assert legacy_rest["status"] == legacy_cli["status"] == "found"
+    assert legacy_rest["entity"]["entity_id"] == legacy_cli["entity"]["entity_id"] == KNOWN_ENTITY_ID
 
     rest_status = client.get("/v1/health").json()
     mcp_status = _run(

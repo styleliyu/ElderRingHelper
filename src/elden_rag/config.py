@@ -76,6 +76,21 @@ MCPConfig = McpConfig
 
 
 @dataclass(frozen=True, slots=True)
+class DetailConfig:
+    """Additive schema-v2 REST surface rollback switch."""
+
+    enabled: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class UiConfig:
+    """Optional P6 static UI mount; disabled until the migration gate passes."""
+
+    enabled: bool = False
+    default_entry: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class RuntimeConfig:
     schema_version: int
     profile: Profile
@@ -86,6 +101,8 @@ class RuntimeConfig:
     release_manifest: Path | None = None
     answering: AnsweringConfig = field(default_factory=AnsweringConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
+    detail: DetailConfig = field(default_factory=DetailConfig)
+    ui: UiConfig = field(default_factory=UiConfig)
 
     @property
     def provider_config(self) -> AnsweringConfig:
@@ -103,7 +120,15 @@ class DataAccess:
     release_manifest: Path | None
 
 
-_ROOT_KEYS = {"schema_version", "profile", "content", "answering", "mcp"}
+_ROOT_KEYS = {
+    "schema_version",
+    "profile",
+    "content",
+    "answering",
+    "mcp",
+    "detail",
+    "ui",
+}
 _CONTENT_KEYS = {
     "scope",
     "allow_proprietary_text",
@@ -123,6 +148,8 @@ _ANSWERING_KEYS = {
     "api_key_env",
 }
 _MCP_KEYS = {"enabled", "http_enabled", "stdio_enabled"}
+_DETAIL_KEYS = {"enabled"}
+_UI_KEYS = {"enabled", "default_entry"}
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 
 
@@ -314,6 +341,39 @@ def _load_mcp_config(raw: object, *, config_path: Path) -> McpConfig:
     return McpConfig(**values)
 
 
+def _load_detail_config(raw: object, *, config_path: Path) -> DetailConfig:
+    if raw is None:
+        return DetailConfig()
+    if not isinstance(raw, dict):
+        raise _error(config_path, "detail", "must be a TOML table")
+    _expect_keys(raw, _DETAIL_KEYS, config_path, "detail")
+    enabled = raw.get("enabled", True)
+    if type(enabled) is not bool:
+        raise _error(config_path, "detail.enabled", "must be a boolean")
+    return DetailConfig(enabled=enabled)
+
+
+def _load_ui_config(raw: object, *, config_path: Path) -> UiConfig:
+    if raw is None:
+        return UiConfig()
+    if not isinstance(raw, dict):
+        raise _error(config_path, "ui", "must be a TOML table")
+    _expect_keys(raw, _UI_KEYS, config_path, "ui")
+    enabled = raw.get("enabled", False)
+    if type(enabled) is not bool:
+        raise _error(config_path, "ui.enabled", "must be a boolean")
+    default_entry = raw.get("default_entry", False)
+    if type(default_entry) is not bool:
+        raise _error(config_path, "ui.default_entry", "must be a boolean")
+    if default_entry and not enabled:
+        raise _error(
+            config_path,
+            "ui.default_entry",
+            "requires ui.enabled = true",
+        )
+    return UiConfig(enabled=enabled, default_entry=default_entry)
+
+
 def load_config(path: str | Path) -> RuntimeConfig:
     """Load and validate one profile; profiles never inherit from each other."""
 
@@ -433,6 +493,8 @@ def load_config(path: str | Path) -> RuntimeConfig:
         raw.get("answering"), profile=profile, config_path=config_path
     )
     mcp = _load_mcp_config(raw.get("mcp"), config_path=config_path)
+    detail = _load_detail_config(raw.get("detail"), config_path=config_path)
+    ui = _load_ui_config(raw.get("ui"), config_path=config_path)
 
     return RuntimeConfig(
         schema_version=schema_version,
@@ -444,6 +506,8 @@ def load_config(path: str | Path) -> RuntimeConfig:
         release_manifest=release_manifest,
         answering=answering,
         mcp=mcp,
+        detail=detail,
+        ui=ui,
     )
 
 

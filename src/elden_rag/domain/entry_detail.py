@@ -1,0 +1,526 @@
+"""Strict, versioned contracts for typed entry-detail projections.
+
+The P0 entity response is intentionally a loose, backwards-compatible
+projection.  This module defines the additive detail contract without
+exposing raw parameter rows or transport-specific types.  Every section has
+the same availability/context/source envelope, while ``kind`` selects a
+closed data model through a discriminated union.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Annotated, Any, Literal, TypeAlias
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
+
+
+ENTRY_DETAIL_SCHEMA_VERSION = "entry-detail-v1"
+DETAIL_SCHEMA_VERSION = ENTRY_DETAIL_SCHEMA_VERSION
+
+AvailabilityStatus: TypeAlias = Literal[
+    "available",
+    "no_data",
+    "not_applicable",
+    "restricted_by_profile",
+    "unsupported_version",
+]
+DetailAvailability: TypeAlias = AvailabilityStatus
+
+DetailDataContext: TypeAlias = Literal["shared", "pve", "pvp"]
+DetailContextValue: TypeAlias = DetailDataContext
+
+DetailKind: TypeAlias = Literal[
+    "weapon",
+    "ammo",
+    "shield",
+    "armor",
+    "talisman",
+    "sorcery",
+    "incantation",
+    "spell",
+    "character",
+    "creature",
+    "boss",
+    "material",
+    "consumable",
+    "item",
+    "location",
+    "ash_of_war",
+    "spirit_ash",
+    "unknown",
+]
+
+DetailSectionKind: TypeAlias = Literal[
+    "overview",
+    "acquisition",
+    "weapon",
+    "armor",
+    "spell",
+    "equipment",
+    "material",
+    "location",
+    "relationship_summary",
+    "evidence",
+    "crafting",
+    "generic",
+]
+
+
+class DetailModel(BaseModel):
+    """Immutable model base for the public typed-detail contract."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        populate_by_name=True,
+    )
+
+
+class DetailContext(DetailModel):
+    """Version and gameplay context attached to every detail section."""
+
+    game_version: str | None = Field(default=None, min_length=1)
+    context: DetailDataContext | None = None
+    upgrade_level: int | None = Field(default=None, ge=0)
+    affinity: str | None = Field(default=None, min_length=1)
+
+    @property
+    def data_context(self) -> DetailDataContext | None:
+        """Compatibility spelling for callers that distinguish data context."""
+
+        return self.context
+
+
+class DetailSourceRef(DetailModel):
+    """Safe provenance for a section.
+
+    Deliberately absent are local paths, filenames, raw record IDs and full
+    parameter identifiers.  Those values belong to build-time audit data,
+    not to the typed runtime detail response.
+    """
+
+    source_id: str = Field(min_length=1)
+    kind: Literal["fact", "opinion"] | None = None
+    revision: str | None = Field(default=None, min_length=1)
+    captured_at: date | None = None
+    game_version: str | None = Field(default=None, min_length=1)
+    license: str | None = Field(default=None, min_length=1)
+    usage_restrictions: str | None = Field(default=None, min_length=1)
+    url: str | None = Field(default=None, min_length=1)
+
+
+# Short aliases keep the source/context vocabulary discoverable to adapters
+# and future schema consumers without duplicating the model.
+SourceRef = DetailSourceRef
+EntrySourceRef = DetailSourceRef
+
+
+class EntryDetailRequest(DetailModel):
+    """Protocol-neutral options for a typed entry lookup."""
+
+    entity_id: StrictStr = Field(min_length=1)
+    game_version: StrictStr | None = Field(default=None, min_length=1)
+    context: DetailDataContext | None = None
+    upgrade_level: StrictInt | None = Field(default=None, ge=0)
+    affinity: StrictStr | None = Field(default=None, min_length=1)
+    include: tuple[StrictStr, ...] = Field(default=(), max_length=32)
+
+    @field_validator("entity_id")
+    @classmethod
+    def require_entity_id(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("entity_id must not be empty")
+        return value
+
+    @field_validator("game_version", "affinity")
+    @classmethod
+    def require_non_empty_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("optional detail context text must not be empty")
+        return value
+
+    @field_validator("include")
+    @classmethod
+    def normalise_include(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        result: list[str] = []
+        for item in value:
+            text = item.strip()
+            if not text:
+                raise ValueError("include entries must not be empty")
+            if text not in result:
+                result.append(text)
+        return tuple(result)
+
+
+class EntryIdentity(DetailModel):
+    """Stable identity and classification shared by every entry detail."""
+
+    entity_id: str = Field(pattern=r"^er:[^:]+:.+$|^demo:[^:]+:.+$")
+    game_id: str | None = None
+    entity_type: str = Field(min_length=1)
+    subcategory: str = Field(min_length=1)
+    detail_kind: DetailKind
+    name_zh: str | None = None
+    name_en: str | None = None
+    aliases: tuple[str, ...] = ()
+    identity_id: str | None = None
+    form_id: str | None = None
+    identity_primary: bool = False
+    is_dlc: bool = False
+    description: str | None = None
+    verification_status: str | None = None
+    availability: AvailabilityStatus = "available"
+
+    @model_validator(mode="after")
+    def require_a_name(self) -> "EntryIdentity":
+        if not self.name_zh and not self.name_en:
+            raise ValueError("entry must have at least one non-empty name")
+        return self
+
+
+class EntryDetailLinks(DetailModel):
+    """Stable additive links, including an explicit legacy endpoint."""
+
+    self: str = Field(min_length=1)
+    relations: str | None = None
+    crafting: str | None = None
+    legacy_entity: str = Field(min_length=1)
+
+
+class DetailFact(DetailModel):
+    """A typed, safe projection of one existing P0 fact row."""
+
+    fact_id: str | None = None
+    fact_type: str | None = None
+    theme: str | None = None
+    subtype: str | None = None
+    relation: str | None = None
+    basis: str | None = None
+    evidence: str | None = None
+    include_in_build: bool | None = None
+
+
+class OverviewData(DetailModel):
+    description: str | None = None
+    facts: tuple[DetailFact, ...] = ()
+
+
+class DetailStat(DetailModel):
+    """The existing P0 numeric projection, without raw row identifiers."""
+
+    game_version: str | None = None
+    context: DetailDataContext | None = None
+    damage_types: dict[str, Any] | None = None
+    requirements: dict[str, Any] | tuple[Any, ...] | None = None
+    scaling: dict[str, Any] | None = None
+    weight: float | None = None
+    fp_cost: float | None = None
+    stamina_cost: float | None = None
+    status_buildup: dict[str, Any] | None = None
+    upgrade_level: int | None = None
+    affinity: str | None = None
+
+
+class WeaponData(DetailModel):
+    equipment_type: Literal["weapon", "shield"] = "weapon"
+    detail_kind: Literal["weapon", "ammo", "shield"] = "weapon"
+    stats: tuple[DetailStat, ...] = ()
+
+    @property
+    def records(self) -> tuple[DetailStat, ...]:
+        """Neutral name used by future mechanical projections."""
+
+        return self.stats
+
+
+class ArmorData(DetailModel):
+    equipment_type: Literal["armor"] = "armor"
+    stats: tuple[DetailStat, ...] = ()
+
+    @property
+    def records(self) -> tuple[DetailStat, ...]:
+        return self.stats
+
+
+class SpellData(DetailModel):
+    spell_type: Literal["sorcery", "incantation"]
+    stats: tuple[DetailStat, ...] = ()
+
+    @property
+    def records(self) -> tuple[DetailStat, ...]:
+        return self.stats
+
+
+class EquipmentData(DetailModel):
+    equipment_type: Literal["talisman", "ash_of_war", "spirit_ash"]
+    stats: tuple[DetailStat, ...] = ()
+
+    @property
+    def records(self) -> tuple[DetailStat, ...]:
+        return self.stats
+
+
+class AcquisitionRecord(DetailModel):
+    """A safe acquisition projection with local provenance fields removed."""
+
+    acquisition_id: str | None = None
+    region: str | None = None
+    location: str | None = None
+    acquisition_type: str = Field(min_length=1)
+    source_entity_id: str | None = None
+    requirements: dict[str, Any] | None = None
+    prerequisites: tuple[Any, ...] | None = None
+    earliest_stage: str | None = None
+    is_repeatable: bool | None = None
+
+
+class AcquisitionData(DetailModel):
+    records: tuple[AcquisitionRecord, ...] = ()
+
+    @property
+    def acquisitions(self) -> tuple[AcquisitionRecord, ...]:
+        return self.records
+
+
+class MaterialData(DetailModel):
+    category: str = Field(min_length=1)
+
+
+class LocationData(DetailModel):
+    description: str | None = None
+
+
+class RelationshipSummaryData(DetailModel):
+    relation_count: int = Field(ge=0)
+    related_entity_ids: tuple[str, ...] = ()
+
+
+class EvidenceItem(DetailModel):
+    evidence_id: str = Field(min_length=1)
+    evidence_type: str = Field(min_length=1)
+    text: str | None = None
+    structured_fact: dict[str, Any] | None = None
+    source_refs: tuple[DetailSourceRef, ...] = ()
+    game_version: str | None = None
+    strength: str | None = None
+
+
+class EvidenceData(DetailModel):
+    items: tuple[EvidenceItem, ...] = ()
+
+    @property
+    def evidence(self) -> tuple[EvidenceItem, ...]:
+        return self.items
+
+
+class CraftingData(DetailModel):
+    """Placeholder data shape reserved for the schema-v2 crafting projection."""
+
+    records: tuple[dict[str, Any], ...] = ()
+
+
+class GenericData(DetailModel):
+    entity_type: str = Field(min_length=1)
+    subcategory: str = Field(min_length=1)
+
+
+class DetailSectionBase(DetailModel):
+    """Common envelope for every discriminated detail section."""
+
+    availability: AvailabilityStatus
+    context: DetailContext
+    source_refs: tuple[DetailSourceRef, ...] = ()
+    reason: str | None = Field(default=None, min_length=1)
+
+    @property
+    def availability_reason(self) -> str | None:
+        return self.reason
+
+    @model_validator(mode="after")
+    def validate_availability_contract(self) -> "DetailSectionBase":
+        data = getattr(self, "data", None)
+        if self.availability == "available":
+            if data is None:
+                raise ValueError("available detail sections require data")
+            if not self.source_refs:
+                raise ValueError("available detail sections require source_refs")
+        elif data is not None:
+            raise ValueError("unavailable detail sections must not contain data")
+        return self
+
+
+class OverviewSection(DetailSectionBase):
+    kind: Literal["overview"] = "overview"
+    data: OverviewData | None = None
+
+
+class AcquisitionSection(DetailSectionBase):
+    kind: Literal["acquisition"] = "acquisition"
+    data: AcquisitionData | None = None
+
+
+class WeaponSection(DetailSectionBase):
+    kind: Literal["weapon"] = "weapon"
+    data: WeaponData | None = None
+
+
+class ArmorSection(DetailSectionBase):
+    kind: Literal["armor"] = "armor"
+    data: ArmorData | None = None
+
+
+class SpellSection(DetailSectionBase):
+    kind: Literal["spell"] = "spell"
+    data: SpellData | None = None
+
+
+class EquipmentSection(DetailSectionBase):
+    kind: Literal["equipment"] = "equipment"
+    data: EquipmentData | None = None
+
+
+class MaterialSection(DetailSectionBase):
+    kind: Literal["material"] = "material"
+    data: MaterialData | None = None
+
+
+class LocationSection(DetailSectionBase):
+    kind: Literal["location"] = "location"
+    data: LocationData | None = None
+
+
+class RelationshipSummarySection(DetailSectionBase):
+    kind: Literal["relationship_summary"] = "relationship_summary"
+    data: RelationshipSummaryData | None = None
+
+
+class EvidenceSection(DetailSectionBase):
+    kind: Literal["evidence"] = "evidence"
+    data: EvidenceData | None = None
+
+
+class CraftingSection(DetailSectionBase):
+    kind: Literal["crafting"] = "crafting"
+    data: CraftingData | None = None
+
+
+class GenericSection(DetailSectionBase):
+    kind: Literal["generic"] = "generic"
+    data: GenericData | None = None
+
+
+EntryDetailSection: TypeAlias = Annotated[
+    OverviewSection
+    | AcquisitionSection
+    | WeaponSection
+    | ArmorSection
+    | SpellSection
+    | EquipmentSection
+    | MaterialSection
+    | LocationSection
+    | RelationshipSummarySection
+    | EvidenceSection
+    | CraftingSection
+    | GenericSection,
+    Field(discriminator="kind"),
+]
+
+# Public aliases make the union readable at call sites and leave room for a
+# schema-v1-compatible spelling in adapters.
+DetailSection = EntryDetailSection
+Section = EntryDetailSection
+EntrySection = EntryDetailSection
+SectionAvailability = AvailabilityStatus
+EntryContext = DetailContext
+EntrySource = DetailSourceRef
+
+
+class EntryDetail(DetailModel):
+    """Stable typed detail envelope for one known entity."""
+
+    schema_version: Literal[ENTRY_DETAIL_SCHEMA_VERSION] = ENTRY_DETAIL_SCHEMA_VERSION
+    build_id: str = Field(min_length=1)
+    data_version: str | None = None
+    profile: str = Field(min_length=1)
+    status: Literal["found"] = "found"
+    entry: EntryIdentity
+    sections: tuple[EntryDetailSection, ...] = Field(min_length=1, max_length=32)
+    links: EntryDetailLinks
+
+
+# The design document uses both names in its diagrams; keep the response name
+# as an additive alias rather than creating a second wire model.
+EntryDetailResponse = EntryDetail
+DetailResponse = EntryDetail
+
+
+__all__ = [
+    "AcquisitionData",
+    "AcquisitionRecord",
+    "AcquisitionSection",
+    "ArmorData",
+    "ArmorSection",
+    "AvailabilityStatus",
+    "CraftingData",
+    "CraftingSection",
+    "DETAIL_SCHEMA_VERSION",
+    "DetailAvailability",
+    "DetailContext",
+    "DetailContextValue",
+    "DetailDataContext",
+    "DetailFact",
+    "DetailKind",
+    "DetailModel",
+    "DetailSection",
+    "DetailSectionBase",
+    "DetailResponse",
+    "DetailSourceRef",
+    "DetailStat",
+    "DetailSectionKind",
+    "ENTRY_DETAIL_SCHEMA_VERSION",
+    "EntryDetail",
+    "EntryDetailLinks",
+    "EntryDetailRequest",
+    "EntryDetailResponse",
+    "EntryDetailSection",
+    "EntrySection",
+    "EntryContext",
+    "EntryIdentity",
+    "EntrySourceRef",
+    "EntrySource",
+    "EquipmentData",
+    "EquipmentSection",
+    "EvidenceData",
+    "EvidenceItem",
+    "EvidenceSection",
+    "GenericData",
+    "GenericSection",
+    "LocationData",
+    "LocationSection",
+    "MaterialData",
+    "MaterialSection",
+    "OverviewData",
+    "OverviewSection",
+    "RelationshipSummaryData",
+    "RelationshipSummarySection",
+    "Section",
+    "SectionAvailability",
+    "SourceRef",
+    "SpellData",
+    "SpellSection",
+    "WeaponData",
+    "WeaponSection",
+]

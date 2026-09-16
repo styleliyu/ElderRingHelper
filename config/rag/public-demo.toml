@@ -17,3 +17,10 @@ retry_backoff_seconds = 0.0
 enabled = true
 http_enabled = true
 stdio_enabled = true
+
+[detail]
+enabled = true
+
+[ui]
+enabled = true
+default_entry = true

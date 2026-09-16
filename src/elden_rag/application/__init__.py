@@ -25,6 +25,42 @@ def __getattr__(name: str):
 
         return getattr(answer_runtime, name)
     if name in {
+        "CraftingDataError",
+        "CraftingLinksService",
+        "CraftingNotFound",
+        "CraftingService",
+        "RecipeService",
+    }:
+        from elden_rag.application import crafting_service
+
+        return getattr(crafting_service, name)
+    if name in {
+        "GraphService",
+        "RelationGraphDataError",
+        "RelationGraphNotFound",
+        "RelationGraphService",
+        "RelationshipGraphService",
+    }:
+        from elden_rag.application import relation_graph_service
+
+        return getattr(relation_graph_service, name)
+    if name in {
+        "CraftingLink",
+        "CraftingLinks",
+        "CraftingLinksResponse",
+        "CraftingRequest",
+        "CraftingResponse",
+        "CraftingDirection",
+        "CraftingStatus",
+    }:
+        from elden_rag.domain import crafting
+
+        return getattr(crafting, name)
+    if name in {"RelationGraph", "RelationGraphRequest", "RelationGraphStatus"}:
+        from elden_rag.domain import relation_graph
+
+        return getattr(relation_graph, name)
+    if name in {
         "ApplicationError",
         "AnswerRequest",
         "AnswerRequestInput",
@@ -34,6 +70,11 @@ def __getattr__(name: str):
         "EntityRequest",
         "EntityResult",
         "EntryDetailRequest",
+        "EntryDetailResult",
+        "EntryDetail",
+        "EntryDetailResponse",
+        "EntryDetailNotFound",
+        "EntryDetailService",
         "EntryRequest",
         "FacadeError",
         "FacadeErrorCode",
@@ -71,11 +112,28 @@ __all__ = [
     "ApplicationError",
     "BusinessError",
     "ConfiguredUnavailableProvider",
+    "CraftingDataError",
+    "CraftingLink",
+    "CraftingLinks",
+    "CraftingLinksResponse",
+    "CraftingLinksService",
+    "CraftingNotFound",
+    "CraftingRequest",
+    "CraftingResponse",
+    "CraftingDirection",
+    "CraftingStatus",
+    "CraftingService",
     "EntityRequest",
     "EntityResult",
     "EntityResponse",
     "EntryDetailRequest",
+    "EntryDetailResult",
+    "EntryDetail",
+    "EntryDetailResponse",
+    "EntryDetailNotFound",
+    "EntryDetailService",
     "EntryRequest",
+    "GraphService",
     "FacadeError",
     "FacadeErrorCode",
     "FacadeErrorPayload",
@@ -87,6 +145,14 @@ __all__ = [
     "KnowledgeFacade",
     "KnowledgeFacadeError",
     "KnowledgeSearchRequest",
+    "RelationGraph",
+    "RelationGraphDataError",
+    "RelationGraphNotFound",
+    "RelationGraphRequest",
+    "RelationGraphStatus",
+    "RelationGraphService",
+    "RelationshipGraphService",
+    "RecipeService",
     "SearchResponse",
     "SearchRequest",
     "SearchRequestInput",

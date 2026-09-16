@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import sys
 
 from fastapi.testclient import TestClient
@@ -35,9 +37,17 @@ def test_public_demo_serves_api_and_five_representative_journeys() -> None:
         "焰星短刃 雾谷观测台",
     )
 
-    page = client.get("/")
-    assert page.status_code == 200
-    assert "选择一个代表旅程" in page.text
+    entry = client.get("/", follow_redirects=False)
+    if app.state.ui_default_active:
+        assert entry.status_code == 307
+        assert entry.headers["location"] == "/ui/"
+        assert client.get("/ui/").status_code == 200
+    else:
+        assert entry.status_code == 200
+        assert "选择一个代表旅程" in entry.text
+    legacy_page = client.get("/index.html")
+    assert legacy_page.status_code == 200
+    assert "选择一个代表旅程" in legacy_page.text
 
     for query in journeys:
         response = client.post("/v1/search", json={"query": query})
@@ -113,3 +123,49 @@ def test_release_audit_blocks_local_path_in_public_catalog(tmp_path: Path) -> No
 
     assert not report.ok
     assert any(item["code"] == "sensitive_text" for item in report.violations)
+
+
+def test_release_audit_blocks_schema_v2_local_rows_paths_and_record_ids(
+    tmp_path: Path,
+) -> None:
+    demo_root = tmp_path / "demo"
+    shutil.copytree(ROOT / "demo", demo_root)
+    config_root = tmp_path / "config" / "rag"
+    config_root.mkdir(parents=True)
+    shutil.copy2(ROOT / "config" / "rag" / "public-demo.toml", config_root)
+
+    database_path = demo_root / "public_data" / "public-demo.sqlite3"
+    connection = sqlite3.connect(database_path)
+    try:
+        connection.execute(
+            "CREATE TABLE detail_records (visibility TEXT, source_refs_json TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO detail_records VALUES (?, ?)",
+            ("local_only", '{"source_row_id":"EquipParamWeapon:9060000"}'),
+        )
+        connection.execute(
+            "UPDATE acquisitions SET local_param_row_id = ?",
+            ("EquipParamWeapon:9060000",),
+        )
+        connection.execute(
+            "UPDATE sources SET path = ?",
+            ("D:/private/eldenring-local-params/regulation.bin",),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    manifest_path = demo_root / "public_data" / "release-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["database_sha256"] = hashlib.sha256(database_path.read_bytes()).hexdigest()
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    report = audit_release(tmp_path)
+    codes = {item["code"] for item in report.violations}
+
+    assert not report.ok
+    assert {"restricted_detail_rows", "local_record_ids", "sensitive_database_text"} <= codes

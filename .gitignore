@@ -9,6 +9,12 @@ htmlcov/
 .codegraph/
 .venv/
 
+# Frontend dependencies and generated output
+web/node_modules/
+web/dist/
+web/.vite/
+web/coverage/
+
 # Local configuration
 .env
 config/rag/*.local.toml

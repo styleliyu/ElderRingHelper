@@ -41,3 +41,7 @@ uv run python -m demo.server --profile public-demo
 ## 截图与最终审计
 
 公开演示截图见 [`docs/architecture/demo-public.png`](../docs/architecture/demo-public.png)。完整架构、最终指标、失败案例和复现方式分别见[系统架构](../docs/architecture/OVERVIEW.md)与[P1–P3 最终报告](../docs/evaluation/P3-FINAL.md)。
+
+## 与 P6 新 UI 共存
+
+旧 Demo 继续由本目录提供，不会被 `web/dist/` 覆盖或删除。P6 新 UI 默认只挂载在 `/ui/`；`[ui].default_entry = true` 时根路径才会跳转到新入口。若新 build 缺失、`default_entry` 关闭或整个 `[ui]` 关闭，挂载本 Demo 的进程仍以旧页面作为根入口。完整启用与回滚步骤见 [`docs/project/P6-UI.md`](../docs/project/P6-UI.md)。

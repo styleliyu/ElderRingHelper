@@ -30,6 +30,7 @@ _SENSITIVE_PATTERNS = (
     re.compile(r"(?i)(?<![A-Za-z0-9])(?:[A-Z]:[\\/]|\\\\|/(?:Users|home|mnt|private|var|tmp)/)"),
     re.compile(r"(?i)(?:ELDEN_RAG_DATA_ROOT|data[\\/]p0|regulation\.bin|\.msgbnd(?:\.dcx)?)"),
 )
+_OPTIONAL_DETAIL_TABLES = ("detail_records", "recipes", "recipe_ingredients")
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +124,84 @@ def _audit_text_files(root: Path, paths: list[Path], violations: list[dict[str, 
     return checked
 
 
+def _audit_database_boundary(
+    connection: sqlite3.Connection,
+    *,
+    root: Path,
+    database_path: Path,
+    violations: list[dict[str, str]],
+) -> None:
+    tables = {
+        str(row[0])
+        for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    for table in _OPTIONAL_DETAIL_TABLES:
+        if table not in tables:
+            continue
+        columns = {
+            str(row[1]) for row in connection.execute(f'PRAGMA table_info("{table}")')
+        }
+        if "visibility" not in columns:
+            _violation(
+                violations,
+                "invalid_detail_table",
+                _relative(root, database_path),
+                f"{table} has no visibility boundary",
+            )
+            continue
+        restricted = connection.execute(
+            f'SELECT COUNT(*) FROM "{table}" WHERE visibility <> \'public_only\''
+        ).fetchone()[0]
+        if restricted:
+            _violation(
+                violations,
+                "restricted_detail_rows",
+                _relative(root, database_path),
+                f"{table} contains {restricted} non-public rows",
+            )
+
+    if "acquisitions" in tables:
+        acquisition_columns = {
+            str(row[1])
+            for row in connection.execute('PRAGMA table_info("acquisitions")')
+        }
+        if "local_param_row_id" in acquisition_columns:
+            local_record_ids = connection.execute(
+                "SELECT COUNT(*) FROM acquisitions "
+                "WHERE local_param_row_id IS NOT NULL "
+                "AND trim(local_param_row_id) <> '' "
+                "AND local_param_row_id NOT LIKE 'demo-%'"
+            ).fetchone()[0]
+            if local_record_ids:
+                _violation(
+                    violations,
+                    "local_record_ids",
+                    _relative(root, database_path),
+                    f"acquisitions contains {local_record_ids} local Param record IDs",
+                )
+
+    scanned_tables = tuple(table for table in ("sources", *_OPTIONAL_DETAIL_TABLES) if table in tables)
+    for table in scanned_tables:
+        text_columns = [
+            str(row[1])
+            for row in connection.execute(f'PRAGMA table_info("{table}")')
+            if "TEXT" in str(row[2]).upper()
+        ]
+        if not text_columns:
+            continue
+        projection = ", ".join(f'"{column}"' for column in text_columns)
+        for row in connection.execute(f'SELECT {projection} FROM "{table}"'):
+            wire = "\n".join(str(value) for value in row if value is not None)
+            if any(pattern.search(wire) for pattern in _SENSITIVE_PATTERNS):
+                _violation(
+                    violations,
+                    "sensitive_database_text",
+                    _relative(root, database_path),
+                    f"sensitive local marker found in {table}",
+                )
+                break
+
+
 def _audit_database(root: Path, manifest: dict[str, Any], violations: list[dict[str, str]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     database_value = manifest.get("database_path")
@@ -163,6 +242,12 @@ def _audit_database(root: Path, manifest: dict[str, Any], violations: list[dict[
             ).fetchone()[0]
             if restricted:
                 _violation(violations, "restricted_database_rows", _relative(root, database_path), str(restricted))
+            _audit_database_boundary(
+                connection,
+                root=root,
+                database_path=database_path,
+                violations=violations,
+            )
         finally:
             connection.close()
     finally:

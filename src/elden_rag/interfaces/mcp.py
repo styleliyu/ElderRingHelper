@@ -34,6 +34,9 @@ from elden_rag.application import (
     EntryDetailRequest,
 )
 from elden_rag.domain.answer import AnswerRequest as DomainAnswerRequest
+from elden_rag.domain.crafting import CraftingRequest
+from elden_rag.domain.entry_detail import EntryDetail
+from elden_rag.domain.relation_graph import RelationGraphRequest
 
 
 MCP_TOOL_SCHEMA_VERSION = "p4-mcp-tools-v1"
@@ -204,15 +207,45 @@ def _truncate_text(value: str, max_chars: int) -> str:
     return value[: max_chars - 1].rstrip() + "…"
 
 
-def _safe_project(value: Any, *, key: Any = None) -> Any:
+def _is_safe_graph_path(value: Any) -> bool:
+    """Allow only entity-ID traversal paths, never filesystem paths."""
+
+    if not isinstance(value, (list, tuple)) or not 2 <= len(value) <= 3:
+        return False
+    return all(
+        isinstance(item, str)
+        and re.fullmatch(r"(?:er|demo):[^:]+:.+", item) is not None
+        for item in value
+    )
+
+
+def _safe_project(
+    value: Any,
+    *,
+    key: Any = None,
+    allow_graph_path: bool = False,
+) -> Any:
     """Convert a business response into a safe JSON-compatible projection."""
 
-    if key is not None and _is_sensitive_key(key):
+    safe_graph_path = (
+        allow_graph_path
+        and _safe_key(key) == "path"
+        and _is_safe_graph_path(value)
+    )
+    if key is not None and _is_sensitive_key(key) and not safe_graph_path:
         return _OMIT
     if isinstance(value, BaseModel):
-        return _safe_project(value.model_dump(mode="json"), key=key)
+        return _safe_project(
+            value.model_dump(mode="json"),
+            key=key,
+            allow_graph_path=allow_graph_path,
+        )
     if isinstance(value, Enum):
-        return _safe_project(value.value, key=key)
+        return _safe_project(
+            value.value,
+            key=key,
+            allow_graph_path=allow_graph_path,
+        )
     if isinstance(value, str):
         return _redact_text(value)
     if value is None or isinstance(value, (bool, int, float)):
@@ -220,14 +253,18 @@ def _safe_project(value: Any, *, key: Any = None) -> Any:
     if isinstance(value, Mapping):
         projected: dict[str, Any] = {}
         for raw_key, raw_value in value.items():
-            safe_value = _safe_project(raw_value, key=raw_key)
+            safe_value = _safe_project(
+                raw_value,
+                key=raw_key,
+                allow_graph_path=allow_graph_path,
+            )
             if safe_value is not _OMIT:
                 projected[str(raw_key)] = safe_value
         return projected
     if isinstance(value, (list, tuple, set, frozenset)):
         projected_items = []
         for item in value:
-            safe_item = _safe_project(item)
+            safe_item = _safe_project(item, allow_graph_path=allow_graph_path)
             if safe_item is not _OMIT:
                 projected_items.append(safe_item)
         return projected_items
@@ -381,6 +418,10 @@ def _summary(tool_name: str, data: Mapping[str, Any]) -> str:
         return f"answer {status}"
     if tool_name == "get_entry_detail":
         return f"entry {status}"
+    if tool_name == "get_entry_graph":
+        return f"entry graph; {int(data.get('total_edges') or 0)} edge(s)"
+    if tool_name == "get_crafting_links":
+        return f"crafting {status}; {int(data.get('total_links') or 0)} link(s)"
     return f"service status {status}"
 
 
@@ -390,7 +431,7 @@ def _result(
     tool_name: str,
     value: Any,
 ) -> McpToolResult:
-    data = _safe_project(value)
+    data = _safe_project(value, allow_graph_path=tool_name == "get_entry_graph")
     if not isinstance(data, dict):
         raise TypeError("facade response must serialize to an object")
     payload = _base_payload(
@@ -409,6 +450,7 @@ def _result(
     )
 
 
+_ENTRY_DETAIL_DATA_SCHEMA = EntryDetail.model_json_schema()
 _ENTRY_DETAIL_RESOURCE_SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": MCP_ENTRY_DETAIL_SCHEMA_URI,
@@ -437,7 +479,16 @@ _ENTRY_DETAIL_RESOURCE_SCHEMA: dict[str, Any] = {
         "profile": {"type": ["string", "null"]},
         "status": {"enum": ["ok", "error"]},
         "summary": {"type": "string", "maxLength": MCP_SUMMARY_MAX_CHARS},
-        "data": {"type": ["object", "null"]},
+        "data": {
+            "anyOf": [
+                {
+                    key: value
+                    for key, value in _ENTRY_DETAIL_DATA_SCHEMA.items()
+                    if key not in {"$defs", "$schema"}
+                },
+                {"type": "null"},
+            ]
+        },
         "error": {
             "type": ["object", "null"],
             "additionalProperties": False,
@@ -454,6 +505,8 @@ _ENTRY_DETAIL_RESOURCE_SCHEMA: dict[str, Any] = {
         "truncated": {"type": "boolean"},
     },
 }
+if "$defs" in _ENTRY_DETAIL_DATA_SCHEMA:
+    _ENTRY_DETAIL_RESOURCE_SCHEMA["$defs"] = _ENTRY_DETAIL_DATA_SCHEMA["$defs"]
 
 
 def _resource_json(payload: Mapping[str, Any]) -> str:
@@ -496,7 +549,7 @@ def _read_entry_resource(facade: Any, entity_id: str) -> str:
 
     try:
         request = EntryDetailRequest(entity_id=entity_id)
-        value = facade.get_entry_detail(request)
+        value = _legacy_entry_lookup(facade, request)
         if isinstance(value, FacadeResult):
             if not value.ok:
                 assert value.error is not None
@@ -539,6 +592,28 @@ def _read_entry_resource(facade: Any, entity_id: str) -> str:
                 profile=_safe_identity(facade, "profile"),
             ),
         )
+
+
+def _legacy_entry_lookup(facade: Any, request: Any) -> Any:
+    """Use the typed detail projection, with a legacy fake-facade fallback.
+
+    Small P4 compatibility doubles may only implement ``get_entry`` or
+    ``get_legacy_entity``.  A real ``KnowledgeFacade`` always has
+    ``get_entry_detail`` and therefore never takes the legacy branch.
+    """
+
+    typed = getattr(facade, "get_entry_detail", None)
+    if callable(typed):
+        return typed(request)
+    legacy = getattr(facade, "get_entry", None)
+    if callable(legacy):
+        entity_id = getattr(request, "entity_id", None)
+        return legacy(entity_id if entity_id is not None else request)
+    legacy = getattr(facade, "get_legacy_entity", None)
+    if callable(legacy):
+        entity_id = getattr(request, "entity_id", None)
+        return legacy(entity_id if entity_id is not None else request)
+    return facade.get_entry_detail(request)
 
 
 def create_mcp_http_app(
@@ -645,7 +720,7 @@ def create_mcp_server(
     name: str = MCP_SERVER_NAME,
     version: str = MCP_SERVER_VERSION,
 ) -> MCPServer:
-    """Create an MCP server with the four P4 tools and two read-only resources."""
+    """Create the read-only P4 tools plus the P5 graph/crafting tools."""
 
     if facade is None:
         raise TypeError("create_mcp_server requires a KnowledgeFacade")
@@ -698,7 +773,7 @@ def create_mcp_server(
         return _run(
             binding.facade,
             tool_name="get_entry_detail",
-            operation=lambda: binding.facade.get_entry_detail(request),
+            operation=lambda: _legacy_entry_lookup(binding.facade, request),
         )
 
     @server.tool(
@@ -717,6 +792,30 @@ def create_mcp_server(
                 if request is not None
                 else binding.facade.get_service_status
             ),
+        )
+
+    @server.tool(
+        description="Return a bounded reviewed relationship graph for one entry.",
+        annotations=annotations,
+        structured_output=True,
+    )
+    def get_entry_graph(request: RelationGraphRequest) -> McpToolResult:
+        return _run(
+            binding.facade,
+            tool_name="get_entry_graph",
+            operation=lambda: binding.facade.get_entry_graph(request),
+        )
+
+    @server.tool(
+        description="Return bounded product/material crafting links for one entry.",
+        annotations=annotations,
+        structured_output=True,
+    )
+    def get_crafting_links(request: CraftingRequest) -> McpToolResult:
+        return _run(
+            binding.facade,
+            tool_name="get_crafting_links",
+            operation=lambda: binding.facade.get_crafting_links(request),
         )
 
     @server.resource(

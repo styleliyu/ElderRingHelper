@@ -1,0 +1,85 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { ApiClient, ApiClientError } from "./client";
+
+function response(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+describe("ApiClient", () => {
+  it("defaults to the same-origin /v1 surface", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response({ status: "ready" }));
+    const client = new ApiClient({ fetcher });
+    await client.health();
+    expect(fetcher).toHaveBeenCalledWith(
+      "/v1/health",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it("encodes stable entry IDs and query parameters", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response({ status: "found" }));
+    const client = new ApiClient({ baseUrl: "http://127.0.0.1:8000/", fetcher });
+    await client.entryDetail("er:npc:100/a", new URLSearchParams({ context: "pve" }));
+    expect(fetcher.mock.calls[0]?.[0]).toBe(
+      "http://127.0.0.1:8000/v1/entries/er%3Anpc%3A100%2Fa/detail?context=pve",
+    );
+  });
+
+  it("keeps structured HTTP errors distinct from transport errors", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      response({ code: "not_found", message: "entry not found" }, 404),
+    );
+    const client = new ApiClient({ fetcher });
+    await expect(client.entryDetail("missing")).rejects.toMatchObject({
+      kind: "http",
+      status: 404,
+      code: "not_found",
+    } satisfies Partial<ApiClientError>);
+  });
+
+  it("supports an offline public fixture without issuing a request", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const client = new ApiClient({ mode: "fixture", fetcher });
+    await expect(client.health()).resolves.toMatchObject({
+      status: "ready",
+      profile: "public-demo",
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("reads the safe integration capability projection", async () => {
+    const client = new ApiClient({ mode: "fixture" });
+    await expect(client.diagnostics()).resolves.toMatchObject({
+      status: "ready",
+      profile: "public-demo",
+      capabilities: { rest: true, mcp_http: true, mcp_stdio: true },
+    });
+  });
+
+  it("serves an offline typed detail fixture", async () => {
+    const client = new ApiClient({ mode: "fixture" });
+    await expect(client.entryDetail("er:weapon:dark-moon-greatsword")).resolves.toMatchObject({
+      schema_version: "entry-detail-v1",
+      entry: { name_zh: "暗月大剑", detail_kind: "weapon" },
+    });
+  });
+
+  it("serves matching offline relation and crafting fixtures", async () => {
+    const client = new ApiClient({ mode: "fixture" });
+    await expect(client.relations("er:character:ranni", new URLSearchParams({ depth: "2" }))).resolves.toMatchObject({
+      schema_version: "relation-graph-v1",
+      center_entity_id: "er:character:ranni",
+      depth: 2,
+      total_edges: 4,
+    });
+    await expect(client.crafting("demo:material:erdleaf-flower", new URLSearchParams({ direction: "outputs" }))).resolves.toMatchObject({
+      schema_version: "crafting-links-v1",
+      entity_id: "demo:material:erdleaf-flower",
+      links: [{ direction: "outputs", product_name_zh: "温热石", quantity: 1, output_quantity: 1 }],
+    });
+  });
+});

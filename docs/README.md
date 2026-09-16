@@ -8,6 +8,10 @@
 - [系统总体设计](project/DESIGN.md)：检索、证据、回答和降级边界。
 - [执行台账](project/EXECUTION.md)：各阶段实现与验证记录。
 - [P1 冻结基线](project/P1-BASELINE.md)：正式词法检索基线。
+- [P4 MCP 运行说明](project/MCP.md)：stdio/HTTP 接入、开关与回滚。
+- [P5 schema v2 迁移说明](project/P5-MIGRATION.md)：详情构建、质量门禁、激活与回滚。
+- [P6 Web UI 运行说明](project/P6-UI.md)：Vite 构建、检索/详情/关系/制作/接入页、默认入口与独立回滚。
+- [P4–P6 执行台账](changes/p4-mcp-entry-detail-ui/EXECUTION.md)：逐任务完成证据与最终审计。
 
 ## 架构与最终评测
 

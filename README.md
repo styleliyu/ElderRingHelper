@@ -1,6 +1,6 @@
 # 艾尔登法环本地知识库数据
 
-这是一个证据优先、可解释、可回退的《艾尔登法环》本地检索与 RAG 工程作品集。项目从可独立运行的 P1 词法检索开始，用冻结黄金集决定 P2 Hybrid 是否值得采用，再在 P3 增加只消费 Evidence Bundle 的引用式回答、错误分层和公开合成演示。P1–P3 自动门禁现已完成；P2.5 的公开 dev、性能门禁和所有者认可的自编补充挑战均已通过，因此整体测试记为通过。原计划中的独立 sealed acceptance 经项目所有者豁免且未执行，正式检索仍保持 P1。系统不依赖真实厂商 SDK 即可完整复现，托管模型接入保留为可选后续集成。
+这是一个证据优先、可解释、可回退的《艾尔登法环》本地检索与 RAG 工程作品集。项目从可独立运行的 P1 词法检索开始，用冻结黄金集决定 P2 Hybrid 是否值得采用，在 P3 增加只消费 Evidence Bundle 的引用式回答，并于 P4–P6 补齐统一应用门面、只读 MCP 双入口、类型化详情投影和暖色 Web UI。P1–P6 设计执行与最终审计现已完成；P2.5 的公开 dev、性能门禁和所有者认可的自编补充挑战均已通过，原计划中的独立 sealed acceptance 经项目所有者豁免且未执行，正式检索仍保持 P1。系统不依赖真实厂商 SDK 即可完整复现，托管模型接入保留为可选后续集成。
 
 ## 作品集速览
 
@@ -9,9 +9,12 @@
 | P1 检索 | 名称 Recall@5 `1.0000`，综合 Recall@20 `0.9831`，结果引用覆盖率 `1.0000` |
 | P2 实验 | P2.5 整体测试通过：公开 dev `16/16`、性能门禁和自编补充挑战 `16/16` 均通过；独立 sealed 被所有者豁免，Hybrid 尚未切换为正式路径 |
 | P3 回答 | 64 条冻结验收全部通过；事实 claim 引用覆盖率 `1.0000`，无证据陈述 `0` |
-| 公开演示 | 5 条代表旅程，合成短数据、只读 SQLite、同源 `/v1` API、启动前发布审计 |
+| P4 接入 | REST、CLI、MCP stdio/HTTP 共用只读门面；6 个工具、2 个资源，可独立关闭 |
+| P5 详情 | schema v2 独立投影提供类型化机械数据、双向制作链和有界关系图；保留 schema v1 回滚 |
+| P6 Web | 检索、详情、关系、制作与接入代表旅程通过；桌面/360px、键盘、发布扫描和旧 Demo 回滚已验证 |
+| 公开演示 | 合成安全数据、只读 SQLite、同源 `/v1` API、启动前发布审计；新旧 UI 可并存 |
 
-[文档导航](docs/README.md) · [系统架构](docs/architecture/OVERVIEW.md) · [最终评测与失败案例](docs/evaluation/P3-FINAL.md) · [公开演示](demo/README.md) · [当前冻结状态](docs/project/CURRENT-STATE.md)
+[文档导航](docs/README.md) · [系统架构](docs/architecture/OVERVIEW.md) · [P4–P6 执行台账](docs/changes/p4-mcp-entry-detail-ui/EXECUTION.md) · [新 UI 运行与回滚](docs/project/P6-UI.md) · [当前冻结状态](docs/project/CURRENT-STATE.md)
 
 ## 第一阶段数据源
 
@@ -45,6 +48,7 @@ scripts/            数据构建、验证与审计入口
 src/elden_rag/      RAG 应用源码
 tests/              自动测试
 tools/              本地解包工具缓存，不进入 Git
+web/                P6 Vite + TypeScript 新 UI，构建产物不进入 Git
 artifacts/rag/      可重建的索引、模型投影和评测报告，不进入 Git
 data/
 ├── sources/        GitHub 快照与本地游戏 DLC 提取源，不进入 Git
@@ -176,11 +180,17 @@ uv run elden-rag config config/rag/public-demo.toml
 
 `config/rag/local-full.toml` 只从 `ELDEN_RAG_DATA_ROOT` 读取本机完整数据位置；`config/rag/public-demo.toml` 只使用仓库内发布清单。两种配置不相互继承，缺失数据时也不会交叉回退。本机路径、密钥和本地覆盖配置不得提交，可放在环境变量或被忽略的 `config/rag/*.local.toml` 中。
 
-## P3 公开演示
+## P4–P6 接口、详情与 Web UI
 
-本地测试网页位于 [`demo/README.md`](demo/README.md)。运行 `uv run python -m demo.server` 默认打开本机 `local-full` 完整索引，并支持从检索结果进入人物、物品、地点等实体详情页；如需 5 条合成数据的发布安全演示，先重建并扫描公开投影，再使用 `uv run python -m demo.server --profile public-demo` 显式启动。
+P4 为现有 REST/CLI 增加共用只读门面，以及可独立启停的 MCP stdio 与 Streamable HTTP 入口；P5 在独立 schema v2 build 中提供类型化机械详情、双向制作链和有界关系子图，不覆盖现有 RAG/schema v1 build；P6 的 `web/` 提供检索、词条详情、关系/制作和接入页。运行、迁移和回滚说明分别见 [`docs/project/MCP.md`](docs/project/MCP.md)、[`docs/project/P5-MIGRATION.md`](docs/project/P5-MIGRATION.md) 与 [`docs/project/P6-UI.md`](docs/project/P6-UI.md)。
 
-P4 MCP 入口的 stdio、Streamable HTTP、配置开关和只读资源说明见 [`docs/project/MCP.md`](docs/project/MCP.md)。
+```powershell
+npm --prefix web ci
+npm --prefix web run verify
+uv run elden-rag serve --config config/rag/local-full.toml --host 127.0.0.1 --port 8000
+```
+
+两个跟踪 profile 在生产 build 存在时默认把根路径跳转到 `/ui/`；关闭 `ui.default_entry` 可恢复旧根入口，关闭 `ui.enabled` 可完全撤下新壳。旧静态 Demo 位于 [`demo/README.md`](demo/README.md)，仍保留于 `/index.html` 并在新 build 缺失时承担根入口；`public-demo` 始终只读取仓库内发布清单。
 
 ![公开演示界面](docs/architecture/demo-public.png)
 

@@ -46,6 +46,8 @@ def test_stdio_subprocess_initializes_lists_calls_reads_and_closes() -> None:
         "answer_question",
         "get_entry_detail",
         "get_service_status",
+        "get_entry_graph",
+        "get_crafting_links",
     ]
     assert result["status"].is_error is False
     assert result["templates"] == ["eldenring://entries/{entity_id}"]

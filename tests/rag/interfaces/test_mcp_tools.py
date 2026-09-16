@@ -103,6 +103,8 @@ def test_mcp_server_lists_only_the_approved_read_only_tools() -> None:
         "answer_question",
         "get_entry_detail",
         "get_service_status",
+        "get_entry_graph",
+        "get_crafting_links",
     ]
     assert all(tool.annotations is not None for tool in tools)
     assert all(tool.annotations.read_only_hint is True for tool in tools)
@@ -118,8 +120,8 @@ def test_mcp_server_lists_only_the_approved_read_only_tools() -> None:
         ],
         ensure_ascii=False,
     ).casefold()
-    assert "get_entry_graph" not in schema_text
-    assert "get_crafting_links" not in schema_text
+    assert "get_entry_graph" in schema_text
+    assert "get_crafting_links" in schema_text
     assert '"path"' not in schema_text
     assert '"file"' not in schema_text
 
@@ -211,7 +213,7 @@ def test_mcp_memory_client_reuses_the_real_facade_contract(real_facade: Knowledg
     assert results["search"].structured_content["data"]["build_id"] == real_facade.build_id
     assert results["search"].structured_content["data"]["status"] in {"ok", "no_results", "ambiguous"}
     assert results["detail"].is_error is False
-    assert results["detail"].structured_content["data"]["entity"]["entity_id"] == "er:weapon:1010000"
+    assert results["detail"].structured_content["data"]["entry"]["entity_id"] == "er:weapon:1010000"
     assert results["answer"].is_error is False
     assert results["answer"].structured_content["data"]["build_id"] == real_facade.build_id
     assert results["status"].is_error is False

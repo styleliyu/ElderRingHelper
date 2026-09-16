@@ -113,6 +113,9 @@ class ReadOnlyRepository:
             self._connection.execute("PRAGMA query_only = ON")
             self._connection.execute("PRAGMA foreign_keys = ON")
             self._validate_database()
+        except RepositoryVersionError:
+            self.close()
+            raise
         except sqlite3.Error as exc:
             self.close()
             raise RepositoryVersionError(f"cannot open read-only database: {exc}") from exc
@@ -314,7 +317,12 @@ class ReadOnlyRepository:
             """,
             (self.build_id, normalized, limit),
         ).fetchall()
-        return tuple(self._redact_entity(self._decode_row("entities", row)) for row in rows)
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            value = self._redact_entity(self._decode_row("entities", row))
+            if value is not None:
+                result.append(value)
+        return tuple(result)
 
     def find_alias_matches(self, alias: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
         """Return exact alias hits with their alias type and matched spelling."""
@@ -339,14 +347,16 @@ class ReadOnlyRepository:
         for row in rows:
             value = dict(row)
             value["entity"] = self._decode_row("entities", row)
-            result.append(
-                {
-                    "entity_id": str(value["matched_entity_id"]),
-                    "alias": str(value["matched_alias"]),
-                    "alias_type": str(value["matched_alias_type"]),
-                    "entity": self._redact_entity(value["entity"]),
-                }
-            )
+            entity = self._redact_entity(value["entity"])
+            if entity is not None:
+                result.append(
+                    {
+                        "entity_id": str(value["matched_entity_id"]),
+                        "alias": str(value["matched_alias"]),
+                        "alias_type": str(value["matched_alias_type"]),
+                        "entity": entity,
+                    }
+                )
         return tuple(result)
 
     def find_alias_mentions(
@@ -379,6 +389,7 @@ class ReadOnlyRepository:
             WHERE a.build_id = ?
               AND length(replace(a.normalized_alias, ' ', '')) >= 2
               AND instr(?, replace(a.normalized_alias, ' ', '')) > 0
+              AND (? = 0 OR e.subcategory NOT IN ('arrow', 'bolt'))
             ORDER BY length(replace(a.normalized_alias, ' ', '')) DESC,
                      a.normalized_alias,
                      a.alias_type,
@@ -386,7 +397,7 @@ class ReadOnlyRepository:
                      a.alias_id
             LIMIT ?
             """,
-            (self.build_id, normalized, limit),
+            (self.build_id, normalized, int(self.public_only), limit),
         ).fetchall()
         return tuple(
             {
@@ -441,14 +452,27 @@ class ReadOnlyRepository:
             """,
             (self.build_id, normalized, normalized, limit),
         ).fetchall()
-        return tuple(self._redact_entity(self._decode_row("entities", row)) for row in rows)
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            value = self._redact_entity(self._decode_row("entities", row))
+            if value is not None:
+                result.append(value)
+        return tuple(result)
 
     def iter_aliases(self) -> Iterator[str]:
         """Yield normalized-source alias values in stable ID order."""
 
         for row in self._connection.execute(
-            "SELECT alias FROM aliases WHERE build_id = ? ORDER BY alias_id",
-            (self.build_id,),
+            """
+            SELECT a.alias
+            FROM aliases AS a
+            JOIN entities AS e
+              ON e.build_id = a.build_id AND e.entity_id = a.entity_id
+            WHERE a.build_id = ?
+              AND (? = 0 OR e.subcategory NOT IN ('arrow', 'bolt'))
+            ORDER BY a.alias_id
+            """,
+            (self.build_id, int(self.public_only)),
         ):
             yield str(row[0])
 
@@ -456,12 +480,15 @@ class ReadOnlyRepository:
         """Yield alias identity rows for deterministic structured anchoring."""
 
         sql = """
-            SELECT alias_id, entity_id, alias, normalized_alias, alias_type
-            FROM aliases
-            WHERE build_id = ?
-            ORDER BY alias_id
+            SELECT a.alias_id, a.entity_id, a.alias, a.normalized_alias, a.alias_type
+            FROM aliases AS a
+            JOIN entities AS e
+              ON e.build_id = a.build_id AND e.entity_id = a.entity_id
+            WHERE a.build_id = ?
+              AND (? = 0 OR e.subcategory NOT IN ('arrow', 'bolt'))
+            ORDER BY a.alias_id
         """
-        parameters: tuple[Any, ...] = (self.build_id,)
+        parameters: tuple[Any, ...] = (self.build_id, int(self.public_only))
         if limit is not None:
             self._validate_limit(limit)
             sql += " LIMIT ?"
@@ -473,20 +500,23 @@ class ReadOnlyRepository:
         """Iterate entities in stable ID order for offline channel indexes."""
 
         for entity in self._iter_table("entities", limit=limit):
-            yield self._redact_entity(entity)
+            value = self._redact_entity(entity)
+            if value is not None:
+                yield value
 
     def iter_retrieval_entities(self) -> Iterator[dict[str, Any]]:
         """Yield entity ranking metadata without decoding unused source JSON."""
 
         rows = self._connection.execute(
             """
-            SELECT entity_id, game_id, entity_type, name_zh, name_en,
+            SELECT entity_id, game_id, entity_type, subcategory, name_zh, name_en,
                    identity_id, form_id, identity_primary, is_dlc
             FROM entities
             WHERE build_id = ?
+              AND (? = 0 OR subcategory NOT IN ('arrow', 'bolt'))
             ORDER BY rowid
             """,
-            (self.build_id,),
+            (self.build_id, int(self.public_only)),
         )
         for row in rows:
             value = dict(row)
@@ -724,6 +754,38 @@ class ReadOnlyRepository:
                             grouped[entity_id].append(value)
         return {entity_id: tuple(grouped[entity_id]) for entity_id in ids}
 
+    def relation_adjacency(
+        self,
+        entity_ids: Iterable[str] | str,
+        *,
+        limit: int = 10000,
+    ) -> dict[str, tuple[dict[str, Any], ...]]:
+        """Return reviewed relation rows incident to each requested node.
+
+        This is the graph-facing name for the existing batched relation
+        lookup.  It deliberately returns stored rows under both endpoints;
+        traversal decides how a directed or symmetric edge is walked while
+        the row's original direction remains untouched.
+        """
+
+        values = (entity_ids,) if isinstance(entity_ids, str) else entity_ids
+        return self.relations_for_entities(values, limit=limit)
+
+    adjacent_relations = relation_adjacency
+    relations_for_nodes = relation_adjacency
+    adjacent_relations_for_entities = relation_adjacency
+    adjacent_relations_for_entity = relations_for_entity
+
+    def relation_count(self) -> int:
+        """Return the number of reviewed relationship rows in this build."""
+
+        return int(
+            self._connection.execute(
+                "SELECT COUNT(*) FROM relations WHERE build_id = ?",
+                (self.build_id,),
+            ).fetchone()[0]
+        )
+
     def iter_chunks(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
         sql = "SELECT * FROM chunks WHERE build_id = ?"
         parameters: tuple[Any, ...] = (self.build_id,)
@@ -821,6 +883,13 @@ class ReadOnlyRepository:
     def _redact_entity(self, value: dict[str, Any] | None) -> dict[str, Any] | None:
         if value is None or not self.public_only:
             return value
+        source_refs = value.get("source_refs")
+        if isinstance(source_refs, list) and any(
+            isinstance(source, dict)
+            and source.get("source_id") == "detail_recipe_ammo_candidates"
+            for source in source_refs
+        ):
+            return None
         return {**value, "description": None, "source_refs": []}
 
     @staticmethod

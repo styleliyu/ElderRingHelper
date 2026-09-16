@@ -1,0 +1,75 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { ApiClient } from "../api/client";
+import { fixtureCrafting } from "../api/fixtures";
+import type { CraftingResponse } from "../api/types";
+import { mountCraftingView } from "./crafting-view";
+
+function mount(entityId: string, api: ApiClient = new ApiClient({ mode: "fixture" }), query = new URLSearchParams()) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const updateQuery = vi.fn();
+  const dispose = mountCraftingView(container, {
+    api,
+    entityId,
+    query,
+    gameVersion: "1.16",
+    updateQuery,
+  });
+  return { container, updateQuery, dispose };
+}
+
+describe("crafting view", () => {
+  it("shows products reachable from a material with quantities and a detail jump", async () => {
+    const view = mount("demo:material:erdleaf-flower");
+    await vi.waitFor(() => expect(view.container.textContent).toContain("这种材料可以制作"));
+    expect(view.container.textContent).toContain("温热石");
+    expect(view.container.textContent).toContain("每次消耗 1 份此材料，制作得到 1 份产物");
+    expect(view.container.textContent).toContain("尚未可靠映射具体笔记");
+    expect(view.container.querySelector<HTMLAnchorElement>(".crafting-card .result-link")?.hash).toContain("demo%3Aconsumable%3Awarming-stone");
+    view.dispose();
+  });
+
+  it("shows materials required by a product and preserves direction wording", async () => {
+    const view = mount("demo:consumable:warming-stone");
+    await vi.waitFor(() => expect(view.container.textContent).toContain("制作此物品需要"));
+    expect(view.container.textContent).toContain("落叶花");
+    expect(view.container.textContent).toContain("需要 1 份材料，每次制作得到 1 份产物");
+    view.dispose();
+  });
+
+  it("maps direction controls and pagination to REST query state", async () => {
+    const first = fixtureCrafting("demo:material:erdleaf-flower");
+    first.next_cursor = "fixture-crafting-page-2";
+    first.is_truncated = true;
+    const crafting = vi.fn().mockResolvedValue(first);
+    const api = { crafting } as unknown as ApiClient;
+    const view = mount("demo:material:erdleaf-flower", api);
+    await vi.waitFor(() => expect(view.container.textContent).toContain("查看下一页"));
+    const inputs = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "由什么制作")!;
+    inputs.click();
+    await vi.waitFor(() => expect(crafting).toHaveBeenCalledTimes(2));
+    expect((crafting.mock.calls[1]?.[1] as URLSearchParams).get("direction")).toBe("inputs");
+    expect(view.updateQuery).toHaveBeenCalledWith({ crafting_direction: "inputs", crafting_cursor: null });
+
+    const next = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "查看下一页")!;
+    next.click();
+    await vi.waitFor(() => expect(crafting).toHaveBeenCalledTimes(3));
+    expect((crafting.mock.calls[2]?.[1] as URLSearchParams).get("cursor")).toBe("fixture-crafting-page-2");
+    expect(view.updateQuery).toHaveBeenCalledWith({ crafting_cursor: "fixture-crafting-page-2" });
+    view.dispose();
+  });
+
+  it("distinguishes restricted data from an empty recipe result", async () => {
+    const restricted: CraftingResponse = {
+      ...fixtureCrafting("demo:material:smithing-stone"),
+      status: "restricted_by_profile",
+      note: "当前公开资料范围不包含制作记录。",
+    };
+    const api = { crafting: vi.fn().mockResolvedValue(restricted) } as unknown as ApiClient;
+    const view = mount("demo:material:smithing-stone", api);
+    await vi.waitFor(() => expect(view.container.textContent).toContain("当前资料范围未开放制作详情"));
+    expect(view.container.textContent).not.toContain("当前方向没有符合条件");
+    view.dispose();
+  });
+});

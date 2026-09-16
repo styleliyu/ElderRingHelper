@@ -1,0 +1,136 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { ApiClient } from "../api/client";
+import { ApiClientError } from "../api/client";
+import { fixtureSearchResponse } from "../api/fixtures";
+import type { SearchRequest, SearchResponse } from "../api/types";
+import { mountSearchPage } from "./page";
+
+type SearchApi = Pick<ApiClient, "search">;
+
+function apiFrom(handler: (body: SearchRequest, signal?: AbortSignal) => Promise<SearchResponse>): SearchApi {
+  return { search: handler } as unknown as SearchApi;
+}
+
+function resolvedApi(profile: "local-full" | "public-demo" = "public-demo"): SearchApi {
+  return apiFrom(async (body) => fixtureSearchResponse(body, profile));
+}
+
+function tick(): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, 0));
+}
+
+function mount(query: string, api: SearchApi = resolvedApi()) {
+  const container = document.createElement("main");
+  document.body.append(container);
+  const navigate = vi.fn();
+  const copyText = vi.fn(async () => undefined);
+  const dispose = mountSearchPage(container, {
+    api,
+    query: new URLSearchParams(query),
+    navigate,
+    currentUrl: () => "http://localhost/ui/#/search?q=%E6%9A%97%E6%9C%88",
+    copyText,
+  });
+  return { container, navigate, copyText, dispose };
+}
+
+describe("search page", () => {
+  it("restores filters from the URL and renders safe result links and evidence", async () => {
+    const view = mount("q=%E6%9A%97%E6%9C%88&type=weapon&scope=dlc&context=pvp&theme=moon&stat_min=10");
+    await tick();
+
+    expect(view.container.querySelector<HTMLInputElement>("[name=query]")?.value).toBe("暗月");
+    expect(view.container.querySelector<HTMLInputElement>("[name=entity_type][value=weapon]")?.checked).toBe(true);
+    expect(view.container.querySelector<HTMLSelectElement>("[name=content_scope]")?.value).toBe("dlc");
+    expect(view.container.querySelector(".result-link")?.getAttribute("href")).toBe(
+      "#/entry/er%3Aweapon%3Adark-moon-greatsword",
+    );
+    expect(view.container.textContent).toContain("名称与主题词同时命中");
+    expect(view.container.textContent).toContain("公开来源");
+    expect(view.container.textContent).not.toContain("local_dataset");
+    view.dispose();
+  });
+
+  it("cancels the previous request and prevents a stale response from replacing the latest", async () => {
+    const pending = new Map<string, (value: SearchResponse) => void>();
+    const signals = new Map<string, AbortSignal | undefined>();
+    const api = apiFrom((body, signal) => new Promise((resolve) => {
+      pending.set(body.query, resolve);
+      signals.set(body.query, signal);
+    }));
+    const view = mount("", api);
+    const form = view.container.querySelector<HTMLFormElement>("form") as HTMLFormElement;
+    const input = form.querySelector<HTMLInputElement>("[name=query]") as HTMLInputElement;
+
+    input.value = "第一次";
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    input.value = "第二次";
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(signals.get("第一次")?.aborted).toBe(true);
+
+    const latest = fixtureSearchResponse({ query: "第二次" });
+    latest.groups[0]!.results[0]!.display_name = "第二次结果";
+    pending.get("第二次")?.(latest);
+    await tick();
+    expect(view.container.textContent).toContain("第二次结果");
+
+    const stale = fixtureSearchResponse({ query: "第一次" });
+    stale.groups[0]!.results[0]!.display_name = "过期结果";
+    pending.get("第一次")?.(stale);
+    await tick();
+    expect(view.container.textContent).not.toContain("过期结果");
+    view.dispose();
+  });
+
+  it.each([
+    ["无结果", "没有找到主要结果"],
+    ["歧义", "查询存在多个合理解释"],
+    ["弱结果", "低置信度候选"],
+    ["降级", "服务已降级但仍返回结果"],
+  ])("keeps the %s response state distinct", async (query, expected) => {
+    const view = mount(`q=${encodeURIComponent(query)}`);
+    await tick();
+    expect(view.container.textContent).toContain(expected);
+    view.dispose();
+  });
+
+  it.each([
+    [new ApiClientError("请求超时", "timeout"), "检索超时"],
+    [new ApiClientError("无法连接", "network"), "无法连接服务"],
+  ])("renders transport failures without dropping URL state", async (error, expected) => {
+    const view = mount("q=test", apiFrom(async () => { throw error; }));
+    await tick();
+    expect(view.container.textContent).toContain(expected);
+    expect(view.container.textContent).toContain("URL");
+    view.dispose();
+  });
+
+  it("uses the service cursor for pagination and copies the current share URL", async () => {
+    const search = vi.fn(async (body: SearchRequest) => fixtureSearchResponse(body));
+    const view = mount("q=moon", apiFrom(search));
+    await tick();
+
+    view.container.querySelector<HTMLButtonElement>(".pagination button")?.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: "fixture-page-2" }),
+      expect.any(AbortSignal),
+    );
+    expect(view.navigate).toHaveBeenLastCalledWith(expect.stringContaining("cursor=fixture-page-2"));
+
+    view.container.querySelector<HTMLButtonElement>("[data-action=copy-url]")?.click();
+    await tick();
+    expect(view.copyText).toHaveBeenCalledWith("http://localhost/ui/#/search?q=%E6%9A%97%E6%9C%88");
+    expect(view.container.textContent).toContain("链接已复制");
+    view.dispose();
+  });
+
+  it("labels local-full evidence without exposing source metadata", async () => {
+    const view = mount("q=moon", resolvedApi("local-full"));
+    await tick();
+    expect(view.container.textContent).toContain("本地来源 · 路径受保护");
+    expect(view.container.textContent).not.toContain("local_dataset");
+    view.dispose();
+  });
+});

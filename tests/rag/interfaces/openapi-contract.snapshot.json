@@ -13,6 +13,15 @@
     "/v1/answer": {
       "post": ["200", "422", "503"]
     },
+    "/v1/entries/{entity_id}/detail": {
+      "get": ["200", "404", "422", "503"]
+    },
+    "/v1/entries/{entity_id}/relations": {
+      "get": ["200", "404", "409", "422", "503"]
+    },
+    "/v1/entries/{entity_id}/crafting": {
+      "get": ["200", "404", "409", "422", "503"]
+    },
     "/v1/diagnostics": {
       "get": ["200"]
     },
@@ -29,6 +38,9 @@
     "VersionResponse",
     "AnswerRequest",
     "AnswerResponse",
-    "DiagnosticsResponse"
+    "DiagnosticsResponse",
+    "EntryDetail",
+    "RelationGraph",
+    "CraftingLinks"
   ]
 }

@@ -25,6 +25,9 @@ def test_tracked_profiles_are_distinct_and_valid() -> None:
     assert local.release_manifest is None
     assert local.mcp.http_available is True
     assert local.mcp.stdio_available is True
+    assert local.detail.enabled is True
+    assert local.ui.enabled is True
+    assert local.ui.default_entry is True
 
     assert public.profile is Profile.PUBLIC_DEMO
     assert public.data_source is DataSource.RELEASE_MANIFEST
@@ -32,6 +35,9 @@ def test_tracked_profiles_are_distinct_and_valid() -> None:
     assert public.root_env is None
     assert public.mcp.http_available is True
     assert public.mcp.stdio_available is True
+    assert public.detail.enabled is True
+    assert public.ui.enabled is True
+    assert public.ui.default_entry is True
 
 
 def test_local_profile_requires_its_environment_source_without_fallback() -> None:
@@ -108,3 +114,54 @@ def test_configuration_errors_name_file_and_field(tmp_path: Path) -> None:
     assert str(path) in str(error.value)
     assert "content" in str(error.value)
     assert "unknown" in str(error.value)
+
+
+def test_detail_rollback_switch_is_strictly_boolean(tmp_path: Path) -> None:
+    path = tmp_path / "bad-detail.toml"
+    path.write_text(
+        'schema_version = 1\nprofile = "local-full"\n\n'
+        '[content]\nscope = "local-full"\nallow_proprietary_text = true\n'
+        'source = "environment"\nroot_env = "ELDEN_RAG_DATA_ROOT"\n\n'
+        '[detail]\nenabled = "yes"\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError, match="detail.enabled"):
+        load_config(path)
+
+
+def test_ui_rollback_switch_is_strictly_boolean_and_defaults_off(tmp_path: Path) -> None:
+    path = tmp_path / "bad-ui.toml"
+    path.write_text(
+        'schema_version = 1\nprofile = "local-full"\n\n'
+        '[content]\nscope = "local-full"\nallow_proprietary_text = true\n'
+        'source = "environment"\nroot_env = "ELDEN_RAG_DATA_ROOT"\n\n'
+        '[ui]\nenabled = "yes"\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError, match="ui.enabled"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    "ui",
+    (
+        '[ui]\nenabled = true\ndefault_entry = "yes"\n',
+        "[ui]\nenabled = false\ndefault_entry = true\n",
+    ),
+)
+def test_ui_default_entry_is_strict_and_requires_the_ui_mount(
+    tmp_path: Path, ui: str
+) -> None:
+    path = tmp_path / "bad-ui-default.toml"
+    path.write_text(
+        'schema_version = 1\nprofile = "local-full"\n\n'
+        '[content]\nscope = "local-full"\nallow_proprietary_text = true\n'
+        'source = "environment"\nroot_env = "ELDEN_RAG_DATA_ROOT"\n\n'
+        + ui,
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError, match="ui.default_entry"):
+        load_config(path)

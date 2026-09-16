@@ -1,6 +1,6 @@
 # P4 MCP 运行说明
 
-P4 的 MCP 入口是只读的，与 REST/CLI 共用 `KnowledgeFacade`。HTTP 使用现有服务的绑定地址，固定挂载在 `/mcp`；stdio 是独立进程入口。两种传输均提供同一组四个工具以及实体详情和详情 schema 资源。
+MCP 入口是只读的，与 REST/CLI 共用 `KnowledgeFacade`。HTTP 使用现有服务的绑定地址，固定挂载在 `/mcp`；stdio 是独立进程入口。两种传输均提供同一组六个工具以及实体详情和详情 schema 资源。
 
 ## HTTP
 
@@ -40,7 +40,13 @@ stdio_enabled = true # 只关闭 stdio 时设为 false
 - `eldenring://entries/{entity_id}`：实体详情 JSON，MIME 为 `application/json`，资源 envelope 版本为 `entry-detail-v1`。
 - `eldenring://schema/entry-detail`：上述 envelope 的 JSON Schema，MIME 为 `application/schema+json`。
 
-资源和工具都会执行统一输出上限；路径、记录标识、异常栈和密钥不会投影到 MCP 响应。图谱和制作工具不属于 P4，暂不注册。
+当前只读工具为 `search_knowledge`、`answer_question`、`get_entry_detail`、`get_service_status`、`get_entry_graph` 和 `get_crafting_links`。资源和工具都会执行统一输出上限；路径、记录标识、异常栈和密钥不会投影到 MCP 响应。
+
+## 新 UI 接入页
+
+启用并构建 P6 UI 后，`/ui/#/integrations` 会从 `/v1/diagnostics` 读取安全的 profile、build 与能力开关，并提供 REST/OpenAPI、Streamable HTTP 和 stdio 配置的复制入口。stdio 示例只使用 `uv` 与仓库相对配置路径；页面不显示本机可执行文件、数据根或凭据。
+
+该页面不会在浏览器内创建 MCP 会话或调用工具。`/v1/diagnostics` 只返回布尔能力状态；`mcp_http` 与 `mcp_stdio` 分别反映当前有效开关，索引未就绪时仍可查看安全状态和接入方式。剪贴板权限被拒绝时，页面会选中配置供手动复制。
 
 ## P4 阶段门禁
 
