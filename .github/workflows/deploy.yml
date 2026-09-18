@@ -250,8 +250,29 @@ jobs:
           fi
 
           if wait_for_health; then
-            docker compose ps
-            exit 0
+            container_id="$(docker compose ps -q elden-rag)"
+            runtime_profile="$(curl --fail --silent --show-error \
+              http://127.0.0.1:18081/v1/diagnostics \
+              | python3 -c 'import json, sys; print(json.load(sys.stdin).get("profile", ""))')"
+            published_port="$(docker compose port elden-rag 8000)"
+            runtime_command="$(docker inspect --format '{{json .Config.Cmd}}' "$container_id")"
+
+            echo "Runtime profile: $runtime_profile"
+            echo "Published port: $published_port"
+            if [ "$runtime_profile" != local-full ]; then
+              echo "Deployment gate failed: runtime profile is not local-full." >&2
+            elif [ "$published_port" != "127.0.0.1:18081" ]; then
+              echo "Deployment gate failed: application port is not loopback-only." >&2
+            elif printf '%s' "$runtime_command" | grep -q -- '--workers'; then
+              echo "Deployment gate failed: BYOK sessions require a single worker." >&2
+            else
+              docker compose ps
+              exit 0
+            fi
+
+            docker compose logs --tail=200 elden-rag || true
+            rollback
+            exit 1
           fi
 
           docker compose logs --tail=200 elden-rag || true
