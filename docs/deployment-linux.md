@@ -137,4 +137,4 @@ Get-Content "$HOME\.ssh\elder-rag-actions.pub" |
 
 配置完成后，向 `main` 推送一次提交，或在 GitHub 的 **Actions → Verify and deploy → Run workflow** 手动执行。Action 不会修改 Nginx、证书、域名或服务器上的 `data/`、`artifacts/`；它只更新应用代码和 Docker 容器。
 
-如果服务器上的部署目录不是 `/opt/elder-rag`，请先修改 workflow 顶部的 `DEPLOY_PATH`，并确保该目录是这个仓库的 Git checkout，且远端名为 `origin`。部署用户需要有该目录的读写权限，并能无密码执行 `docker compose`。
+如果服务器上的部署目录不是 `/opt/elder-rag`，请先修改 workflow 顶部的 `DEPLOY_PATH`。首次运行时，workflow 会在已有目录初始化 Git 元数据并添加本仓库的 `origin`；后续只重置仓库跟踪文件，不删除未跟踪的 `data/`、`artifacts/` 或本地覆盖文件。部署用户需要有该目录的读写权限，并能无密码执行 `docker compose`。

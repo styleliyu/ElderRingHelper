@@ -138,7 +138,18 @@ jobs:
             "DEPLOY_PATH=$DEPLOY_PATH TARGET_SHA=$TARGET_SHA bash -s" <<'REMOTE_SCRIPT'
           set -Eeuo pipefail
 
+          mkdir -p "$DEPLOY_PATH"
           cd "$DEPLOY_PATH"
+
+          # The first server deployment was copied from an archive, so it may
+          # not have Git metadata yet. Initializing it here leaves untracked
+          # data/artifacts untouched while making later updates reproducible.
+          if ! git rev-parse --git-dir >/dev/null 2>&1; then
+            git init
+          fi
+          if ! git remote get-url origin >/dev/null 2>&1; then
+            git remote add origin https://github.com/styleliyu/ElderRingHelper.git
+          fi
 
           git fetch --prune origin main
           git cat-file -e "${TARGET_SHA}^{commit}"
