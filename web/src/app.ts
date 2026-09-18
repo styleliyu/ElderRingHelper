@@ -6,6 +6,7 @@ import { mountEntryDetailPage } from "./entry-detail/page";
 import { mountIntegrationsPage } from "./integrations/page";
 import { applyRouteRedirect, resolveRoute, type Route } from "./router";
 import { mountSearchPage } from "./search/page";
+import { mountSettingsPage } from "./settings/page";
 
 interface AppDependencies {
   api?: ApiClient;
@@ -40,9 +41,15 @@ function routeTitle(route: Route): { eyebrow: string; title: string; lede: strin
       };
     case "integrations":
       return {
-        eyebrow: "REST · MCP",
-        title: "按你的方式接入。",
-        lede: "复制只读 REST 与 MCP 配置，并核对当前服务能力；浏览器本身不会执行 MCP。",
+        eyebrow: "EVIDENCE-FIRST CHAT",
+        title: "和交界地资料库对话。",
+        lede: "配置第三方 API 后，在这里直接提问；回答只依据本地检索到的可核查资料。",
+      };
+    case "settings":
+      return {
+        eyebrow: "LOCAL SETTINGS",
+        title: "设置问答模型。",
+        lede: "在本机配置 DeepSeek；密钥只在当前服务运行期间保存在内存中。",
       };
     case "not-found":
       return {
@@ -70,8 +77,14 @@ function placeholderState(route: Route): ViewState {
     case "integrations":
       return {
         kind: "empty",
-        title: "接入清单将在后续任务开放",
-        message: "当前页面不会在浏览器内建立 MCP 客户端或保存任何凭据。",
+        title: "问答页面尚未启用",
+        message: "配置第三方 API 后，这里会提供证据约束的聊天界面。",
+      };
+    case "settings":
+      return {
+        kind: "empty",
+        title: "设置页面尚未启用",
+        message: "问答模型设置只在本机 local-full 模式开放。",
       };
     case "not-found":
       return {
@@ -133,7 +146,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     nav.setAttribute("aria-label", "主导航");
     nav.append(
       navLink("#/search", "检索", route.kind === "search"),
-      navLink("#/integrations", "接入方式", route.kind === "integrations"),
+      navLink("#/integrations", "问答", route.kind === "integrations"),
+      navLink("#/settings", "设置", route.kind === "settings"),
     );
 
     const service = element("span", "service-chip", "检查服务…");
@@ -144,7 +158,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     main.id = "main-content";
     main.tabIndex = -1;
     const hero = element("section", "hero");
-    if (route.kind === "entry") hero.classList.add("hero--compact");
+    if (route.kind === "entry" || route.kind === "integrations" || route.kind === "settings") hero.classList.add("hero--compact");
     const heroTitle = route.kind === "entry"
       ? element("p", "hero-route-title", title.title)
       : element("h1", undefined, title.title);
@@ -175,8 +189,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     } else if (route.kind === "integrations") {
       disposePage = mountIntegrationsPage(content, {
         api,
-        currentUrl: () => location.href,
       });
+    } else if (route.kind === "settings") {
+      disposePage = mountSettingsPage(content, { api });
     } else {
       content.append(createStatePanel(placeholderState(route)));
     }

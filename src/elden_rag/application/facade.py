@@ -292,7 +292,11 @@ class FacadeResult(Generic[T]):
 
     def model_dump(self, *, mode: str = "python") -> dict[str, Any]:
         payload = self.as_dict()
-        if mode == "json" and self.value is not None and hasattr(self.value, "model_dump"):
+        if (
+            mode == "json"
+            and self.value is not None
+            and hasattr(self.value, "model_dump")
+        ):
             payload["value"] = self.value.model_dump(mode="json")
         return payload
 
@@ -353,29 +357,15 @@ class KnowledgeFacade:
     ) -> None:
         self.search_service = search_service
         self._answer_runtime = answer_runtime
-        if entry_detail_service is not None and search_service is not None:
-            if entry_detail_service.search_service is not search_service:
-                raise ValueError(
-                    "entry_detail_service and search_service must reference the same service"
-                )
+        # Search and detail projections intentionally live in separate immutable
+        # builds (schema v1 and schema v2).  Explicit detail services may
+        # therefore bind a different, independently validated SearchService.
         self._entry_detail_service = entry_detail_service or (
             EntryDetailService(search_service) if search_service is not None else None
         )
-        if relation_graph_service is not None and search_service is not None:
-            bound_search_service = getattr(relation_graph_service, "search_service", None)
-            if bound_search_service is not None and bound_search_service is not search_service:
-                raise ValueError(
-                    "relation_graph_service and search_service must reference the same service"
-                )
         self._relation_graph_service = relation_graph_service or (
             RelationGraphService(search_service) if search_service is not None else None
         )
-        if crafting_service is not None and search_service is not None:
-            bound_search_service = getattr(crafting_service, "search_service", None)
-            if bound_search_service is not None and bound_search_service is not search_service:
-                raise ValueError(
-                    "crafting_service and search_service must reference the same service"
-                )
         self._crafting_service = crafting_service or (
             CraftingService(search_service) if search_service is not None else None
         )
@@ -390,6 +380,15 @@ class KnowledgeFacade:
     @property
     def answer_runtime(self) -> AnswerRuntime | None:
         return self._answer_runtime
+
+    def set_answer_runtime(self, runtime: AnswerRuntime | None) -> None:
+        """Atomically replace the answer runtime while keeping one search build."""
+
+        if runtime is not None:
+            runtime_service = runtime.answer_service.search_service
+            if runtime_service is not self.search_service:
+                raise ValueError("answer runtime must use the facade search service")
+        self._answer_runtime = runtime
 
     @property
     def profile(self) -> str | None:
@@ -447,7 +446,9 @@ class KnowledgeFacade:
             return self._error(FacadeErrorCode.NOT_FOUND)
         if isinstance(exc, CraftingDataError):
             return self._error(FacadeErrorCode.DATA_UNAVAILABLE)
-        if isinstance(exc, (IndexNotReady, RepositoryVersionError, FileNotFoundError, OSError)):
+        if isinstance(
+            exc, (IndexNotReady, RepositoryVersionError, FileNotFoundError, OSError)
+        ):
             return self._error(FacadeErrorCode.INDEX_NOT_READY)
         if isinstance(exc, (ValidationError, TypeError, ValueError)):
             return self._error(FacadeErrorCode.INVALID_REQUEST)
@@ -491,7 +492,9 @@ class KnowledgeFacade:
             return DomainSearchRequest(request)
         if isinstance(request, Mapping):
             return SearchRequestInput.model_validate(request).to_domain()
-        raise TypeError("search request must be a facade request, domain request, mapping, or string")
+        raise TypeError(
+            "search request must be a facade request, domain request, mapping, or string"
+        )
 
     @staticmethod
     def _coerce_entry_request(
@@ -507,12 +510,7 @@ class KnowledgeFacade:
 
     @staticmethod
     def _coerce_entry_detail_request(
-        request: (
-            DomainEntryDetailRequest
-            | EntryRequest
-            | Mapping[str, Any]
-            | str
-        ),
+        request: (DomainEntryDetailRequest | EntryRequest | Mapping[str, Any] | str),
     ) -> DomainEntryDetailRequest:
         if isinstance(request, DomainEntryDetailRequest):
             return request
@@ -556,7 +554,9 @@ class KnowledgeFacade:
         model_dump = getattr(request, "model_dump", None)
         if callable(model_dump):
             return CraftingRequest.model_validate(model_dump(mode="python"))
-        raise TypeError("crafting request must be a CraftingRequest, mapping, or string")
+        raise TypeError(
+            "crafting request must be a CraftingRequest, mapping, or string"
+        )
 
     @staticmethod
     def _coerce_answer_request(
@@ -678,6 +678,14 @@ class KnowledgeFacade:
             raise self._error(FacadeErrorCode.INDEX_NOT_READY)
         return self._entry_detail_service
 
+    def _projection_build_id(self, service: Any) -> str | None:
+        value = getattr(service, "build_id", None)
+        if value is None:
+            bound = getattr(service, "search_service", None)
+            value = getattr(bound, "build_id", None)
+        text = str(value).strip() if value is not None else ""
+        return text or self.build_id
+
     def get_entry_detail(
         self,
         request: DomainEntryDetailRequest | EntryRequest | Mapping[str, Any] | str,
@@ -691,7 +699,7 @@ class KnowledgeFacade:
         detail_service = self._require_entry_detail_service()
         return self._invoke(
             lambda: detail_service.get_detail(normalized),
-            expected_build_id=self.build_id,
+            expected_build_id=self._projection_build_id(detail_service),
         )
 
     get_typed_entry_detail = get_entry_detail
@@ -715,7 +723,7 @@ class KnowledgeFacade:
         graph_service = self._require_relation_graph_service()
         return self._invoke(
             lambda: graph_service.get_graph(normalized),
-            expected_build_id=self.build_id,
+            expected_build_id=self._projection_build_id(graph_service),
         )
 
     get_relation_graph = get_entry_graph
@@ -739,7 +747,7 @@ class KnowledgeFacade:
         crafting_service = self._require_crafting_service()
         return self._invoke(
             lambda: crafting_service.get_crafting_links(normalized),
-            expected_build_id=self.build_id,
+            expected_build_id=self._projection_build_id(crafting_service),
         )
 
     get_recipe_links = get_crafting_links
@@ -767,7 +775,9 @@ class KnowledgeFacade:
             }
         )
 
-    def get_service_status(self, request: StatusRequest | Mapping[str, Any] | None = None) -> HealthResponse:
+    def get_service_status(
+        self, request: StatusRequest | Mapping[str, Any] | None = None
+    ) -> HealthResponse:
         if request is not None:
             try:
                 if isinstance(request, StatusRequest):
@@ -775,7 +785,9 @@ class KnowledgeFacade:
                 elif isinstance(request, Mapping):
                     StatusRequest.model_validate(request)
                 else:
-                    raise TypeError("status request must be a StatusRequest or empty mapping")
+                    raise TypeError(
+                        "status request must be a StatusRequest or empty mapping"
+                    )
             except Exception as exc:
                 raise self._map_exception(exc) from None
         return self.health()
@@ -882,7 +894,9 @@ class KnowledgeFacade:
         *,
         require_found: bool = False,
     ) -> FacadeResult[EntityResponse]:
-        return self._result(lambda: self.get_entity(request, require_found=require_found))
+        return self._result(
+            lambda: self.get_entity(request, require_found=require_found)
+        )
 
     def try_get_entry(
         self, request: EntryRequest | Mapping[str, Any] | str

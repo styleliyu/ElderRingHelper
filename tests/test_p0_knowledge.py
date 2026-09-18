@@ -4,6 +4,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -32,11 +33,34 @@ class P0KnowledgeTests(unittest.TestCase):
         self.assertIsNone(p0.number(None))
         self.assertIsNone(p0.number(""))
 
+    def test_weapon_status_buildup_resolves_all_supported_sp_effect_fields(self) -> None:
+        weapon = {
+            "spEffectBehaviorId0": "10",
+            "spEffectBehaviorId1": "11",
+            "spEffectBehaviorId2": "-1",
+        }
+        effects = {
+            "10": {"freezeAttackPower": "55", "bloodAttackPower": "20"},
+            "11": {"diseaseAttackPower": "50", "bloodAttackPower": "30"},
+        }
+
+        self.assertEqual(
+            p0.weapon_status_buildup(weapon, effects),
+            {"frost": 55, "bleed": 50, "scarlet_rot": 50},
+        )
+
+    def test_weapon_status_buildup_ignores_missing_non_positive_effects(self) -> None:
+        weapon = {"spEffectBehaviorId0": "0", "spEffectBehaviorId1": "99"}
+        effects = {"99": {"poizonAttackPower": "0", "curseAttackPower": "-1"}}
+
+        self.assertEqual(p0.weapon_status_buildup(weapon, effects), {})
+
     def test_entity_type_contract_contains_requested_types(self) -> None:
         required = {
             "character", "creature", "boss", "weapon", "armor", "shield", "talisman",
             "sorcery", "incantation", "ash_of_war", "spirit_ash", "consumable",
             "material", "location",
+            "skill",
         }
         self.assertTrue(required <= p0.ENTITY_TYPES)
 
@@ -50,6 +74,58 @@ class P0KnowledgeTests(unittest.TestCase):
         self.assertEqual(p0.ITEM_LOT_PREFIXES[2], "weapon")
         self.assertEqual(p0.ITEM_LOT_PREFIXES[4], "accessory")
         self.assertEqual(p0.SHOP_PREFIXES[3], "goods")
+
+    def test_creature_drop_relations_use_exact_name_and_omit_probability(self) -> None:
+        entities = [
+            {
+                "entity_id": "er:npc:10",
+                "game_id": "Npc:10",
+                "entity_type": "creature",
+                "name_en": "Test Creature",
+            },
+            {
+                "entity_id": "er:weapon:20",
+                "game_id": "Weapon:20",
+                "entity_type": "weapon",
+                "name_en": "Test Weapon",
+            },
+        ]
+        npc_rows = {
+            "100": {
+                "nameId": "0",
+                "paramdexName": "Test Creature (Region Variant)",
+                "itemLotId_enemy": "500",
+            }
+        }
+        lot_rows = {
+            "500": {
+                "lotItemCategory01": "2",
+                "lotItemId01": "20",
+                "lotItemBasePoint01": "5",
+            }
+        }
+        config = {
+            "captured_at": "2026-09-18",
+            "game_version": "test",
+            "sources": {
+                "local_regulation": {
+                    "kind": "fact",
+                    "path": "fixture",
+                    "revision": "fixture",
+                    "license": "test",
+                    "usage_restrictions": "test",
+                }
+            },
+        }
+        with patch.object(p0, "load_param", side_effect=(npc_rows, lot_rows)):
+            records, audit = p0.build_creature_drop_relations(entities, config)
+
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["creature_entity_id"], "er:npc:10")
+        self.assertEqual(records[0]["item_entity_id"], "er:weapon:20")
+        self.assertNotIn("drop_rate", records[0])
+        self.assertNotIn("lotItemBasePoint01", records[0])
+        self.assertEqual(audit["resolved_by_unique_exact_english_name"], 1)
 
     def test_acquisition_type_uses_structured_evidence(self) -> None:
         self.assertEqual(p0.acquisition_type(["Shop"], None), "merchant")

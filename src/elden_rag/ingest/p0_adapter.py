@@ -13,10 +13,13 @@ from pydantic import BaseModel, ValidationError
 from elden_rag.domain.p0 import (
     Acquisition,
     CharacterRelationship,
+    CreatureDropRelation,
     Entity,
     NumericStat,
     TextDocument,
     ThemeTag,
+    SkillReferenceValue,
+    WeaponSkillBinding,
 )
 from elden_rag.ingest.manifest import (
     ImportReport,
@@ -36,6 +39,9 @@ class P0Snapshot:
     acquisitions: tuple[Acquisition, ...]
     theme_tags: tuple[ThemeTag, ...]
     relationships: tuple[CharacterRelationship, ...]
+    weapon_skill_bindings: tuple[WeaponSkillBinding, ...]
+    skill_reference_values: tuple[SkillReferenceValue, ...]
+    creature_drop_relations: tuple[CreatureDropRelation, ...]
     documents: tuple[TextDocument, ...]
     report: ImportReport
 
@@ -49,12 +55,18 @@ class ImportValidationError(ValueError):
 
 
 class P0Adapter:
+    _OPTIONAL_ROLES = frozenset(
+        {"weapon_skill_bindings", "skill_reference_values", "creature_drop_relations"}
+    )
     _JSONL_MODELS: tuple[tuple[str, str, type[BaseModel]], ...] = (
         ("entities", "entities.jsonl", Entity),
         ("numeric_stats", "pve_stats.jsonl", NumericStat),
         ("acquisitions", "acquisitions.jsonl", Acquisition),
         ("theme_tags", "theme_tags.jsonl", ThemeTag),
         ("relationships", "character_relationships.jsonl", CharacterRelationship),
+        ("weapon_skill_bindings", "weapon_skill_relations.jsonl", WeaponSkillBinding),
+        ("skill_reference_values", "skill_reference_values.jsonl", SkillReferenceValue),
+        ("creature_drop_relations", "creature_drop_relations.jsonl", CreatureDropRelation),
     )
 
     def __init__(
@@ -79,7 +91,12 @@ class P0Adapter:
 
         self._validate_schema_document(rejected)
         for role, filename, model in self._JSONL_MODELS:
-            loaded[role] = tuple(self._read_jsonl(role, self.p0_root / filename, model, rejected))
+            path = self.p0_root / filename
+            loaded[role] = (
+                tuple(self._read_jsonl(role, path, model, rejected))
+                if path.is_file()
+                else ()
+            )
         loaded["documents"] = tuple(
             self._read_jsonl("documents", self.documents_path, TextDocument, rejected)
         )
@@ -90,8 +107,21 @@ class P0Adapter:
         acquisitions = cast(tuple[Acquisition, ...], loaded["acquisitions"])
         theme_tags = cast(tuple[ThemeTag, ...], loaded["theme_tags"])
         relationships = cast(tuple[CharacterRelationship, ...], loaded["relationships"])
+        weapon_skill_bindings = cast(
+            tuple[WeaponSkillBinding, ...], loaded["weapon_skill_bindings"]
+        )
+        skill_reference_values = cast(
+            tuple[SkillReferenceValue, ...], loaded["skill_reference_values"]
+        )
+        creature_drop_relations = cast(
+            tuple[CreatureDropRelation, ...], loaded["creature_drop_relations"]
+        )
         documents = cast(tuple[TextDocument, ...], loaded["documents"])
-        counts = {role: len(records) for role, records in loaded.items()}
+        counts = {
+            role: len(records)
+            for role, records in loaded.items()
+            if role not in self._OPTIONAL_ROLES or role in paths
+        }
         counts["reviews"] = 0
         if not rejected:
             self._validate_links(
@@ -100,6 +130,9 @@ class P0Adapter:
                 acquisitions,
                 theme_tags,
                 relationships,
+                weapon_skill_bindings,
+                skill_reference_values,
+                creature_drop_relations,
                 documents,
                 rejected,
             )
@@ -131,6 +164,9 @@ class P0Adapter:
             acquisitions=acquisitions,
             theme_tags=theme_tags,
             relationships=relationships,
+            weapon_skill_bindings=weapon_skill_bindings,
+            skill_reference_values=skill_reference_values,
+            creature_drop_relations=creature_drop_relations,
             documents=documents,
             report=report,
         )
@@ -145,11 +181,19 @@ class P0Adapter:
                 "p0_schema": self.schema_path,
             }
         )
-        return paths
+        return {
+            role: path
+            for role, path in paths.items()
+            if role not in self._OPTIONAL_ROLES or path.is_file()
+        }
 
     @staticmethod
     def _require_inputs(paths: dict[str, Path]) -> None:
-        missing = [f"{role}={path}" for role, path in paths.items() if not path.is_file()]
+        missing = [
+            f"{role}={path}"
+            for role, path in paths.items()
+            if role not in P0Adapter._OPTIONAL_ROLES and not path.is_file()
+        ]
         if missing:
             raise FileNotFoundError("missing P0 inputs: " + ", ".join(missing))
 
@@ -197,6 +241,9 @@ class P0Adapter:
         acquisitions: tuple[BaseModel, ...],
         theme_tags: tuple[BaseModel, ...],
         relationships: tuple[BaseModel, ...],
+        weapon_skill_bindings: tuple[BaseModel, ...],
+        skill_reference_values: tuple[BaseModel, ...],
+        creature_drop_relations: tuple[BaseModel, ...],
         documents: tuple[BaseModel, ...],
         rejected: list[RejectedRecord],
     ) -> None:
@@ -206,6 +253,21 @@ class P0Adapter:
         self._require_unique("acquisitions", [record.acquisition_id for record in acquisitions], rejected)
         self._require_unique("theme_tags", [record.tag_id for record in theme_tags], rejected)
         self._require_unique("relationships", [record.relationship_id for record in relationships], rejected)
+        self._require_unique(
+            "weapon_skill_bindings",
+            [record.relation_id for record in weapon_skill_bindings],
+            rejected,
+        )
+        self._require_unique(
+            "skill_reference_values",
+            [record.reference_id for record in skill_reference_values],
+            rejected,
+        )
+        self._require_unique(
+            "creature_drop_relations",
+            [record.relation_id for record in creature_drop_relations],
+            rejected,
+        )
         documents_by_id = {document.id: document for document in documents}
         document_ids = set(documents_by_id)
 
@@ -243,6 +305,46 @@ class P0Adapter:
                     rejected.append(RejectedRecord(role="relationships", line=index, code="quote_not_in_source", message=evidence.document_id))
                 if evidence.source_ref.kind != "fact" or evidence.source_ref.source_id not in top_sources:
                     rejected.append(RejectedRecord(role="relationships", line=index, code="unbound_relationship_source", message=evidence.source_ref.source_id))
+        for role, records, endpoint_fields in (
+            (
+                "weapon_skill_bindings",
+                weapon_skill_bindings,
+                ("weapon_entity_id", "skill_entity_id"),
+            ),
+            (
+                "skill_reference_values",
+                skill_reference_values,
+                ("skill_entity_id", "weapon_entity_id"),
+            ),
+            (
+                "creature_drop_relations",
+                creature_drop_relations,
+                ("creature_entity_id", "item_entity_id"),
+            ),
+        ):
+            for index, record in enumerate(records, 1):
+                for field in endpoint_fields:
+                    entity_id = getattr(record, field)
+                    if entity_id is not None and entity_id not in typed_entities:
+                        rejected.append(
+                            RejectedRecord(
+                                role=role,
+                                line=index,
+                                code="dangling_entity",
+                                message=entity_id,
+                            )
+                        )
+                if role == "creature_drop_relations" and any(
+                    ref.kind != "fact" for ref in record.source_refs
+                ):
+                    rejected.append(
+                        RejectedRecord(
+                            role=role,
+                            line=index,
+                            code="opinion_in_fact_layer",
+                            message=record.relation_id,
+                        )
+                    )
 
     @staticmethod
     def _require_unique(role: str, values: list[str], rejected: list[RejectedRecord]) -> None:
@@ -280,9 +382,18 @@ class P0Adapter:
                 "acquisitions": declared["acquisitions.jsonl"],
                 "theme_tags": declared["theme_tags.jsonl"],
                 "relationships": declared["character_relationships.jsonl"],
+                "weapon_skill_bindings": declared.get("weapon_skill_relations.jsonl", 0),
+                "skill_reference_values": declared.get("skill_reference_values.jsonl", 0),
+                "creature_drop_relations": declared.get("creature_drop_relations.jsonl", 0),
                 "reviews": declared["reviews.jsonl"],
                 "documents": report["legacy_source_audit"]["legacy_documents"]["documents_total"],
             }
+            if "weapon_skill_bindings" not in counts:
+                expected.pop("weapon_skill_bindings", None)
+            if "skill_reference_values" not in counts:
+                expected.pop("skill_reference_values", None)
+            if "creature_drop_relations" not in counts:
+                expected.pop("creature_drop_relations", None)
         except (KeyError, TypeError, OSError, UnicodeError, json.JSONDecodeError) as exc:
             rejected.append(RejectedRecord(role="quality_report", line=0, code="invalid_counts", message=str(exc)))
             return

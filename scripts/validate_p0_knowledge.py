@@ -33,6 +33,9 @@ def main() -> int:
     reviews = load_jsonl("reviews.jsonl")
     tags = load_jsonl("theme_tags.jsonl")
     relationships = load_jsonl("character_relationships.jsonl")
+    weapon_skill_bindings = load_jsonl("weapon_skill_relations.jsonl")
+    skill_reference_values = load_jsonl("skill_reference_values.jsonl")
+    creature_drop_relations = load_jsonl("creature_drop_relations.jsonl")
     entity_ids = [record["entity_id"] for record in entities]
     assert len(entity_ids) == len(set(entity_ids)), "实体 ID 重复"
     assert all(record["entity_type"] in ENTITY_TYPES for record in entities), "存在未知实体类型"
@@ -70,6 +73,26 @@ def main() -> int:
         assert not missing, f"{name}存在未关联实体: {missing[:5]}"
     relationship_ids = [record["relationship_id"] for record in relationships]
     assert len(relationship_ids) == len(set(relationship_ids)), "人物关系 ID 重复"
+    for role, records, id_field in (
+        ("武器—战技", weapon_skill_bindings, "relation_id"),
+        ("战技参考值", skill_reference_values, "reference_id"),
+        ("生物—掉落物", creature_drop_relations, "relation_id"),
+    ):
+        record_ids = [record[id_field] for record in records]
+        assert len(record_ids) == len(set(record_ids)), f"{role}关系 ID 重复"
+    for record in weapon_skill_bindings:
+        assert record["weapon_entity_id"] in set(entity_ids), "武器—战技武器端点不存在"
+        assert record["skill_entity_id"] in set(entity_ids), "武器—战技战技端点不存在"
+    for record in skill_reference_values:
+        assert record["skill_entity_id"] in set(entity_ids), "战技参考值战技端点不存在"
+        if record.get("weapon_entity_id"):
+            assert record["weapon_entity_id"] in set(entity_ids), "战技参考值武器端点不存在"
+    for record in creature_drop_relations:
+        assert record["creature_entity_id"] in set(entity_ids), "掉落关系生物端点不存在"
+        assert record["item_entity_id"] in set(entity_ids), "掉落关系物品端点不存在"
+        assert record["relation"] == "may_drop", "掉落关系类型非法"
+        assert record.get("npc_param_ids") and record.get("item_lot_ids"), "掉落关系缺少参数来源"
+        assert not ({"drop_rate", "drop_weight", "probability"} & set(record)), "掉落关系泄露概率数据"
     required_relationship_categories = {
         "identity", "kinship", "spouse", "allegiance", "mentorship",
         "hostility", "quest", "key_event",
@@ -186,6 +209,9 @@ def main() -> int:
         "reviews": len(reviews),
         "theme_tags": len(tags),
         "character_relationships": len(relationships),
+        "weapon_skill_bindings": len(weapon_skill_bindings),
+        "skill_reference_values": len(skill_reference_values),
+        "creature_drop_relations": len(creature_drop_relations),
         "relationship_categories": sorted({record["relationship_category"] for record in relationships}),
         "relationship_assertions": sorted({record["assertion_type"] for record in relationships}),
         "unlinked_records": 0,

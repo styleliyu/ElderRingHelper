@@ -12,6 +12,16 @@ enabled = false
 provider = "disabled"
 max_retries = 1
 retry_backoff_seconds = 0.0
+# 推荐在 Web 顶部“设置”中临时启用 DeepSeek；以下仅用于固定启动配置：
+# enabled = true
+# provider = "remote"
+# model = "你的模型名称"
+# base_url = "https://你的 OpenAI-compatible 服务地址/v1"
+# timeout_seconds = 30
+# remote_enabled = true
+# allow_proprietary_text = true
+# api_key_env = "ELDEN_RAG_PROVIDER_CREDENTIAL"
+# 密钥值只放入启动服务的环境变量，不要写进此文件。
 
 [mcp]
 enabled = true
@@ -20,6 +30,7 @@ stdio_enabled = true
 
 [detail]
 enabled = true
+output_root = "artifacts/detail-v2"
 
 [ui]
 enabled = true

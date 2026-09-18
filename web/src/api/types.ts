@@ -26,7 +26,78 @@ export interface DiagnosticsResponse extends ApiEnvelope {
   profile?: ServiceProfile | null;
   retrieval: Record<string, unknown>;
   answering: Record<string, unknown>;
+  detail?: Record<string, unknown>;
   capabilities: IntegrationCapabilities;
+}
+
+export interface AnsweringSettingsResponse {
+  provider: "deepseek";
+  display_name: string;
+  base_url: string;
+  models: string[];
+  selected_model: string;
+  configured: boolean;
+  source: "session" | "startup" | "none";
+  active_provider?: string | null;
+  active_model?: string | null;
+  session_only: boolean;
+  local_only: boolean;
+  search_ready: boolean;
+  recovery_commands: string[];
+}
+
+export interface AnsweringSettingsUpdate {
+  provider: "deepseek";
+  model: "deepseek-flash" | "deepseek-v4-pro";
+  credential: string;
+  allow_local_text: true;
+}
+
+export interface AnswerRequest {
+  query: string;
+  timeout_seconds?: number;
+}
+
+export interface AnswerClaim {
+  claim_id: string;
+  text: string;
+  evidence_ids: string[];
+  confidence: "supported" | "qualified" | "uncertain";
+}
+
+export interface AnswerEvidence {
+  evidence_id: string;
+  evidence_type: string;
+  evidence_kind?: string | null;
+  text?: string | null;
+  structured_fact?: Record<string, unknown> | null;
+  source_refs: SourceReference[];
+}
+
+export interface AnswerError {
+  category: string;
+  message: string;
+  retryable: boolean;
+  stage?: string;
+}
+
+export interface AnswerResponse {
+  schema_version: number;
+  build_id: string;
+  query: string;
+  status: "ok" | "no_evidence" | "insufficient_evidence" | "refused" | "provider_error" | "retrieval_error";
+  answer?: string | null;
+  evidence: AnswerEvidence[];
+  claims: AnswerClaim[];
+  confidence: "supported" | "qualified" | "uncertain";
+  model?: {
+    provider_id: string;
+    model_id: string;
+    protocol_version: string;
+    revision?: string | null;
+  } | null;
+  error?: AnswerError | null;
+  fallback?: Record<string, unknown> | null;
 }
 
 export interface SearchRequest {
@@ -160,6 +231,57 @@ export interface DetailStat {
   affinity?: string | null;
 }
 
+export interface WeaponDetailData {
+  equipment_type: "weapon" | "shield";
+  detail_kind: "weapon" | "ammo" | "shield";
+  supports_affinity?: boolean;
+  available_affinities?: string[];
+  available_contexts?: DetailContextValue[];
+  stats: DetailStat[];
+}
+
+export interface SkillReferenceValue {
+  reference_id: string;
+  action_label: string;
+  fp_cost_display?: string | null;
+  poise_display?: string | null;
+  attack_display?: string | null;
+  special_modifier_display?: string | null;
+  stance_damage_display?: string | null;
+  damage_type_display?: string | null;
+  notes?: string | null;
+  game_version: string;
+  source_credit: string;
+  verification_status: "manually_transcribed";
+}
+
+export interface SkillRecord {
+  entity_id: string;
+  name_zh?: string | null;
+  name_en?: string | null;
+  description?: string | null;
+  classification: "dedicated" | "shared" | "unresolved";
+  binding_kind?: "built_in" | "ash_compatible" | "variant" | "unresolved" | null;
+  is_primary: boolean;
+  canonical_target: string;
+  linked_weapons: Array<{
+    entity_id: string;
+    name_zh?: string | null;
+    name_en?: string | null;
+  }>;
+  reference_values: SkillReferenceValue[];
+}
+
+export interface DropRelationData {
+  direction: "creature_to_items" | "item_to_creatures";
+  entities: Array<{
+    entity_id: string;
+    entity_type: string;
+    name_zh?: string | null;
+    name_en?: string | null;
+  }>;
+}
+
 export interface EvidenceItem {
   evidence_id: string;
   evidence_type: string;
@@ -168,6 +290,21 @@ export interface EvidenceItem {
   source_refs: DetailSourceReference[];
   game_version?: string | null;
   strength?: string | null;
+  title?: string | null;
+  language?: "zh" | "en" | "unknown";
+  evidence_kind?: string | null;
+  related_entities?: Array<{
+    entity_id: string;
+    entity_type?: string | null;
+    name_zh?: string | null;
+    name_en?: string | null;
+    role: string;
+  }>;
+  source_summary?: string | null;
+  context_excerpt?: string | null;
+  merged_evidence_count?: number;
+  variant_labels?: string[];
+  complete_text?: boolean;
 }
 
 export interface DetailSection {

@@ -31,10 +31,19 @@ ER_ARCHIPELAGO_LOTS = (
 ENTITY_TYPES = {
     "character", "creature", "boss", "weapon", "armor", "shield", "talisman",
     "sorcery", "incantation", "ash_of_war", "spirit_ash", "consumable",
-    "material", "location", "item",
+    "material", "location", "item", "skill",
 }
 CONTEXTS = {"shared", "pve", "pvp"}
 SHIELD_WEAPON_TYPES = {65, 67, 69, 90}
+STATUS_BUILDUP_FIELDS = {
+    "poizonAttackPower": "poison",
+    "diseaseAttackPower": "scarlet_rot",
+    "bloodAttackPower": "bleed",
+    "freezeAttackPower": "frost",
+    "sleepAttackPower": "sleep",
+    "madnessAttackPower": "madness",
+    "curseAttackPower": "death_blight",
+}
 UPGRADE_SUFFIX_RE = re.compile(r"[+＋][0-9０-９]+$")
 FIRE_TERM_RE = re.compile(r"火属性|火焰|黑焰|癫火|熔岩")
 FIRE_DAMAGE_RE = re.compile(r"(?:给予|造成|能造成|附加)[^。\n]{0,20}(?:火属性|火焰)(?:攻击力|伤害)|火属性伤害")
@@ -64,7 +73,13 @@ def write_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> int:
         records,
         key=lambda record: tuple(
             str(record.get(key, ""))
-            for key in ("entity_id", "tag_id", "relationship_id")
+            for key in (
+                "entity_id",
+                "tag_id",
+                "relationship_id",
+                "relation_id",
+                "reference_id",
+            )
         ),
     )
     with path.open("w", encoding="utf-8", newline="\n") as handle:
@@ -147,6 +162,27 @@ def positive_fields(row: dict[str, str], mapping: dict[str, str]) -> dict[str, i
         value = number(row.get(source))
         if value is not None and value > 0:
             result[target] = value
+    return result
+
+
+def weapon_status_buildup(
+    weapon_row: dict[str, str],
+    sp_effects: dict[str, dict[str, str]],
+) -> dict[str, int | float]:
+    """Resolve intrinsic weapon buildup from its three behavior SpEffects."""
+
+    result: dict[str, int | float] = {}
+    for field in ("spEffectBehaviorId0", "spEffectBehaviorId1", "spEffectBehaviorId2"):
+        effect_id = weapon_row.get(field)
+        if effect_id in {None, "", "-1", "0"}:
+            continue
+        effect = sp_effects.get(effect_id)
+        if effect is None:
+            continue
+        for source, target in STATUS_BUILDUP_FIELDS.items():
+            value = number(effect.get(source))
+            if value is not None and value > 0:
+                result[target] = result.get(target, 0) + value
     return result
 
 
@@ -341,6 +377,111 @@ def build_acquisitions(
         **dict(sorted(audit.items())),
         "by_acquisition_type": dict(sorted(method_counts.items())),
     }
+
+
+NPC_VARIANT_SUFFIX_RE = re.compile(r"\s*\([^)]*\)\s*$")
+
+
+def normalize_npc_param_name(value: Any) -> str:
+    """Normalize only Paramdex's trailing variant note for an exact FMG-name join."""
+
+    return NPC_VARIANT_SUFFIX_RE.sub("", clean_text(value)).strip().casefold()
+
+
+def build_creature_drop_relations(
+    entities: list[dict[str, Any]], config: dict[str, Any]
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Build deduplicated creature/item edges without importing drop probabilities."""
+
+    npc_rows = load_param(LOCAL_REGULATION_BND / "NpcParam.param.xml")
+    lot_rows = load_param(LOCAL_REGULATION_BND / "ItemLotParam_enemy.param.xml")
+    entity_by_id = {entity["entity_id"]: entity for entity in entities}
+    npc_entity_by_name_id = {
+        str(entity["game_id"]).split(":", 1)[1]: entity["entity_id"]
+        for entity in entities
+        if entity.get("entity_type") in {"creature", "boss"}
+        and str(entity.get("game_id") or "").startswith("Npc:")
+    }
+    npc_entities_by_english_name: dict[str, list[str]] = {}
+    for entity in entities:
+        if entity.get("entity_type") not in {"creature", "boss"}:
+            continue
+        normalized = normalize_npc_param_name(entity.get("name_en"))
+        if normalized:
+            npc_entities_by_english_name.setdefault(normalized, []).append(
+                entity["entity_id"]
+            )
+
+    audit: Counter[str] = Counter()
+    edges: dict[tuple[str, str], dict[str, set[str]]] = {}
+    for npc_param_id, npc_row in npc_rows.items():
+        lot_id = str(npc_row.get("itemLotId_enemy") or "")
+        if lot_id in {"", "-1", "0"}:
+            continue
+        audit["npc_rows_with_enemy_lot"] += 1
+        lot_row = lot_rows.get(lot_id)
+        if lot_row is None:
+            audit["missing_item_lot"] += 1
+            continue
+
+        creature_entity_id = npc_entity_by_name_id.get(
+            str(npc_row.get("nameId") or "")
+        )
+        resolution = "stable_name_id"
+        if creature_entity_id is None:
+            normalized = normalize_npc_param_name(npc_row.get("paramdexName"))
+            candidates = npc_entities_by_english_name.get(normalized, [])
+            if len(candidates) != 1:
+                audit[
+                    "ambiguous_or_unresolved_npc_name"
+                    if candidates
+                    else "unresolved_npc_name"
+                ] += 1
+                continue
+            creature_entity_id = candidates[0]
+            resolution = "unique_exact_english_name"
+        audit[f"resolved_by_{resolution}"] += 1
+
+        for slot in range(1, 9):
+            suffix = f"{slot:02}"
+            prefix = ITEM_LOT_PREFIXES.get(
+                int(lot_row.get(f"lotItemCategory{suffix}", "-1"))
+            )
+            item_id = number(lot_row.get(f"lotItemId{suffix}"))
+            base_point = number(lot_row.get(f"lotItemBasePoint{suffix}"))
+            if prefix is None or item_id is None or item_id <= 0 or not base_point:
+                continue
+            item_entity_id = f"er:{prefix}:{int(item_id)}"
+            if item_entity_id not in entity_by_id:
+                audit["item_not_in_local_corpus"] += 1
+                continue
+            edge = edges.setdefault(
+                (creature_entity_id, item_entity_id),
+                {"npc_param_ids": set(), "item_lot_ids": set()},
+            )
+            edge["npc_param_ids"].add(str(npc_param_id))
+            edge["item_lot_ids"].add(lot_id)
+
+    records: list[dict[str, Any]] = []
+    for (creature_entity_id, item_entity_id), provenance in sorted(edges.items()):
+        raw_id = f"{creature_entity_id}|may_drop|{item_entity_id}"
+        records.append(
+            {
+                "schema_version": 1,
+                "relation_id": "er-drop:"
+                + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:20],
+                "creature_entity_id": creature_entity_id,
+                "item_entity_id": item_entity_id,
+                "relation": "may_drop",
+                "npc_param_ids": sorted(provenance["npc_param_ids"]),
+                "item_lot_ids": sorted(provenance["item_lot_ids"]),
+                "source_refs": [source_ref(config, "local_regulation")],
+            }
+        )
+    audit["relations"] = len(records)
+    audit["creatures"] = len({record["creature_entity_id"] for record in records})
+    audit["items"] = len({record["item_entity_id"] for record in records})
+    return records, dict(sorted(audit.items()))
 
 
 def text_for(tables: dict[str, dict[str, str]], prefix: str, record_id: str) -> tuple[str, str | None]:
@@ -698,6 +839,7 @@ def build_entities(config: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[s
         name: load_param(PARAMS / f"{name}.param.xml")
         for name in ("Magic", "EquipParamWeapon", "EquipParamGoods", "EquipParamProtector", "EquipParamAccessory", "EquipParamGem", "SwordArtsParam")
     }
+    params["SpEffectParam"] = load_param(LOCAL_REGULATION_BND / "SpEffectParam.param.xml")
     entities: list[dict[str, Any]] = []
     magic_ids = set(params["Magic"])
 
@@ -780,6 +922,7 @@ def build_stats(entities: list[dict[str, Any]], params: dict[str, dict[str, dict
         weight: int | float | None = None
         fp_cost: int | float | None = None
         stamina_cost: int | float | None = None
+        status_buildup: dict[str, int | float] | None = None
         upgrade_level: int | None = None
         if prefix == "Weapon":
             row = params["EquipParamWeapon"].get(record_id)
@@ -793,6 +936,7 @@ def build_stats(entities: list[dict[str, Any]], params: dict[str, dict[str, dict
                     "properFaith": "faith", "properLuck": "arcane",
                 }) or None
                 weight = number(row.get("weight"))
+                status_buildup = weapon_status_buildup(row, params["SpEffectParam"]) or None
                 upgrade_level = 0
         elif entity["entity_type"] in {"sorcery", "incantation"}:
             row = params["Magic"].get(record_id)
@@ -820,12 +964,98 @@ def build_stats(entities: list[dict[str, Any]], params: dict[str, dict[str, dict
             "weight": weight,
             "fp_cost": fp_cost,
             "stamina_cost": stamina_cost,
-            "status_buildup": None,
+            "status_buildup": status_buildup,
             "upgrade_level": upgrade_level,
             "affinity": None,
             "source_refs": [source_ref(config, "local_regulation")],
         })
     return records
+
+
+def build_skills_and_bindings(
+    entities: list[dict[str, Any]],
+    params: dict[str, dict[str, dict[str, str]]],
+    config: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    """Build canonical skill entities and built-in weapon bindings."""
+
+    zh, zh_dlc = load_layered_fmg(ZH_FMG)
+    en, _ = load_layered_fmg(EN_FMG)
+    weapons = {
+        entity["game_id"].split(":", 1)[1]: entity
+        for entity in entities
+        if entity.get("entity_type") in {"weapon", "shield"}
+        and str(entity.get("game_id") or "").startswith("Weapon:")
+    }
+    gem_skill_ids = {
+        str(row.get("swordArtsParamId"))
+        for row in params["EquipParamGem"].values()
+        if number(row.get("swordArtsParamId")) is not None
+        and int(float(row["swordArtsParamId"])) > 0
+    }
+    bound_weapons: dict[str, list[str]] = {}
+    for weapon_id, entity in weapons.items():
+        row = params["EquipParamWeapon"].get(weapon_id)
+        skill_id = str(row.get("swordArtsParamId")) if row else ""
+        if skill_id in params["SwordArtsParam"]:
+            bound_weapons.setdefault(skill_id, []).append(entity["entity_id"])
+
+    skills: list[dict[str, Any]] = []
+    bindings: list[dict[str, Any]] = []
+    classifications: Counter[str] = Counter()
+    for skill_id, weapon_entity_ids in sorted(bound_weapons.items(), key=lambda item: int(item[0])):
+        arts_row = params["SwordArtsParam"][skill_id]
+        text_id = str(arts_row.get("textId") or skill_id)
+        name_zh = clean_text(zh.get("ArtsName.fmg", {}).get(text_id))
+        name_en = clean_text(en.get("ArtsName.fmg", {}).get(text_id))
+        description_zh = clean_text(zh.get("ArtsCaption.fmg", {}).get(text_id))
+        description_en = clean_text(en.get("ArtsCaption.fmg", {}).get(text_id))
+        if not name_zh and not name_en:
+            continue
+        unique_text = description_zh.startswith("专用战技") or description_en.casefold().startswith("unique skill")
+        if skill_id in gem_skill_ids or len(weapon_entity_ids) > 1:
+            classification = "shared"
+        elif unique_text:
+            classification = "dedicated"
+        else:
+            classification = "unresolved"
+        classifications[classification] += 1
+        refs = [source_ref(config, "local_game_zh_text")]
+        if name_en or description_en:
+            refs.append(source_ref(config, "local_game_en_text"))
+        refs.append(source_ref(config, "local_regulation"))
+        skill_entity_id = f"er:skill:{skill_id}"
+        skills.append({
+            "schema_version": 1,
+            "entity_id": skill_entity_id,
+            "game_id": f"SwordArts:{skill_id}",
+            "entity_type": "skill",
+            "subcategory": classification,
+            "name_zh": name_zh or None,
+            "name_en": name_en or None,
+            "aliases": [],
+            "identity_id": None,
+            "form_id": None,
+            "identity_primary": False,
+            "shared_aliases": [],
+            "form_aliases": [],
+            "evidence_aliases": [],
+            "is_dlc": text_id in zh_dlc.get("ArtsName.fmg", set()),
+            "description": description_zh or description_en or None,
+            "source_refs": refs,
+            "verification_status": "verified_by_game_id",
+        })
+        for weapon_entity_id in sorted(weapon_entity_ids):
+            bindings.append({
+                "schema_version": 1,
+                "relation_id": f"er-ws:{weapon_entity_id.rsplit(':', 1)[1]}:{skill_id}",
+                "weapon_entity_id": weapon_entity_id,
+                "skill_entity_id": skill_entity_id,
+                "binding_kind": "built_in",
+                "is_primary": True,
+                "source_refs": [source_ref(config, "local_regulation")],
+            })
+    return skills, bindings, dict(sorted(classifications.items()))
 
 
 def fire_subtype(text: str) -> str:
@@ -967,11 +1197,26 @@ def audit_legacy_sources(entities: list[dict[str, Any]]) -> dict[str, Any]:
 def main() -> int:
     config = load_json(CONFIG_PATH)
     entities, params, audit = build_entities(config)
+    skills, weapon_skill_bindings, skill_classifications = build_skills_and_bindings(
+        entities, params, config
+    )
+    entities.extend(skills)
+    entities.sort(key=lambda entity: entity["entity_id"])
+    audit["bilingual_entities"] = sum(
+        bool(entity.get("name_zh") and entity.get("name_en")) for entity in entities
+    )
+    audit["entities_with_description"] = sum(
+        bool(entity.get("description")) for entity in entities
+    )
     stats = build_stats(entities, params, config)
     acquisitions, acquisition_audit = build_acquisitions(entities, config)
+    creature_drop_relations, creature_drop_audit = build_creature_drop_relations(
+        entities, config
+    )
     reviews: list[dict[str, Any]] = []
     tags = build_theme_tags(entities, stats)
     relationships, relationship_audit = build_character_relationships(entities)
+    skill_reference_values: list[dict[str, Any]] = []
 
     outputs = {
         "entities.jsonl": entities,
@@ -980,6 +1225,9 @@ def main() -> int:
         "reviews.jsonl": reviews,
         "theme_tags.jsonl": tags,
         "character_relationships.jsonl": relationships,
+        "weapon_skill_relations.jsonl": weapon_skill_bindings,
+        "skill_reference_values.jsonl": skill_reference_values,
+        "creature_drop_relations.jsonl": creature_drop_relations,
     }
     counts = {name: write_jsonl(OUTPUT / name, records) for name, records in outputs.items()}
     relationship_graph_path = OUTPUT / "character_relationships.mmd"
@@ -1003,10 +1251,19 @@ def main() -> int:
             "reviews_unlinked": 0,
             "theme_tags_unlinked": 0,
             "relationships_unlinked": 0,
+            "weapon_skill_bindings_unlinked": 0,
+            "skill_reference_values_unlinked": 0,
+            "creature_drop_relations_unlinked": 0,
         },
         "classification": audit,
         "acquisitions": acquisition_audit,
         "character_relationships": relationship_audit,
+        "skills": {
+            "entities": len(skills),
+            "bindings": len(weapon_skill_bindings),
+            "by_classification": skill_classifications,
+        },
+        "creature_drops": creature_drop_audit,
         "legacy_source_audit": audit_legacy_sources(entities),
         "acceptance_samples": {
             name: find_sample(entities, tags, name)
@@ -1018,8 +1275,9 @@ def main() -> int:
             "获取位置已接入许可明确的派生数据；来源未给出精确原版游戏补丁号，按稳定事实使用并保留提交与输入哈希。",
             "部分来源位置缺少本地 ItemLot/ShopLineup 数字连接，未导入，不通过描述文字或同名匹配猜测。",
             "尚未导入攻略、Wiki、视频或社区评价；reviews.jsonl 当前为空，事实层与观点层保持分离。",
-            "武器 scaling、状态积累、战技/法术真实伤害链仍需解析更多 Param 关联；未知值保持 null。",
+            "武器 scaling 与战技/法术真实伤害链仍需解析更多 Param 关联；未知值保持 null。",
             "当前参数只生成基础（upgrade_level=0）武器数值，不生成升级/质变组合，也不做 DPS 推导。",
+            "生物掉落关系只导入 NpcParam 到官方 NpcName 的稳定 ID 或唯一英文精确匹配；歧义、无实体端点与无法验证的记录保持未导入。",
             "人物关系层是面向高频核心人物的 22 条人工校对小样本，并非完整剧情关系网；剧情推断已与直接事实分栏，不能在展示层省略。",
         ],
     }

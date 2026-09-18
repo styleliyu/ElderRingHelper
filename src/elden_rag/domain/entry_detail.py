@@ -56,6 +56,8 @@ DetailKind: TypeAlias = Literal[
     "location",
     "ash_of_war",
     "spirit_ash",
+    "skill",
+    "drops",
     "unknown",
 ]
 
@@ -72,6 +74,7 @@ DetailSectionKind: TypeAlias = Literal[
     "evidence",
     "crafting",
     "generic",
+    "skill",
 ]
 
 
@@ -237,6 +240,9 @@ class DetailStat(DetailModel):
 class WeaponData(DetailModel):
     equipment_type: Literal["weapon", "shield"] = "weapon"
     detail_kind: Literal["weapon", "ammo", "shield"] = "weapon"
+    supports_affinity: bool = False
+    available_affinities: tuple[str, ...] = ()
+    available_contexts: tuple[DetailDataContext, ...] = ()
     stats: tuple[DetailStat, ...] = ()
 
     @property
@@ -248,6 +254,7 @@ class WeaponData(DetailModel):
 
 class ArmorData(DetailModel):
     equipment_type: Literal["armor"] = "armor"
+    available_contexts: tuple[DetailDataContext, ...] = ()
     stats: tuple[DetailStat, ...] = ()
 
     @property
@@ -257,6 +264,7 @@ class ArmorData(DetailModel):
 
 class SpellData(DetailModel):
     spell_type: Literal["sorcery", "incantation"]
+    available_contexts: tuple[DetailDataContext, ...] = ()
     stats: tuple[DetailStat, ...] = ()
 
     @property
@@ -266,6 +274,7 @@ class SpellData(DetailModel):
 
 class EquipmentData(DetailModel):
     equipment_type: Literal["talisman", "ash_of_war", "spirit_ash"]
+    available_contexts: tuple[DetailDataContext, ...] = ()
     stats: tuple[DetailStat, ...] = ()
 
     @property
@@ -279,6 +288,8 @@ class AcquisitionRecord(DetailModel):
     acquisition_id: str | None = None
     region: str | None = None
     location: str | None = None
+    region_zh: str | None = None
+    location_zh: str | None = None
     acquisition_type: str = Field(min_length=1)
     source_entity_id: str | None = None
     requirements: dict[str, Any] | None = None
@@ -308,6 +319,22 @@ class RelationshipSummaryData(DetailModel):
     related_entity_ids: tuple[str, ...] = ()
 
 
+class EvidenceRelatedEntity(DetailModel):
+    """One stable entry referenced by a user-facing evidence item."""
+
+    entity_id: str = Field(pattern=r"^er:[^:]+:.+$|^demo:[^:]+:.+$")
+    entity_type: str | None = Field(default=None, min_length=1)
+    name_zh: str | None = None
+    name_en: str | None = None
+    role: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_a_name(self) -> "EvidenceRelatedEntity":
+        if not self.name_zh and not self.name_en:
+            raise ValueError("related evidence entity must have a display name")
+        return self
+
+
 class EvidenceItem(DetailModel):
     evidence_id: str = Field(min_length=1)
     evidence_type: str = Field(min_length=1)
@@ -316,6 +343,15 @@ class EvidenceItem(DetailModel):
     source_refs: tuple[DetailSourceRef, ...] = ()
     game_version: str | None = None
     strength: str | None = None
+    title: str | None = Field(default=None, min_length=1)
+    language: Literal["zh", "en", "unknown"] = "unknown"
+    evidence_kind: str | None = Field(default=None, min_length=1)
+    related_entities: tuple[EvidenceRelatedEntity, ...] = ()
+    source_summary: str | None = Field(default=None, min_length=1)
+    context_excerpt: str | None = Field(default=None, min_length=1)
+    merged_evidence_count: int = Field(default=1, ge=1)
+    variant_labels: tuple[str, ...] = ()
+    complete_text: bool = False
 
 
 class EvidenceData(DetailModel):
@@ -330,6 +366,62 @@ class CraftingData(DetailModel):
     """Placeholder data shape reserved for the schema-v2 crafting projection."""
 
     records: tuple[dict[str, Any], ...] = ()
+
+
+class SkillReferenceValueData(DetailModel):
+    reference_id: str = Field(min_length=1)
+    action_label: str = Field(min_length=1)
+    fp_cost_display: str | None = None
+    poise_display: str | None = None
+    attack_display: str | None = None
+    special_modifier_display: str | None = None
+    stance_damage_display: str | None = None
+    damage_type_display: str | None = None
+    notes: str | None = None
+    game_version: str = Field(min_length=1)
+    source_credit: str = Field(min_length=1)
+    verification_status: Literal["manually_transcribed"]
+
+
+class SkillLinkedEntity(DetailModel):
+    entity_id: str = Field(pattern=r"^er:[^:]+:.+$")
+    name_zh: str | None = None
+    name_en: str | None = None
+
+
+class SkillRecordData(DetailModel):
+    entity_id: str = Field(pattern=r"^er:skill:.+$")
+    name_zh: str | None = None
+    name_en: str | None = None
+    description: str | None = None
+    classification: Literal["dedicated", "shared", "unresolved"]
+    binding_kind: Literal["built_in", "ash_compatible", "variant", "unresolved"] | None = None
+    is_primary: bool = False
+    canonical_target: str = Field(min_length=1)
+    linked_weapons: tuple[SkillLinkedEntity, ...] = ()
+    reference_values: tuple[SkillReferenceValueData, ...] = ()
+
+
+class SkillData(DetailModel):
+    records: tuple[SkillRecordData, ...] = ()
+
+
+class DropLinkedEntity(DetailModel):
+    entity_id: str = Field(pattern=r"^er:[^:]+:.+$")
+    entity_type: str = Field(min_length=1)
+    name_zh: str | None = None
+    name_en: str | None = None
+
+    @model_validator(mode="after")
+    def require_a_name(self) -> "DropLinkedEntity":
+        if not self.name_zh and not self.name_en:
+            raise ValueError("drop relation entity must have a display name")
+        return self
+
+
+class DropRelationData(DetailModel):
+    direction: Literal["creature_to_items", "item_to_creatures"]
+    entities: tuple[DropLinkedEntity, ...] = ()
 
 
 class GenericData(DetailModel):
@@ -422,6 +514,16 @@ class GenericSection(DetailSectionBase):
     data: GenericData | None = None
 
 
+class SkillSection(DetailSectionBase):
+    kind: Literal["skill"] = "skill"
+    data: SkillData | None = None
+
+
+class DropRelationSection(DetailSectionBase):
+    kind: Literal["drops"] = "drops"
+    data: DropRelationData | None = None
+
+
 EntryDetailSection: TypeAlias = Annotated[
     OverviewSection
     | AcquisitionSection
@@ -434,7 +536,9 @@ EntryDetailSection: TypeAlias = Annotated[
     | RelationshipSummarySection
     | EvidenceSection
     | CraftingSection
-    | GenericSection,
+    | GenericSection
+    | SkillSection
+    | DropRelationSection,
     Field(discriminator="kind"),
 ]
 
@@ -505,6 +609,7 @@ __all__ = [
     "EquipmentSection",
     "EvidenceData",
     "EvidenceItem",
+    "EvidenceRelatedEntity",
     "EvidenceSection",
     "GenericData",
     "GenericSection",

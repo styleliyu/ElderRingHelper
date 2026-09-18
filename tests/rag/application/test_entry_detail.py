@@ -30,6 +30,9 @@ def _response(
     profile: str = "local-full",
     public_only: bool = False,
     stats: list[dict[str, Any]] | None = None,
+    acquisition_region: str | None = None,
+    acquisition_location: str | None = None,
+    place_names: dict[str, str] | None = None,
 ) -> Any:
     entity = {
         "entity_id": entity_id,
@@ -63,6 +66,17 @@ def _response(
                 "manifest_sha256": "a" * 64,
                 "release_id": "fixture-release",
             },
+            find_entities_by_name=lambda name, limit=50: (
+                [
+                    {
+                        "entity_type": "location",
+                        "name_en": name,
+                        "name_zh": (place_names or {})[name],
+                    }
+                ]
+                if name in (place_names or {})
+                else []
+            ),
         ),
         get_entity=lambda requested_id: SimpleNamespace(
             build_id="fixture-build",
@@ -81,6 +95,8 @@ def _response(
                 {
                     "acquisition_id": "acq:fixture",
                     "acquisition_type": "pickup",
+                    "region": acquisition_region,
+                    "location": acquisition_location,
                     "is_repeatable": False,
                     "requirements": {},
                     "source_refs": entity["source_refs"],
@@ -162,6 +178,198 @@ def test_existing_numeric_and_boolean_values_are_not_treated_as_missing() -> Non
     assert acquisition.data.records[0].requirements == {}
 
 
+def test_weapon_capabilities_and_player_contexts_come_from_available_rows() -> None:
+    fake = _response(
+        "weapon",
+        stats=[
+            {
+                "game_version": "1.17.1",
+                "context": "shared",
+                "upgrade_level": 0,
+                "affinity": "standard",
+                "damage_types": {"physical": 100},
+                "weight": 10,
+                "source_refs": [{"source_id": "shared"}],
+            },
+            {
+                "game_version": "1.17.1",
+                "context": "pve",
+                "upgrade_level": 0,
+                "affinity": "standard",
+                "damage_types": {"physical": 120},
+                "source_refs": [{"source_id": "pve"}],
+            },
+            {
+                "game_version": "1.17.1",
+                "context": "pvp",
+                "upgrade_level": 0,
+                "affinity": "keen",
+                "damage_types": {"physical": 90},
+                "source_refs": [{"source_id": "pvp"}],
+            },
+        ],
+    )
+
+    detail = EntryDetailService(fake).get_detail(
+        EntryDetailRequest(entity_id="er:fixture:1", context="pve")
+    )
+    weapon = next(section for section in detail.sections if section.kind == "weapon")
+    assert weapon.data is not None
+    assert weapon.data.supports_affinity is True
+    assert weapon.data.available_affinities == ("keen", "standard")
+    assert weapon.data.available_contexts == ("shared", "pve", "pvp")
+    assert len(weapon.data.stats) == 1
+    assert weapon.data.stats[0].damage_types == {"physical": 120}
+    assert weapon.data.stats[0].weight == 10
+
+
+def test_acquisition_projects_chinese_first_with_original_location_preserved() -> None:
+    fake = _response(
+        "weapon",
+        acquisition_region="Liurnia",
+        acquisition_location=(
+            "Liurnia :: Dark Moon Greatsword - near Cathedral of Manus Celes"
+        ),
+        place_names={"Cathedral of Manus Celes": "玛努斯·瑟利斯大教堂"},
+    )
+
+    detail = EntryDetailService(fake).get_detail("er:fixture:1")
+    section = next(item for item in detail.sections if item.kind == "acquisition")
+    assert section.data is not None
+    acquisition = section.data.records[0]
+    assert acquisition.region_zh == "湖之利耶尼亚"
+    assert acquisition.location_zh == "玛努斯·瑟利斯大教堂附近"
+    assert acquisition.location == (
+        "Liurnia :: Dark Moon Greatsword - near Cathedral of Manus Celes"
+    )
+
+
+def test_aliases_exclude_formal_names_and_normalized_duplicates() -> None:
+    values = EntryDetailService._aliases(
+        {
+            "aliases": [
+                {"alias": "测试词条"},
+                {"alias": "Fixture Entry"},
+                {"alias": "月之剑"},
+                {"alias": "月 之 剑"},
+            ]
+        },
+        {
+            "name_zh": "测试词条",
+            "name_en": "Fixture Entry",
+            "aliases": ["fixture-entry", "别称"],
+        },
+    )
+
+    assert values == ("别称", "月之剑")
+
+
+def test_evidence_explains_owner_language_source_and_navigation() -> None:
+    fake = _response("weapon")
+    detail = EntryDetailService(fake).get_detail("er:fixture:1")
+    section = next(item for item in detail.sections if item.kind == "evidence")
+    assert section.data is not None
+    item = section.data.items[0]
+
+    assert item.title == "所属词条待确认 · 游戏内文本（英文）"
+    assert item.language == "en"
+    assert item.evidence_kind == "游戏内文本"
+    assert item.source_summary == "英文文本资料 · 记录 private-row"
+    assert item.context_excerpt == "fixture evidence"
+    assert item.related_entities[0].entity_id == "er:fixture:1"
+
+
+def test_evidence_resolves_variant_owner_deduplicates_text_and_explains_source() -> None:
+    fake = _response("weapon", entity_id="er:weapon:greatsword")
+    fake.repository.entities_for_chunk = lambda chunk_id, limit=12: (
+        {
+            "entity_id": "er:weapon:gargoyle-greatsword",
+            "entity_type": "weapon",
+            "name_zh": "石像鬼大剑",
+            "name_en": "Gargoyle's Greatsword",
+        },
+    )
+    original_get = fake.get_entity
+
+    def get_entity(entity_id: str) -> Any:
+        response = original_get(entity_id)
+        sources = [
+            {
+                "source_id": "game-text",
+                "dataset": "elden-ring-msg",
+                "table": "WeaponName.fmg+WeaponCaption.fmg",
+                "file": "zhocn/item.msgbnd.dcx.json",
+                "record_ids": ["3190200"],
+            }
+        ]
+        response.evidence = [
+            {
+                "evidence_id": "evidence:keen",
+                "chunk_id": "chunk:keen",
+                "evidence_type": "chunk",
+                "text": "锋利石像鬼大剑\n\n同一段武器说明。",
+                "source_refs": sources,
+            },
+            {
+                "evidence_id": "evidence:lightning",
+                "chunk_id": "chunk:lightning",
+                "evidence_type": "chunk",
+                "text": "雷电石像鬼大剑\n\n同一段武器说明。",
+                "source_refs": sources,
+            },
+        ]
+        return response
+
+    fake.get_entity = get_entity
+    detail = EntryDetailService(fake).get_detail("er:weapon:greatsword")
+    section = next(item for item in detail.sections if item.kind == "evidence")
+    assert section.data is not None
+    assert len(section.data.items) == 1
+    item = section.data.items[0]
+    assert item.title == "石像鬼大剑 · 物品说明（简体中文）"
+    assert item.related_entities[0].entity_id == "er:weapon:gargoyle-greatsword"
+    assert item.related_entities[0].role == "证据所属词条"
+    assert item.variant_labels == ("锋利", "雷电")
+    assert item.merged_evidence_count == 2
+    assert item.source_summary == "游戏内简体中文文本 · 武器名称与说明 · 记录 3190200"
+
+
+def test_dialogue_evidence_marks_complete_text_and_record_count() -> None:
+    fake = _response("character", entity_id="er:npc:ranni")
+    original_get = fake.get_entity
+
+    def get_entity(entity_id: str) -> Any:
+        response = original_get(entity_id)
+        response.evidence = [
+            {
+                "evidence_id": "evidence:dialogue",
+                "chunk_id": "chunk:dialogue",
+                "evidence_type": "chunk",
+                "text": "第一句。\n第二句。\n第三句。",
+                "source_refs": [
+                    {
+                        "source_id": "talk",
+                        "dataset": "elden-ring-msg",
+                        "table": "TalkMsg.fmg",
+                        "file": "zhocn/menu.msgbnd.dcx.json",
+                        "record_ids": ["100", "110", "120"],
+                    }
+                ],
+            }
+        ]
+        return response
+
+    fake.get_entity = get_entity
+    detail = EntryDetailService(fake).get_detail("er:npc:ranni")
+    section = next(item for item in detail.sections if item.kind == "evidence")
+    assert section.data is not None
+    item = section.data.items[0]
+    assert item.complete_text is True
+    assert item.evidence_kind == "对话片段"
+    assert item.text == "第一句。\n第二句。\n第三句。"
+    assert item.source_summary == "游戏内简体中文对话 · 角色台词 · 3 条连续记录"
+
+
 def test_public_profile_restricts_mechanics_without_local_fields() -> None:
     fake = _response(
         "weapon",
@@ -195,6 +403,41 @@ def test_unknown_entity_raises_a_specific_composition_error() -> None:
     )
     with pytest.raises(EntryDetailNotFound):
         EntryDetailService(fake).get_detail("er:missing:1")
+
+
+def test_drop_relations_are_bidirectional_and_empty_sections_are_omitted() -> None:
+    source_refs = [
+        {
+            "source_id": "local-regulation",
+            "revision": "fixture",
+            "game_version": "1.17.1",
+        }
+    ]
+    creature = _response(
+        "creature", entity_id="er:npc:10", subcategory="creature"
+    )
+    creature.repository.drops_for_creature = lambda entity_id: (
+        {
+            "item_entity_id": "er:weapon:20",
+            "entity_type": "weapon",
+            "name_zh": "测试武器",
+            "name_en": "Test Weapon",
+            "source_refs": source_refs,
+        },
+    )
+    creature.repository.creatures_for_drop = lambda entity_id: ()
+    detail = EntryDetailService(creature).get_detail("er:npc:10")
+    section = next(item for item in detail.sections if item.kind == "drops")
+    assert section.data is not None
+    assert section.data.direction == "creature_to_items"
+    assert section.data.entities[0].entity_id == "er:weapon:20"
+
+    empty_item = _response("weapon", entity_id="er:weapon:30")
+    empty_item.repository.creatures_for_drop = lambda entity_id: ()
+    assert "drops" not in {
+        item.kind
+        for item in EntryDetailService(empty_item).get_detail("er:weapon:30").sections
+    }
 
 
 def test_unknown_subcategory_uses_the_generic_section() -> None:

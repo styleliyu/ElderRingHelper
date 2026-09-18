@@ -70,6 +70,37 @@ describe("entry detail page", () => {
     dispose();
   });
 
+  it("shows only player-facing contexts and only data-backed affinities", async () => {
+    const response = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
+    const weapon = response.sections.find((section) => section.kind === "weapon")!;
+    weapon.data!.supports_affinity = true;
+    weapon.data!.available_affinities = ["standard", "keen"];
+    const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
+    const { container, dispose } = mount(api);
+    await rendered(container);
+
+    const contexts = container.querySelector<HTMLSelectElement>("[name=context]")!;
+    expect([...contexts.options].map((option) => [option.value, option.textContent])).toEqual([
+      ["", "全部"], ["pve", "PVE"], ["pvp", "PVP"],
+    ]);
+    const affinity = container.querySelector<HTMLSelectElement>("[name=affinity]")!;
+    expect(affinity.closest<HTMLElement>("[data-mechanic-control=affinity]")?.hidden).toBe(false);
+    expect([...affinity.options].map((option) => option.textContent)).toEqual(["全部质变", "普通", "锋利"]);
+    dispose();
+  });
+
+  it("hides affinity for weapons without affinity data", async () => {
+    const response = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
+    const weapon = response.sections.find((section) => section.kind === "weapon")!;
+    weapon.data!.supports_affinity = false;
+    weapon.data!.available_affinities = [];
+    const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
+    const { container, dispose } = mount(api);
+    await rendered(container);
+    expect(container.querySelector<HTMLElement>("[data-mechanic-control=affinity]")?.hidden).toBe(true);
+    dispose();
+  });
+
   it("keeps zero values, folds evidence, and hides internal source identifiers", async () => {
     const response = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
     const weapon = response.sections.find((section) => section.kind === "weapon")!;
@@ -95,6 +126,101 @@ describe("entry detail page", () => {
     expect(container.querySelector("[data-section-kind=overview] h2")?.textContent).toBe("物品说明");
     expect(container.textContent).toContain("侍奉卡利亚女王的月之大剑");
     expect(container.textContent).not.toContain("不应混入物品说明的事实摘要");
+    dispose();
+  });
+
+  it("shows Chinese acquisition guidance first and keeps English provenance folded", async () => {
+    const response = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
+    const acquisition = response.sections.find((section) => section.kind === "acquisition")!;
+    const record = (acquisition.data!.records as Record<string, unknown>[])[0]!;
+    record.region = "Liurnia";
+    record.location = "Liurnia :: Dark Moon Greatsword - near Cathedral of Manus Celes";
+    record.region_zh = "湖之利耶尼亚";
+    record.location_zh = "玛努斯·瑟利斯大教堂附近";
+    const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
+    const { container, dispose } = mount(api);
+    await rendered(container);
+
+    const card = container.querySelector<HTMLElement>(".acquisition-card")!;
+    expect(card.querySelector(":scope > p")?.textContent).toBe("湖之利耶尼亚 · 玛努斯·瑟利斯大教堂附近");
+    const original = card.querySelector<HTMLDetailsElement>(".acquisition-original")!;
+    expect(original.open).toBe(false);
+    expect(original.textContent).toContain("Cathedral of Manus Celes");
+    dispose();
+  });
+
+  it("deduplicates formal aliases and groups English evidence under Chinese evidence", async () => {
+    const response = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
+    response.entry.aliases = ["暗月大剑", "Dark Moon Greatsword", "月之大剑"];
+    const evidence = response.sections.find((section) => section.kind === "evidence")!;
+    evidence.data!.items = [
+      {
+        evidence_id: "zh",
+        evidence_type: "chunk",
+        text: "暗月大剑\n中文说明",
+        context_excerpt: "暗月大剑\n中文说明",
+        title: "暗月大剑 · 物品说明（简体中文）",
+        language: "zh",
+        evidence_kind: "物品说明",
+        source_summary: "游戏内文本",
+        related_entities: [{ entity_id: response.entry.entity_id, name_zh: "暗月大剑", name_en: "Dark Moon Greatsword", role: "当前词条" }],
+        source_refs: [],
+      },
+      {
+        evidence_id: "en",
+        evidence_type: "chunk",
+        text: "Dark Moon Greatsword\nEnglish description",
+        context_excerpt: "Dark Moon Greatsword\nEnglish description",
+        title: "Dark Moon Greatsword · 物品说明（英文）",
+        language: "en",
+        evidence_kind: "物品说明",
+        source_summary: "游戏内文本",
+        related_entities: [{ entity_id: response.entry.entity_id, name_zh: "暗月大剑", name_en: "Dark Moon Greatsword", role: "当前词条" }],
+        source_refs: [],
+      },
+    ];
+    const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
+    const { container, dispose } = mount(api);
+    await rendered(container);
+
+    expect(container.textContent).toContain("也称：月之大剑");
+    expect(container.textContent).not.toContain("也称：暗月大剑");
+    expect(container.querySelectorAll(".detail-evidence")).toHaveLength(1);
+    expect(container.textContent).toContain("查看英文原文");
+    expect(container.querySelector<HTMLAnchorElement>(".detail-evidence__entity")?.getAttribute("href"))
+      .toBe("#/entry/er%3Aweapon%3Adark-moon-greatsword");
+    dispose();
+  });
+
+  it("shows merged variants and expands the complete dialogue text", async () => {
+    const response = structuredClone(fixtureEntryDetail("er:character:ranni"));
+    const evidence = response.sections.find((section) => section.kind === "evidence")!;
+    evidence.data!.items = [
+      {
+        evidence_id: "dialogue",
+        evidence_type: "chunk",
+        text: "第一句。\n第二句。\n第三句。",
+        context_excerpt: "第一句。",
+        title: "说话者待确认 · 对话片段 · 与魔女菈妮相关（简体中文）",
+        language: "zh",
+        evidence_kind: "对话片段",
+        source_summary: "游戏内简体中文对话 · 角色台词 · 3 条连续记录",
+        complete_text: true,
+        merged_evidence_count: 3,
+        variant_labels: ["锋利", "雷电"],
+        related_entities: [{ entity_id: response.entry.entity_id, name_zh: "魔女菈妮", role: "文本关联词条" }],
+        source_refs: [],
+      },
+    ];
+    const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
+    const { container, dispose } = mount(api, "er:character:ranni");
+    await rendered(container);
+
+    expect(container.textContent).toContain("完整对话");
+    expect(container.textContent).toContain("已合并 3 个同文版本");
+    expect(container.textContent).toContain("版本：锋利");
+    expect(container.querySelector(".detail-evidence__dialogue")?.textContent)
+      .toBe("第一句。\n第二句。\n第三句。");
     dispose();
   });
 

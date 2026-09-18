@@ -1,6 +1,6 @@
 # P6 前端壳运行与回滚
 
-P6 新前端位于 `web/`，使用无框架 Vite + TypeScript。当前已完成设计系统、hash 路由、同源 REST client、基础状态、业务检索页、类型化词条详情页、人物关系双视图、双向制作链和 REST/MCP 接入页；旧 `demo/` 未被替换或删除。
+P6 新前端位于 `web/`，使用无框架 Vite + TypeScript。当前已完成设计系统、hash 路由、同源 REST client、基础状态、业务检索页、类型化词条详情页、人物关系双视图、双向制作链和证据问答聊天页；旧 `demo/` 未被替换或删除。
 
 ## 构建与验证
 
@@ -21,7 +21,14 @@ enabled = true
 default_entry = true
 ```
 
-随后重启 `elden-rag serve`，新壳位于 `/ui/`。hash 路由不需要服务端 fallback：`/ui/#/search`、`/ui/#/entry/{encoded_entity_id}` 与 `/ui/#/integrations` 均由同一静态入口加载。浏览器 API 默认同源访问 `/v1`。
+`local-full` 启动前必须在同一个 PowerShell 窗口声明本机数据根，否则进程虽然可以展示 UI，但检索索引会保持未就绪：
+
+```powershell
+$env:ELDEN_RAG_DATA_ROOT = (Resolve-Path .\data).Path
+uv run elden-rag serve --config config/rag/local-full.toml --host 127.0.0.1 --port 8000
+```
+
+新壳位于 `/ui/`。hash 路由不需要服务端 fallback：`/ui/#/search`、`/ui/#/entry/{encoded_entity_id}`、`/ui/#/integrations` 与 `/ui/#/settings` 均由同一静态入口加载。浏览器 API 默认同源访问 `/v1`。
 
 根路径只会以 307 跳转到 `/ui/`；`/v1`、`/mcp` 和 `/ui` 的路由不变。`default_entry` 只有在 `enabled = true` 时才合法，并且生产 build 缺失时不会生效，因此挂载旧 Demo 的进程仍会回落到旧入口。灰度时可先保留 `enabled = true`、设置 `default_entry = false`，只通过 `/ui/` 验证新壳。
 
@@ -47,11 +54,13 @@ default_entry = true
 
 物品类详情使用 `crafting_direction=inputs|outputs` 区分“由什么制作”和“可做成什么”，默认同时查询；`crafting_cursor` 只使用 `/crafting` 返回的服务端游标。卡片明确显示材料用量、每次产出量、游戏版本和制作笔记状态，并把材料与产物名称链接到对应详情页。`empty` 与 `restricted_by_profile` 分开呈现，未映射制作笔记不会被猜测成已解锁或无需笔记。
 
-## REST 与 MCP 接入页
+## 证据问答聊天页
 
-`#/integrations` 从 `/v1/diagnostics` 的安全投影读取当前 profile、build、索引状态，以及 REST、详情、UI、MCP HTTP 和 MCP stdio 能力。`local-full` 与 `public-demo` 使用不同的资料范围提示；MCP HTTP 或 stdio 关闭时，对应配置仍可核对但复制按钮会禁用。索引未就绪不会被误报成网络失败。
+`#/integrations` 保留原 hash 以兼容既有链接，但顶部入口显示为“问答”。页面先从 `/v1/diagnostics` 的安全投影判断回答 Provider 是否就绪；就绪后，每条消息独立调用同源 `/v1/answer`，展示证据约束回答、模型标识和可展开引用。界面历史只存在当前页面内存，刷新即清空，也不会把历史回答当作下一条问题的事实来源。
 
-页面提供当前同源 REST base、OpenAPI、交互文档、固定 `/mcp` 地址和 `uv run elden-rag mcp-stdio` 相对命令示例，并列出六个只读工具与两个资源。浏览器不会执行 MCP，不请求或保存 token，也不显示本机绝对路径、数据根、内部记录标识或专有正文。复制成功有 `aria-live` 反馈；Clipboard API 缺失或权限被拒绝时，会自动选中配置供用户按 `Ctrl+C` 手动复制。
+Provider 未启用时，页面引导到 `#/settings`。设置页首期只提供 DeepSeek 官方预设：地址固定为 `https://api.deepseek.com`，默认 `deepseek-flash`，可切换 `deepseek-v4-pro`，不接受任意第三方 URL。密钥通过同源 `/v1/settings/answering` 写入当前后端进程内存，保存后无需重启；页面不写浏览器存储、不回显密钥，服务重启即失效。该接口只允许 `local-full` 的本机回环请求，且修改请求的 `Origin` 必须同源；`public-demo` 返回受限状态。清除网页配置后恢复服务启动时的 Provider，因此原有 TOML + 环境变量方式继续作为高级兼容入口。
+
+设置页会明确提示：回答过程会把本地检索出的相关资料片段发送给 DeepSeek。远程响应仍经过本地结构化输出解析、证据 ID 边界和引用审计，失败时只显示安全错误与结构化降级信息。
 
 如果 `web/dist/index.html` 缺失，即使开关为 `true` 也不会挂载 `/ui`，REST、MCP 与旧 Demo 继续工作；服务状态分别记录 `ui_enabled=true` 与 `ui_available=false`，不会回传本地绝对路径。
 

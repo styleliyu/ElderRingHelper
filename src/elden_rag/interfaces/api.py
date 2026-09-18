@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any, Literal
 
@@ -10,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from mcp.server import MCPServer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.staticfiles import StaticFiles
 
 from elden_rag.application import (
@@ -24,12 +25,17 @@ from elden_rag.application import (
     HealthResponse,
     SearchResponse,
     SearchService,
+    RetryPolicy,
     VersionResponse,
+    CraftingService,
+    EntryDetailService,
+    RelationGraphService,
 )
 from elden_rag.config import (
     ConfigurationError,
     DetailConfig,
     McpConfig,
+    Profile,
     UiConfig,
     load_config,
 )
@@ -44,7 +50,7 @@ from elden_rag.interfaces.mcp import (
 )
 from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
-from elden_rag.storage import RepositoryVersionError
+from elden_rag.storage import DetailReadOnlyRepository, RepositoryVersionError
 
 
 class ErrorResponse(BaseModel):
@@ -124,7 +130,54 @@ class DiagnosticsResponse(BaseModel):
     profile: Literal["local-full", "public-demo"] | None = None
     retrieval: dict[str, Any] = Field(default_factory=dict)
     answering: dict[str, Any] = Field(default_factory=dict)
+    detail: dict[str, Any] = Field(default_factory=dict)
     capabilities: IntegrationCapabilities
+
+
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_DEFAULT_MODEL = "deepseek-flash"
+DEEPSEEK_MODELS = (DEEPSEEK_DEFAULT_MODEL, "deepseek-v4-pro")
+
+
+class AnsweringSettingsUpdate(BaseModel):
+    """A deliberately narrow, local-only DeepSeek session configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["deepseek"] = "deepseek"
+    model: Literal["deepseek-flash", "deepseek-v4-pro"] = DEEPSEEK_DEFAULT_MODEL
+    credential: SecretStr
+    allow_local_text: Literal[True]
+
+    @field_validator("credential")
+    @classmethod
+    def validate_credential(cls, value: SecretStr) -> SecretStr:
+        secret = value.get_secret_value()
+        if not secret or secret != secret.strip() or len(secret) > 512:
+            raise ValueError("credential must be 1-512 non-whitespace characters")
+        if any(character in "\r\n\x00" for character in secret):
+            raise ValueError("credential contains unsupported characters")
+        return value
+
+
+class AnsweringSettingsResponse(BaseModel):
+    """Secret-free state for the browser settings page."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["deepseek"] = "deepseek"
+    display_name: str = "DeepSeek"
+    base_url: str = DEEPSEEK_BASE_URL
+    models: list[str] = Field(default_factory=lambda: list(DEEPSEEK_MODELS))
+    selected_model: str = DEEPSEEK_DEFAULT_MODEL
+    configured: bool
+    source: Literal["session", "startup", "none"]
+    active_provider: str | None = None
+    active_model: str | None = None
+    session_only: bool = True
+    local_only: bool = True
+    search_ready: bool
+    recovery_commands: list[str] = Field(default_factory=list)
 
 
 # Keep the transport name available to integrations while the domain model
@@ -155,9 +208,9 @@ class _McpNoSlashMiddleware:
 def _error(
     *, code: str, message: str, status_code: int, build_id: str | None = None
 ) -> JSONResponse:
-    payload = ErrorResponse(
-        build_id=build_id, code=code, message=message
-    ).model_dump(mode="json")
+    payload = ErrorResponse(build_id=build_id, code=code, message=message).model_dump(
+        mode="json"
+    )
     return JSONResponse(status_code=status_code, content=payload)
 
 
@@ -213,9 +266,13 @@ def create_app(
     runtime_config = None
     if facade is not None:
         if service is not None and facade.search_service is not service:
-            raise ValueError("facade and service must reference the same search service")
+            raise ValueError(
+                "facade and service must reference the same search service"
+            )
         if answer_service is not None or answer_runtime is not None:
-            raise ValueError("facade cannot be combined with answer_service or answer_runtime")
+            raise ValueError(
+                "facade cannot be combined with answer_service or answer_runtime"
+            )
         if config_path is not None:
             runtime_config = load_config(config_path)
         service = facade.search_service
@@ -229,7 +286,13 @@ def create_app(
                 config_path=config_path,
                 project_root=project_root,
             )
-        except (ConfigurationError, RepositoryVersionError, FileNotFoundError, OSError, ValueError):
+        except (
+            ConfigurationError,
+            RepositoryVersionError,
+            FileNotFoundError,
+            OSError,
+            ValueError,
+        ):
             # Keep absolute paths and manifest internals out of HTTP errors.
             # The CLI retains the detailed local diagnostic for operators.
             startup_error = "validated search index is unavailable"
@@ -243,32 +306,84 @@ def create_app(
             answer_runtime = AnswerRuntime(answer_service)
         elif service is not None:
             answer_runtime = AnswerRuntime.from_config(service, runtime_config)
+    detail_projection_service: SearchService | None = None
+    detail_diagnostics: dict[str, Any] = {"status": "disabled"}
+    configured_detail = (
+        runtime_config.detail if runtime_config is not None else DetailConfig()
+    )
+    if (
+        facade is None
+        and service is not None
+        and runtime_config is not None
+        and runtime_config.profile is Profile.LOCAL_FULL
+        and configured_detail.enabled
+    ):
+        detail_root = (Path(project_root) / configured_detail.output_root).resolve()
+        try:
+            detail_repository = DetailReadOnlyRepository.open_current(detail_root)
+            detail_projection_service = SearchService(
+                detail_repository,
+                profile=Profile.LOCAL_FULL,
+                owns_repository=True,
+            )
+            counts = detail_repository.counts()
+            detail_diagnostics = {
+                "status": "ready",
+                "schema_version": detail_repository.database_schema_version,
+                "build_id": detail_repository.build_id,
+                "recipes": counts.get("recipes", 0),
+                "recipe_ingredients": counts.get("recipe_ingredients", 0),
+                "relations": counts.get("relations", 0),
+                "crafting_ready": "recipes" in counts
+                and "recipe_ingredients" in counts,
+            }
+        except (RepositoryVersionError, FileNotFoundError, OSError, ValueError):
+            detail_diagnostics = {
+                "status": "schema_unavailable",
+                "schema_version": 1,
+                "crafting_ready": False,
+                "message": "schema v2 详情库尚未构建或未通过校验",
+            }
     if facade is None:
-        facade = KnowledgeFacade(
-            service,
-            answer_runtime=answer_runtime,
-            startup_error=startup_error,
-        )
+        if detail_projection_service is not None:
+            facade = KnowledgeFacade(
+                service,
+                answer_runtime=answer_runtime,
+                startup_error=startup_error,
+                entry_detail_service=EntryDetailService(detail_projection_service),
+                relation_graph_service=RelationGraphService(detail_projection_service),
+                crafting_service=CraftingService(detail_projection_service),
+            )
+        else:
+            facade = KnowledgeFacade(
+                service,
+                answer_runtime=answer_runtime,
+                startup_error=startup_error,
+            )
 
     mcp_config = runtime_config.mcp if runtime_config is not None else McpConfig()
-    detail_config = runtime_config.detail if runtime_config is not None else DetailConfig()
-    ui_config = runtime_config.ui if runtime_config is not None else UiConfig()
-    effective_mcp_enabled = (
-        mcp_config.enabled if mcp_enabled is None else mcp_enabled
+    detail_config = (
+        runtime_config.detail if runtime_config is not None else DetailConfig()
     )
+    ui_config = runtime_config.ui if runtime_config is not None else UiConfig()
+    effective_mcp_enabled = mcp_config.enabled if mcp_enabled is None else mcp_enabled
     effective_mcp_http_enabled = (
-        mcp_config.http_enabled
-        if mcp_http_enabled is None
-        else mcp_http_enabled
+        mcp_config.http_enabled if mcp_http_enabled is None else mcp_http_enabled
     )
     effective_detail_enabled = (
         detail_config.enabled if detail_enabled is None else detail_enabled
     )
+    if (
+        detail_enabled is None
+        and runtime_config is not None
+        and runtime_config.profile is Profile.LOCAL_FULL
+        and detail_config.enabled
+        and detail_diagnostics.get("status") != "ready"
+    ):
+        effective_detail_enabled = False
     effective_ui_enabled = ui_config.enabled if ui_enabled is None else ui_enabled
     effective_ui_default_entry = (
-        ui_config.default_entry
-        if ui_default_entry is None
-        else ui_default_entry
+        ui_config.default_entry if ui_default_entry is None else ui_default_entry
     )
     if type(effective_mcp_enabled) is not bool:
         raise TypeError("mcp_enabled must be a boolean when provided")
@@ -310,6 +425,8 @@ def create_app(
             active = app.state.search_service
             if owns_service and active is not None:
                 active.close()
+            if detail_projection_service is not None:
+                detail_projection_service.close()
 
     app = FastAPI(
         title="Elden RAG Search and Answer API",
@@ -320,8 +437,12 @@ def create_app(
     )
     app.state.search_service = service
     app.state.answer_runtime = answer_runtime
+    app.state.startup_answer_runtime = answer_runtime
+    app.state.answer_settings_override = None
     app.state.knowledge_facade = facade
     app.state.startup_error = startup_error
+    app.state.detail_projection_service = detail_projection_service
+    app.state.detail_diagnostics = detail_diagnostics
     app.state.mcp_config = mcp_config
     app.state.detail_config = detail_config
     app.state.ui_config = ui_config
@@ -329,12 +450,8 @@ def create_app(
     app.state.ui_enabled = effective_ui_enabled
     app.state.ui_default_entry = effective_ui_default_entry
     app.state.mcp_enabled = effective_mcp_enabled
-    app.state.mcp_http_enabled = (
-        effective_mcp_enabled and effective_mcp_http_enabled
-    )
-    app.state.mcp_stdio_enabled = (
-        effective_mcp_enabled and mcp_config.stdio_enabled
-    )
+    app.state.mcp_http_enabled = effective_mcp_enabled and effective_mcp_http_enabled
+    app.state.mcp_stdio_enabled = effective_mcp_enabled and mcp_config.stdio_enabled
     app.state.mcp_server = active_mcp_server
     app.state.mcp_http_app = mcp_http_app
 
@@ -345,6 +462,7 @@ def create_app(
     app.state.ui_available = ui_available
     app.state.ui_default_active = ui_available and effective_ui_default_entry
     if app.state.ui_default_active:
+
         @app.get("/", include_in_schema=False)
         async def ui_default_entry_redirect() -> RedirectResponse:
             return RedirectResponse(url="/ui/", status_code=307)
@@ -370,6 +488,85 @@ def create_app(
                 detail=app.state.startup_error or "search index is not ready",
             )
         return active
+
+    def require_answering_settings_access(
+        request: Request,
+        *,
+        mutation: bool,
+    ) -> KnowledgeFacade:
+        active_facade = require_facade()
+        profile = (
+            runtime_config.profile.value
+            if runtime_config is not None
+            else active_facade.profile
+        )
+        if profile != Profile.LOCAL_FULL.value:
+            raise HTTPException(
+                status_code=403,
+                detail="answering settings are available only in local-full mode",
+            )
+
+        client_host = request.client.host.casefold() if request.client else ""
+        is_loopback = client_host in {"localhost", "testclient"}
+        if not is_loopback:
+            try:
+                is_loopback = ip_address(client_host).is_loopback
+            except ValueError:
+                is_loopback = False
+        if not is_loopback:
+            raise HTTPException(
+                status_code=403,
+                detail="answering settings are available only from this device",
+            )
+
+        if mutation and (origin := request.headers.get("origin")):
+            host = request.headers.get("host", "").casefold()
+            expected_origin = f"{request.url.scheme}://{host}".rstrip("/")
+            if origin.casefold().rstrip("/") != expected_origin:
+                raise HTTPException(
+                    status_code=403,
+                    detail="answering settings require a same-origin request",
+                )
+        return active_facade
+
+    def answering_settings_state() -> AnsweringSettingsResponse:
+        active_facade = require_facade()
+        search_ready = active_facade.search_service is not None
+        runtime = active_facade.answer_runtime
+        answering: dict[str, Any] = {}
+        if runtime is not None:
+            try:
+                value = runtime.diagnostics().get("answering", {})
+                if isinstance(value, dict):
+                    answering = value
+            except Exception:
+                answering = {}
+        configured = answering.get("status") == "ready"
+        override = app.state.answer_settings_override
+        source: Literal["session", "startup", "none"]
+        if isinstance(override, dict):
+            source = "session"
+            selected_model = str(override.get("model") or DEEPSEEK_DEFAULT_MODEL)
+        else:
+            source = "startup" if configured else "none"
+            selected_model = DEEPSEEK_DEFAULT_MODEL
+        return AnsweringSettingsResponse(
+            selected_model=selected_model,
+            configured=configured,
+            source=source,
+            active_provider=answering.get("provider_id"),
+            active_model=answering.get("model_id"),
+            search_ready=search_ready,
+            recovery_commands=(
+                []
+                if search_ready
+                else [
+                    "$env:ELDEN_RAG_DATA_ROOT = (Resolve-Path .\\data).Path",
+                    "uv run elden-rag serve --config config/rag/local-full.toml "
+                    "--host 127.0.0.1 --port 8000",
+                ]
+            ),
+        )
 
     def active_build_id() -> str | None:
         active = app.state.knowledge_facade
@@ -401,9 +598,14 @@ def create_app(
     async def request_validation_handler(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        message = (
+            "answering settings request is invalid"
+            if request.url.path == "/v1/settings/answering"
+            else str(exc)
+        )
         return _error(
             code="invalid_request",
-            message=str(exc),
+            message=message,
             status_code=422,
             build_id=active_build_id(),
         )
@@ -421,9 +623,7 @@ def create_app(
     async def repository_handler(
         request: Request, exc: RepositoryVersionError
     ) -> JSONResponse:
-        return _error(
-            code="index_not_ready", message=str(exc), status_code=503
-        )
+        return _error(code="index_not_ready", message=str(exc), status_code=503)
 
     @app.exception_handler(HTTPException)
     async def http_handler(request: Request, exc: HTTPException) -> JSONResponse:
@@ -454,7 +654,10 @@ def create_app(
         response_model=AnswerResponse,
         responses={
             422: {"model": ErrorResponse, "description": "Invalid request"},
-            503: {"model": ErrorResponse, "description": "Index or answer runtime not ready"},
+            503: {
+                "model": ErrorResponse,
+                "description": "Index or answer runtime not ready",
+            },
         },
     )
     def answer(body: AnswerRequest) -> AnswerResponse:
@@ -580,6 +783,7 @@ def create_app(
             {
                 **payload,
                 "profile": profile,
+                "detail": app.state.detail_diagnostics,
                 "capabilities": {
                     "rest": True,
                     "detail": app.state.detail_enabled,
@@ -592,6 +796,58 @@ def create_app(
             }
         )
 
+    @app.get(
+        "/v1/settings/answering",
+        response_model=AnsweringSettingsResponse,
+    )
+    def get_answering_settings(request: Request) -> AnsweringSettingsResponse:
+        require_answering_settings_access(request, mutation=False)
+        return answering_settings_state()
+
+    @app.put(
+        "/v1/settings/answering",
+        response_model=AnsweringSettingsResponse,
+    )
+    def update_answering_settings(
+        request: Request,
+        body: AnsweringSettingsUpdate,
+    ) -> AnsweringSettingsResponse:
+        active_facade = require_answering_settings_access(request, mutation=True)
+        search_service = active_facade.search_service
+        if search_service is None:
+            raise HTTPException(status_code=503, detail="search index is not ready")
+        current_runtime = active_facade.answer_runtime
+        retry_policy = (
+            current_runtime.retry_policy
+            if current_runtime is not None
+            else RetryPolicy()
+        )
+        runtime = AnswerRuntime.from_openai_compatible(
+            search_service,
+            credential=body.credential.get_secret_value(),
+            model_id=body.model,
+            base_url=DEEPSEEK_BASE_URL,
+            provider_id="deepseek",
+            retry_policy=retry_policy,
+            allow_proprietary_text=True,
+        )
+        active_facade.set_answer_runtime(runtime)
+        app.state.answer_runtime = runtime
+        app.state.answer_settings_override = {"model": body.model}
+        return answering_settings_state()
+
+    @app.delete(
+        "/v1/settings/answering",
+        response_model=AnsweringSettingsResponse,
+    )
+    def clear_answering_settings(request: Request) -> AnsweringSettingsResponse:
+        active_facade = require_answering_settings_access(request, mutation=True)
+        startup_runtime = app.state.startup_answer_runtime
+        active_facade.set_answer_runtime(startup_runtime)
+        app.state.answer_runtime = startup_runtime
+        app.state.answer_settings_override = None
+        return answering_settings_state()
+
     @app.get("/v1/version", response_model=VersionResponse)
     def version() -> VersionResponse:
         return require_facade().version_info()
@@ -603,6 +859,8 @@ __all__ = [
     "AnswerRequest",
     "AnswerBody",
     "AnswerResponse",
+    "AnsweringSettingsResponse",
+    "AnsweringSettingsUpdate",
     "DiagnosticResponse",
     "DiagnosticsResponse",
     "ErrorResponse",

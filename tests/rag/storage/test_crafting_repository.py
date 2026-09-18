@@ -46,7 +46,7 @@ def test_crafting_build_is_complete_deterministic_and_bidirectional(tmp_path: Pa
     assert first.manifest.model_dump(mode="json") == second.manifest.model_dump(mode="json")
     assert first_database_hash == _sha256(second.database_path)
     assert RAG_MANIFEST.read_bytes() == rag_before
-    assert first.manifest.counts["entities"] == 4285
+    assert first.manifest.counts["entities"] == 4481
     assert first.manifest.counts["detail_records"] == 1626
     assert first.manifest.counts["recipes"] == 187
     assert first.manifest.counts["recipe_ingredients"] == 458

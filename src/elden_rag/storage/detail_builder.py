@@ -8,6 +8,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -29,6 +30,7 @@ from elden_rag.storage.sqlite_builder import (
     _SourceCatalog,
     _artifact_record,
     _canonical,
+    _content_input_manifest,
     _file_hash,
     _json,
 )
@@ -189,7 +191,13 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 f"first={first.entity_id}: {first.reason}"
             )
 
-        build_id = self._detail_build_id(assets.build_id, detail_import, recipe_import)
+        p0_input_manifest = _content_input_manifest(assets.snapshot.report.input_manifest)
+        build_id = self._detail_build_id(
+            assets.build_id,
+            detail_import,
+            recipe_import,
+            p0_input_manifest=p0_input_manifest,
+        )
         build_snapshot = replace(assets.snapshot, entities=entities)
         build_assets = replace(assets, snapshot=build_snapshot, build_id=build_id)
         source_catalog = _SourceCatalog(build_id)
@@ -251,7 +259,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 "contexts": list(self.detail_importer.contexts),
                 "crafting_enabled": recipe_import is not None,
             },
-            "input_manifest": assets.snapshot.report.input_manifest.model_dump(mode="json"),
+            "input_manifest": p0_input_manifest,
             "detail_input_manifest": detail_import.manifest.model_dump(mode="json"),
             "source_artifacts": source_artifacts,
             "counts": counts,
@@ -311,11 +319,14 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         base_build_id: str,
         detail_import: Any,
         recipe_import: Any | None = None,
+        *,
+        p0_input_manifest: Mapping[str, Any] | None = None,
     ) -> str:
         seed = {
             "base_build_id": base_build_id,
             "detail_input_manifest": detail_import.manifest.model_dump(mode="json"),
             "records": [record.record_id for record in detail_import.records],
+            "p0_input_manifest": p0_input_manifest,
         }
         if recipe_import is not None:
             seed["recipe_input_manifest"] = recipe_import.manifest.model_dump(mode="json")

@@ -45,6 +45,32 @@ class FakeRepository:
                 rows.append({**item, "entity": self.entities[item["entity_id"]]})
         return tuple(rows[:limit])
 
+    def find_name_contains(self, query: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
+        normalized = "".join(query.casefold().split())
+        rows = []
+        for entity in self.entities.values():
+            for alias_type in ("name_zh", "name_en"):
+                value = str(entity.get(alias_type) or "")
+                candidate = "".join(value.casefold().split())
+                if normalized not in candidate:
+                    continue
+                rows.append(
+                    {
+                        "entity_id": entity["entity_id"],
+                        "alias": value,
+                        "alias_type": alias_type,
+                        "match_kind": (
+                            "exact"
+                            if candidate == normalized
+                            else "prefix"
+                            if candidate.startswith(normalized)
+                            else "contains"
+                        ),
+                        "entity": entity,
+                    }
+                )
+        return tuple(rows[:limit])
+
     def chunks_for_entity(self, entity_id: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
         return ({"evidence_id": f"evidence:{entity_id}"},)[:limit]
 
@@ -96,6 +122,8 @@ class FakeRepository:
                 "fp_cost": 28.0,
                 "stamina_cost": None,
                 "upgrade_level": None,
+                "damage_types": {"magic": 100},
+                "status_buildup": {"frost": 55},
             },
             {
                 "stat_id": "stat:flame:pvp",
@@ -105,6 +133,8 @@ class FakeRepository:
                 "fp_cost": 99.0,
                 "stamina_cost": None,
                 "upgrade_level": None,
+                "damage_types": None,
+                "status_buildup": None,
             },
         )
         yield from rows[:limit] if limit else rows
@@ -136,6 +166,52 @@ def test_exact_retriever_keeps_alias_provenance_and_type_filter() -> None:
     assert result[0].diagnostics["matched_values"] == ("黑刀",)
 
 
+def test_exact_retriever_supports_bounded_single_cjk_name_contains() -> None:
+    result = ExactRetriever(FakeRepository()).retrieve(SearchRequest("刀"))
+
+    assert [item.entity_id for item in result] == ["er:weapon:black-knife"]
+    assert result[0].matched_fields == ("name_zh",)
+    assert result[0].diagnostics["name_match_kinds"] == ("contains",)
+    assert result[0].reasons == ("名称包含命中 name_zh: 黑刀",)
+
+
+def test_exact_retriever_hydrates_evidence_only_after_result_limit() -> None:
+    repository = FakeRepository()
+    repository.entities = {
+        f"er:weapon:dragon-{index:03d}": {
+            "entity_id": f"er:weapon:dragon-{index:03d}",
+            "entity_type": "weapon",
+            "name_zh": f"龙兵器{index:03d}",
+            "name_en": f"Dragon Weapon {index:03d}",
+            "is_dlc": 0,
+        }
+        for index in range(50)
+    }
+    repository.aliases = []
+    hydrated: list[str] = []
+    batch_calls: list[tuple[str, ...]] = []
+    original = repository.chunks_for_entity
+
+    def counted(entity_id: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
+        hydrated.append(entity_id)
+        return original(entity_id, limit=limit)
+
+    repository.chunks_for_entity = counted  # type: ignore[method-assign]
+
+    def batch(entity_ids, *, limit: int = 100):
+        ids = tuple(entity_ids)
+        batch_calls.append(ids)
+        return {entity_id: original(entity_id, limit=limit) for entity_id in ids}
+
+    repository.chunks_for_entities = batch  # type: ignore[attr-defined]
+
+    result = ExactRetriever(repository).retrieve(SearchRequest("龙", limit=3))
+
+    assert len(result) == 3
+    assert batch_calls == [tuple(item.entity_id for item in result)]
+    assert hydrated == []
+
+
 def test_structured_retriever_is_context_safe_and_explains_theme() -> None:
     retriever = StructuredRetriever(FakeRepository())
     result = retriever.retrieve(
@@ -148,6 +224,77 @@ def test_structured_retriever_is_context_safe_and_explains_theme() -> None:
         SearchRequest("火焰啊赐予我力量PvP专用数值", stat_context="pvp")
     )
     assert pvp[0].evidence_ids == ("stat:flame:pvp",)
+
+
+def test_structured_retriever_filters_nested_damage_and_status_fields() -> None:
+    retriever = StructuredRetriever(FakeRepository())
+
+    frost = retriever.retrieve(
+        SearchRequest("冻伤", filters={"stat_field": "status_buildup.frost"})
+    )
+    assert [item.entity_id for item in frost] == ["er:item:flame"]
+    assert frost[0].matched_fields == ("stat.value",)
+    assert "status_buildup.frost" in frost[0].reasons[0]
+
+    magic = retriever.retrieve(
+        SearchRequest("魔力攻击力", filters={"stat_field": "damage_types.magic"})
+    )
+    assert [item.entity_id for item in magic] == ["er:item:flame"]
+
+
+def test_structured_mechanism_filter_intersects_greatsword_selector() -> None:
+    class GreatswordRepository(FakeRepository):
+        def __init__(self) -> None:
+            super().__init__()
+            self.entities.update(
+                {
+                    "er:weapon:moon": {
+                        "entity_id": "er:weapon:moon",
+                        "entity_type": "weapon",
+                        "name_zh": "暗月大剑",
+                        "name_en": "Dark Moon Greatsword",
+                        "is_dlc": 0,
+                    },
+                    "er:weapon:staff": {
+                        "entity_id": "er:weapon:staff",
+                        "entity_type": "weapon",
+                        "name_zh": "魔力手杖",
+                        "name_en": "Magic Staff",
+                        "is_dlc": 0,
+                    },
+                }
+            )
+
+        def iter_stats(self, *, limit: int | None = None):
+            rows = (
+                *tuple(super().iter_stats()),
+                {
+                    "stat_id": "stat:moon",
+                    "entity_id": "er:weapon:moon",
+                    "context": "shared",
+                    "damage_types": {"magic": 50},
+                    "status_buildup": None,
+                },
+                {
+                    "stat_id": "stat:staff",
+                    "entity_id": "er:weapon:staff",
+                    "context": "shared",
+                    "damage_types": {"magic": 50},
+                    "status_buildup": None,
+                },
+            )
+            yield from rows[:limit] if limit else rows
+
+    result = StructuredRetriever(GreatswordRepository()).retrieve(
+        SearchRequest(
+            "有魔力攻击力的大剑",
+            entity_types=("weapon",),
+            filters={"stat_field": "damage_types.magic"},
+        )
+    )
+
+    assert [item.entity_id for item in result] == ["er:weapon:moon"]
+    assert result[0].matched_fields == ("stat.value",)
 
 
 def test_bm25_and_channel_collection_preserve_channel_boundaries() -> None:

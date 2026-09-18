@@ -585,8 +585,10 @@ def _recorded_design_hash(execution_text: str) -> str | None:
 
 
 def _check_final_inputs(root: Path, p3_report: Mapping[str, Any]) -> tuple[list[_Check], dict[str, Any]]:
-    manifest = _read_json(root / "artifacts" / "rag" / "current-manifest.json")
-    build_id = str(manifest.get("active_build_id") or manifest.get("build_id") or "")
+    # P3 aggregates the immutable, formally accepted P1 evidence. A newer
+    # development build may be active for local feature work, but must never
+    # silently replace the frozen audit inputs.
+    build_id = "p1-4529453fc01e697b"
     report_root = root / "artifacts" / "rag" / build_id / "reports"
     p1 = _read_json(report_root / "p1-evaluation.json")
     p2 = _read_json(report_root / "p2-final-audited-v3.json")

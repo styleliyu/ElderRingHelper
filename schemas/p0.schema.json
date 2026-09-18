@@ -28,7 +28,7 @@
         "entity_id": {"type": "string", "minLength": 1},
         "game_id": {"type": ["string", "null"], "minLength": 1},
         "entity_type": {
-          "enum": ["character", "creature", "boss", "weapon", "armor", "shield", "talisman", "sorcery", "incantation", "ash_of_war", "spirit_ash", "consumable", "material", "location", "item"]
+          "enum": ["character", "creature", "boss", "weapon", "armor", "shield", "talisman", "sorcery", "incantation", "ash_of_war", "spirit_ash", "consumable", "material", "location", "item", "skill"]
         },
         "subcategory": {"type": "string", "minLength": 1},
         "name_zh": {"type": ["string", "null"]},

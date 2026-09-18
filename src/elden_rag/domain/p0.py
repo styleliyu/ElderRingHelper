@@ -24,6 +24,7 @@ EntityType = Literal[
     "material",
     "location",
     "item",
+    "skill",
 ]
 DataContext = Literal["shared", "pve", "pvp"]
 
@@ -89,6 +90,47 @@ class NumericStat(StrictModel):
     status_buildup: dict[str, Any] | None
     upgrade_level: int | None
     affinity: str | None
+    source_refs: tuple[SourceRef, ...] = Field(min_length=1)
+
+
+class WeaponSkillBinding(StrictModel):
+    schema_version: Literal[1]
+    relation_id: str = Field(min_length=1)
+    weapon_entity_id: str = Field(pattern=r"^er:weapon:.+$")
+    skill_entity_id: str = Field(pattern=r"^er:skill:.+$")
+    binding_kind: Literal["built_in", "ash_compatible", "variant", "unresolved"]
+    is_primary: bool
+    source_refs: tuple[SourceRef, ...] = Field(min_length=1)
+
+
+class SkillReferenceValue(StrictModel):
+    schema_version: Literal[1]
+    reference_id: str = Field(min_length=1)
+    skill_entity_id: str = Field(pattern=r"^er:skill:.+$")
+    weapon_entity_id: str | None = Field(default=None, pattern=r"^er:weapon:.+$")
+    action_label: str = Field(min_length=1)
+    fp_cost_display: str | None = None
+    poise_display: str | None = None
+    attack_display: str | None = None
+    special_modifier_display: str | None = None
+    stance_damage_display: str | None = None
+    damage_type_display: str | None = None
+    notes: str | None = None
+    game_version: str = Field(min_length=1)
+    source_kind: Literal["player_reference"]
+    source_credit: str = Field(min_length=1)
+    verification_status: Literal["manually_transcribed"]
+    source_refs: tuple[SourceRef, ...] = Field(min_length=1)
+
+
+class CreatureDropRelation(StrictModel):
+    schema_version: Literal[1]
+    relation_id: str = Field(min_length=1)
+    creature_entity_id: str = Field(pattern=r"^er:npc:.+$")
+    item_entity_id: str = Field(pattern=r"^er:(?:weapon|protector|accessory|goods|gem):.+$")
+    relation: Literal["may_drop"]
+    npc_param_ids: tuple[str, ...] = Field(min_length=1)
+    item_lot_ids: tuple[str, ...] = Field(min_length=1)
     source_refs: tuple[SourceRef, ...] = Field(min_length=1)
 
 
@@ -248,4 +290,7 @@ class P0DomainContract(StrictModel):
     acquisitions: tuple[Acquisition, ...]
     theme_tags: tuple[ThemeTag, ...]
     relationships: tuple[CharacterRelationship, ...]
+    weapon_skill_bindings: tuple[WeaponSkillBinding, ...] = ()
+    skill_reference_values: tuple[SkillReferenceValue, ...] = ()
+    creature_drop_relations: tuple[CreatureDropRelation, ...] = ()
     documents: tuple[TextDocument, ...]

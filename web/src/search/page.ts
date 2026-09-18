@@ -19,6 +19,18 @@ interface SearchPageOptions {
   copyText?: (value: string) => Promise<void>;
 }
 
+const PLAYER_CATEGORIES = [
+  ["装备", ["weapon", "shield", "armor", "talisman", "ash_of_war"]],
+  ["法术", ["sorcery", "incantation"]],
+  ["人物 / 生物", ["character", "creature", "boss"]],
+  ["地点", ["location"]],
+  ["材料 / 物品", ["material", "consumable", "item", "spirit_ash"]],
+] as const;
+
+function entityTypeLabel(value: string): string {
+  return ENTITY_TYPES.find(([entityType]) => entityType === value)?.[1] ?? value;
+}
+
 function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -94,22 +106,30 @@ function createSearchForm(state: SearchState): HTMLFormElement {
       ["base", "仅本体"],
       ["dlc", "仅 DLC"],
     ]),
-    selectField("数值语境", "stat_context", state.statContext, [
-      ["any", "自动"],
-      ["default_pve", "默认 PvE"],
-      ["shared", "共用"],
-      ["pve", "PvE"],
-      ["pvp", "PvP"],
-    ]),
   );
 
+  const categories = element("fieldset", "filter-fieldset category-fieldset");
+  categories.append(element("legend", undefined, "常用分类"));
+  const categoryGrid = element("div", "category-grid");
+  for (const [labelText, types] of PLAYER_CATEGORIES) {
+    const label = element("label", "category-chip");
+    const checkbox = element("input");
+    checkbox.type = "checkbox";
+    checkbox.dataset.entityTypes = types.join(",");
+    checkbox.checked = types.some((value) => state.entityTypes.includes(value));
+    label.append(checkbox, element("span", undefined, labelText));
+    categoryGrid.append(label);
+  }
+  categories.append(categoryGrid);
+  quickFilters.append(categories);
+
   const advanced = element("details", "advanced-filters");
-  const summary = element("summary", undefined, "实体类型与结构化筛选");
+  const summary = element("summary", undefined, "更多筛选");
   const hasAdvanced = state.entityTypes.length > 0 || Object.keys(state.filters).length > 0 || state.requireAllTerms;
   advanced.open = hasAdvanced;
 
   const typeFieldset = element("fieldset", "filter-fieldset");
-  typeFieldset.append(element("legend", undefined, "实体类型"));
+  typeFieldset.append(element("legend", undefined, "精确实体类型（可选）"));
   const typeGrid = element("div", "type-grid");
   for (const [value, labelText] of ENTITY_TYPES) {
     const label = element("label", "check-field");
@@ -123,17 +143,35 @@ function createSearchForm(state: SearchState): HTMLFormElement {
   }
   typeFieldset.append(typeGrid);
 
-  const structured = element("div", "structured-grid");
-  structured.append(
-    inputField("主题", "theme", state.filters.theme, { placeholder: "如：月、腐败" }),
-    inputField("子类型", "subtype", state.filters.subtype),
-    inputField("关系", "relation", state.filters.relation),
+  const acquisitionGroup = element("section", "filter-task-group");
+  acquisitionGroup.append(element("h3", undefined, "在哪里 / 如何获得"));
+  const acquisitionFields = element("div", "structured-grid");
+  acquisitionFields.append(
     inputField("区域", "region", state.filters.region),
     inputField("地点", "location", state.filters.location),
     inputField("获取类型", "acquisition_type", state.filters.acquisition_type),
+  );
+  acquisitionGroup.append(acquisitionFields);
+
+  const statGroup = element("details", "filter-task-group filter-task-group--nested");
+  statGroup.open = state.filters.stat_field !== undefined || state.filters.stat_min !== undefined || state.filters.stat_max !== undefined;
+  statGroup.append(element("summary", undefined, "按数值筛选"));
+  const statFields = element("div", "structured-grid");
+  statFields.append(
     inputField("数值字段", "stat_field", state.filters.stat_field, { placeholder: "如：weight" }),
     inputField("数值下限", "stat_min", state.filters.stat_min?.toString(), { type: "number", step: "any" }),
     inputField("数值上限", "stat_max", state.filters.stat_max?.toString(), { type: "number", step: "any" }),
+  );
+  statGroup.append(statFields);
+
+  const expertGroup = element("details", "filter-task-group filter-task-group--nested");
+  expertGroup.open = state.entityTypes.length > 0 || Boolean(state.filters.theme || state.filters.subtype || state.filters.relation) || state.requireAllTerms;
+  expertGroup.append(element("summary", undefined, "高级匹配"));
+  const expertFields = element("div", "structured-grid");
+  expertFields.append(
+    inputField("主题", "theme", state.filters.theme, { placeholder: "如：月、腐败" }),
+    inputField("子类型", "subtype", state.filters.subtype),
+    inputField("关系", "relation", state.filters.relation),
   );
 
   const allTerms = element("label", "check-field check-field--standalone");
@@ -143,7 +181,58 @@ function createSearchForm(state: SearchState): HTMLFormElement {
   allTermsInput.checked = state.requireAllTerms;
   allTerms.append(allTermsInput, element("span", undefined, "要求全部检索词命中"));
 
-  advanced.append(summary, typeFieldset, structured, allTerms);
+  expertGroup.append(typeFieldset, expertFields, allTerms);
+  advanced.append(summary, acquisitionGroup, statGroup, expertGroup);
+
+  const selected = element("div", "selected-filters");
+  selected.setAttribute("aria-label", "已选筛选条件");
+  const refreshSelected = (): void => {
+    selected.replaceChildren(element("span", "field__label", "已选条件"));
+    const controls: Array<{ label: string; input: HTMLInputElement | HTMLSelectElement }> = [...form.querySelectorAll<HTMLInputElement>("input[name=entity_type]:checked")]
+      .map((input) => ({ label: ENTITY_TYPES.find(([value]) => value === input.value)?.[1] ?? input.value, input }));
+    const named = [...form.querySelectorAll<HTMLInputElement>("input[name]:not([name=query]):not([name=entity_type])")]
+      .filter((input) => input.type !== "checkbox" && input.value.trim())
+      .map((input) => ({ label: `${input.closest("label")?.querySelector(".field__label")?.textContent ?? input.name}：${input.value}`, input }));
+    const scope = form.querySelector<HTMLSelectElement>("[name=content_scope]");
+    if (scope && scope.value !== "all") controls.push({ label: scope.selectedOptions[0]?.textContent ?? scope.value, input: scope });
+    const requireAll = form.querySelector<HTMLInputElement>("[name=require_all_terms]");
+    if (requireAll?.checked) controls.push({ label: "全部检索词命中", input: requireAll });
+    for (const item of [...controls, ...named]) {
+      const chip = element("button", "filter-chip", `${item.label} ×`);
+      chip.type = "button";
+      chip.addEventListener("click", () => {
+        if (item.input instanceof HTMLInputElement && item.input.type === "checkbox") item.input.checked = false;
+        else item.input.value = item.input instanceof HTMLSelectElement ? "all" : "";
+        refreshCategories();
+        refreshSelected();
+      });
+      selected.append(chip);
+    }
+    selected.hidden = selected.childElementCount === 1;
+  };
+  const exactTypeInputs = [...typeGrid.querySelectorAll<HTMLInputElement>("input[name=entity_type]")];
+  const categoryInputs = [...categoryGrid.querySelectorAll<HTMLInputElement>("input[data-entity-types]")];
+  const refreshCategories = (): void => {
+    for (const input of categoryInputs) {
+      const types = input.dataset.entityTypes?.split(",") ?? [];
+      input.checked = types.some((type) => exactTypeInputs.some((exact) => exact.value === type && exact.checked));
+    }
+  };
+  for (const input of categoryInputs) {
+    input.addEventListener("change", () => {
+      const types = input.dataset.entityTypes?.split(",") ?? [];
+      for (const exact of exactTypeInputs) if (types.includes(exact.value)) exact.checked = input.checked;
+      refreshSelected();
+    });
+  }
+  for (const input of exactTypeInputs) input.addEventListener("change", () => {
+    refreshCategories();
+    refreshSelected();
+  });
+  form.addEventListener("input", (event) => {
+    if (event.target instanceof HTMLInputElement && event.target.name !== "query") refreshSelected();
+  });
+  form.addEventListener("change", refreshSelected);
   const validation = element("p", "form-error");
   validation.id = "search-form-error";
   validation.setAttribute("role", "alert");
@@ -161,7 +250,8 @@ function createSearchForm(state: SearchState): HTMLFormElement {
   copyStatus.setAttribute("aria-live", "polite");
   actions.append(reset, copy, copyStatus);
 
-  form.append(primary, quickFilters, advanced, validation, actions);
+  form.append(primary, quickFilters, selected, advanced, validation, actions);
+  refreshSelected();
   return form;
 }
 
@@ -183,7 +273,7 @@ function stateFromForm(form: HTMLFormElement): SearchState {
     query: String(data.get("query") ?? "").trim(),
     entityTypes: data.getAll("entity_type").map(String),
     contentScope: String(data.get("content_scope") ?? "all") as SearchState["contentScope"],
-    statContext: String(data.get("stat_context") ?? "any") as SearchState["statContext"],
+    statContext: "any",
     requireAllTerms: data.get("require_all_terms") === "on",
     filters: {
       theme: optionalText(data, "theme"),
@@ -200,6 +290,28 @@ function stateFromForm(form: HTMLFormElement): SearchState {
 }
 
 function sourceLabel(evidence: SearchEvidence): string {
+  const source = evidence.source_refs.find((item) => typeof item.table === "string")
+    ?? evidence.source_refs[0];
+  if (source) {
+    const table = typeof source.table === "string" ? source.table : "";
+    const file = typeof source.file === "string" ? source.file : "";
+    const language = /zhocn/i.test(file) ? "简体中文" : /engus|english/i.test(file) ? "英文" : "";
+    let kind = "";
+    if (/TalkMsg/i.test(table)) kind = `游戏内${language}对话 · 角色台词`;
+    else if (/WeaponName/i.test(table)) kind = `游戏内${language}文本 · 武器名称与说明`;
+    else if (/GoodsName/i.test(table)) kind = `游戏内${language}文本 · 道具名称与说明`;
+    else if (/AccessoryName/i.test(table)) kind = `游戏内${language}文本 · 护符名称与说明`;
+    else if (/ProtectorName/i.test(table)) kind = `游戏内${language}文本 · 防具名称与说明`;
+    else if (/MagicName/i.test(table)) kind = `游戏内${language}文本 · 法术名称与说明`;
+    const recordIds = Array.isArray(source.record_ids)
+      ? source.record_ids.filter((value) => typeof value === "string" || typeof value === "number")
+      : [];
+    if (kind && recordIds.length === 1) return `${kind} · 记录 ${String(recordIds[0])}`;
+    if (kind && recordIds.length > 1) {
+      return `${kind} · ${recordIds.length} ${/TalkMsg/i.test(table) ? "条连续记录" : "条记录"}`;
+    }
+    if (kind) return kind;
+  }
   const releasable = evidence.publicly_releasable
     ?? evidence.source_refs.find((source) => typeof source.publicly_releasable === "boolean")?.publicly_releasable;
   if (releasable === true) return "公开来源";
@@ -238,7 +350,7 @@ function renderResultCard(result: SearchResult, weak = false): HTMLElement {
   const link = element("a", "result-link", result.display_name || result.entity_id);
   link.href = entryHash(result.entity_id);
   title.append(link);
-  heading.append(title, element("span", "entity-type", result.entity_type || "unknown"));
+  heading.append(title, element("span", "entity-type", entityTypeLabel(result.entity_type || "unknown")));
   card.append(heading);
 
   if (result.reasons.length) {
@@ -304,7 +416,7 @@ function renderResponse(
     for (const group of response.groups) {
       const section = element("section", "result-group");
       const heading = element("div", "result-group__heading");
-      heading.append(element("h2", undefined, group.name), element("span", "count-badge", String(group.total)));
+      heading.append(element("h2", undefined, entityTypeLabel(group.name)), element("span", "count-badge", String(group.total)));
       const grid = element("div", "result-grid");
       for (const result of group.results) grid.append(renderResultCard(result));
       section.append(heading, grid);
@@ -434,9 +546,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       else input.value = "";
     }
     const scope = form.querySelector<HTMLSelectElement>("[name=content_scope]");
-    const context = form.querySelector<HTMLSelectElement>("[name=stat_context]");
     if (scope) scope.value = "all";
-    if (context) context.value = "any";
     const advanced = form.querySelector<HTMLDetailsElement>("details");
     if (advanced) advanced.open = false;
     if (validation) validation.hidden = true;

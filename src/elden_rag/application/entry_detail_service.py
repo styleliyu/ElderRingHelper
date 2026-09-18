@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 import re
+import unicodedata
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -29,6 +30,9 @@ from elden_rag.domain.entry_detail import (
     DetailSectionKind,
     DetailSourceRef,
     DetailStat,
+    DropLinkedEntity,
+    DropRelationData,
+    DropRelationSection,
     EntryDetail,
     EntryDetailLinks,
     EntryDetailRequest,
@@ -38,6 +42,7 @@ from elden_rag.domain.entry_detail import (
     EquipmentSection,
     EvidenceData,
     EvidenceItem,
+    EvidenceRelatedEntity,
     EvidenceSection,
     GenericData,
     GenericSection,
@@ -51,6 +56,11 @@ from elden_rag.domain.entry_detail import (
     RelationshipSummarySection,
     SpellData,
     SpellSection,
+    SkillData,
+    SkillLinkedEntity,
+    SkillRecordData,
+    SkillReferenceValueData,
+    SkillSection,
     WeaponData,
     WeaponSection,
 )
@@ -79,6 +89,8 @@ class EntryDetailService:
             "evidence",
             "crafting",
             "generic",
+            "skill",
+            "drops",
         }
     )
     _ITEM_LIKE_TYPES: ClassVar[frozenset[str]] = frozenset(
@@ -134,12 +146,48 @@ class EntryDetailService:
         }
     )
     _WINDOWS_PATH = re.compile(r"(?i)(?<![\w])(?:[a-z]:[\\/]|\\\\)[^\s\"']+")
+    _ACQUISITION_OCCURRENCE = re.compile(r"\s*\((\d+)\)\s*$")
+    _ACQUISITION_UNCONFIRMED = re.compile(
+        r"\s*\(region unconfirmed\)\s*$", re.IGNORECASE
+    )
+    _REGION_ZH: ClassVar[dict[str, str]] = {
+        "Abyssal": "谷底森林",
+        "Ainsel River": "安瑟尔河",
+        "Altus": "亚坛高原",
+        "Ancient Ruins": "劳弗古遗迹",
+        "Belurat": "“塔之镇”贝瑞特",
+        "Caelid": "盖利德",
+        "Cerulean": "青蓝海岸",
+        "Consecrated Snowfield": "化圣雪原",
+        "Deeproot Depths": "深根底层",
+        "Enir Ilim": "艾尼尔·伊利姆",
+        "Ensis": "恩希斯城",
+        "Farum Azula": "逐渐崩毁的法姆·亚兹拉",
+        "Gravesite": "墓地平原",
+        "Haligtree": "米凯拉的圣树",
+        "Jagged Peak": "尖刺山",
+        "Leyndell": "王城罗德尔",
+        "Limgrave": "宁姆格福",
+        "Liurnia": "湖之利耶尼亚",
+        "Mohgwyn": "蒙格温王朝",
+        "Mountaintops of the Giants": "巨人山顶",
+        "Mt. Gelmir": "格密尔火山",
+        "Rauh Base": "劳弗古遗迹下方",
+        "Raya Lucaria Academy": "魔法学院雷亚卢卡利亚",
+        "Roundtable Hold": "圆桌厅堂",
+        "Scadu Altus": "幽影亚坛",
+        "Shadow Keep": "幽影城",
+        "Siofra River": "希芙拉河",
+        "Stormveil": "史东薇尔城",
+        "Weeping": "啜泣半岛",
+    }
 
     def __init__(self, search_service: Any) -> None:
         if search_service is None:
             raise TypeError("EntryDetailService requires a search service")
         self.search_service = search_service
         self._relation_graph_service = RelationGraphService(search_service)
+        self._name_zh_cache: dict[tuple[str, tuple[str, ...]], str | None] = {}
 
     @property
     def build_id(self) -> str | None:
@@ -246,6 +294,7 @@ class EntryDetailService:
             "location",
             "ash_of_war",
             "spirit_ash",
+            "skill",
         }:
             return normalized_type  # type: ignore[return-value]
         return "unknown"
@@ -276,6 +325,8 @@ class EntryDetailService:
             result.append("material")
         elif detail_kind == "location":
             result.append("location")
+        elif detail_kind == "skill":
+            result.append("skill")
         elif detail_kind == "unknown":
             result.append("generic")
 
@@ -345,6 +396,12 @@ class EntryDetailService:
                 entity,
             )
         )
+        skill_section = self._skill_section(request, entity)
+        if skill_section is not None:
+            sections_by_kind["skill"] = skill_section
+        drop_section = self._drop_relation_section(request, entity)
+        if drop_section is not None:
+            sections_by_kind["drops"] = drop_section
         if entity_type in self._ITEM_LIKE_TYPES and detail_kind != "unknown":
             sections_by_kind["acquisition"] = self._acquisition_section(
                 request,
@@ -356,9 +413,19 @@ class EntryDetailService:
                 entity.get("entity_id") or request.entity_id,
                 relations,
             )
-        sections_by_kind["evidence"] = self._evidence_section(request, evidence)
+        sections_by_kind["evidence"] = self._evidence_section(
+            request,
+            evidence,
+            entry,
+        )
 
-        default_kinds = self.section_kinds_for_entity(entity_type, subcategory)
+        default_kinds = list(self.section_kinds_for_entity(entity_type, subcategory))
+        if "skill" in sections_by_kind and "skill" not in default_kinds:
+            insert_at = default_kinds.index("evidence") if "evidence" in default_kinds else len(default_kinds)
+            default_kinds.insert(insert_at, "skill")
+        if "drops" in sections_by_kind and "drops" not in default_kinds:
+            insert_at = default_kinds.index("evidence") if "evidence" in default_kinds else len(default_kinds)
+            default_kinds.insert(insert_at, "drops")
         selected_kinds = self._selected_section_kinds(request, default_kinds)
         sections: list[EntryDetailSection] = []
         for kind in selected_kinds:
@@ -463,6 +530,8 @@ class EntryDetailService:
                     ),
                 )
             }
+        if detail_kind == "skill":
+            return {}
         if detail_kind == "unknown":
             sources = self._sources_for_rows((entity,))
             return {
@@ -477,6 +546,148 @@ class EntryDetailService:
                 )
             }
         return {}
+
+    def _skill_section(
+        self,
+        request: EntryDetailRequest,
+        entity: Mapping[str, Any],
+    ) -> SkillSection | None:
+        repository = getattr(self.search_service, "repository", None)
+        if repository is None:
+            return None
+        entity_id = self._safe_text(entity.get("entity_id")) or request.entity_id
+        entity_type = self._safe_text(entity.get("entity_type")) or ""
+        if entity_type == "skill":
+            skill_rows = [dict(entity)]
+        elif entity_type in {"weapon", "shield"} and hasattr(repository, "skills_for_weapon"):
+            skill_rows = [dict(row) for row in repository.skills_for_weapon(entity_id)]
+        else:
+            return None
+        if not skill_rows:
+            return None
+
+        records: list[SkillRecordData] = []
+        source_rows: list[Mapping[str, Any]] = []
+        for skill in skill_rows:
+            skill_entity_id = self._safe_text(
+                skill.get("skill_entity_id") or skill.get("entity_id")
+            )
+            if not skill_entity_id:
+                continue
+            weapons = (
+                tuple(repository.weapons_for_skill(skill_entity_id))
+                if hasattr(repository, "weapons_for_skill")
+                else ()
+            )
+            references = (
+                tuple(
+                    repository.skill_references(
+                        skill_entity_id,
+                        weapon_entity_id=(entity_id if entity_type in {"weapon", "shield"} else None),
+                    )
+                )
+                if hasattr(repository, "skill_references")
+                else ()
+            )
+            canonical_target = (
+                repository.skill_canonical_target(skill, weapons)
+                if hasattr(repository, "skill_canonical_target")
+                else skill_entity_id
+            )
+            records.append(
+                SkillRecordData(
+                    entity_id=skill_entity_id,
+                    name_zh=self._safe_text(skill.get("name_zh")),
+                    name_en=self._safe_text(skill.get("name_en")),
+                    description=self._safe_text(skill.get("description")),
+                    classification=(
+                        self._safe_text(skill.get("subcategory")) or "unresolved"
+                    ),
+                    binding_kind=self._safe_text(skill.get("binding_kind")),
+                    is_primary=self._bool_value(skill.get("is_primary"), entity_type == "skill"),
+                    canonical_target=canonical_target,
+                    linked_weapons=tuple(
+                        SkillLinkedEntity(
+                            entity_id=str(row["weapon_entity_id"]),
+                            name_zh=self._safe_text(row.get("name_zh")),
+                            name_en=self._safe_text(row.get("name_en")),
+                        )
+                        for row in weapons
+                    ),
+                    reference_values=tuple(
+                        SkillReferenceValueData(
+                            reference_id=str(row["reference_id"]),
+                            action_label=str(row["action_label"]),
+                            fp_cost_display=self._safe_text(row.get("fp_cost_display")),
+                            poise_display=self._safe_text(row.get("poise_display")),
+                            attack_display=self._safe_text(row.get("attack_display")),
+                            special_modifier_display=self._safe_text(row.get("special_modifier_display")),
+                            stance_damage_display=self._safe_text(row.get("stance_damage_display")),
+                            damage_type_display=self._safe_text(row.get("damage_type_display")),
+                            notes=self._safe_text(row.get("notes")),
+                            game_version=str(row["game_version"]),
+                            source_credit=str(row["source_credit"]),
+                            verification_status=str(row["verification_status"]),
+                        )
+                        for row in references
+                    ),
+                )
+            )
+            source_rows.extend((skill, *references))
+        if not records:
+            return None
+        sources = self._sources_for_rows(source_rows, fallback_rows=(entity,))
+        return SkillSection(
+            availability="available",
+            context=self._context(request, None, sources),
+            data=SkillData(records=tuple(records)),
+            source_refs=sources,
+        )
+
+    def _drop_relation_section(
+        self,
+        request: EntryDetailRequest,
+        entity: Mapping[str, Any],
+    ) -> DropRelationSection | None:
+        repository = getattr(self.search_service, "repository", None)
+        if repository is None:
+            return None
+        entity_id = self._safe_text(entity.get("entity_id"))
+        entity_type = self._safe_text(entity.get("entity_type")) or "unknown"
+        if entity_id is None:
+            return None
+        if entity_type in {"creature", "boss"} and hasattr(
+            repository, "drops_for_creature"
+        ):
+            rows = tuple(repository.drops_for_creature(entity_id))
+            direction = "creature_to_items"
+            endpoint_field = "item_entity_id"
+        elif hasattr(repository, "creatures_for_drop"):
+            rows = tuple(repository.creatures_for_drop(entity_id))
+            direction = "item_to_creatures"
+            endpoint_field = "creature_entity_id"
+        else:
+            return None
+        if not rows:
+            return None
+        sources = self._sources_for_rows(rows)
+        return DropRelationSection(
+            availability="available",
+            context=self._context(request, None, sources),
+            data=DropRelationData(
+                direction=direction,
+                entities=tuple(
+                    DropLinkedEntity(
+                        entity_id=str(row[endpoint_field]),
+                        entity_type=str(row["entity_type"]),
+                        name_zh=self._safe_text(row.get("name_zh")),
+                        name_en=self._safe_text(row.get("name_en")),
+                    )
+                    for row in rows
+                ),
+            ),
+            source_refs=sources,
+        )
 
     def _weapon_section(
         self,
@@ -497,6 +708,9 @@ class EntryDetailService:
                     if detail_kind == "ammo"
                     else "weapon"
                 ),
+                supports_affinity=bool(self._available_affinities(stats)),
+                available_affinities=self._available_affinities(stats),
+                available_contexts=self._available_contexts(stats),
                 stats=tuple(self._stat(row) for row in selected),
             ),
             WeaponSection,
@@ -511,6 +725,7 @@ class EntryDetailService:
             request,
             stats,
             lambda selected: ArmorData(
+                available_contexts=self._available_contexts(stats),
                 stats=tuple(self._stat(row) for row in selected)
             ),
             ArmorSection,
@@ -529,6 +744,7 @@ class EntryDetailService:
                 spell_type=(
                     "sorcery" if detail_kind == "sorcery" else "incantation"
                 ),
+                available_contexts=self._available_contexts(stats),
                 stats=tuple(self._stat(row) for row in selected),
             ),
             SpellSection,
@@ -545,6 +761,7 @@ class EntryDetailService:
             stats,
             lambda selected: EquipmentData(
                 equipment_type=detail_kind,  # type: ignore[arg-type]
+                available_contexts=self._available_contexts(stats),
                 stats=tuple(self._stat(row) for row in selected),
             ),
             EquipmentSection,
@@ -651,6 +868,7 @@ class EntryDetailService:
         self,
         request: EntryDetailRequest,
         rows: list[dict[str, Any]],
+        entry: EntryIdentity,
     ) -> EvidenceSection:
         if not rows:
             return EvidenceSection(
@@ -660,7 +878,24 @@ class EntryDetailService:
                 source_refs=(),
                 reason="no evidence is available",
             )
-        items = tuple(self._evidence_item(row) for row in rows)
+        items = self._deduplicate_evidence_items(
+            tuple(self._evidence_item(row, entry) for row in rows)
+        )
+        items = tuple(
+            sorted(
+                items,
+                key=lambda item: (
+                    0
+                    if item.related_entities
+                    and item.related_entities[0].entity_id == entry.entity_id
+                    and item.related_entities[0].role == "当前词条"
+                    else 1,
+                    0 if item.language == "zh" else 1,
+                    item.title or "",
+                    item.evidence_id,
+                ),
+            )
+        )
         sources = self._sources_for_rows(rows)
         return EvidenceSection(
             availability="available",
@@ -696,6 +931,8 @@ class EntryDetailService:
             "evidence": EvidenceSection,
             "crafting": CraftingSection,
             "generic": GenericSection,
+            "skill": SkillSection,
+            "drops": DropRelationSection,
         }
         section_type = section_types[kind]
         return section_type(
@@ -735,24 +972,149 @@ class EntryDetailService:
             affinity=cls._safe_text(row.get("affinity")),
         )
 
-    @classmethod
-    def _acquisition(cls, row: Mapping[str, Any]) -> AcquisitionRecord:
+    def _acquisition(self, row: Mapping[str, Any]) -> AcquisitionRecord:
+        region = self._safe_text(row.get("region"))
+        location = self._safe_text(row.get("location"))
         return AcquisitionRecord(
-            acquisition_id=cls._safe_text(row.get("acquisition_id")),
-            region=cls._safe_text(row.get("region")),
-            location=cls._safe_text(row.get("location")),
-            acquisition_type=cls._safe_text(row.get("acquisition_type"))
+            acquisition_id=self._safe_text(row.get("acquisition_id")),
+            region=region,
+            location=location,
+            region_zh=self._region_zh(region),
+            location_zh=self._location_zh(location),
+            acquisition_type=self._safe_text(row.get("acquisition_type"))
             or "unknown",
-            source_entity_id=cls._safe_text(
+            source_entity_id=self._safe_text(
                 row.get("source_entity_id") or row.get("source_entity")
             ),
-            requirements=cls._structured_value(row, "requirements"),
-            prerequisites=cls._sequence_value(row, "prerequisites"),
-            earliest_stage=cls._safe_text(row.get("earliest_stage")),
-            is_repeatable=cls._optional_bool(row, "is_repeatable"),
+            requirements=self._structured_value(row, "requirements"),
+            prerequisites=self._sequence_value(row, "prerequisites"),
+            earliest_stage=self._safe_text(row.get("earliest_stage")),
+            is_repeatable=self._optional_bool(row, "is_repeatable"),
         )
 
-    def _evidence_item(self, row: Mapping[str, Any]) -> EvidenceItem:
+    def _region_zh(self, region: str | None) -> str | None:
+        if region is None:
+            return None
+        return self._REGION_ZH.get(region) or self._lookup_name_zh(
+            region, entity_types=("location",)
+        )
+
+    def _location_zh(self, location: str | None) -> str | None:
+        if location is None:
+            return None
+        detail = location.split(" :: ", 1)[-1]
+        if " - " in detail:
+            detail = detail.split(" - ", 1)[1]
+        elif " :: " in location:
+            return None
+        unconfirmed = bool(self._ACQUISITION_UNCONFIRMED.search(detail))
+        detail = self._ACQUISITION_UNCONFIRMED.sub("", detail).strip()
+        match = self._ACQUISITION_OCCURRENCE.search(detail)
+        occurrence = match.group(1) if match else None
+        detail = self._ACQUISITION_OCCURRENCE.sub("", detail).strip()
+
+        templates = (
+            ("dropped by ", "击败{place}后掉落", None),
+            ("reward from ", "完成{place}相关内容后获得", None),
+            ("near ", "{place}附近", ("location",)),
+            ("around ", "{place}周边", ("location",)),
+            ("from ", "从{place}处获得", None),
+            ("at ", "位于{place}", ("location",)),
+        )
+        localized: str | None = None
+        lowered = detail.casefold()
+        for prefix, template, entity_types in templates:
+            if lowered.startswith(prefix):
+                place = detail[len(prefix):].strip()
+                localized_place = self._lookup_acquisition_subject(
+                    place, entity_types=entity_types
+                )
+                if localized_place:
+                    localized = template.format(place=localized_place)
+                break
+        if localized is None:
+            localized = self._lookup_name_zh(detail, entity_types=("location",))
+        if localized is None:
+            return None
+        if occurrence:
+            localized += f"（第 {occurrence} 处）"
+        if unconfirmed:
+            localized += "（区域待确认）"
+        return localized
+
+    def _lookup_acquisition_subject(
+        self,
+        value: str,
+        *,
+        entity_types: tuple[str, ...] | None,
+    ) -> str | None:
+        separators = (" or ", " and ")
+        for separator in separators:
+            if separator in value.casefold():
+                parts = re.split(separator, value, flags=re.IGNORECASE)
+                localized = [
+                    self._lookup_name_zh(part.strip(), entity_types=entity_types)
+                    for part in parts
+                ]
+                if all(localized):
+                    joiner = "或" if separator.strip() == "or" else "与"
+                    return joiner.join(item for item in localized if item)
+                return None
+        return self._lookup_name_zh(value, entity_types=entity_types)
+
+    def _lookup_name_zh(
+        self,
+        name_en: str,
+        *,
+        entity_types: tuple[str, ...] | None = None,
+    ) -> str | None:
+        normalized_types = tuple(sorted(entity_types or ()))
+        key = (" ".join(name_en.split()).casefold(), normalized_types)
+        if key in self._name_zh_cache:
+            return self._name_zh_cache[key]
+        repository = getattr(self.search_service, "repository", None)
+        finder = getattr(repository, "find_entities_by_name", None)
+        localized: str | None = None
+        if callable(finder):
+            try:
+                candidates = finder(name_en, limit=10)
+            except (TypeError, ValueError):
+                candidates = ()
+            for candidate in candidates:
+                value = self._as_mapping(candidate)
+                if value is None:
+                    continue
+                if normalized_types and self._text(value.get("entity_type")) not in normalized_types:
+                    continue
+                name_zh = self._safe_text(value.get("name_zh"))
+                if name_zh and name_zh.casefold() != name_en.casefold():
+                    localized = name_zh
+                    break
+        self._name_zh_cache[key] = localized
+        return localized
+
+    @classmethod
+    def _available_contexts(
+        cls, rows: Iterable[Mapping[str, Any]]
+    ) -> tuple[DetailDataContext, ...]:
+        values = {
+            context
+            for row in rows
+            if (context := cls._context_value(row.get("context"))) is not None
+        }
+        return tuple(value for value in ("shared", "pve", "pvp") if value in values)  # type: ignore[return-value]
+
+    @classmethod
+    def _available_affinities(
+        cls, rows: Iterable[Mapping[str, Any]]
+    ) -> tuple[str, ...]:
+        return tuple(sorted({value for row in rows if (value := cls._text(row.get("affinity"))) is not None}))
+
+    def _evidence_item(
+        self,
+        row: Mapping[str, Any],
+        entry: EntryIdentity,
+    ) -> EvidenceItem:
         evidence_id = (
             self._safe_text(row.get("evidence_id"))
             or self._safe_text(row.get("chunk_id"))
@@ -762,14 +1124,376 @@ class EntryDetailService:
             or "unknown-evidence"
         )
         raw_sources = () if self.is_public_profile else self._source_refs(row)
+        text = self._safe_text(row.get("text"))
+        related = self._evidence_related_entities(row, entry)
+        owner = self._evidence_owner(text, related)
+        if owner is not None:
+            owner = owner.model_copy(
+                update={
+                    "role": (
+                        "当前词条"
+                        if owner.entity_id == entry.entity_id
+                        else "证据所属词条"
+                    )
+                }
+            )
+            related = (
+                owner,
+                *(item for item in related if item.entity_id != owner.entity_id),
+            )
+        else:
+            related = tuple(
+                item.model_copy(
+                    update={
+                        "role": (
+                            "文本关联词条"
+                            if item.entity_id == entry.entity_id
+                            else item.role
+                        )
+                    }
+                )
+                for item in related
+            )
+        language = self._evidence_language(text)
+        evidence_type = self._safe_text(row.get("evidence_type")) or "unknown"
+        evidence_kind = self._evidence_kind(evidence_type, text, owner, entry, row)
+        owner_name = (owner.name_zh or owner.name_en) if owner is not None else None
+        entry_name = entry.name_zh or entry.name_en or entry.entity_id
+        if evidence_kind == "对话片段":
+            title = f"说话者待确认 · 对话片段 · 与{entry_name}相关"
+        elif owner_name:
+            title = f"{owner_name} · {evidence_kind}"
+        else:
+            title = f"所属词条待确认 · {evidence_kind}"
+        if language == "zh":
+            title += "（简体中文）"
+        elif language == "en":
+            title += "（英文）"
         return EvidenceItem(
             evidence_id=evidence_id,
-            evidence_type=self._safe_text(row.get("evidence_type")) or "unknown",
-            text=self._safe_text(row.get("text")),
+            evidence_type=evidence_type,
+            text=text,
             structured_fact=self._safe_mapping(row.get("structured_fact")),
             source_refs=raw_sources,
             game_version=self._safe_text(row.get("game_version")),
             strength=self._safe_text(row.get("strength")),
+            title=title,
+            language=language,
+            evidence_kind=evidence_kind,
+            related_entities=related,
+            source_summary=self._evidence_source_summary(
+                row,
+                evidence_type=evidence_type,
+                language=language,
+            ),
+            context_excerpt=(text[:1200] if text else None),
+            variant_labels=self._evidence_variant_labels(text, owner),
+            complete_text=self._is_dialogue_row(row),
+        )
+
+    def _evidence_related_entities(
+        self,
+        row: Mapping[str, Any],
+        entry: EntryIdentity,
+    ) -> tuple[EvidenceRelatedEntity, ...]:
+        values: list[Mapping[str, Any]] = []
+        chunk_id = self._safe_text(row.get("chunk_id"))
+        repository = getattr(self.search_service, "repository", None)
+        resolver = getattr(repository, "entities_for_chunk", None)
+        if chunk_id and callable(resolver):
+            try:
+                values.extend(resolver(chunk_id, limit=12))
+            except (TypeError, ValueError):
+                pass
+        values.insert(
+            0,
+            {
+                "entity_id": entry.entity_id,
+                "entity_type": entry.entity_type,
+                "name_zh": entry.name_zh,
+                "name_en": entry.name_en,
+            },
+        )
+        result: list[EvidenceRelatedEntity] = []
+        seen: set[str] = set()
+        for value in values:
+            mapped = self._as_mapping(value)
+            if mapped is None:
+                continue
+            entity_id = self._safe_text(mapped.get("entity_id"))
+            entity_type = self._safe_text(mapped.get("entity_type"))
+            name_zh = self._safe_text(mapped.get("name_zh"))
+            name_en = self._safe_text(mapped.get("name_en"))
+            if not entity_id or entity_id in seen or not (name_zh or name_en):
+                continue
+            seen.add(entity_id)
+            result.append(
+                EvidenceRelatedEntity(
+                    entity_id=entity_id,
+                    entity_type=entity_type,
+                    name_zh=name_zh,
+                    name_en=name_en,
+                    role="当前词条" if entity_id == entry.entity_id else "关联词条",
+                )
+            )
+        return tuple(result)
+
+    @classmethod
+    def _evidence_owner(
+        cls,
+        text: str | None,
+        related: tuple[EvidenceRelatedEntity, ...],
+    ) -> EvidenceRelatedEntity | None:
+        first_line = next(
+            (line.strip() for line in (text or "").splitlines() if line.strip()),
+            "",
+        )
+        first_key = cls._alias_key(first_line)
+        if first_key:
+            for candidate in related:
+                if first_key in {
+                    cls._alias_key(candidate.name_zh),
+                    cls._alias_key(candidate.name_en),
+                }:
+                    return candidate
+            suffix_matches = sorted(
+                (
+                    (len(name_key), candidate)
+                    for candidate in related
+                    for name_key in {
+                        cls._alias_key(candidate.name_zh),
+                        cls._alias_key(candidate.name_en),
+                    }
+                    if name_key
+                    and (
+                        first_key.startswith(name_key)
+                        or first_key.endswith(name_key)
+                    )
+                ),
+                key=lambda value: (-value[0], value[1].entity_id),
+            )
+            if suffix_matches:
+                return suffix_matches[0][1]
+        return None
+
+    @staticmethod
+    def _evidence_language(text: str | None) -> str:
+        if not text:
+            return "unknown"
+        if re.search(r"[\u3400-\u9fff]", text):
+            return "zh"
+        if re.search(r"[A-Za-z]", text):
+            return "en"
+        return "unknown"
+
+    def _evidence_source_summary(
+        self,
+        row: Mapping[str, Any],
+        *,
+        evidence_type: str,
+        language: str,
+    ) -> str:
+        if self.is_public_profile:
+            return "公开发行资料"
+        sources = self._raw_source_mappings(row)
+        tables = tuple(
+            dict.fromkeys(
+                value
+                for source in sources
+                if (value := self._safe_text(source.get("table")))
+            )
+        )
+        record_ids = tuple(
+            dict.fromkeys(
+                str(record_id)
+                for source in sources
+                for record_id in (
+                    source.get("record_ids")
+                    if isinstance(source.get("record_ids"), (list, tuple))
+                    else ()
+                )
+                if str(record_id).strip()
+            )
+        )
+        table_text = " ".join(tables)
+        language_label = {
+            "zh": "简体中文",
+            "en": "英文",
+        }.get(language, "未标语言")
+        if "TalkMsg" in table_text:
+            base = f"游戏内{language_label}对话 · 角色台词"
+        elif "WeaponName" in table_text:
+            base = f"游戏内{language_label}文本 · 武器名称与说明"
+        elif "GoodsName" in table_text:
+            base = f"游戏内{language_label}文本 · 道具名称与说明"
+        elif "AccessoryName" in table_text:
+            base = f"游戏内{language_label}文本 · 护符名称与说明"
+        elif "ProtectorName" in table_text:
+            base = f"游戏内{language_label}文本 · 防具名称与说明"
+        elif "MagicName" in table_text:
+            base = f"游戏内{language_label}文本 · 法术名称与说明"
+        else:
+            base = {
+                "chunk": f"{language_label}文本资料",
+                "fact": "结构化资料",
+                "stat": "游戏参数",
+                "acquisition": "派生位置事实",
+                "relation": "人工审核关系",
+            }.get(evidence_type, "知识库证据")
+        if not record_ids:
+            return base
+        if len(record_ids) == 1:
+            return f"{base} · 记录 {record_ids[0]}"
+        suffix = "条连续记录" if "TalkMsg" in table_text else "条记录"
+        return f"{base} · {len(record_ids)} {suffix}"
+
+    @classmethod
+    def _evidence_kind(
+        cls,
+        evidence_type: str,
+        text: str | None,
+        owner: EvidenceRelatedEntity | None,
+        entry: EntryIdentity,
+        row: Mapping[str, Any],
+    ) -> str:
+        if evidence_type == "stat":
+            return "数值资料"
+        if evidence_type == "acquisition":
+            return "获取记录"
+        if evidence_type == "relation":
+            return "关系依据"
+        if evidence_type == "fact":
+            return "结构化事实"
+        tables = " ".join(
+            str(source.get("table") or "")
+            for source in cls._raw_source_mappings(row)
+        )
+        if "TalkMsg" in tables:
+            return "对话片段"
+        if any(
+            marker in tables
+            for marker in (
+                "WeaponName",
+                "GoodsName",
+                "AccessoryName",
+                "ProtectorName",
+                "MagicName",
+            )
+        ):
+            return "物品说明"
+        first_line = next(
+            (line.strip() for line in (text or "").splitlines() if line.strip()),
+            "",
+        )
+        owner_names = (
+            {
+                cls._alias_key(owner.name_zh),
+                cls._alias_key(owner.name_en),
+            }
+            if owner is not None
+            else set()
+        )
+        if owner is not None and cls._alias_key(first_line) in owner_names:
+            if owner.entity_type == "character":
+                return "人物说明"
+            if owner.entity_type in cls._ITEM_LIKE_TYPES:
+                return "物品说明"
+            return "游戏内文本"
+        if entry.entity_type == "character":
+            return "对话片段"
+        return "游戏内文本"
+
+    @classmethod
+    def _raw_source_mappings(
+        cls, row: Mapping[str, Any]
+    ) -> tuple[Mapping[str, Any], ...]:
+        raw = row.get("source_refs") or row.get("sources") or row.get("source_ref")
+        if isinstance(raw, Mapping):
+            values: Iterable[Any] = (raw,)
+        elif isinstance(raw, (list, tuple)):
+            values = raw
+        else:
+            values = ()
+        return tuple(value for item in values if (value := cls._as_mapping(item)) is not None)
+
+    @classmethod
+    def _is_dialogue_row(cls, row: Mapping[str, Any]) -> bool:
+        return any(
+            "TalkMsg" in str(source.get("table") or "")
+            for source in cls._raw_source_mappings(row)
+        )
+
+    @classmethod
+    def _evidence_variant_labels(
+        cls,
+        text: str | None,
+        owner: EvidenceRelatedEntity | None,
+    ) -> tuple[str, ...]:
+        if not text or owner is None:
+            return ()
+        first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+        for name in (owner.name_zh, owner.name_en):
+            if not name or first_line == name:
+                continue
+            if first_line.endswith(name):
+                label = first_line[: -len(name)].strip(" ·+-_")
+            elif first_line.startswith(name):
+                label = first_line[len(name) :].strip(" ·+-_")
+            else:
+                continue
+            if label:
+                return (label,)
+        return ()
+
+    @classmethod
+    def _deduplicate_evidence_items(
+        cls, items: tuple[EvidenceItem, ...]
+    ) -> tuple[EvidenceItem, ...]:
+        result: list[EvidenceItem] = []
+        indexes: dict[tuple[str, str, str, str], int] = {}
+        for item in items:
+            key = cls._evidence_dedup_key(item)
+            if key is None or key not in indexes:
+                if key is not None:
+                    indexes[key] = len(result)
+                result.append(item)
+                continue
+            index = indexes[key]
+            current = result[index]
+            sources = tuple(dict.fromkeys((*current.source_refs, *item.source_refs)))
+            labels = tuple(dict.fromkeys((*current.variant_labels, *item.variant_labels)))
+            result[index] = current.model_copy(
+                update={
+                    "source_refs": sources,
+                    "variant_labels": labels,
+                    "merged_evidence_count": (
+                        current.merged_evidence_count + item.merged_evidence_count
+                    ),
+                }
+            )
+        return tuple(result)
+
+    @classmethod
+    def _evidence_dedup_key(
+        cls, item: EvidenceItem
+    ) -> tuple[str, str, str, str] | None:
+        if item.complete_text or item.evidence_kind not in {"物品说明", "游戏内文本"}:
+            return None
+        owner = item.related_entities[0] if item.related_entities else None
+        if owner is None or owner.role not in {"当前词条", "证据所属词条"}:
+            return None
+        lines = [line.strip() for line in (item.text or "").splitlines() if line.strip()]
+        if not lines:
+            return None
+        body = " ".join(lines[1:] if len(lines) > 1 else lines)
+        body_key = cls._alias_key(body)
+        if not body_key:
+            return None
+        return (
+            item.evidence_kind or "",
+            item.language,
+            owner.entity_id,
+            body_key,
         )
 
     def _select_stats(
@@ -784,9 +1508,11 @@ class EntryDetailService:
                 value.get("game_version")
             ) != request.game_version:
                 continue
-            if request.context is not None and self._context_value(
-                value.get("context")
-            ) != request.context:
+            row_context = self._context_value(value.get("context"))
+            if request.context in {"pve", "pvp"}:
+                if row_context not in {"shared", request.context}:
+                    continue
+            elif request.context is not None and row_context != request.context:
                 continue
             if request.upgrade_level is not None and self._int_value(
                 value, "upgrade_level"
@@ -797,7 +1523,60 @@ class EntryDetailService:
             ) != request.affinity:
                 continue
             selected.append(value)
+        if request.context in {"pve", "pvp"}:
+            shared_by_key = {
+                self._stat_variant_key(row): row
+                for row in selected
+                if self._context_value(row.get("context")) == "shared"
+            }
+            specific_keys = {
+                self._stat_variant_key(row)
+                for row in selected
+                if self._context_value(row.get("context")) == request.context
+            }
+            merged: list[dict[str, Any]] = []
+            for row in selected:
+                key = self._stat_variant_key(row)
+                row_context = self._context_value(row.get("context"))
+                if row_context == "shared" and key in specific_keys:
+                    continue
+                base = shared_by_key.get(key) if row_context == request.context else None
+                merged.append(self._merge_stat_rows(base, row) if base else row)
+            selected = merged
         return selected
+
+    @classmethod
+    def _stat_variant_key(cls, row: Mapping[str, Any]) -> tuple[Any, ...]:
+        return (
+            cls._text(row.get("game_version")),
+            cls._int_value(row, "upgrade_level"),
+            cls._text(row.get("affinity")),
+        )
+
+    @staticmethod
+    def _merge_stat_rows(
+        shared: Mapping[str, Any], specific: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        merged = dict(shared)
+        for key, value in specific.items():
+            if value is not None or key in {
+                "context",
+                "game_version",
+                "upgrade_level",
+                "affinity",
+            }:
+                merged[key] = value
+        source_refs: list[Any] = []
+        for row in (shared, specific):
+            raw_sources = row.get("source_refs")
+            if not isinstance(raw_sources, (list, tuple)):
+                continue
+            for source in raw_sources:
+                if source not in source_refs:
+                    source_refs.append(source)
+        if source_refs:
+            merged["source_refs"] = source_refs
+        return merged
 
     def _context(
         self,
@@ -951,6 +1730,12 @@ class EntryDetailService:
         response: Mapping[str, Any], entity: Mapping[str, Any]
     ) -> tuple[str, ...]:
         values: list[str] = []
+        excluded = {
+            EntryDetailService._alias_key(entity.get("name_zh")),
+            EntryDetailService._alias_key(entity.get("name_en")),
+        }
+        excluded.discard("")
+        seen = set(excluded)
         raw_entity_aliases = entity.get("aliases")
         if isinstance(raw_entity_aliases, (list, tuple, set, frozenset)):
             candidates: Iterable[Any] = raw_entity_aliases
@@ -958,8 +1743,10 @@ class EntryDetailService:
             candidates = ()
         for candidate in candidates:
             text = EntryDetailService._safe_text(candidate)
-            if text and text not in values:
+            key = EntryDetailService._alias_key(text)
+            if text and key and key not in seen:
                 values.append(text)
+                seen.add(key)
         raw_aliases = response.get("aliases")
         if isinstance(raw_aliases, (list, tuple, set, frozenset)):
             for candidate in raw_aliases:
@@ -970,9 +1757,22 @@ class EntryDetailService:
                     else candidate
                 )
                 text = EntryDetailService._safe_text(value)
-                if text and text not in values:
+                key = EntryDetailService._alias_key(text)
+                if text and key and key not in seen:
                     values.append(text)
+                    seen.add(key)
         return tuple(values)
+
+    @staticmethod
+    def _alias_key(value: Any) -> str:
+        if value is None:
+            return ""
+        normalized = unicodedata.normalize("NFKC", str(value)).casefold()
+        return "".join(
+            character
+            for character in normalized
+            if not unicodedata.category(character).startswith(("P", "Z"))
+        ).strip()
 
     @classmethod
     def _safe_mapping(cls, value: Any) -> dict[str, Any] | None:

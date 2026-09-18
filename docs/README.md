@@ -12,6 +12,8 @@
 - [P5 schema v2 迁移说明](project/P5-MIGRATION.md)：详情构建、质量门禁、激活与回滚。
 - [P6 Web UI 运行说明](project/P6-UI.md)：Vite 构建、检索/详情/关系/制作/接入页、默认入口与独立回滚。
 - [P4–P6 执行台账](changes/p4-mcp-entry-detail-ui/EXECUTION.md)：逐任务完成证据与最终审计。
+- [本机测试反馈与详情体验优化方案](changes/p6-test-feedback-optimization/DESIGN.md)：本机测试发现的问题、根因、优先级与验收标准。
+- [P7 结构化数据、战技关联与参考数值展示优化方案](changes/p7-structured-data-skill-relations/DESIGN.md)：异常状态检索、武器—战技、生物—掉落物关系及非索引战技数值对照的下一阶段设计。
 
 ## 架构与最终评测
 

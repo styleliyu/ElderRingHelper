@@ -15,6 +15,7 @@ from functools import cached_property
 from types import MappingProxyType
 import time
 from typing import Any, Literal
+import unicodedata
 
 from elden_rag.retrieval.base import allowed_stat_contexts, content_scope_allows
 from elden_rag.retrieval.fusion import FusedCandidate
@@ -584,6 +585,19 @@ class EvidenceHydrator:
                 (*required_relation_ids, *candidate.evidence_ids, *supplemental)
             )
         )
+        if not required_relation_ids:
+            evidence_ids = tuple(
+                sorted(
+                    evidence_ids,
+                    key=lambda evidence_id: (
+                        self._entity_evidence_priority(
+                            evidence_map.get(evidence_id),
+                            entity,
+                        ),
+                        evidence_id,
+                    ),
+                )
+            )
         qualifying: list[str] = []
         allowed = set(contract.evidence_types)
         for evidence_id in evidence_ids:
@@ -606,6 +620,33 @@ class EvidenceHydrator:
         if len(qualifying) < contract.minimum_evidence_count:
             return tuple(qualifying), "missing_or_invalid_evidence"
         return tuple(qualifying), None
+
+    @classmethod
+    def _entity_evidence_priority(
+        cls,
+        raw: Mapping[str, Any] | None,
+        entity: Mapping[str, Any],
+    ) -> int:
+        """Prefer text owned by the result over incidental text mentions."""
+
+        if not isinstance(raw, Mapping) or str(raw.get("evidence_type") or "") != "chunk":
+            return 0
+        title = cls._normalise_title(str(raw.get("title") or ""))
+        name_zh = cls._normalise_title(str(entity.get("name_zh") or ""))
+        name_en = cls._normalise_title(str(entity.get("name_en") or ""))
+        if title and name_zh and title == name_zh:
+            return 0
+        if title and name_en and title == name_en:
+            return 1
+        if title and name_zh and (title.startswith(name_zh) or title.endswith(name_zh)):
+            return 2
+        if title and name_en and (title.startswith(name_en) or title.endswith(name_en)):
+            return 3
+        return 4
+
+    @staticmethod
+    def _normalise_title(value: str) -> str:
+        return "".join(unicodedata.normalize("NFKC", value).casefold().split())
 
     def _cache_key(
         self,

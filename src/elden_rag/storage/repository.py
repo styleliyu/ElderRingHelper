@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import quote
@@ -69,6 +69,11 @@ class ReadOnlyRepository:
             "sources_json",
         }),
         "chunk_entities": frozenset(),
+        "weapon_skill_relations": frozenset({"source_refs_json"}),
+        "skill_reference_values": frozenset({"source_refs_json"}),
+        "creature_drop_relations": frozenset(
+            {"npc_param_ids_json", "item_lot_ids_json", "source_refs_json"}
+        ),
         "sources": frozenset({"record_ids_json"}),
     }
 
@@ -359,6 +364,91 @@ class ReadOnlyRepository:
                 )
         return tuple(result)
 
+    def find_name_contains(
+        self, query: str, *, limit: int = 100
+    ) -> tuple[dict[str, Any], ...]:
+        """Return bounded formal-name matches for a partial user query.
+
+        This intentionally searches only ``name_zh``/``name_en``.  It gives
+        short CJK queries such as ``龙`` a useful, low-noise route without
+        turning one common character into an unbounded full-text scan.
+        """
+
+        self._validate_limit(limit)
+        normalized = "".join(
+            " ".join(unicodedata.normalize("NFKC", query).casefold().split()).split()
+        )
+        if not normalized:
+            return ()
+        rows = self._connection.execute(
+            """
+            SELECT e.*,
+                   CASE
+                     WHEN replace(e.name_zh_normalized, ' ', '') = ? THEN 'name_zh'
+                     WHEN replace(e.name_en_normalized, ' ', '') = ? THEN 'name_en'
+                     WHEN instr(replace(e.name_zh_normalized, ' ', ''), ?) > 0 THEN 'name_zh'
+                     ELSE 'name_en'
+                   END AS matched_name_type,
+                   CASE
+                     WHEN replace(e.name_zh_normalized, ' ', '') = ?
+                       OR replace(e.name_en_normalized, ' ', '') = ? THEN 'exact'
+                     WHEN instr(replace(e.name_zh_normalized, ' ', ''), ?) = 1
+                       OR instr(replace(e.name_en_normalized, ' ', ''), ?) = 1 THEN 'prefix'
+                     ELSE 'contains'
+                   END AS name_match_kind
+            FROM entities AS e
+            WHERE e.build_id = ?
+              AND (
+                instr(replace(e.name_zh_normalized, ' ', ''), ?) > 0
+                OR instr(replace(e.name_en_normalized, ' ', ''), ?) > 0
+              )
+              AND (? = 0 OR e.subcategory NOT IN ('arrow', 'bolt'))
+            ORDER BY
+              CASE name_match_kind WHEN 'exact' THEN 0 WHEN 'prefix' THEN 1 ELSE 2 END,
+              CASE matched_name_type WHEN 'name_zh' THEN 0 ELSE 1 END,
+              min(
+                CASE WHEN instr(replace(e.name_zh_normalized, ' ', ''), ?) > 0
+                  THEN length(replace(e.name_zh_normalized, ' ', '')) ELSE 100000 END,
+                CASE WHEN instr(replace(e.name_en_normalized, ' ', ''), ?) > 0
+                  THEN length(replace(e.name_en_normalized, ' ', '')) ELSE 100000 END
+              ),
+              e.entity_id
+            LIMIT ?
+            """,
+            (
+                normalized,
+                normalized,
+                normalized,
+                normalized,
+                normalized,
+                normalized,
+                normalized,
+                self.build_id,
+                normalized,
+                normalized,
+                int(self.public_only),
+                normalized,
+                normalized,
+                limit,
+            ),
+        ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            entity = self._redact_entity(self._decode_row("entities", row))
+            if entity is None:
+                continue
+            alias_type = str(row["matched_name_type"])
+            result.append(
+                {
+                    "entity_id": str(row["entity_id"]),
+                    "alias": str(row[alias_type] or ""),
+                    "alias_type": alias_type,
+                    "match_kind": str(row["name_match_kind"]),
+                    "entity": entity,
+                }
+            )
+        return tuple(result)
+
     def find_alias_mentions(
         self,
         query: str,
@@ -564,7 +654,8 @@ class ReadOnlyRepository:
         rows = self._connection.execute(
             """
             SELECT stat_id, entity_id, game_version, context,
-                   requirements_json, weight, fp_cost, stamina_cost,
+                   damage_types_json, requirements_json, weight, fp_cost, stamina_cost,
+                   status_buildup_json,
                    upgrade_level, affinity
             FROM stats
             WHERE build_id = ?
@@ -574,11 +665,168 @@ class ReadOnlyRepository:
         )
         for row in rows:
             value = dict(row)
+            raw_damage_types = value.pop("damage_types_json")
             raw_requirements = value.pop("requirements_json")
+            raw_status_buildup = value.pop("status_buildup_json")
+            value["damage_types"] = (
+                None if raw_damage_types is None else json.loads(raw_damage_types)
+            )
             value["requirements"] = (
                 None if raw_requirements is None else json.loads(raw_requirements)
             )
+            value["status_buildup"] = (
+                None if raw_status_buildup is None else json.loads(raw_status_buildup)
+            )
             yield value
+
+    def skills_for_weapon(self, entity_id: str) -> tuple[dict[str, Any], ...]:
+        """Return canonical skills bound to one weapon or shield."""
+
+        if not self._table_exists("weapon_skill_relations"):
+            return ()
+        rows = self._connection.execute(
+            """
+            SELECT r.*, e.game_id, e.entity_type, e.subcategory,
+                   e.name_zh, e.name_en, e.description, e.is_dlc,
+                   e.source_refs_json AS entity_source_refs_json
+            FROM weapon_skill_relations AS r
+            JOIN entities AS e
+              ON e.build_id = r.build_id AND e.entity_id = r.skill_entity_id
+            WHERE r.build_id = ? AND r.weapon_entity_id = ?
+            ORDER BY r.is_primary DESC, r.skill_entity_id
+            """,
+            (self.build_id, entity_id),
+        ).fetchall()
+        return tuple(self._decode_skill_relation_row(row) for row in rows)
+
+    def weapons_for_skill(self, entity_id: str) -> tuple[dict[str, Any], ...]:
+        """Return canonical weapon identities bound to one skill."""
+
+        if not self._table_exists("weapon_skill_relations"):
+            return ()
+        rows = self._connection.execute(
+            """
+            SELECT r.*, e.game_id, e.entity_type, e.subcategory,
+                   e.name_zh, e.name_en, e.description, e.is_dlc,
+                   e.source_refs_json AS entity_source_refs_json
+            FROM weapon_skill_relations AS r
+            JOIN entities AS e
+              ON e.build_id = r.build_id AND e.entity_id = r.weapon_entity_id
+            WHERE r.build_id = ? AND r.skill_entity_id = ?
+            ORDER BY e.name_zh_normalized, e.entity_id
+            """,
+            (self.build_id, entity_id),
+        ).fetchall()
+        return tuple(self._decode_skill_relation_row(row) for row in rows)
+
+    def skill_references(
+        self,
+        skill_entity_id: str,
+        *,
+        weapon_entity_id: str | None = None,
+    ) -> tuple[dict[str, Any], ...]:
+        if not self._table_exists("skill_reference_values"):
+            return ()
+        clauses = ["build_id = ?", "skill_entity_id = ?"]
+        parameters: list[Any] = [self.build_id, skill_entity_id]
+        if weapon_entity_id is not None:
+            clauses.append("(weapon_entity_id IS NULL OR weapon_entity_id = ?)")
+            parameters.append(weapon_entity_id)
+        rows = self._connection.execute(
+            "SELECT * FROM skill_reference_values WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY action_label, reference_id",
+            parameters,
+        ).fetchall()
+        return tuple(self._decode_row("skill_reference_values", row) for row in rows)
+
+    def drops_for_creature(
+        self, creature_entity_id: str, *, limit: int = 100
+    ) -> tuple[dict[str, Any], ...]:
+        """Return item identities linked to one creature; probabilities are absent."""
+
+        self._validate_limit(limit)
+        if not self._table_exists("creature_drop_relations"):
+            return ()
+        rows = self._connection.execute(
+            """
+            SELECT r.*, e.game_id, e.entity_type, e.subcategory,
+                   e.name_zh, e.name_en, e.is_dlc,
+                   e.source_refs_json AS entity_source_refs_json
+            FROM creature_drop_relations AS r
+            JOIN entities AS e
+              ON e.build_id = r.build_id AND e.entity_id = r.item_entity_id
+            WHERE r.build_id = ? AND r.creature_entity_id = ?
+            ORDER BY e.name_zh_normalized, e.entity_id
+            LIMIT ?
+            """,
+            (self.build_id, creature_entity_id, limit),
+        ).fetchall()
+        return tuple(self._decode_drop_relation_row(row) for row in rows)
+
+    def creatures_for_drop(
+        self, item_entity_id: str, *, limit: int = 100
+    ) -> tuple[dict[str, Any], ...]:
+        """Return creature identities linked to one item; probabilities are absent."""
+
+        self._validate_limit(limit)
+        if not self._table_exists("creature_drop_relations"):
+            return ()
+        rows = self._connection.execute(
+            """
+            SELECT r.*, e.game_id, e.entity_type, e.subcategory,
+                   e.name_zh, e.name_en, e.is_dlc,
+                   e.source_refs_json AS entity_source_refs_json
+            FROM creature_drop_relations AS r
+            JOIN entities AS e
+              ON e.build_id = r.build_id AND e.entity_id = r.creature_entity_id
+            WHERE r.build_id = ? AND r.item_entity_id = ?
+            ORDER BY e.name_zh_normalized, e.entity_id
+            LIMIT ?
+            """,
+            (self.build_id, item_entity_id, limit),
+        ).fetchall()
+        return tuple(self._decode_drop_relation_row(row) for row in rows)
+
+    @staticmethod
+    def skill_canonical_target(
+        skill: Mapping[str, Any],
+        weapons: tuple[Mapping[str, Any], ...],
+    ) -> str:
+        """Return the safe UI target for a dedicated one-to-one skill."""
+
+        skill_entity_id = str(skill.get("skill_entity_id") or skill.get("entity_id") or "")
+        if skill.get("subcategory") == "dedicated" and len(weapons) == 1:
+            return f"{weapons[0]['weapon_entity_id']}#skill-{skill_entity_id.rsplit(':', 1)[-1]}"
+        return skill_entity_id
+
+    @staticmethod
+    def _decode_skill_relation_row(row: sqlite3.Row) -> dict[str, Any]:
+        value = dict(row)
+        value["source_refs"] = json.loads(value.pop("source_refs_json"))
+        value["entity_source_refs"] = json.loads(value.pop("entity_source_refs_json"))
+        value["is_primary"] = bool(value["is_primary"])
+        value["is_dlc"] = bool(value["is_dlc"])
+        return value
+
+    @staticmethod
+    def _decode_drop_relation_row(row: sqlite3.Row) -> dict[str, Any]:
+        value = dict(row)
+        for column in (
+            "npc_param_ids_json",
+            "item_lot_ids_json",
+            "source_refs_json",
+            "entity_source_refs_json",
+        ):
+            value[column.removesuffix("_json")] = json.loads(value.pop(column))
+        value["is_dlc"] = bool(value["is_dlc"])
+        return value
+
+    def _table_exists(self, table: str) -> bool:
+        return self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone() is not None
 
     def iter_facts(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
         yield from self._iter_table("facts", limit=limit)
@@ -647,14 +895,62 @@ class ReadOnlyRepository:
             FROM chunks AS c
             JOIN chunk_entities AS ce
               ON ce.build_id = c.build_id AND ce.chunk_id = c.chunk_id
+            JOIN entities AS e
+              ON e.build_id = ce.build_id AND e.entity_id = ce.entity_id
             WHERE ce.build_id = ? AND ce.entity_id = ?
               AND (? = 0 OR c.publicly_releasable = 1)
-            ORDER BY c.chunk_id
+            ORDER BY
+              CASE
+                WHEN replace(lower(trim(c.title)), ' ', '') IN (
+                  replace(e.name_zh_normalized, ' ', ''),
+                  replace(e.name_en_normalized, ' ', '')
+                ) THEN 0
+                WHEN (
+                  length(replace(e.name_zh_normalized, ' ', '')) > 0
+                  AND instr(
+                    replace(lower(trim(c.title)), ' ', ''),
+                    replace(e.name_zh_normalized, ' ', '')
+                  ) > 0
+                ) OR (
+                  length(replace(e.name_en_normalized, ' ', '')) > 0
+                  AND instr(
+                    replace(lower(trim(c.title)), ' ', ''),
+                    replace(e.name_en_normalized, ' ', '')
+                  ) > 0
+                ) THEN 1
+                ELSE 2
+              END,
+              c.chunk_id
             LIMIT ?
             """,
             (self.build_id, entity_id, int(self.public_only), limit),
         ).fetchall()
         return tuple(self._decode_row("chunks", row) for row in rows)
+
+    def entities_for_chunk(
+        self, chunk_id: str, *, limit: int = 12
+    ) -> tuple[dict[str, Any], ...]:
+        """Return stable entity identities linked to one evidence chunk."""
+
+        self._validate_limit(limit)
+        rows = self._connection.execute(
+            """
+            SELECT e.*
+            FROM chunk_entities AS ce
+            JOIN entities AS e
+              ON e.build_id = ce.build_id AND e.entity_id = ce.entity_id
+            WHERE ce.build_id = ? AND ce.chunk_id = ?
+            ORDER BY e.entity_id
+            LIMIT ?
+            """,
+            (self.build_id, chunk_id, limit),
+        ).fetchall()
+        return tuple(
+            value
+            for row in rows
+            if (value := self._redact_entity(self._decode_row("entities", row)))
+            is not None
+        )
 
     def chunks_for_entities(
         self,

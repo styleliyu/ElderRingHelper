@@ -2,9 +2,12 @@ import type {
   DetailSection,
   DetailSourceReference,
   DetailStat,
+  DropRelationData,
   EntryIdentity,
   EvidenceItem,
+  SkillRecord,
 } from "../api/types";
+import { entryHash } from "../router";
 
 type SectionRenderer = (section: DetailSection, entry: EntryIdentity) => HTMLElement;
 
@@ -27,6 +30,10 @@ function record(value: unknown): Record<string, unknown> | null {
 
 function records(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.map(record).filter((item): item is Record<string, unknown> => item !== null) : [];
+}
+
+function containsHan(value: string | null): boolean {
+  return value !== null && /[\u3400-\u9fff]/u.test(value);
 }
 
 function text(value: unknown): string | null {
@@ -74,6 +81,12 @@ const MECHANIC_LABELS: Record<string, string> = {
   bleed: "出血", blood_loss: "出血", frost: "冻伤", poison: "中毒", rot: "腐败", sleep: "催眠", madness: "发狂",
 };
 
+const AFFINITY_LABELS: Record<string, string> = {
+  standard: "普通", heavy: "厚重", keen: "锋利", quality: "优质", fire: "火焰",
+  flame_art: "焰术", lightning: "雷电", sacred: "神圣", magic: "魔力", cold: "寒冷",
+  poison: "毒", blood: "血", occult: "神秘",
+};
+
 const ITEM_DESCRIPTION_KINDS = new Set([
   "weapon", "ammo", "shield", "armor", "talisman", "sorcery", "incantation", "spell",
   "material", "consumable", "item", "ash_of_war", "spirit_ash",
@@ -106,7 +119,7 @@ function addMechanicGroup(parent: HTMLElement, title: string, value: unknown): n
 function statContext(stat: DetailStat): string {
   const parts: string[] = [];
   if (stat.upgrade_level !== null && stat.upgrade_level !== undefined) parts.push(`+${stat.upgrade_level}`);
-  if (stat.affinity) parts.push(stat.affinity);
+  if (stat.affinity) parts.push(AFFINITY_LABELS[stat.affinity] ?? stat.affinity);
   if (stat.context === "pve") parts.push("PVE");
   if (stat.context === "pvp") parts.push("PVP");
   return parts.join(" · ") || "基础数值";
@@ -165,7 +178,10 @@ function overview(section: DetailSection, entry: EntryIdentity): HTMLElement {
 }
 
 const ACQUISITION_LABELS: Record<string, string> = {
-  pickup: "拾取", drop: "敌人掉落", purchase: "购买", reward: "奖励", quest: "任务获得", starting: "初始获得",
+  pickup: "拾取", chest: "宝箱", merchant: "商人购买", enemy_drop: "敌人掉落",
+  boss_reward: "首领奖励", remembrance_exchange: "追忆兑换", quest_reward: "任务奖励",
+  crafting: "制作", starting_equipment: "初始装备", unknown: "获取方式待确认",
+  drop: "敌人掉落", purchase: "购买", reward: "奖励", quest: "任务获得", starting: "初始获得",
 };
 
 function acquisition(section: DetailSection): HTMLElement {
@@ -181,8 +197,21 @@ function acquisition(section: DetailSection): HTMLElement {
     const card = element("li", "acquisition-card");
     const kind = text(item.acquisition_type) ?? "unknown";
     card.append(element("strong", undefined, ACQUISITION_LABELS[kind] ?? "获取方式"));
-    const location = [text(item.region), text(item.location)].filter(Boolean).join(" · ");
+    const originalRegion = text(item.region);
+    const originalLocation = text(item.location);
+    const region = text(item.region_zh) ?? originalRegion;
+    const localizedLocation = text(item.location_zh)
+      ?? (containsHan(originalLocation) ? originalLocation : null);
+    const location = [region, localizedLocation].filter(Boolean).join(" · ");
     if (location) card.append(element("p", undefined, location));
+    if (originalLocation && originalLocation !== localizedLocation) {
+      const original = element("details", "acquisition-original");
+      original.append(
+        element("summary", undefined, "查看英文原始位置"),
+        element("p", "muted", [originalRegion, originalLocation].filter(Boolean).join(" · ")),
+      );
+      card.append(original);
+    }
     const stage = text(item.earliest_stage);
     if (stage) card.append(element("p", "muted", `最早阶段：${stage}`));
     if (item.is_repeatable === true) card.append(element("span", "detail-tag", "可重复获得"));
@@ -218,16 +247,66 @@ function evidence(section: DetailSection): HTMLElement {
     shell.append(element("p", "muted", "暂无可展开的证据摘录。"));
     return shell;
   }
-  const list = element("div", "detail-evidence-list");
-  for (const item of items) {
+  const createDisclosure = (item: EvidenceItem): HTMLDetailsElement => {
     const disclosure = element("details", "detail-evidence");
-    disclosure.append(element("summary", undefined, item.text ? "查看证据摘录" : "查看结构化依据"));
-    if (item.text) disclosure.append(element("p", undefined, item.text));
+    disclosure.dataset.language = item.language ?? "unknown";
+    disclosure.append(element("summary", undefined, item.title ?? (item.text ? "查看证据摘录" : "查看结构化依据")));
+    const metadata = element("div", "detail-evidence__meta");
+    if (item.source_summary) metadata.append(element("span", "detail-tag", item.source_summary));
+    const fullDialogue = item.complete_text === true || item.evidence_kind === "对话片段";
+    if (fullDialogue) metadata.append(element("span", "detail-tag", "完整对话"));
+    if ((item.merged_evidence_count ?? 1) > 1) {
+      metadata.append(element("span", "detail-tag", `已合并 ${item.merged_evidence_count} 个同文版本`));
+    }
+    for (const label of (item.variant_labels ?? []).slice(0, 4)) {
+      metadata.append(element("span", "detail-tag", `版本：${label}`));
+    }
+    for (const related of item.related_entities ?? []) {
+      const link = element("a", "detail-evidence__entity", related.name_zh ?? related.name_en ?? related.entity_id);
+      link.href = entryHash(related.entity_id);
+      link.title = related.name_en && related.name_zh ? related.name_en : related.role;
+      metadata.append(link);
+    }
+    if (metadata.childElementCount) disclosure.append(metadata);
+    const excerpt = fullDialogue ? item.text : item.context_excerpt ?? item.text;
+    if (excerpt) disclosure.append(element("p", fullDialogue ? "detail-evidence__dialogue" : undefined, excerpt));
     const structured = record(item.structured_fact);
     if (structured) {
       const grid = element("dl", "detail-stat-grid");
       addMap(grid, structured);
       if (grid.childElementCount) disclosure.append(grid);
+    }
+    return disclosure;
+  };
+
+  const list = element("div", "detail-evidence-list");
+  const grouped = new Set<number>();
+  for (const [index, item] of items.entries()) {
+    if (grouped.has(index)) continue;
+    const canGroupLanguages = item.evidence_kind === "物品说明" || item.evidence_kind === "人物说明";
+    const ownerId = item.related_entities?.[0]?.entity_id;
+    const siblings = canGroupLanguages
+      ? items
+        .map((candidate, candidateIndex) => ({ candidate, candidateIndex }))
+        .filter(({ candidate }) => candidate.evidence_kind === item.evidence_kind
+          && candidate.related_entities?.[0]?.entity_id === ownerId)
+      : [{ candidate: item, candidateIndex: index }];
+    const primary = siblings.find(({ candidate }) => candidate.language === "zh") ?? siblings[0];
+    if (!primary) continue;
+    grouped.add(primary.candidateIndex);
+    const disclosure = createDisclosure(primary.candidate);
+    const alternatives = siblings.filter(({ candidateIndex }) => candidateIndex !== primary.candidateIndex);
+    for (const alternative of alternatives) {
+      grouped.add(alternative.candidateIndex);
+      const languages = element("details", "detail-evidence__languages");
+      languages.append(element("summary", undefined, alternative.candidate.language === "en" ? "查看英文原文" : "查看其他语言版本"));
+      const fullDialogue = alternative.candidate.complete_text === true
+        || alternative.candidate.evidence_kind === "对话片段";
+      const excerpt = fullDialogue
+        ? alternative.candidate.text
+        : alternative.candidate.context_excerpt ?? alternative.candidate.text;
+      if (excerpt) languages.append(element("p", fullDialogue ? "detail-evidence__dialogue" : undefined, excerpt));
+      disclosure.append(languages);
     }
     list.append(disclosure);
   }
@@ -261,6 +340,95 @@ function craftingSummary(section: DetailSection): HTMLElement {
   return shell;
 }
 
+const SKILL_CLASSIFICATION_LABELS: Record<string, string> = {
+  dedicated: "专属战技",
+  shared: "通用战技",
+  unresolved: "关系待确认",
+};
+
+function canonicalSkillHref(target: string): string {
+  const [entityId, anchor] = target.split("#", 2);
+  const base = entryHash(entityId ?? target);
+  return anchor ? `${base}?anchor=${encodeURIComponent(anchor)}` : base;
+}
+
+function skill(section: DetailSection): HTMLElement {
+  const shell = sectionShell("战技", section);
+  if (section.availability !== "available") return shell;
+  const items = (Array.isArray(section.data?.records) ? section.data.records : []) as SkillRecord[];
+  if (!items.length) return shell;
+  const list = element("div", "skill-list");
+  for (const item of items) {
+    const card = element("article", "skill-card");
+    card.id = `skill-${item.entity_id.split(":").at(-1) ?? "unknown"}`;
+    const heading = element("div", "skill-card__heading");
+    const title = element("h3");
+    const link = element("a", undefined, item.name_zh ?? item.name_en ?? item.entity_id);
+    link.href = canonicalSkillHref(item.canonical_target);
+    title.append(link);
+    heading.append(title, element("span", "detail-tag", SKILL_CLASSIFICATION_LABELS[item.classification] ?? "战技"));
+    card.append(heading);
+    if (item.name_en && item.name_en !== item.name_zh) card.append(element("p", "entry-name-en", item.name_en));
+    if (item.description) card.append(element("p", "detail-description", item.description));
+    if (item.linked_weapons.length > 1 || item.classification !== "dedicated") {
+      const weapons = element("div", "skill-weapons");
+      weapons.append(element("h4", undefined, "关联武器"));
+      const links = element("div", "detail-tag-list");
+      for (const weapon of item.linked_weapons) {
+        const weaponLink = element("a", "detail-tag", weapon.name_zh ?? weapon.name_en ?? weapon.entity_id);
+        weaponLink.href = entryHash(weapon.entity_id);
+        links.append(weaponLink);
+      }
+      weapons.append(links);
+      card.append(weapons);
+    }
+    if (item.reference_values.length) {
+      const reference = element("details", "skill-reference");
+      reference.append(element("summary", undefined, "参考战斗数值（玩家整理）"));
+      const first = item.reference_values[0]!;
+      reference.append(element("p", "muted", `版本 ${first.game_version} · 来源：${first.source_credit} · 仅供对照，不参与检索或问答`));
+      for (const row of item.reference_values) {
+        const grid = element("dl", "detail-stat-grid");
+        addDefinition(grid, "动作阶段", row.action_label);
+        addDefinition(grid, "FP 消耗", row.fp_cost_display);
+        addDefinition(grid, "韧体", row.poise_display);
+        addDefinition(grid, "攻击倍率/基础攻击力", row.attack_display);
+        addDefinition(grid, "特殊加成", row.special_modifier_display);
+        addDefinition(grid, "削韧", row.stance_damage_display);
+        addDefinition(grid, "伤害类型", row.damage_type_display);
+        addDefinition(grid, "备注", row.notes);
+        reference.append(grid);
+      }
+      card.append(reference);
+    }
+    list.append(card);
+  }
+  shell.append(list);
+  return shell;
+}
+
+function drops(section: DetailSection): HTMLElement {
+  const data = section.data as unknown as DropRelationData | null | undefined;
+  const title = data?.direction === "creature_to_items"
+    ? "可能掉落以下物品"
+    : "可能由以下生物掉落";
+  const shell = sectionShell(title, section);
+  if (section.availability !== "available" || !data?.entities.length) return shell;
+  const list = element("ul", "drop-relation-list");
+  for (const item of data.entities) {
+    const row = element("li", "drop-relation-item");
+    const link = element("a", undefined, item.name_zh ?? item.name_en ?? item.entity_id);
+    link.href = entryHash(item.entity_id);
+    row.append(link);
+    if (item.name_en && item.name_en !== item.name_zh) {
+      row.append(element("span", "muted", item.name_en));
+    }
+    list.append(row);
+  }
+  shell.append(list);
+  return shell;
+}
+
 function unknown(section: DetailSection): HTMLElement {
   const shell = sectionShell("其他资料", section);
   if (section.availability === "available") {
@@ -282,6 +450,8 @@ const SECTION_REGISTRY: Record<string, SectionRenderer> = {
   evidence,
   crafting: craftingSummary,
   generic,
+  skill,
+  drops,
 };
 
 export function renderDetailSection(section: DetailSection, entry: EntryIdentity): HTMLElement {

@@ -60,6 +60,42 @@ describe("crafting view", () => {
     view.dispose();
   });
 
+  it("keeps direction controls when the selected direction is empty", async () => {
+    const populated = fixtureCrafting("demo:material:erdleaf-flower");
+    const empty: CraftingResponse = {
+      ...populated,
+      direction: "inputs",
+      status: "empty",
+      links: [],
+      total_links: 0,
+      next_cursor: null,
+      is_truncated: false,
+      note: "当前方向没有制作记录。",
+    };
+    const crafting = vi.fn()
+      .mockResolvedValueOnce(populated)
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce(populated);
+    const view = mount(
+      "demo:material:erdleaf-flower",
+      { crafting } as unknown as ApiClient,
+    );
+    await vi.waitFor(() => expect(view.container.textContent).toContain("这种材料可以制作"));
+
+    const inputs = [...view.container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "由什么制作")!;
+    inputs.click();
+    await vi.waitFor(() => expect(view.container.textContent).toContain("当前方向暂无制作记录"));
+
+    const all = [...view.container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "全部")!;
+    expect(all).toBeDefined();
+    all.click();
+    await vi.waitFor(() => expect(crafting).toHaveBeenCalledTimes(3));
+    expect((crafting.mock.calls[2]?.[1] as URLSearchParams).get("direction")).toBe("both");
+    view.dispose();
+  });
+
   it("distinguishes restricted data from an empty recipe result", async () => {
     const restricted: CraftingResponse = {
       ...fixtureCrafting("demo:material:smithing-stone"),
@@ -70,6 +106,16 @@ describe("crafting view", () => {
     const view = mount("demo:material:smithing-stone", api);
     await vi.waitFor(() => expect(view.container.textContent).toContain("当前资料范围未开放制作详情"));
     expect(view.container.textContent).not.toContain("当前方向没有符合条件");
+    view.dispose();
+  });
+
+  it("collapses the crafting section when no recipe relationship exists", async () => {
+    const view = mount("demo:material:smithing-stone");
+    await vi.waitFor(() => expect(view.container.textContent).toContain("制作关系（暂无记录）"));
+    const disclosure = view.container.querySelector<HTMLDetailsElement>("details.crafting-explorer--empty");
+    expect(disclosure).not.toBeNull();
+    expect(disclosure?.open).toBe(false);
+    expect(view.container.querySelector(".explorer-controls")).toBeNull();
     view.dispose();
   });
 });

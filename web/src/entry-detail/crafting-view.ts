@@ -85,6 +85,16 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
   let disposed = false;
 
   const render = (response: CraftingResponse): void => {
+    if (response.status === "empty" && direction === "both") {
+      const disclosure = element("details", "detail-section crafting-explorer crafting-explorer--empty");
+      disclosure.dataset.sectionKind = "crafting-links";
+      disclosure.append(
+        element("summary", undefined, "制作关系（暂无记录）"),
+        element("p", "muted", response.note),
+      );
+      container.replaceChildren(disclosure);
+      return;
+    }
     const shell = element("section", "detail-section crafting-explorer");
     shell.dataset.sectionKind = "crafting-links";
     const heading = element("div", "explorer-heading");
@@ -113,9 +123,22 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
       return;
     }
 
+    if (response.status === "empty") {
+      shell.append(
+        heading,
+        createStatePanel({
+          kind: "empty",
+          title: "当前方向暂无制作记录",
+          message: "可以切回“全部”，或查看另一个制作方向。",
+        }),
+      );
+      container.replaceChildren(shell);
+      return;
+    }
+
     const note = element("div", "coverage-note");
     note.append(
-      element("strong", undefined, response.status === "empty" ? "暂无制作记录" : `共找到 ${response.total_links} 条制作关系`),
+      element("strong", undefined, `共找到 ${response.total_links} 条制作关系`),
       element("p", undefined, response.note),
     );
     const content = element("div", "crafting-groups");

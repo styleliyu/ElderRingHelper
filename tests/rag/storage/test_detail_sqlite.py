@@ -77,7 +77,7 @@ def test_schema_v2_build_is_reproducible_read_only_and_rejects_v1(tmp_path: Path
     assert RAG_MANIFEST.read_bytes() == rag_before
     assert second.manifest.schema_version == 2
     assert second.manifest.counts["detail_records"] == 1587
-    assert second.manifest.counts["entities"] == 4246
+    assert second.manifest.counts["entities"] == 4442
     assert second.manifest.counts["chunks"] == 13988
 
     with DetailReadOnlyRepository.open_current(tmp_path) as repository:
@@ -154,7 +154,7 @@ def test_schema_v2_quality_report_and_migration_audit_cover_frozen_counts(
         "unmapped_unlocks": 181,
     }
     assert quality.relations["total"] == 22
-    assert quality.counts["entities"] == 4285
+    assert quality.counts["entities"] == 4481
     assert quality.counts["detail_records"] == 1626
     assert quality.table_hashes == result.manifest.table_hashes  # type: ignore[attr-defined]
     assert quality.rag_baseline["chunk_count"] == 13988

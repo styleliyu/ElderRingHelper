@@ -1,5 +1,14 @@
 import { fixtureResponse } from "./fixtures";
-import type { ApiErrorPayload, DiagnosticsResponse, HealthResponse, SearchRequest } from "./types";
+import type {
+  AnsweringSettingsResponse,
+  AnsweringSettingsUpdate,
+  AnswerRequest,
+  AnswerResponse,
+  ApiErrorPayload,
+  DiagnosticsResponse,
+  HealthResponse,
+  SearchRequest,
+} from "./types";
 
 export type ApiMode = "live" | "fixture";
 type Fetcher = typeof fetch;
@@ -43,7 +52,7 @@ export class ApiClient {
   constructor(options: ApiClientOptions = {}) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl ?? "");
     this.mode = options.mode ?? "live";
-    this.fetcher = options.fetcher ?? fetch;
+    this.fetcher = options.fetcher ?? window.fetch.bind(window);
     this.timeoutMs = options.timeoutMs ?? 10_000;
   }
 
@@ -59,12 +68,42 @@ export class ApiClient {
     return this.request<DiagnosticsResponse>("/v1/diagnostics", { signal });
   }
 
+  answeringSettings(signal?: AbortSignal): Promise<AnsweringSettingsResponse> {
+    return this.request<AnsweringSettingsResponse>("/v1/settings/answering", { signal });
+  }
+
+  configureAnswering(
+    body: AnsweringSettingsUpdate,
+    signal?: AbortSignal,
+  ): Promise<AnsweringSettingsResponse> {
+    return this.request<AnsweringSettingsResponse>("/v1/settings/answering", {
+      method: "PUT",
+      body: JSON.stringify(body),
+      signal,
+    });
+  }
+
+  clearAnsweringSettings(signal?: AbortSignal): Promise<AnsweringSettingsResponse> {
+    return this.request<AnsweringSettingsResponse>("/v1/settings/answering", {
+      method: "DELETE",
+      signal,
+    });
+  }
+
   search<T>(body: SearchRequest, signal?: AbortSignal): Promise<T> {
     return this.request<T>("/v1/search", {
       method: "POST",
       body: JSON.stringify(body),
       signal,
     });
+  }
+
+  answer(body: AnswerRequest, signal?: AbortSignal): Promise<AnswerResponse> {
+    return this.request<AnswerResponse>("/v1/answer", {
+      method: "POST",
+      body: JSON.stringify(body),
+      signal,
+    }, 75_000);
   }
 
   entryDetail<T>(entityId: string, query = new URLSearchParams(), signal?: AbortSignal): Promise<T> {
@@ -89,7 +128,7 @@ export class ApiClient {
     return this.request<T>(`/v1/entries/${encodeURIComponent(entityId)}/${resource}${suffix}`, { signal });
   }
 
-  private async request<T>(path: string, init: RequestInit): Promise<T> {
+  private async request<T>(path: string, init: RequestInit, timeoutMs = this.timeoutMs): Promise<T> {
     if (this.mode === "fixture") {
       try {
         return fixtureResponse(path, init) as T;
@@ -102,7 +141,7 @@ export class ApiClient {
     }
 
     const timeoutController = new AbortController();
-    const timeoutId = window.setTimeout(() => timeoutController.abort(), this.timeoutMs);
+    const timeoutId = window.setTimeout(() => timeoutController.abort(), timeoutMs);
     const relayAbort = () => timeoutController.abort();
     init.signal?.addEventListener("abort", relayAbort, { once: true });
 

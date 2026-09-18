@@ -49,6 +49,8 @@ describe("search page", () => {
     expect(view.container.textContent).toContain("名称与主题词同时命中");
     expect(view.container.textContent).toContain("公开来源");
     expect(view.container.textContent).not.toContain("local_dataset");
+    expect(view.container.textContent).not.toContain("数值语境");
+    expect(view.container.querySelector("[name=stat_context]")).toBeNull();
     view.dispose();
   });
 
@@ -80,6 +82,52 @@ describe("search page", () => {
     pending.get("第一次")?.(stale);
     await tick();
     expect(view.container.textContent).not.toContain("过期结果");
+    view.dispose();
+  });
+
+  it("accepts legacy context links but does not generate internal context on a new submit", async () => {
+    const search = vi.fn(async (body: SearchRequest) => fixtureSearchResponse(body));
+    const view = mount("q=moon&context=shared", apiFrom(search));
+    await tick();
+    expect(search).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ stat_context: "shared" }),
+      expect.any(AbortSignal),
+    );
+
+    const form = view.container.querySelector<HTMLFormElement>("form")!;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stat_context: "any" }),
+      expect.any(AbortSignal),
+    );
+    expect(view.navigate).toHaveBeenLastCalledWith("#/search?q=moon");
+    view.dispose();
+  });
+
+  it("groups filters by player task and synchronizes common category chips", async () => {
+    const search = vi.fn(async (body: SearchRequest) => fixtureSearchResponse(body));
+    const view = mount("", apiFrom(search));
+    expect(view.container.textContent).toContain("常用分类");
+    expect(view.container.textContent).toContain("在哪里 / 如何获得");
+    expect(view.container.textContent).toContain("按数值筛选");
+    expect(view.container.textContent).toContain("高级匹配");
+    expect(view.container.textContent).not.toContain("实体类型与结构化筛选");
+
+    const equipment = [...view.container.querySelectorAll<HTMLLabelElement>(".category-chip")]
+      .find((label) => label.textContent === "装备")!;
+    equipment.querySelector<HTMLInputElement>("input")!.click();
+    const form = view.container.querySelector<HTMLFormElement>("form")!;
+    form.querySelector<HTMLInputElement>("[name=query]")!.value = "月";
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await tick();
+
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({ entity_types: ["weapon", "shield", "armor", "talisman", "ash_of_war"] }),
+      expect.any(AbortSignal),
+    );
+    expect(view.container.querySelectorAll(".filter-chip").length).toBeGreaterThan(0);
     view.dispose();
   });
 
@@ -131,6 +179,26 @@ describe("search page", () => {
     await tick();
     expect(view.container.textContent).toContain("本地来源 · 路径受保护");
     expect(view.container.textContent).not.toContain("local_dataset");
+    view.dispose();
+  });
+
+  it("describes game-text provenance with table meaning and record count", async () => {
+    const api = apiFrom(async (body) => {
+      const response = fixtureSearchResponse(body, "local-full");
+      response.groups[0]!.results[0]!.evidence[0]!.source_refs = [
+        {
+          table: "TalkMsg.fmg",
+          file: "zhocn/menu.msgbnd.dcx.json",
+          record_ids: ["100", "110", "120"],
+          publicly_releasable: false,
+        },
+      ];
+      return response;
+    });
+    const view = mount("q=moon", api);
+    await tick();
+    expect(view.container.textContent).toContain("游戏内简体中文对话 · 角色台词 · 3 条连续记录");
+    expect(view.container.textContent).not.toContain("menu.msgbnd");
     view.dispose();
   });
 });

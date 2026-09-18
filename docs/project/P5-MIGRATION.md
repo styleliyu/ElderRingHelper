@@ -49,4 +49,14 @@ uv run elden-rag activate-detail-v2 --build p5-0123456789abcdef
 
 恢复时重新启用开关，并让详情服务使用已审计的 `artifacts/detail-v2/current-manifest.json`。不要让 schema v1 通过兼容分支冒充 v2，也不要删除任一旧 build；需要回到较早 v2 build 时使用 `activate-detail-v2` 指定其 ID。
 
+`local-full` 的运行配置使用独立详情根目录：
+
+```toml
+[detail]
+enabled = true
+output_root = "artifacts/detail-v2"
+```
+
+启动时检索仍读取 `--output-root artifacts/rag`，详情、人物关系和制作服务则读取上述 schema v2 根目录。`/v1/diagnostics` 的 `detail` 字段会报告实际 schema 版本、build ID、配方/材料边/关系计数和 `crafting_ready`；缺失或校验失败时显示 `schema_unavailable`，不会再伪装成普通空结果。
+
 自动化演练覆盖：关闭详情只移除加法式路由、旧 REST 保持可用；current manifest 切换后已打开仓储仍固定旧 build；重新激活旧 v2 build 后新仓储读取旧 build；schema v1/v2 仓储互相拒绝。

@@ -21,6 +21,7 @@ config/rag/*.local.toml
 
 # Generated RAG builds and local inputs
 artifacts/rag/
+artifacts/detail-v2/
 logs/
 tools/
 data/raw/

@@ -10,6 +10,7 @@ import re
 from typing import Mapping
 import os
 import tomllib
+from urllib.parse import urlsplit
 
 
 class Profile(str, Enum):
@@ -41,6 +42,7 @@ class AnsweringConfig:
     enabled: bool = False
     provider: ProviderKind = ProviderKind.DISABLED
     model: str | None = None
+    base_url: str | None = None
     timeout_seconds: float = 30.0
     max_retries: int = 1
     retry_backoff_seconds: float = 0.0
@@ -80,6 +82,7 @@ class DetailConfig:
     """Additive schema-v2 REST surface rollback switch."""
 
     enabled: bool = True
+    output_root: Path = Path("artifacts/detail-v2")
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +143,7 @@ _ANSWERING_KEYS = {
     "enabled",
     "provider",
     "model",
+    "base_url",
     "timeout_seconds",
     "max_retries",
     "retry_backoff_seconds",
@@ -148,7 +152,7 @@ _ANSWERING_KEYS = {
     "api_key_env",
 }
 _MCP_KEYS = {"enabled", "http_enabled", "stdio_enabled"}
-_DETAIL_KEYS = {"enabled"}
+_DETAIL_KEYS = {"enabled", "output_root"}
 _UI_KEYS = {"enabled", "default_entry"}
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 
@@ -209,6 +213,23 @@ def _load_answering_config(
         ) from exc
 
     model = _optional_string(raw, "model", config_path, "answering")
+    base_url = _optional_string(raw, "base_url", config_path, "answering")
+    if base_url is not None:
+        parsed_url = urlsplit(base_url)
+        if (
+            parsed_url.scheme not in {"http", "https"}
+            or not parsed_url.netloc
+            or parsed_url.username is not None
+            or parsed_url.password is not None
+            or parsed_url.query
+            or parsed_url.fragment
+        ):
+            raise _error(
+                config_path,
+                "answering.base_url",
+                "must be an http(s) base URL without credentials, query, or fragment",
+            )
+        base_url = base_url.rstrip("/")
     timeout = raw.get("timeout_seconds", 30.0)
     if (
         isinstance(timeout, bool)
@@ -273,11 +294,11 @@ def _load_answering_config(
                 "answering.enabled",
                 "must be false when provider is disabled",
             )
-        if model is not None or remote_enabled or api_key_env is not None:
+        if model is not None or base_url is not None or remote_enabled or api_key_env is not None:
             raise _error(
                 config_path,
                 "answering",
-                "disabled provider cannot declare a model, remote flag, or key environment",
+                "disabled provider cannot declare a model, base URL, remote flag, or key environment",
             )
     elif provider is ProviderKind.FAKE:
         if enabled and model is None:
@@ -286,11 +307,11 @@ def _load_answering_config(
                 "answering.model",
                 "is required when fake provider is enabled",
             )
-        if remote_enabled or api_key_env is not None:
+        if base_url is not None or remote_enabled or api_key_env is not None:
             raise _error(
                 config_path,
                 "answering",
-                "fake provider cannot use remote inference or an API key",
+                "fake provider cannot use a remote base URL, remote inference, or an API key",
             )
     else:
         if enabled and not remote_enabled:
@@ -316,6 +337,7 @@ def _load_answering_config(
         enabled=enabled,
         provider=provider,
         model=model,
+        base_url=base_url,
         timeout_seconds=float(timeout),
         max_retries=max_retries,
         retry_backoff_seconds=float(retry_backoff),
@@ -350,7 +372,17 @@ def _load_detail_config(raw: object, *, config_path: Path) -> DetailConfig:
     enabled = raw.get("enabled", True)
     if type(enabled) is not bool:
         raise _error(config_path, "detail.enabled", "must be a boolean")
-    return DetailConfig(enabled=enabled)
+    output_root_value = raw.get("output_root", "artifacts/detail-v2")
+    if not isinstance(output_root_value, str) or not output_root_value.strip():
+        raise _error(config_path, "detail.output_root", "must be a non-empty path")
+    output_root = Path(output_root_value)
+    if output_root.is_absolute() or ".." in output_root.parts:
+        raise _error(
+            config_path,
+            "detail.output_root",
+            "must stay within the project root",
+        )
+    return DetailConfig(enabled=enabled, output_root=output_root)
 
 
 def _load_ui_config(raw: object, *, config_path: Path) -> UiConfig:

@@ -11,7 +11,11 @@ from elden_rag.application import KnowledgeFacade, SearchService
 from elden_rag.config import Profile
 from elden_rag.interfaces.api import create_app
 from elden_rag.interfaces.mcp import create_mcp_server
-from elden_rag.storage import CraftingSQLiteBuilder, DetailReadOnlyRepository
+from elden_rag.storage import (
+    CraftingSQLiteBuilder,
+    DetailReadOnlyRepository,
+    ReadOnlyRepository,
+)
 
 
 def _run(coroutine: Any) -> Any:
@@ -22,6 +26,79 @@ def _build_facade(tmp_path: Path) -> tuple[KnowledgeFacade, DetailReadOnlyReposi
     result = CraftingSQLiteBuilder(output_root=tmp_path / "detail-v2").build()
     repository = DetailReadOnlyRepository.open_current(result.current_manifest_path.parent)
     return KnowledgeFacade(SearchService(repository)), repository
+
+
+def test_local_full_app_binds_search_v1_and_detail_v2_without_mixing_builds(
+    tmp_path: Path,
+) -> None:
+    CraftingSQLiteBuilder(output_root=tmp_path / "artifacts" / "detail-v2").build()
+    config = tmp_path / "local-full.toml"
+    config.write_text(
+        """schema_version = 1
+profile = "local-full"
+
+[content]
+scope = "local-full"
+allow_proprietary_text = true
+source = "environment"
+root_env = "ELDEN_RAG_DATA_ROOT"
+
+[detail]
+enabled = true
+output_root = "artifacts/detail-v2"
+
+[mcp]
+enabled = false
+http_enabled = false
+stdio_enabled = false
+
+[ui]
+enabled = false
+default_entry = false
+""",
+        encoding="utf-8",
+    )
+    root = Path(__file__).resolve().parents[3]
+    search_repository = ReadOnlyRepository.open_current(root / "artifacts" / "rag")
+    search_service = SearchService(search_repository, profile=Profile.LOCAL_FULL)
+    try:
+        with TestClient(
+            create_app(
+                search_service,
+                config_path=config,
+                project_root=tmp_path,
+                mcp_enabled=False,
+            )
+        ) as client:
+            diagnostics = client.get("/v1/diagnostics").json()
+            assert diagnostics["build_id"].startswith("p1-")
+            assert diagnostics["detail"] == {
+                "status": "ready",
+                "schema_version": 2,
+                "build_id": diagnostics["detail"]["build_id"],
+                "recipes": 187,
+                "recipe_ingredients": 458,
+                "relations": 22,
+                "crafting_ready": True,
+            }
+            crafting = client.get(
+                "/v1/entries/er:goods:150/crafting",
+                params={"direction": "inputs"},
+            )
+            assert crafting.status_code == 200
+            assert crafting.json()["total_links"] > 0
+            assert crafting.json()["build_id"].startswith("p5-")
+            ranni = client.get("/v1/entries/er:npc:110600/detail").json()
+            evidence = next(
+                section for section in ranni["sections"] if section["kind"] == "evidence"
+            )["data"]["items"]
+            moon_sword = next(
+                item for item in evidence if item["title"].startswith("暗月大剑 ·")
+            )
+            assert moon_sword["evidence_kind"] == "物品说明"
+            assert moon_sword["related_entities"][0]["entity_id"] == "er:weapon:3090000"
+    finally:
+        search_repository.close()
 
 
 async def _mcp_data(

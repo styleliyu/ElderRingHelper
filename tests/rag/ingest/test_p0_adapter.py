@@ -355,13 +355,16 @@ def test_full_p0_import_is_read_only_and_matches_declared_counts() -> None:
     after = {path: _file_state(path) for path in input_paths}
     assert before == after
     assert snapshot.report.counts == {
-        "entities": 4246,
+        "entities": 4442,
         "numeric_stats": 1587,
         "acquisitions": 4786,
-        "theme_tags": 271,
+        "theme_tags": 295,
         "relationships": 22,
+        "weapon_skill_bindings": 487,
+        "skill_reference_values": 0,
+        "creature_drop_relations": 15,
         "documents": 19618,
         "reviews": 0,
     }
     assert not snapshot.report.rejected
-    assert len(snapshot.report.input_manifest.files) == 9
+    assert len(snapshot.report.input_manifest.files) == 12

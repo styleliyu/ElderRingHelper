@@ -69,7 +69,27 @@ _LOCATION_TERMS: dict[str, tuple[str, ...]] = {
     "小黄金树": ("minor erdtree",),
     "屋": ("shack",),
 }
-_STAT_CUES = frozenset({"重量", "weight", "fp", "法力", "专注", "耐力", "stamina", "属性", "数值", "攻击力", "要求", "需求"})
+_STAT_CUES = frozenset({
+    "重量", "weight", "fp", "法力", "专注", "耐力", "stamina", "属性", "数值", "攻击力",
+    "要求", "需求", "物理", "魔力", "火", "雷", "圣", "出血", "冻伤", "冰冻", "中毒",
+    "腐败", "猩红腐败", "睡眠", "癫火", "死诞", "死亡异常",
+})
+
+_NESTED_STAT_FIELDS = frozenset({"damage_types", "status_buildup"})
+_STAT_ENTITY_SELECTORS: dict[str, tuple[str, ...]] = {
+    "大剑": ("大剑", "greatsword"),
+    "greatsword": ("大剑", "greatsword"),
+}
+
+
+def _stat_value(row: Mapping[str, Any], field: str) -> Any:
+    root, separator, child = field.partition(".")
+    if not separator:
+        return row.get(field)
+    if root not in _NESTED_STAT_FIELDS or not child:
+        return None
+    value = row.get(root)
+    return value.get(child) if isinstance(value, Mapping) else None
 
 
 def _norm(value: Any) -> str:
@@ -225,6 +245,21 @@ class StructuredRetriever:
             "acquisitions": self._build_row_index(self._acquisitions),
             "stats": self._build_row_index(self._stats),
         }
+        self._stat_field_index = MappingProxyType(
+            {
+                field: tuple(
+                    index for index, row in enumerate(self._stats)
+                    if _stat_value(row, field) is not None
+                )
+                for field in (
+                    "weight", "fp_cost", "stamina_cost", "upgrade_level", "requirements",
+                    "damage_types.physical", "damage_types.magic", "damage_types.fire",
+                    "damage_types.lightning", "damage_types.holy", "status_buildup.bleed",
+                    "status_buildup.frost", "status_buildup.poison", "status_buildup.scarlet_rot",
+                    "status_buildup.sleep", "status_buildup.madness", "status_buildup.death_blight",
+                )
+            }
+        )
         # P2.5 multi-keyword acquisition repair needs to inspect a wider
         # structured budget than ordinary P1, but it must not turn that
         # budget into a scan of every fact/stat row that happens to share a
@@ -513,9 +548,50 @@ class StructuredRetriever:
                     entity_ids.add(entity_id)
             row_sets[name] = selected
 
+        stat_field = request.filters.stat_field
+        if stat_field:
+            selected_stats = set(self._stat_field_index.get(stat_field, ()))
+            selector_terms = next(
+                (
+                    terms
+                    for cue, terms in _STAT_ENTITY_SELECTORS.items()
+                    if _norm(cue) in request.normalized_query
+                ),
+                (),
+            )
+            if selector_terms:
+                selected_stats = {
+                    index
+                    for index in selected_stats
+                    if any(
+                        _norm(term)
+                        in _norm(
+                            " ".join(
+                                str(value or "")
+                                for value in (
+                                    self._entities.get(
+                                        str(self._stats[index].get("entity_id") or ""), {}
+                                    ).get("name_zh"),
+                                    self._entities.get(
+                                        str(self._stats[index].get("entity_id") or ""), {}
+                                    ).get("name_en"),
+                                )
+                            )
+                        )
+                        for term in selector_terms
+                    )
+                }
+            # An explicit mechanism filter owns this structured pass. Theme
+            # and acquisition rows must not leak in merely because they share
+            # a common query token such as “火” or “大”.
+            row_sets["facts"].clear()
+            row_sets["acquisitions"].clear()
+            row_sets["stats"] = selected_stats
+            entity_ids.clear()
+
         # An entity anchor should expose every owned structured row, even if
         # the row itself contains no copy of the display name.
-        if entity_ids:
+        if entity_ids and not stat_field:
             for name in row_sets:
                 row_sets[name].update(
                     index
@@ -722,10 +798,10 @@ class StructuredRetriever:
             return
         filters = request.filters
         field = filters.stat_field
-        if field and field not in {"weight", "fp_cost", "stamina_cost", "upgrade_level", "requirements"}:
+        if field and field not in self._stat_field_index:
             raise ValueError(f"unsupported stat_field: {field}")
         if field:
-            value = row.get(field)
+            value = _stat_value(row, field)
             if field == "requirements":
                 if not isinstance(value, dict) or not value:
                     return
@@ -762,7 +838,10 @@ class StructuredRetriever:
             score=score,
             fields=tuple(hits),
             evidence_id=str(row["stat_id"]),
-            reason=f"结构化数值命中: {', '.join(hits)}; context={context}",
+            reason=(
+                f"结构化数值命中: {', '.join(hits)}; field={field or 'unspecified'}; "
+                f"context={context}"
+            ),
             row_kind=f"stat:{row['stat_id']}",
         )
 

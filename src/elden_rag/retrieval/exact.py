@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+import unicodedata
 
 from elden_rag.retrieval.base import (
     Candidate,
@@ -61,18 +62,28 @@ class ExactRetriever:
         anchor_kind = str(kwargs.pop("anchor_kind", "entity"))
         anchor_reason = str(kwargs.pop("anchor_reason", "explicit mention anchor"))
         request = coerce_request(request, **kwargs)
-        aliases = (
+        aliases = list(
             self.repository.find_alias_matches(request.normalized_query, limit=10000)
-            if not anchor_entity_ids
-            else ()
         )
+        name_finder = getattr(self.repository, "find_name_contains", None)
+        if callable(name_finder):
+            aliases.extend(name_finder(request.normalized_query, limit=10000))
         grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        seen_matches: set[tuple[str, str, str]] = set()
         for match in aliases:
             entity = match["entity"]
             if request.entity_types and entity["entity_type"] not in request.entity_types:
                 continue
             if not content_scope_allows(entity.get("is_dlc"), request.content_scope):
                 continue
+            key = (
+                str(match["entity_id"]),
+                str(match["alias_type"]),
+                self._normalise_name(str(match["alias"])),
+            )
+            if key in seen_matches:
+                continue
+            seen_matches.add(key)
             grouped[match["entity_id"]].append(match)
 
         if anchor_entity_ids:
@@ -93,29 +104,53 @@ class ExactRetriever:
                         "alias": str(entity.get("name_zh") or entity.get("name_en") or entity_id),
                         "alias_type": f"{anchor_kind}_anchor",
                         "entity": entity,
+                        "match_kind": "exact",
                     }
                 )
 
-        candidates: list[Candidate] = []
+        # Rank the cheap match metadata first.  Partial-name searches can
+        # legitimately match hundreds of entities (especially one CJK
+        # character such as ``龙``); hydrating evidence before applying the
+        # request limit turns that into an N+1 query storm.
+        ranked_groups: list[tuple[float, str, list[dict[str, Any]]]] = []
         for entity_id, matches in grouped.items():
             matches.sort(
                 key=lambda item: (
+                    self._match_kind_order(item.get("match_kind", "exact")),
                     -self.ranking.weight(self._WEIGHT_BY_ALIAS_TYPE.get(item["alias_type"], "exact_alias")),
                     item["alias_type"],
                     item["alias"],
                 )
             )
+            score = max(self._match_score(match) for match in matches)
+            ranked_groups.append((score, entity_id, matches))
+
+        ranked_groups.sort(key=lambda item: (-item[0], item[1]))
+        selected_groups = ranked_groups[: request.limit]
+        chunks_by_entity: dict[str, tuple[dict[str, Any], ...]] | None = None
+        batch_chunks = getattr(self.repository, "chunks_for_entities", None)
+        if self.evidence_limit and callable(batch_chunks) and selected_groups:
+            chunks_by_entity = batch_chunks(
+                (entity_id for _, entity_id, _ in selected_groups),
+                limit=max(self.evidence_limit, 200),
+            )
+        candidates: list[Candidate] = []
+        for score, entity_id, matches in selected_groups:
             best = matches[0]
             entity = best["entity"]
             fields = tuple(dict.fromkeys(match["alias_type"] for match in matches))
-            score = max(
-                self.ranking.weight(self._WEIGHT_BY_ALIAS_TYPE.get(match["alias_type"], "exact_alias"))
-                for match in matches
+            evidence_ids = self._evidence_ids(
+                entity_id,
+                entity,
+                chunks=(
+                    chunks_by_entity.get(entity_id, ())
+                    if chunks_by_entity is not None
+                    else None
+                ),
             )
-            evidence_ids = self._evidence_ids(entity_id)
             matched_values = tuple(dict.fromkeys(str(match["alias"]) for match in matches))
             reasons = tuple(
-                f"精确命中 {match['alias_type']}: {match['alias']}" for match in matches
+                self._match_reason(match) for match in matches
             )
             candidates.append(
                 Candidate(
@@ -130,6 +165,9 @@ class ExactRetriever:
                         "query": request.normalized_query,
                         "matched_values": matched_values,
                         "alias_types": fields,
+                        "name_match_kinds": tuple(
+                            dict.fromkeys(str(match.get("match_kind", "exact")) for match in matches)
+                        ),
                         "entity_type": entity["entity_type"],
                         "name_zh": entity.get("name_zh"),
                         "name_en": entity.get("name_en"),
@@ -149,18 +187,92 @@ class ExactRetriever:
                     },
                 )
             )
-        candidates.sort(key=lambda item: (-item.raw_score, item.entity_id))
-        return tuple(candidates[: request.limit])
+        return tuple(candidates)
 
-    def _evidence_ids(self, entity_id: str) -> tuple[str, ...]:
+    def _evidence_ids(
+        self,
+        entity_id: str,
+        entity: dict[str, Any],
+        *,
+        chunks: tuple[dict[str, Any], ...] | None = None,
+    ) -> tuple[str, ...]:
         if self.evidence_limit == 0:
             return ()
-        chunks = self.repository.chunks_for_entity(entity_id, limit=self.evidence_limit)
+        if chunks is None:
+            chunks = self.repository.chunks_for_entity(
+                entity_id,
+                limit=max(self.evidence_limit, 200),
+            )
+        name_zh = self._normalise_name(str(entity.get("name_zh") or ""))
+        name_en = self._normalise_name(str(entity.get("name_en") or ""))
+        names = tuple(value for value in (name_zh, name_en) if value)
+        ranked: list[tuple[int, dict[str, Any]]] = []
+        has_text = False
+        for chunk in chunks:
+            text = str(chunk.get("text") or "")
+            if text:
+                has_text = True
+            first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+            first_key = self._normalise_name(first_line)
+            if first_key and name_zh and first_key == name_zh:
+                rank = 0
+            elif first_key and name_en and first_key == name_en:
+                rank = 1
+            elif first_key and name_zh and (
+                first_key.startswith(name_zh) or first_key.endswith(name_zh)
+            ):
+                rank = 2
+            elif first_key and name_en and (
+                first_key.startswith(name_en) or first_key.endswith(name_en)
+            ):
+                rank = 3
+            else:
+                rank = 4
+            ranked.append((rank, chunk))
+        direct = [
+            chunk
+            for rank, chunk in sorted(
+                ranked,
+                key=lambda value: (
+                    value[0],
+                    str(value[1].get("evidence_id") or value[1].get("chunk_id") or ""),
+                ),
+            )
+            if rank < 4
+        ]
+        selected = direct if direct else ([] if has_text and names else list(chunks))
         return tuple(
             str(chunk["evidence_id"])
-            for chunk in chunks
+            for chunk in selected[: self.evidence_limit]
             if chunk.get("evidence_id")
         )
+
+    @staticmethod
+    def _normalise_name(value: str) -> str:
+        return "".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+    @staticmethod
+    def _match_kind_order(value: Any) -> int:
+        return {"exact": 0, "prefix": 1, "contains": 2}.get(str(value), 3)
+
+    def _match_score(self, match: dict[str, Any]) -> float:
+        base = self.ranking.weight(
+            self._WEIGHT_BY_ALIAS_TYPE.get(match["alias_type"], "exact_alias")
+        )
+        factor = {"exact": 1.0, "prefix": 0.85, "contains": 0.75}.get(
+            str(match.get("match_kind", "exact")),
+            0.7,
+        )
+        return base * factor
+
+    @staticmethod
+    def _match_reason(match: dict[str, Any]) -> str:
+        kind = str(match.get("match_kind", "exact"))
+        label = {"exact": "精确命中", "prefix": "名称前缀命中", "contains": "名称包含命中"}.get(
+            kind,
+            "名称命中",
+        )
+        return f"{label} {match['alias_type']}: {match['alias']}"
 
 
 __all__ = ["ExactRetriever"]

@@ -162,9 +162,18 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     }
 
     const summary = element("div", "coverage-note");
+    const directFacts = response.edges.filter((edge) => edge.assertion_type === "direct_fact").length;
+    const inferences = response.edges.filter((edge) => edge.assertion_type === "plot_inference").length;
     summary.append(
       element("strong", undefined, response.status === "empty" ? "暂无审核关系" : `共找到 ${response.total_edges} 条可达关系`),
       element("p", undefined, response.coverage.note),
+      element(
+        "p",
+        "muted",
+        response.status === "empty"
+          ? `审核库现有 ${response.coverage.reviewed_relation_count} 条关系，但当前人物尚未进入可达审核集；这不代表人物之间没有剧情联系。`
+          : `本页：${directFacts} 条直接事实，${inferences} 条剧情推断；审核库共 ${response.coverage.reviewed_relation_count} 条。`,
+      ),
     );
     if (response.coverage.is_truncated) summary.append(element("span", "detail-tag", "当前页未显示全部关系"));
 
@@ -172,7 +181,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     listPanel.dataset.view = "list";
     const nodes = new Map(response.nodes.map((node) => [node.entity_id, node]));
     if (!response.edges.length) {
-      listPanel.append(element("p", "muted", "当前范围没有关系记录。你可以尝试二跳范围，或返回检索。"));
+      listPanel.append(element("p", "muted", "尚无可展示的审核关系。可尝试二跳范围；未经人工审核的文本共现不会自动生成关系边。"));
     } else {
       const nodeList = element("nav", "relation-node-list");
       nodeList.setAttribute("aria-label", "相关人物");

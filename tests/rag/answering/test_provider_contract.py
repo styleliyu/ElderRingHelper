@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from elden_rag.answering.providers import (
     BaseAnswerProvider,
     FakeMode,
     FakeProvider,
+    OpenAICompatibleProvider,
     ProviderCitationError,
     ProviderDisabledError,
     ProviderFormatError,
@@ -17,7 +19,6 @@ from elden_rag.answering.providers import (
     ProviderProtocolError,
     ProviderTimeoutError,
     complete_provider,
-    parse_provider_output,
 )
 from elden_rag.config import (
     ConfigurationError,
@@ -280,3 +281,57 @@ api_key_env = "FIXTURE_PROVIDER_KEY"
 
     assert "FIXTURE_PROVIDER_KEY" in str(raised.value)
     assert "secret" not in str(raised.value).casefold()
+
+
+def test_openai_compatible_provider_sends_prompt_and_returns_structured_output() -> None:
+    captured: dict[str, object] = {}
+
+    class Response(BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            self.close()
+
+    def opener(request, *, timeout):
+        captured["url"] = request.full_url
+        captured["authorization"] = request.get_header("Authorization")
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        captured["timeout"] = timeout
+        evidence_id = _bundle(evidence=(_evidence(),)).evidence_ids[0]
+        content = {
+            "schema_version": 1,
+            "status": "ok",
+            "answer": "只根据证据回答。",
+            "claims": [
+                {
+                    "schema_version": 1,
+                    "claim_id": "claim:one",
+                    "text": "证据支持这条回答。",
+                    "evidence_ids": [evidence_id],
+                    "confidence": "supported",
+                }
+            ],
+            "refusal_reason": None,
+        }
+        envelope = {"choices": [{"message": {"content": json.dumps(content, ensure_ascii=False)}}]}
+        return Response(json.dumps(envelope, ensure_ascii=False).encode("utf-8"))
+
+    provider = OpenAICompatibleProvider(
+        api_key="unit-test",
+        model_id="third-party-model",
+        base_url="https://example.invalid/v1",
+        opener=opener,
+    )
+
+    result = provider.complete(_bundle(evidence=(_evidence(),)), timeout_seconds=12)
+
+    assert result.status == "ok"
+    assert captured["url"] == "https://example.invalid/v1/chat/completions"
+    assert captured["authorization"] == "Bearer unit-test"
+    assert captured["timeout"] == 12
+    payload = captured["payload"]
+    assert isinstance(payload, dict)
+    assert payload["model"] == "third-party-model"
+    assert [message["role"] for message in payload["messages"]] == ["system", "user"]
+    assert "unit-test" not in json.dumps(payload, ensure_ascii=False)

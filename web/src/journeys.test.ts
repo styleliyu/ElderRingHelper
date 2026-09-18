@@ -9,7 +9,7 @@ function visit(hash: string): void {
 }
 
 describe("representative P6 journeys", () => {
-  it("traverses search, mechanics, both crafting directions, two-hop relations and integrations", async () => {
+  it("traverses search, mechanics, both crafting directions, two-hop relations and answer chat", async () => {
     visit("#/search?q=%E6%9A%97%E6%9C%88");
     const root = document.createElement("div");
     document.body.append(root);
@@ -43,8 +43,9 @@ describe("representative P6 journeys", () => {
     expect(root.querySelector("[aria-label='相关人物']")).not.toBeNull();
 
     visit("#/integrations");
-    await vi.waitFor(() => expect(root.textContent).toContain("search_knowledge"));
-    expect(root.textContent).toContain("eldenring://schema/entry-detail");
+    await vi.waitFor(() => expect(root.textContent).toContain("询问交界地"));
+    expect(root.textContent).toContain("配置 DeepSeek 后开始问答");
+    expect(root.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
     expect(root.textContent).not.toContain("ELDEN_RAG_DATA_ROOT");
 
     visit("#entity/er%3Acharacter%3Aranni?relation_depth=1");

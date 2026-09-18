@@ -29,8 +29,13 @@ def _builder(output_root: Path, *, rag_build_dir: Path = RAG_BUILD) -> SQLiteBui
 def test_full_build_has_expected_tables_counts_and_read_only_runtime(tmp_path: Path) -> None:
     result = _builder(tmp_path).build()
 
-    assert result.manifest.build_id == "p1-4529453fc01e697b"
-    assert result.manifest.counts["entities"] == 4246
+    assert result.manifest.build_id.startswith("p1-")
+    assert result.manifest.build_id != "p1-4529453fc01e697b"
+    assert result.manifest.options["base_build_id"] == "p1-4529453fc01e697b"
+    assert result.manifest.counts["entities"] == 4442
+    assert result.manifest.counts["weapon_skill_relations"] == 487
+    assert result.manifest.counts["skill_reference_values"] == 0
+    assert result.manifest.counts["creature_drop_relations"] == 15
     assert result.manifest.counts["chunks"] == 13988
     assert result.manifest.counts["relations"] == 22
     assert result.manifest.counts["candidate_relations"] == 383
@@ -41,6 +46,16 @@ def test_full_build_has_expected_tables_counts_and_read_only_runtime(tmp_path: P
         assert repository.find_entities_by_alias("菈妮")[0]["entity_id"] == "er:npc:110600"
         assert repository.find_entities_by_alias("黑刀")[0]["entity_id"] == "er:weapon:1010000"
         assert repository.get_entity("er:npc:110600")["name_zh"] == "魔女菈妮"
+        drops = repository.drops_for_creature("er:npc:904660310")
+        assert {row["item_entity_id"] for row in drops} == {
+            "er:weapon:23120000",
+            "er:weapon:42010000",
+        }
+        sources = repository.creatures_for_drop("er:weapon:23120000")
+        assert [row["creature_entity_id"] for row in sources] == [
+            "er:npc:904660310"
+        ]
+        assert all("drop_rate" not in row for row in (*drops, *sources))
         assert repository.get_chunk("chunk:782b87f4f2149499be1ca9307aa988a6")["chunk_id"]
         with pytest.raises(sqlite3.OperationalError):
             repository._connection.execute("DELETE FROM entities")
@@ -65,10 +80,15 @@ def test_full_build_has_expected_tables_counts_and_read_only_runtime(tmp_path: P
             "relations",
             "chunks",
             "chunk_entities",
+            "weapon_skill_relations",
+            "skill_reference_values",
+            "creature_drop_relations",
             "sources",
             "chunks_fts",
         } <= table_names
         assert connection.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 13988
+        assert connection.execute("SELECT COUNT(*) FROM weapon_skill_relations").fetchone()[0] == 487
+        assert connection.execute("SELECT COUNT(*) FROM creature_drop_relations").fetchone()[0] == 15
     finally:
         connection.close()
 

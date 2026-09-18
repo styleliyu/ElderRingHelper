@@ -335,7 +335,17 @@ def _build_fused_candidate(
         )
     )
     fields = tuple(sorted({field for candidate in candidates for field in candidate.matched_fields}))
-    evidence_ids = tuple(sorted({evidence for candidate in candidates for evidence in candidate.evidence_ids}))
+    # Producer order is meaningful: exact/name retrieval puts entity-owned
+    # descriptions before incidental mentions.  Sorting opaque hashes here
+    # used to erase that signal and made a result such as “大剑” cite an
+    # unrelated greatsword merely because its evidence ID sorted first.
+    evidence_ids = tuple(
+        dict.fromkeys(
+            evidence
+            for candidate in candidates
+            for evidence in candidate.evidence_ids
+        )
+    )
     reasons = tuple(sorted({reason for candidate in candidates for reason in candidate.reasons}))
     diagnostics: dict[str, Any] = {
         "channel_diagnostics": {},

@@ -175,6 +175,62 @@ CREATE TABLE chunk_entities (
     PRIMARY KEY (build_id, chunk_id, entity_id)
 );
 
+CREATE TABLE weapon_skill_relations (
+    relation_id TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    weapon_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    skill_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    binding_kind TEXT NOT NULL CHECK (binding_kind IN ('built_in', 'ash_compatible', 'variant', 'unresolved')),
+    is_primary INTEGER NOT NULL CHECK (is_primary IN (0, 1)),
+    source_refs_json TEXT NOT NULL,
+    UNIQUE (build_id, weapon_entity_id, skill_entity_id, binding_kind)
+);
+
+CREATE INDEX idx_weapon_skill_weapon
+ON weapon_skill_relations(build_id, weapon_entity_id, is_primary, skill_entity_id);
+
+CREATE INDEX idx_weapon_skill_skill
+ON weapon_skill_relations(build_id, skill_entity_id, weapon_entity_id);
+
+CREATE TABLE skill_reference_values (
+    reference_id TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    skill_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    weapon_entity_id TEXT REFERENCES entities(entity_id),
+    action_label TEXT NOT NULL,
+    fp_cost_display TEXT,
+    poise_display TEXT,
+    attack_display TEXT,
+    special_modifier_display TEXT,
+    stance_damage_display TEXT,
+    damage_type_display TEXT,
+    notes TEXT,
+    game_version TEXT NOT NULL,
+    source_kind TEXT NOT NULL CHECK (source_kind = 'player_reference'),
+    source_credit TEXT NOT NULL,
+    verification_status TEXT NOT NULL CHECK (verification_status = 'manually_transcribed'),
+    source_refs_json TEXT NOT NULL,
+    UNIQUE (build_id, reference_id)
+);
+
+CREATE TABLE creature_drop_relations (
+    relation_id TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    creature_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    item_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    relation TEXT NOT NULL CHECK (relation = 'may_drop'),
+    npc_param_ids_json TEXT NOT NULL,
+    item_lot_ids_json TEXT NOT NULL,
+    source_refs_json TEXT NOT NULL,
+    UNIQUE (build_id, creature_entity_id, item_entity_id)
+);
+
+CREATE INDEX idx_creature_drop_creature
+ON creature_drop_relations(build_id, creature_entity_id, item_entity_id);
+
+CREATE INDEX idx_creature_drop_item
+ON creature_drop_relations(build_id, item_entity_id, creature_entity_id);
+
 -- External-content FTS keeps chunk text ownership in `chunks`.  The offline
 -- builder replaces this schema placeholder with the versioned P1-T7 candidate
 -- from config/rag/lexical.toml before publishing a build.

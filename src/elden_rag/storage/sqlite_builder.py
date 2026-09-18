@@ -15,7 +15,7 @@ import sqlite3
 import tempfile
 import unicodedata
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -25,6 +25,7 @@ from elden_rag.domain.evidence import EvidenceChunk
 from elden_rag.domain.p0 import (
     Acquisition,
     CharacterRelationship,
+    CreatureDropRelation,
     DocumentSource,
     Entity,
     NumericStat,
@@ -94,6 +95,23 @@ class _LoadedAssets:
 
 def _canonical(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _content_input_manifest(manifest: Any) -> dict[str, Any]:
+    """Return the content-addressed portion of an ingest input manifest."""
+
+    payload = manifest.model_dump(mode="json") if hasattr(manifest, "model_dump") else manifest
+    return {
+        "schema_version": payload["schema_version"],
+        "files": [
+            {
+                key: item[key]
+                for key in ("role", "path", "sha256", "size_bytes")
+                if key in item
+            }
+            for item in payload["files"]
+        ],
+    }
 
 
 def _jsonable(value: Any) -> Any:
@@ -270,6 +288,18 @@ class SQLiteBuilder:
 
     def build(self) -> SQLiteBuildResult:
         assets = self._load_assets()
+        base_build_id = assets.build_id
+        input_manifest = _content_input_manifest(assets.snapshot.report.input_manifest)
+        input_fingerprint = hashlib.sha256(
+            _canonical(input_manifest).encode("utf-8")
+        ).hexdigest()[:12]
+        assets = replace(
+            assets,
+            build_id="p1-"
+            + hashlib.sha256(
+                f"{base_build_id}:{input_fingerprint}".encode("utf-8")
+            ).hexdigest()[:16],
+        )
         self.output_root.mkdir(parents=True, exist_ok=True)
         source_catalog = _SourceCatalog(assets.build_id)
         rows = self._prepare_rows(assets, source_catalog)
@@ -284,6 +314,7 @@ class SQLiteBuilder:
             "database_path": f"{assets.build_id}/knowledge.sqlite3",
             "schema_sql_sha256": hashlib.sha256(schema_bytes).hexdigest(),
             "options": {
+                "base_build_id": base_build_id,
                 "include_pvp": self.include_pvp,
                 "lexical_config": {
                     "path": self._repo_relative(self.lexical_config_path),
@@ -294,7 +325,7 @@ class SQLiteBuilder:
                     "index_title": self.lexical_config.index_title,
                 },
             },
-            "input_manifest": assets.snapshot.report.input_manifest.model_dump(mode="json"),
+            "input_manifest": input_manifest,
             "source_artifacts": [
                 _artifact_record(
                     path,
@@ -499,6 +530,9 @@ class SQLiteBuilder:
             "relations": [],
             "chunks": [],
             "chunk_entities": [],
+            "weapon_skill_relations": [],
+            "skill_reference_values": [],
+            "creature_drop_relations": [],
         }
         for document in snapshot.documents:
             sources.add_document(document.source)
@@ -520,6 +554,21 @@ class SQLiteBuilder:
             for evidence in relationship.evidence:
                 sources.add_ref(evidence.source_ref)
             rows["relations"].append(self._relation_row(assets.build_id, relationship))
+        for binding in snapshot.weapon_skill_bindings:
+            sources.add_refs(binding.source_refs)
+            rows["weapon_skill_relations"].append(
+                self._weapon_skill_row(assets.build_id, binding)
+            )
+        for reference in snapshot.skill_reference_values:
+            sources.add_refs(reference.source_refs)
+            rows["skill_reference_values"].append(
+                self._skill_reference_row(assets.build_id, reference)
+            )
+        for relation in snapshot.creature_drop_relations:
+            sources.add_refs(relation.source_refs)
+            rows["creature_drop_relations"].append(
+                self._creature_drop_row(assets.build_id, relation)
+            )
         diagnostics = {item.chunk_id: item for item in assets.diagnostics}
         for chunk in assets.chunks:
             sources.add_documents(chunk.sources)
@@ -660,6 +709,55 @@ class SQLiteBuilder:
         )
 
     @staticmethod
+    def _weapon_skill_row(build_id: str, binding: Any) -> tuple[Any, ...]:
+        return (
+            binding.relation_id,
+            build_id,
+            binding.weapon_entity_id,
+            binding.skill_entity_id,
+            binding.binding_kind,
+            int(binding.is_primary),
+            _json(binding.source_refs),
+        )
+
+    @staticmethod
+    def _skill_reference_row(build_id: str, reference: Any) -> tuple[Any, ...]:
+        return (
+            reference.reference_id,
+            build_id,
+            reference.skill_entity_id,
+            reference.weapon_entity_id,
+            reference.action_label,
+            reference.fp_cost_display,
+            reference.poise_display,
+            reference.attack_display,
+            reference.special_modifier_display,
+            reference.stance_damage_display,
+            reference.damage_type_display,
+            reference.notes,
+            reference.game_version,
+            reference.source_kind,
+            reference.source_credit,
+            reference.verification_status,
+            _json(reference.source_refs),
+        )
+
+    @staticmethod
+    def _creature_drop_row(
+        build_id: str, relation: CreatureDropRelation
+    ) -> tuple[Any, ...]:
+        return (
+            relation.relation_id,
+            build_id,
+            relation.creature_entity_id,
+            relation.item_entity_id,
+            relation.relation,
+            _json(relation.npc_param_ids),
+            _json(relation.item_lot_ids),
+            _json(relation.source_refs),
+        )
+
+    @staticmethod
     def _chunk_row(build_id: str, chunk: EvidenceChunk) -> tuple[Any, ...]:
         return (
             chunk.chunk_id,
@@ -763,10 +861,17 @@ class SQLiteBuilder:
             "relations": "INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             "chunks": "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             "chunk_entities": "INSERT INTO chunk_entities VALUES (?, ?, ?, ?, ?, ?)",
+            "weapon_skill_relations": "INSERT INTO weapon_skill_relations VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "skill_reference_values": "INSERT INTO skill_reference_values VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "creature_drop_relations": "INSERT INTO creature_drop_relations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         }
         # Foreign keys require the parent order below; rows themselves were
         # sorted before insertion to keep rebuilds byte-stable.
-        for table in ("sources", "entities", "aliases", "facts", "stats", "acquisitions", "relations", "chunks", "chunk_entities"):
+        for table in (
+            "sources", "entities", "aliases", "facts", "stats", "acquisitions", "relations",
+            "chunks", "chunk_entities", "weapon_skill_relations", "skill_reference_values",
+            "creature_drop_relations",
+        ):
             if rows[table]:
                 connection.executemany(statements[table], rows[table])
 

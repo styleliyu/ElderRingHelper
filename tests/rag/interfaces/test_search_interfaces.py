@@ -43,6 +43,30 @@ def _entity_order(payload: dict) -> list[str]:
     ]
 
 
+def test_partial_names_outrank_text_mentions_and_single_cjk_is_searchable(
+    service: SearchService,
+) -> None:
+    broad = service.search(SearchRequest("大剑", limit=50, limit_per_group=30))
+    weapon_group = next(group for group in broad.groups if group.name == "weapon")
+    names = [result.display_name for result in weapon_group.results]
+
+    assert names[0] == "大剑"
+    assert "混种大剑" in names
+    assert all("大剑" in name for name in names[:10])
+    assert weapon_group.results[0].evidence[0].text is not None
+    assert weapon_group.results[0].evidence[0].text.splitlines()[0] == "大剑"
+
+    single = service.search(SearchRequest("龙", limit=50, limit_per_group=20))
+    single_names = [
+        result.display_name
+        for group in single.groups
+        for result in group.results
+    ]
+    assert single.status == "ok"
+    assert single_names
+    assert all("龙" in name for name in single_names)
+
+
 def test_cli_and_api_share_order_evidence_and_version(
     client: TestClient, capsys
 ) -> None:

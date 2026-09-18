@@ -130,6 +130,25 @@ def test_detail_rollback_switch_is_strictly_boolean(tmp_path: Path) -> None:
         load_config(path)
 
 
+def test_detail_output_root_is_project_relative(tmp_path: Path) -> None:
+    path = tmp_path / "detail-root.toml"
+    path.write_text(
+        'schema_version = 1\nprofile = "local-full"\n\n'
+        '[content]\nscope = "local-full"\nallow_proprietary_text = true\n'
+        'source = "environment"\nroot_env = "ELDEN_RAG_DATA_ROOT"\n\n'
+        '[detail]\nenabled = true\noutput_root = "artifacts/custom-detail"\n',
+        encoding="utf-8",
+    )
+
+    assert load_config(path).detail.output_root == Path("artifacts/custom-detail")
+
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        '"artifacts/custom-detail"', '"../outside"'
+    ), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="detail.output_root"):
+        load_config(path)
+
+
 def test_ui_rollback_switch_is_strictly_boolean_and_defaults_off(tmp_path: Path) -> None:
     path = tmp_path / "bad-ui.toml"
     path.write_text(

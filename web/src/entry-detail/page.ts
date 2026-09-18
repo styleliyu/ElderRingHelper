@@ -1,9 +1,10 @@
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { DetailSection, EntryDetailResponse } from "../api/types";
+import type { DetailSection, EntryDetailResponse, EntryIdentity, WeaponDetailData } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { mountCraftingView } from "./crafting-view";
 import { mountRelationView } from "./relation-view";
 import { renderDetailSection, sourceSummary } from "./registry";
+import { entryHash } from "../router";
 import {
   parseDetailState,
   serializeDetailState,
@@ -36,16 +37,35 @@ const TYPE_LABELS: Record<string, string> = {
   sorcery: "魔法", incantation: "祷告", spell: "法术", character: "人物", creature: "生物",
   boss: "首领", material: "材料", consumable: "消耗品", item: "物品", location: "地点",
   ash_of_war: "战灰", spirit_ash: "骨灰",
+  skill: "战技",
 };
 
-const CRAFTING_KINDS = new Set([
-  "weapon", "ammo", "shield", "armor", "talisman", "sorcery", "incantation", "spell",
-  "material", "consumable", "item", "ash_of_war", "spirit_ash",
-]);
+const AFFINITY_LABELS: Record<string, string> = {
+  standard: "普通", heavy: "厚重", keen: "锋利", quality: "优质", fire: "火焰",
+  flame_art: "焰术", lightning: "雷电", sacred: "神圣", magic: "魔力", cold: "寒冷",
+  poison: "毒", blood: "血", occult: "神秘",
+};
 
 interface DetailWidgetRoots {
   relations?: HTMLElement;
   crafting?: HTMLElement;
+}
+
+function aliasKey(value: string | null | undefined): string {
+  return (value ?? "")
+    .normalize("NFKC")
+    .toLocaleLowerCase()
+    .replace(/[\p{P}\p{Z}]/gu, "");
+}
+
+function displayAliases(entry: EntryIdentity): string[] {
+  const seen = new Set([aliasKey(entry.name_zh), aliasKey(entry.name_en)].filter(Boolean));
+  return entry.aliases.filter((alias) => {
+    const key = aliasKey(alias);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function stateFromForm(form: HTMLFormElement): DetailPageState {
@@ -89,7 +109,7 @@ function createControls(state: DetailPageState): HTMLFormElement {
   contextLabel.append(element("span", "field__label", "玩法环境"));
   const context = element("select");
   context.name = "context";
-  for (const [value, label] of [["", "全部"], ["shared", "通用"], ["pve", "PVE"], ["pvp", "PVP"]] as const) {
+  for (const [value, label] of [["", "全部"], ["pve", "PVE"], ["pvp", "PVP"]] as const) {
     const option = element("option", undefined, label);
     option.value = value;
     context.append(option);
@@ -112,15 +132,9 @@ function createControls(state: DetailPageState): HTMLFormElement {
   affinityLabel.append(element("span", "field__label", "质变"));
   const affinity = element("select");
   affinity.name = "affinity";
-  for (const [value, label] of [
-    ["", "全部质变"], ["standard", "普通"], ["heavy", "厚重"], ["keen", "锋利"], ["quality", "优质"],
-    ["fire", "火焰"], ["flame_art", "焰术"], ["lightning", "雷电"], ["sacred", "神圣"], ["magic", "魔力"],
-    ["cold", "寒冷"], ["poison", "毒"], ["blood", "血"], ["occult", "神秘"],
-  ] as const) {
-    const option = element("option", undefined, label);
-    option.value = value;
-    affinity.append(option);
-  }
+  const affinityPlaceholder = element("option", undefined, "全部质变");
+  affinityPlaceholder.value = "";
+  affinity.append(affinityPlaceholder);
   affinityLabel.append(affinity);
 
   fields.append(versionLabel, contextLabel, upgradeLabel, affinityLabel);
@@ -143,7 +157,26 @@ function configureControls(form: HTMLFormElement, response: EntryDetailResponse)
   const hasWeapon = kinds.has("weapon");
   const hasUpgradable = hasWeapon || kinds.has("armor") || kinds.has("equipment");
   form.querySelector<HTMLElement>("[data-mechanic-control=upgrade]")!.hidden = !hasUpgradable;
-  form.querySelector<HTMLElement>("[data-mechanic-control=affinity]")!.hidden = !hasWeapon;
+  const weapon = response.sections.find((section) => section.kind === "weapon");
+  const data = weapon?.data as WeaponDetailData | null | undefined;
+  const affinities = data?.available_affinities ?? [];
+  const supportsAffinity = hasWeapon && data?.supports_affinity === true && affinities.length > 0;
+  const affinityLabel = form.querySelector<HTMLElement>("[data-mechanic-control=affinity]")!;
+  affinityLabel.hidden = !supportsAffinity;
+  const select = affinityLabel.querySelector<HTMLSelectElement>("select");
+  if (select) {
+    const selected = select.value;
+    select.replaceChildren();
+    const all = element("option", undefined, "全部质变");
+    all.value = "";
+    select.append(all);
+    for (const value of affinities) {
+      const option = element("option", undefined, AFFINITY_LABELS[value] ?? value);
+      option.value = value;
+      select.append(option);
+    }
+    select.value = affinities.includes(selected) ? selected : "";
+  }
 }
 
 function collectSources(sections: DetailSection[]): string[] {
@@ -189,7 +222,8 @@ function renderResponse(
   const name = entry.name_zh ?? entry.name_en ?? "未命名词条";
   hero.append(badges, element("h1", undefined, name));
   if (entry.name_en && entry.name_en !== entry.name_zh) hero.append(element("p", "entry-name-en", entry.name_en));
-  if (entry.aliases.length) hero.append(element("p", "entry-aliases", `也称：${entry.aliases.join("、")}`));
+  const aliases = displayAliases(entry);
+  if (aliases.length) hero.append(element("p", "entry-aliases", `也称：${aliases.join("、")}`));
   if (entry.availability === "restricted_by_profile") {
     hero.append(element("p", "entry-restricted", "当前资料范围只提供此词条的基础信息。"));
   }
@@ -203,7 +237,7 @@ function renderResponse(
     widgets.relations.dataset.widget = "relations";
     sections.append(widgets.relations);
   }
-  if (response.links.crafting && CRAFTING_KINDS.has(entry.detail_kind)) {
+  if (response.links.crafting) {
     widgets.crafting = element("div", "detail-widget-root");
     widgets.crafting.dataset.widget = "crafting";
     sections.append(widgets.crafting);
@@ -303,8 +337,20 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         controller.signal,
       );
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+      if (response.entry.detail_kind === "skill") {
+        const section = response.sections.find((item) => item.kind === "skill");
+        const records = Array.isArray(section?.data?.records) ? section.data.records : [];
+        const first = records[0] as { canonical_target?: unknown } | undefined;
+        if (typeof first?.canonical_target === "string" && first.canonical_target.startsWith("er:weapon:")) {
+          const [entityId, anchor] = first.canonical_target.split("#", 2);
+          options.navigate(`${entryHash(entityId ?? first.canonical_target)}${anchor ? `?anchor=${encodeURIComponent(anchor)}` : ""}`);
+          return;
+        }
+      }
       state = next;
       const widgetRoots = renderResponse(container, controls, response);
+      const anchor = pageQuery.get("anchor");
+      if (anchor) document.getElementById(anchor)?.scrollIntoView({ block: "start" });
       const widgetDisposers: (() => void)[] = [];
       if (widgetRoots.relations) {
         widgetDisposers.push(mountRelationView(widgetRoots.relations, {

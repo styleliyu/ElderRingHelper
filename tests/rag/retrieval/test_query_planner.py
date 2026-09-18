@@ -52,6 +52,15 @@ def test_specialized_routes_keep_structured_filters_explainable() -> None:
     assert stats.filters.stat_field == "requirements"
     assert stats.anchor == "黑刀"
 
+    frost = planner.plan("冻伤武器")
+    assert frost.intent is QueryIntent.STRUCTURED_FILTER
+    assert frost.filters.stat_field == "status_buildup.frost"
+    assert frost.entity_types == ("weapon",)
+
+    magic = planner.plan("有魔力攻击力的大剑")
+    assert magic.filters.stat_field == "damage_types.magic"
+    assert magic.entity_types == ("weapon",)
+
 
 def test_multi_keyword_plan_tries_full_coverage_before_partial_terms() -> None:
     plan = plan_query("黑刀 阴谋之夜")

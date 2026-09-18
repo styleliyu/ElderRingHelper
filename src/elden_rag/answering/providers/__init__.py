@@ -28,6 +28,10 @@ from .base import (
     validate_provider_input,
 )
 from .fake import FakeMode, FakeProvider
+from .openai_compatible import (
+    DEFAULT_OPENAI_COMPATIBLE_BASE_URL,
+    OpenAICompatibleProvider,
+)
 
 __all__ = [
     "AnswerProvider",
@@ -35,7 +39,9 @@ __all__ = [
     "BaseProvider",
     "FakeMode",
     "FakeProvider",
+    "DEFAULT_OPENAI_COMPATIBLE_BASE_URL",
     "ModelProvider",
+    "OpenAICompatibleProvider",
     "Provider",
     "ProviderCitationError",
     "ProviderConfigurationError",

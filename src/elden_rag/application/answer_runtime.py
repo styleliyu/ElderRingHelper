@@ -5,7 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from elden_rag.answering import AnswerService, BaseAnswerProvider, FakeProvider
+from elden_rag.answering import (
+    DEFAULT_OPENAI_COMPATIBLE_BASE_URL,
+    AnswerService,
+    BaseAnswerProvider,
+    FakeProvider,
+    OpenAICompatibleProvider,
+)
 from elden_rag.answering.answer_service import ANSWER_RUNTIME_VERSION
 from elden_rag.answering.providers.base import (
     ProviderConfigurationError,
@@ -46,17 +52,11 @@ class ConfiguredUnavailableProvider(BaseAnswerProvider):
         *,
         timeout_seconds: float | None = None,
     ) -> ProviderRawOutput:
-        raise ProviderConfigurationError(self.reason, provider_id=self.metadata.provider_id)
+        raise ProviderConfigurationError(self.reason)
 
 
 def build_answer_provider(config: RuntimeConfig | None) -> Any | None:
-    """Build only providers supported by the local runtime configuration.
-
-    A remote configuration is intentionally represented as an unavailable
-    adapter until a vendor SDK is explicitly added.  This keeps the API alive
-    and returns a stable ``provider_configuration`` response instead of
-    silently making a network request or exposing a credential error.
-    """
+    """Build the configured local or OpenAI-compatible answer provider."""
 
     if config is None:
         return None
@@ -71,19 +71,18 @@ def build_answer_provider(config: RuntimeConfig | None) -> Any | None:
     if answering.provider is ProviderKind.REMOTE:
         model_id = answering.model or "configured-remote"
         try:
-            # Resolve at the provider boundary, then discard the value.  The
-            # placeholder never stores, serializes, or logs the credential.
-            resolve_provider_secret(config)
+            secret = resolve_provider_secret(config)
         except ConfigurationError:
             return ConfiguredUnavailableProvider(
                 provider_id="remote",
                 model_id=model_id,
                 reason="remote answer provider configuration is unavailable",
             )
-        return ConfiguredUnavailableProvider(
-            provider_id="remote",
+        assert secret is not None
+        return OpenAICompatibleProvider(
+            api_key=secret,
             model_id=model_id,
-            reason="remote answer provider adapter is unavailable",
+            base_url=(answering.base_url or DEFAULT_OPENAI_COMPATIBLE_BASE_URL),
         )
     raise ConfigurationError("answering.provider is not supported by this runtime")
 
@@ -147,6 +146,36 @@ class AnswerRuntime:
                     answering.retry_backoff_seconds if answering is not None else 0.0
                 ),
             ),
+        )
+
+    @classmethod
+    def from_openai_compatible(
+        cls,
+        search_service: Any,
+        *,
+        credential: str,
+        model_id: str,
+        base_url: str,
+        provider_id: str = "openai-compatible",
+        retry_policy: RetryPolicy | None = None,
+        allow_proprietary_text: bool = False,
+    ) -> "AnswerRuntime":
+        """Build an in-memory remote runtime without persisting credentials."""
+
+        provider = OpenAICompatibleProvider(
+            api_key=credential,
+            model_id=model_id,
+            base_url=base_url,
+            provider_id=provider_id,
+        )
+        return cls(
+            AnswerService(
+                provider,
+                search_service=search_service,
+                remote=True,
+                allow_proprietary_text=allow_proprietary_text,
+            ),
+            retry_policy=retry_policy,
         )
 
     @property

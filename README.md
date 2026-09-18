@@ -1,6 +1,6 @@
 # 艾尔登法环本地知识库数据
 
-这是一个证据优先、可解释、可回退的《艾尔登法环》本地检索与 RAG 工程作品集。项目从可独立运行的 P1 词法检索开始，用冻结黄金集决定 P2 Hybrid 是否值得采用，在 P3 增加只消费 Evidence Bundle 的引用式回答，并于 P4–P6 补齐统一应用门面、只读 MCP 双入口、类型化详情投影和暖色 Web UI。P1–P6 设计执行与最终审计现已完成；P2.5 的公开 dev、性能门禁和所有者认可的自编补充挑战均已通过，原计划中的独立 sealed acceptance 经项目所有者豁免且未执行，正式检索仍保持 P1。系统不依赖真实厂商 SDK 即可完整复现，托管模型接入保留为可选后续集成。
+这是一个证据优先、可解释、可回退的《艾尔登法环》本地检索与 RAG 工程作品集。项目从可独立运行的 P1 词法检索开始，用冻结黄金集决定 P2 Hybrid 是否值得采用，在 P3 增加只消费 Evidence Bundle 的引用式回答，并于 P4–P6 补齐统一应用门面、只读 MCP 双入口、类型化详情投影和暖色 Web UI。P1–P6 设计执行与最终审计现已完成；P2.5 的公开 dev、性能门禁和所有者认可的自编补充挑战均已通过，原计划中的独立 sealed acceptance 经项目所有者豁免且未执行，正式检索仍保持 P1。系统不依赖厂商 SDK 即可完整复现；本机测试可选择启用 OpenAI-compatible 第三方接口，回答仍经过本地证据与引用校验。
 
 ## 作品集速览
 
@@ -182,13 +182,24 @@ uv run elden-rag config config/rag/public-demo.toml
 
 ## P4–P6 接口、详情与 Web UI
 
-P4 为现有 REST/CLI 增加共用只读门面，以及可独立启停的 MCP stdio 与 Streamable HTTP 入口；P5 在独立 schema v2 build 中提供类型化机械详情、双向制作链和有界关系子图，不覆盖现有 RAG/schema v1 build；P6 的 `web/` 提供检索、词条详情、关系/制作和接入页。运行、迁移和回滚说明分别见 [`docs/project/MCP.md`](docs/project/MCP.md)、[`docs/project/P5-MIGRATION.md`](docs/project/P5-MIGRATION.md) 与 [`docs/project/P6-UI.md`](docs/project/P6-UI.md)。
+P4 为现有 REST/CLI 增加共用只读门面，以及可独立启停的 MCP stdio 与 Streamable HTTP 入口；P5 在独立 schema v2 build 中提供类型化机械详情、双向制作链和有界关系子图，不覆盖现有 RAG/schema v1 build；P6 的 `web/` 提供检索、词条详情、关系/制作和证据问答聊天页。运行、迁移和回滚说明分别见 [`docs/project/MCP.md`](docs/project/MCP.md)、[`docs/project/P5-MIGRATION.md`](docs/project/P5-MIGRATION.md) 与 [`docs/project/P6-UI.md`](docs/project/P6-UI.md)。
 
 ```powershell
 npm --prefix web ci
 npm --prefix web run verify
+$env:ELDEN_RAG_DATA_ROOT = (Resolve-Path .\data).Path
 uv run elden-rag serve --config config/rag/local-full.toml --host 127.0.0.1 --port 8000
 ```
+
+聊天页调用本机 `/v1/answer`。在 `local-full` 服务中打开顶部“设置”，填写 DeepSeek 密钥即可即时启用问答，无需重启。网页首期固定使用 DeepSeek 官方 `https://api.deepseek.com`，默认模型为 `deepseek-flash`，也可选择 `deepseek-v4-pro`；密钥只保存在当前后端进程内存中，不进入 URL、浏览器存储、配置文件、日志、诊断或接口响应，服务重启后需要重新填写。
+
+如果需要把 OpenAI-compatible Provider 固定为启动配置，仍可使用 `[answering]` 与环境变量作为高级兼容入口：
+
+```powershell
+$env:ELDEN_RAG_PROVIDER_CREDENTIAL = '你的密钥'
+```
+
+高级模板已注释在 [`config/rag/local-full.toml`](config/rag/local-full.toml) 中。密钥值不得写入 TOML 或 Git。网页设置仅允许 `local-full` 本机回环访问，`public-demo` 不开放密钥设置接口。
 
 两个跟踪 profile 在生产 build 存在时默认把根路径跳转到 `/ui/`；关闭 `ui.default_entry` 可恢复旧根入口，关闭 `ui.enabled` 可完全撤下新壳。旧静态 Demo 位于 [`demo/README.md`](demo/README.md)，仍保留于 `/index.html` 并在新 build 缺失时承担根入口；`public-demo` 始终只读取仓库内发布清单。
 

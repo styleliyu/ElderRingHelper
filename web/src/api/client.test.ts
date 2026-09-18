@@ -10,6 +10,23 @@ function response(body: unknown, status = 200): Response {
 }
 
 describe("ApiClient", () => {
+  it("binds the native fetch implementation to window", async () => {
+    let receiver: unknown;
+    const nativeFetch = vi.fn(function (this: unknown) {
+      receiver = this;
+      return Promise.resolve(response({ status: "ready" }));
+    });
+    vi.stubGlobal("fetch", nativeFetch);
+
+    try {
+      const client = new ApiClient();
+      await client.health();
+      expect(receiver).toBe(window);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("defaults to the same-origin /v1 surface", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response({ status: "ready" }));
     const client = new ApiClient({ fetcher });
@@ -58,6 +75,29 @@ describe("ApiClient", () => {
       profile: "public-demo",
       capabilities: { rest: true, mcp_http: true, mcp_stdio: true },
     });
+  });
+
+  it("uses the same-origin answering settings contract", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => response({
+      provider: "deepseek",
+      configured: true,
+    }));
+    const client = new ApiClient({ fetcher });
+    await client.configureAnswering({
+      provider: "deepseek",
+      model: "deepseek-flash",
+      credential: "test-session-value",
+      allow_local_text: true,
+    });
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "/v1/settings/answering",
+      expect.objectContaining({ method: "PUT", signal: expect.any(AbortSignal) }),
+    );
+    await client.clearAnsweringSettings();
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "/v1/settings/answering",
+      expect.objectContaining({ method: "DELETE", signal: expect.any(AbortSignal) }),
+    );
   });
 
   it("serves an offline typed detail fixture", async () => {
