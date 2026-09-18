@@ -47,10 +47,14 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
         proxy_buffering off;
     }
 }
 ```
+
+Compose 默认把 `FORWARDED_ALLOW_IPS` 限定为本机与 Docker 私有网段，配合上述转发头可确保 `/ui` 等重定向保留公网 HTTPS 地址；不要把服务端口直接映射到公网。
 
 用 `nginx -t` 校验后再 reload，并沿用服务器现有方式配置 TLS。完成后可访问站点根路径、`/v1/docs` 和 `/v1/health`。
 

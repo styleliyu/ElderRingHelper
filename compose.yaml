@@ -10,6 +10,11 @@ services:
     init: true
     ports:
       - "${ELDEN_RAG_BIND_ADDRESS:-127.0.0.1}:${ELDEN_RAG_HTTP_PORT:-18081}:8000"
+    environment:
+      # Nginx terminates TLS and forwards through the Docker bridge.  Trust
+      # only local proxy networks so Starlette can preserve the public scheme
+      # and host when it emits redirects (for example /ui -> /ui/).
+      FORWARDED_ALLOW_IPS: "127.0.0.0/8,172.16.0.0/12"
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777
