@@ -10,11 +10,36 @@ services:
     init: true
     ports:
       - "${ELDEN_RAG_BIND_ADDRESS:-127.0.0.1}:${ELDEN_RAG_HTTP_PORT:-18081}:8000"
+    command:
+      - python
+      - -m
+      - elden_rag.interfaces.cli
+      - serve
+      - --config
+      - "${ELDEN_RAG_RUNTIME_CONFIG:-/app/config/rag/public-demo.toml}"
+      - --project-root
+      - /app
+      - --output-root
+      - /app/artifacts/rag
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
     environment:
       # Nginx terminates TLS and forwards through the Docker bridge.  Trust
       # only local proxy networks so Starlette can preserve the public scheme
       # and host when it emits redirects (for example /ui -> /ui/).
       FORWARDED_ALLOW_IPS: "127.0.0.0/8,172.16.0.0/12"
+      # local-full requires an explicit data root even though retrieval opens
+      # the immutable SQLite build from /app/artifacts/rag.
+      ELDEN_RAG_DATA_ROOT: /app/data
+    volumes:
+      # Runtime configuration remains part of the tracked source deployment;
+      # private data and generated indexes live outside the checkout in prod.
+      - ./config/rag:/app/config/rag:ro
+      - "${ELDEN_RAG_ARTIFACTS_HOST_PATH:-./demo/public_data}:/app/artifacts/rag:ro"
+      - "${ELDEN_RAG_DETAIL_HOST_PATH:-./demo/public_data}:/app/artifacts/detail-v2:ro"
+      - "${ELDEN_RAG_DATA_HOST_PATH:-./demo/public_data}:/app/data:ro"
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777

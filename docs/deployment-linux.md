@@ -2,9 +2,22 @@
 
 ## 部署边界
 
-当前容器部署固定使用 `public-demo` profile：仅打包仓库跟踪的公开 SQLite、发布清单和 Web 静态资源，不读取或上传 `data/`、`artifacts/`、本地配置与密钥。默认只把应用映射到宿主机回环地址 `127.0.0.1:18081`，避免绕过现有 Nginx 直接暴露 Uvicorn。
+容器默认使用 `public-demo` profile：仅打包仓库跟踪的公开 SQLite、发布清单和 Web 静态资源，不读取或上传 `data/`、`artifacts/`、本地配置与密钥。默认只把应用映射到宿主机回环地址 `127.0.0.1:18081`，避免绕过现有 Nginx 直接暴露 Uvicorn。经数据所有者明确授权后，也可以通过服务器本地 `.env` 切换到只读挂载的 `local-full` 索引；私有索引仍须位于代码目录之外，且不得进入 Git 或 GitHub Actions 归档。
 
-本方案不包含域名、TLS、账户体系、`local-full` 私有数据迁移或远程回答 Provider。需要这些能力时，应在上线后另行增加反向代理、证书和私有卷设计。
+本方案不包含域名、TLS、账户体系、私有数据的自动迁移或远程回答 Provider。需要这些能力时，应在上线后另行增加反向代理、证书和私有卷设计。
+
+### 授权后的 local-full 挂载
+
+正式索引应放在部署目录之外，例如 `/opt/elder-rag-private/artifacts/rag/`，目录内至少包含 `current-manifest.json` 及其指向的不可变 build 目录。服务器 `/opt/elder-rag/.env` 使用以下本地配置；该文件不进入 Git，GitHub Actions 更新跟踪文件时也会保留它：
+
+```dotenv
+ELDEN_RAG_RUNTIME_CONFIG=/app/config/rag/local-full.toml
+ELDEN_RAG_ARTIFACTS_HOST_PATH=/opt/elder-rag-private/artifacts/rag
+ELDEN_RAG_DETAIL_HOST_PATH=/opt/elder-rag-private/artifacts/detail-v2
+ELDEN_RAG_DATA_HOST_PATH=/opt/elder-rag-private/data
+```
+
+索引和数据卷均以只读方式挂载。`local-full` 默认仍不启用远程回答 Provider；如需问答能力，应另行使用服务器环境变量提供凭据，禁止把密钥写入 `.env`、TOML、镜像或仓库。
 
 ## 服务器前置条件
 
