@@ -103,8 +103,8 @@ curl --fail http://127.0.0.1:18081/v1/health
 仓库中的 `.github/workflows/deploy.yml` 会在 `main` 分支 push 后执行以下流程。验证阶段使用仓库内可复现的公开/无本地数据测试；依赖本机忽略数据的完整离线审计仍在有数据的开发机上执行，不会把私有数据上传到 GitHub。
 
 1. 在 GitHub runner 上运行后端测试、公开发布审计和前端验证；
-2. 通过 SSH 连接服务器 `/opt/elder-rag`；
-3. 将部署目录切换到本次提交，重新构建 `public-demo` 镜像并启动 Compose；
+2. 通过 SSH 将本次提交的源码归档上传到服务器 `/opt/elder-rag`；
+3. 只更新归档中的跟踪文件，保留服务器上的 `data/`、`artifacts/` 和本地覆盖文件，然后重新构建 `public-demo` 镜像并启动 Compose；
 4. 检查 Docker healthcheck 和 `http://127.0.0.1:18081/v1/health`；
 5. 新版本不健康时，用部署前的镜像尝试回滚。
 
@@ -137,4 +137,4 @@ Get-Content "$HOME\.ssh\elder-rag-actions.pub" |
 
 配置完成后，向 `main` 推送一次提交，或在 GitHub 的 **Actions → Verify and deploy → Run workflow** 手动执行。Action 不会修改 Nginx、证书、域名或服务器上的 `data/`、`artifacts/`；它只更新应用代码和 Docker 容器。
 
-如果服务器上的部署目录不是 `/opt/elder-rag`，请先修改 workflow 顶部的 `DEPLOY_PATH`。首次运行时，workflow 会在已有目录初始化 Git 元数据并添加本仓库的 `origin`；后续只重置仓库跟踪文件，不删除未跟踪的 `data/`、`artifacts/` 或本地覆盖文件。部署用户需要有该目录的读写权限，并能无密码执行 `docker compose`。
+如果服务器上的部署目录不是 `/opt/elder-rag`，请先修改 workflow 顶部的 `DEPLOY_PATH`。服务器不需要能访问 GitHub，也不需要 Git checkout；Action 通过 SSH 上传本次提交的源码归档。部署用户需要有该目录的读写权限，并能无密码执行 `docker compose`。
