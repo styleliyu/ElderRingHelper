@@ -44,6 +44,14 @@ export interface AnsweringSettingsResponse {
   local_only: boolean;
   search_ready: boolean;
   recovery_commands: string[];
+  session_status: "active" | "missing" | "idle_expired" | "absolute_expired";
+}
+
+export interface AnsweringSettingsTestResponse {
+  provider: "deepseek";
+  model: string;
+  status: "reachable" | "unavailable";
+  message: string;
 }
 
 export interface AnsweringSettingsUpdate {
@@ -142,6 +150,9 @@ export interface SearchResult {
   reasons: string[];
   variants: Record<string, unknown>[];
   evidence: SearchEvidence[];
+  canonical_key?: string | null;
+  hit_channels?: string[];
+  source_refs?: SourceReference[];
 }
 
 export interface SearchGroup {
@@ -263,6 +274,11 @@ export interface SkillRecord {
   classification: "dedicated" | "shared" | "unresolved";
   binding_kind?: "built_in" | "ash_compatible" | "variant" | "unresolved" | null;
   is_primary: boolean;
+  slot_role: "default_active" | "compatible_candidate";
+  is_default: boolean;
+  is_replaceable: boolean;
+  compatibility_category?: string | null;
+  resolution_status: "resolved" | "unresolved";
   canonical_target: string;
   linked_weapons: Array<{
     entity_id: string;
@@ -270,6 +286,18 @@ export interface SkillRecord {
     name_en?: string | null;
   }>;
   reference_values: SkillReferenceValue[];
+  source_refs: DetailSourceReference[];
+}
+
+export interface WeaponSkillSlot {
+  capacity: 1;
+  state: "resolved" | "unresolved";
+  active_source: "default";
+  default_skill?: SkillRecord | null;
+  active_skill?: SkillRecord | null;
+  is_replaceable: boolean;
+  compatibility_category?: string | null;
+  compatible_candidates: SkillRecord[];
 }
 
 export interface DropRelationData {
@@ -427,7 +455,8 @@ export interface CraftingResponse {
   entity_id: string;
   direction: CraftingDirection;
   game_version?: string | null;
-  status: "ok" | "empty" | "restricted_by_profile";
+  status: "ok" | "empty" | "restricted_by_profile" | "unavailable" | "error";
+  relationship_state: "available" | "empty" | "restricted" | "unavailable" | "error";
   links: CraftingLink[];
   total_links: number;
   limit: number;

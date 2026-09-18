@@ -1,0 +1,13 @@
+schema_version = 1
+config_version = "p8-p3-fuzzy-gates-v1"
+repetitions = 5
+
+[thresholds]
+exact_hit_rate_at_1_min = 1.0
+typo_hit_rate_at_1_min = 0.85
+false_positive_rate_max = 0.0
+candidate_truncation_rate_max = 0.0
+duplicate_result_count_max = 0
+exact_regression_recall_at_20_min = 1.0
+warm_p95_ms_max = 50.0
+cold_first_fuzzy_ms_max = 1500.0

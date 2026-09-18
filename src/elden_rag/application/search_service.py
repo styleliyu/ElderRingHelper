@@ -250,6 +250,9 @@ class ResultView(_Model):
     reasons: list[str]
     variants: list[dict[str, Any]]
     evidence: list[EvidenceView]
+    canonical_key: str | None = None
+    hit_channels: list[str] = Field(default_factory=list)
+    source_refs: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ResultGroup(_Model):
@@ -1360,6 +1363,28 @@ class SearchService:
             )
             for evidence_id in group.evidence_ids
         ]
+        projected_evidence = [item for item in evidence if item is not None]
+        hit_channels: list[str] = []
+        channel_diagnostics = candidate.diagnostics.get("channel_diagnostics", {})
+        for channel in candidate.channels:
+            diagnostics = channel_diagnostics.get(channel, {}) if isinstance(channel_diagnostics, Mapping) else {}
+            values = diagnostics if isinstance(diagnostics, list) else [diagnostics]
+            reported = tuple(
+                str(value.get("hit_channel"))
+                for value in values
+                if isinstance(value, Mapping) and value.get("hit_channel")
+            )
+            for value in reported or (channel,):
+                if value not in hit_channels:
+                    hit_channels.append(value)
+        source_refs: list[dict[str, Any]] = []
+        seen_source_refs: set[str] = set()
+        for item in projected_evidence:
+            for source_ref in item.source_refs:
+                key = json.dumps(source_ref, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                if key not in seen_source_refs:
+                    seen_source_refs.add(key)
+                    source_refs.append(source_ref)
         return ResultView(
             group_id=group.group_id,
             entity_id=group.entity_id,
@@ -1370,7 +1395,10 @@ class SearchService:
             matched_fields=list(candidate.matched_fields),
             reasons=list(candidate.reasons),
             variants=[variant.as_dict() for variant in group.variants],
-            evidence=[item for item in evidence if item is not None],
+            evidence=projected_evidence,
+            canonical_key=group.group_id,
+            hit_channels=hit_channels,
+            source_refs=source_refs,
         )
 
     def _projection_evidence_map(
@@ -1507,7 +1535,7 @@ class SearchService:
             diagnostics = dict(candidate.diagnostics)
             admission = "competitive"
             reason = "rank-fusion competitive candidate"
-            if channel == "exact":
+            if channel == "exact" and diagnostics.get("hit_channel") != "fuzzy":
                 admission = "hard_anchor"
                 reason = "explicit exact/entity/form anchor"
             elif channel == "structured":

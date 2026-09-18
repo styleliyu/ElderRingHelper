@@ -6,7 +6,7 @@ describe("hash router", () => {
   it.each([
     ["#/search", "search"],
     ["#/integrations", "integrations"],
-    ["#/settings", "settings"],
+    ["#/settings", "integrations"],
     ["#/entry/er%3Aweapon%3A9060000", "entry"],
     ["#/missing", "not-found"],
   ])("resolves %s", (hash, kind) => {
@@ -31,6 +31,13 @@ describe("hash router", () => {
       { replaceState } as unknown as History,
     );
     expect(replaceState).toHaveBeenCalledWith(null, "", "/ui/#/entry/er%3Anpc%3A100?context=pve");
+  });
+
+  it("redirects the legacy settings hash into the chat settings drawer", () => {
+    const resolution = resolveRoute("#/settings");
+    expect(resolution.route.kind).toBe("integrations");
+    expect(resolution.route.query.get("settings")).toBe("1");
+    expect(resolution.redirectTo).toBe("#/integrations?settings=1");
   });
 
   it("encodes entry IDs instead of interpolating unsafe fragments", () => {

@@ -148,6 +148,48 @@ def _channel_priority(channels: Sequence[str]) -> int:
     return max((order.get(channel, 0) for channel in channels), default=0)
 
 
+def candidate_name_match_priority(candidate: Candidate) -> int:
+    """Return the fixed P3 name/body priority for one raw candidate."""
+
+    if candidate.diagnostics.get("hit_channel") == "fuzzy":
+        return 2
+    primary_kind = str(candidate.diagnostics.get("primary_name_match_kind") or "")
+    primary_alias_type = str(candidate.diagnostics.get("primary_alias_type") or "")
+    if candidate.channel == "exact" and primary_kind:
+        if primary_alias_type in {"name_zh", "name_en"}:
+            return 5 if primary_kind == "exact" else 4
+        return 3
+    kinds = tuple(str(value) for value in candidate.diagnostics.get("name_match_kinds", ()))
+    alias_types = tuple(str(value) for value in candidate.diagnostics.get("alias_types", ()))
+    official = any(value in {"name_zh", "name_en"} for value in alias_types)
+    if candidate.channel == "exact":
+        if not kinds and not alias_types:
+            return 5
+        if official and "exact" in kinds:
+            return 5
+        if official and any(value in {"prefix", "contains"} for value in kinds):
+            return 4
+        if "exact" in kinds or alias_types:
+            return 3
+    relation_hint = str(
+        candidate.diagnostics.get("relation_layer")
+        or candidate.diagnostics.get("relationship_layer")
+        or ""
+    ).casefold()
+    if candidate.channel == "bm25" and relation_hint not in {
+        "direct",
+        "confirmed",
+        "formal",
+        "cooccurrence",
+        "weak",
+        "semantic",
+        "inferred",
+        "inference",
+    }:
+        return 1
+    return 0
+
+
 @dataclass(frozen=True, slots=True)
 class CandidateFeatures:
     """Inspectable, deterministic features used by the fusion sorter."""
@@ -161,6 +203,7 @@ class CandidateFeatures:
     evidence_count: int
     normalized_score: float
     matched_terms: tuple[str, ...] = ()
+    name_match_priority: int = 0
 
     @property
     def direct_relation(self) -> bool:
@@ -188,6 +231,7 @@ class CandidateFeatures:
             "evidence_count": self.evidence_count,
             "normalized_score": self.normalized_score,
             "matched_terms": list(self.matched_terms),
+            "name_match_priority": self.name_match_priority,
         }
 
 
@@ -300,8 +344,9 @@ def _sort_key(candidate: FusedCandidate) -> tuple[Any, ...]:
     # Boolean fields are negated so the tuple is ascending but the strongest
     # candidate always comes first.  Entity ID is the final total tie-breaker.
     return (
-        -int(features.all_terms),
+        -features.name_match_priority,
         -int(features.exact_match),
+        -int(features.all_terms),
         -int(features.direct_relation),
         -int(features.cooccurrence_relation),
         -features.channel_priority,
@@ -346,7 +391,20 @@ def _build_fused_candidate(
             for evidence in candidate.evidence_ids
         )
     )
-    reasons = tuple(sorted({reason for candidate in candidates for reason in candidate.reasons}))
+    priority_ordered = tuple(
+        sorted(
+            candidates,
+            key=lambda item: (
+                -candidate_name_match_priority(item),
+                -_channel_priority((item.channel,)),
+                -item.raw_score,
+                item.entity_id,
+            ),
+        )
+    )
+    reasons = tuple(
+        dict.fromkeys(reason for candidate in priority_ordered for reason in candidate.reasons)
+    )
     diagnostics: dict[str, Any] = {
         "channel_diagnostics": {},
         "channel_scores": {},
@@ -440,6 +498,10 @@ def _build_fused_candidate(
         evidence_count=len(evidence_ids),
         normalized_score=normalized_score,
         matched_terms=matched_terms,
+        name_match_priority=max(
+            (candidate_name_match_priority(candidate) for candidate in candidates),
+            default=0,
+        ),
     )
     score = (
         ranking.fusion_weight("exact_match", 1000.0) * int(exact)
@@ -459,6 +521,17 @@ def _build_fused_candidate(
             "all_terms": all_terms,
             "term_coverage": coverage,
             "relation_layer": layer,
+            "primary_hit_channel": (
+                "fuzzy"
+                if features.name_match_priority == 2
+                else next(
+                    (
+                        str(candidate.diagnostics.get("hit_channel") or candidate.channel)
+                        for candidate in priority_ordered
+                    ),
+                    "unknown",
+                )
+            ),
             "ranking_config_version": ranking.config_version,
             "ranking_config_sha256": ranking.sha256,
         }

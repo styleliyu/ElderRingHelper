@@ -394,6 +394,79 @@ def test_public_profile_restricts_mechanics_without_local_fields() -> None:
     assert "record_id" not in wire
 
 
+def test_weapon_skill_detail_separates_one_active_slot_from_candidates() -> None:
+    fake = _response("weapon", entity_id="er:weapon:1000000")
+    source_refs = [{"source_id": "local-regulation", "revision": "fixture"}]
+    fake.repository.skills_for_weapon = lambda entity_id: (
+        {
+            "skill_entity_id": "er:skill:800",
+            "name_zh": "碎步",
+            "subcategory": "shared",
+            "binding_kind": "built_in",
+            "is_primary": True,
+            "slot_role": "default_active",
+            "is_default": True,
+            "is_replaceable": True,
+            "compatibility_category": "dagger",
+            "resolution_status": "resolved",
+            "source_refs": source_refs,
+        },
+        {
+            "skill_entity_id": "er:skill:100",
+            "name_zh": "狮子斩",
+            "subcategory": "shared",
+            "binding_kind": "ash_compatible",
+            "is_primary": False,
+            "slot_role": "compatible_candidate",
+            "is_default": False,
+            "is_replaceable": True,
+            "compatibility_category": "dagger",
+            "resolution_status": "resolved",
+            "source_refs": source_refs,
+        },
+    )
+    fake.repository.skill_references = lambda *args, **kwargs: ()
+    detail = EntryDetailService(fake).get_detail("er:weapon:1000000")
+    section = next(item for item in detail.sections if item.kind == "skill")
+    assert section.data is not None
+    assert [item.entity_id for item in section.data.records] == ["er:skill:800"]
+    slot = section.data.active_slot
+    assert slot is not None
+    assert slot.capacity == 1
+    assert slot.active_skill == slot.default_skill
+    assert slot.active_skill is not None
+    assert slot.active_skill.entity_id == "er:skill:800"
+    assert [item.entity_id for item in slot.compatible_candidates] == ["er:skill:100"]
+    assert slot.compatible_candidates[0].is_primary is False
+
+
+def test_unresolved_weapon_skill_category_does_not_invent_candidates() -> None:
+    fake = _response("weapon", entity_id="er:weapon:unknown-category")
+    fake.repository.skills_for_weapon = lambda entity_id: (
+        {
+            "skill_entity_id": "er:skill:9999",
+            "name_zh": "待确认战技",
+            "subcategory": "unresolved",
+            "binding_kind": "unresolved",
+            "is_primary": True,
+            "slot_role": "default_active",
+            "is_default": True,
+            "is_replaceable": False,
+            "compatibility_category": None,
+            "resolution_status": "unresolved",
+            "source_refs": [{"source_id": "local-regulation", "revision": "fixture"}],
+        },
+    )
+    fake.repository.skill_references = lambda *args, **kwargs: ()
+
+    detail = EntryDetailService(fake).get_detail("er:weapon:unknown-category")
+    section = next(item for item in detail.sections if item.kind == "skill")
+    assert section.data is not None
+    assert section.data.active_slot is not None
+    assert section.data.active_slot.state == "unresolved"
+    assert section.data.active_slot.compatible_candidates == ()
+
+
 def test_unknown_entity_raises_a_specific_composition_error() -> None:
     fake = _response("weapon")
     fake.get_entity = lambda requested_id: SimpleNamespace(

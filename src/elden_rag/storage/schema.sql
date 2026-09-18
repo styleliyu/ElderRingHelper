@@ -182,12 +182,18 @@ CREATE TABLE weapon_skill_relations (
     skill_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
     binding_kind TEXT NOT NULL CHECK (binding_kind IN ('built_in', 'ash_compatible', 'variant', 'unresolved')),
     is_primary INTEGER NOT NULL CHECK (is_primary IN (0, 1)),
+    slot_role TEXT NOT NULL CHECK (slot_role IN ('default_active', 'compatible_candidate')),
+    is_default INTEGER NOT NULL CHECK (is_default IN (0, 1)),
+    is_replaceable INTEGER NOT NULL CHECK (is_replaceable IN (0, 1)),
+    compatibility_category TEXT,
+    resolution_status TEXT NOT NULL CHECK (resolution_status IN ('resolved', 'unresolved')),
+    gem_entity_ids_json TEXT NOT NULL,
     source_refs_json TEXT NOT NULL,
     UNIQUE (build_id, weapon_entity_id, skill_entity_id, binding_kind)
 );
 
 CREATE INDEX idx_weapon_skill_weapon
-ON weapon_skill_relations(build_id, weapon_entity_id, is_primary, skill_entity_id);
+ON weapon_skill_relations(build_id, weapon_entity_id, slot_role, is_primary, skill_entity_id);
 
 CREATE INDEX idx_weapon_skill_skill
 ON weapon_skill_relations(build_id, skill_entity_id, weapon_entity_id);

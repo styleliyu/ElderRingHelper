@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from ipaddress import ip_address
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
+from urllib.error import HTTPError, URLError
+from urllib.request import Request as UrlRequest, urlopen
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from mcp.server import MCPServer
@@ -51,6 +52,13 @@ from elden_rag.interfaces.mcp import (
 from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import DetailReadOnlyRepository, RepositoryVersionError
+
+from .answer_sessions import (
+    AnswerSessionConfig,
+    AnswerSessionStore,
+    SESSION_COOKIE_NAME,
+    SessionLookupStatus,
+)
 
 
 class ErrorResponse(BaseModel):
@@ -178,6 +186,44 @@ class AnsweringSettingsResponse(BaseModel):
     local_only: bool = True
     search_ready: bool
     recovery_commands: list[str] = Field(default_factory=list)
+    session_status: SessionLookupStatus = "missing"
+
+
+class AnsweringSettingsTestResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["deepseek"] = "deepseek"
+    model: str
+    status: Literal["reachable", "unavailable"]
+    message: str
+
+
+class _AnswerSessionAccessError(Exception):
+    def __init__(self, *, code: str, message: str, status_code: int = 401) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+
+
+def _probe_deepseek(config: AnswerSessionConfig) -> None:
+    """Verify the approved endpoint without sending local evidence or a question."""
+
+    request = UrlRequest(
+        f"{DEEPSEEK_BASE_URL}/models",
+        method="GET",
+        headers={
+            "Accept": "application/json",
+            "Authorization": f"Bearer {config.credential}",
+        },
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            if not 200 <= int(response.status) < 300:
+                raise RuntimeError("DeepSeek connection test was rejected")
+            response.read(1)
+    except (HTTPError, URLError, TimeoutError, OSError):
+        raise RuntimeError("DeepSeek connection test failed") from None
 
 
 # Keep the transport name available to integrations while the domain model
@@ -258,6 +304,12 @@ def create_app(
     ui_default_entry: bool | None = None,
     ui_dist: Path | str | None = None,
     mcp_host: str = "127.0.0.1",
+    answer_session_store: AnswerSessionStore | None = None,
+    answer_provider_probe: Callable[[AnswerSessionConfig], None] | None = None,
+    answer_session_runtime_factory: Callable[
+        [AnswerSessionConfig, SearchService, RetryPolicy], Any
+    ]
+    | None = None,
 ) -> FastAPI:
     """Create an app; an unavailable index remains inspectable via health/version."""
 
@@ -422,6 +474,7 @@ def create_app(
             else:
                 yield
         finally:
+            app.state.answer_sessions.clear()
             active = app.state.search_service
             if owns_service and active is not None:
                 active.close()
@@ -438,7 +491,9 @@ def create_app(
     app.state.search_service = service
     app.state.answer_runtime = answer_runtime
     app.state.startup_answer_runtime = answer_runtime
-    app.state.answer_settings_override = None
+    app.state.answer_sessions = answer_session_store or AnswerSessionStore()
+    app.state.answer_provider_probe = answer_provider_probe or _probe_deepseek
+    app.state.answer_session_runtime_factory = answer_session_runtime_factory
     app.state.knowledge_facade = facade
     app.state.startup_error = startup_error
     app.state.detail_projection_service = detail_projection_service
@@ -506,19 +561,6 @@ def create_app(
                 detail="answering settings are available only in local-full mode",
             )
 
-        client_host = request.client.host.casefold() if request.client else ""
-        is_loopback = client_host in {"localhost", "testclient"}
-        if not is_loopback:
-            try:
-                is_loopback = ip_address(client_host).is_loopback
-            except ValueError:
-                is_loopback = False
-        if not is_loopback:
-            raise HTTPException(
-                status_code=403,
-                detail="answering settings are available only from this device",
-            )
-
         if mutation and (origin := request.headers.get("origin")):
             host = request.headers.get("host", "").casefold()
             expected_origin = f"{request.url.scheme}://{host}".rstrip("/")
@@ -529,10 +571,56 @@ def create_app(
                 )
         return active_facade
 
-    def answering_settings_state() -> AnsweringSettingsResponse:
+    def resolve_answer_session(
+        request: Request,
+        *,
+        required: bool = False,
+    ) -> tuple[SessionLookupStatus, AnswerSessionConfig | None]:
+        session_id = request.cookies.get(SESSION_COOKIE_NAME)
+        status, config = app.state.answer_sessions.resolve(session_id)
+        if required and status != "active":
+            code = (
+                "answer_session_expired"
+                if status in {"idle_expired", "absolute_expired"}
+                else "answer_session_required"
+            )
+            message = (
+                "answering session expired; configure DeepSeek again"
+                if code == "answer_session_expired"
+                else "answering session is not configured"
+            )
+            raise _AnswerSessionAccessError(code=code, message=message)
+        return status, config
+
+    def build_session_runtime(config: AnswerSessionConfig) -> AnswerRuntime:
+        active_facade = require_facade()
+        search_service = active_facade.search_service
+        if search_service is None:
+            raise HTTPException(status_code=503, detail="search index is not ready")
+        startup_runtime = app.state.startup_answer_runtime
+        retry_policy = (
+            startup_runtime.retry_policy
+            if startup_runtime is not None
+            else RetryPolicy()
+        )
+        factory = app.state.answer_session_runtime_factory
+        if factory is not None:
+            return factory(config, search_service, retry_policy)
+        return AnswerRuntime.from_openai_compatible(
+            search_service,
+            credential=config.credential,
+            model_id=config.model,
+            base_url=DEEPSEEK_BASE_URL,
+            provider_id=config.provider,
+            retry_policy=retry_policy,
+            allow_proprietary_text=True,
+        )
+
+    def answering_settings_state(request: Request) -> AnsweringSettingsResponse:
         active_facade = require_facade()
         search_ready = active_facade.search_service is not None
-        runtime = active_facade.answer_runtime
+        session_status, session_config = resolve_answer_session(request)
+        runtime = app.state.startup_answer_runtime
         answering: dict[str, Any] = {}
         if runtime is not None:
             try:
@@ -541,21 +629,32 @@ def create_app(
                     answering = value
             except Exception:
                 answering = {}
-        configured = answering.get("status") == "ready"
-        override = app.state.answer_settings_override
+        startup_configured = answering.get("status") == "ready"
         source: Literal["session", "startup", "none"]
-        if isinstance(override, dict):
+        if session_config is not None:
             source = "session"
-            selected_model = str(override.get("model") or DEEPSEEK_DEFAULT_MODEL)
-        else:
-            source = "startup" if configured else "none"
+            selected_model = session_config.model
+            configured = True
+            active_provider = session_config.provider
+            active_model = session_config.model
+        elif session_status in {"idle_expired", "absolute_expired"}:
+            source = "none"
             selected_model = DEEPSEEK_DEFAULT_MODEL
+            configured = False
+            active_provider = None
+            active_model = None
+        else:
+            source = "startup" if startup_configured else "none"
+            selected_model = DEEPSEEK_DEFAULT_MODEL
+            configured = startup_configured
+            active_provider = answering.get("provider_id")
+            active_model = answering.get("model_id")
         return AnsweringSettingsResponse(
             selected_model=selected_model,
             configured=configured,
             source=source,
-            active_provider=answering.get("provider_id"),
-            active_model=answering.get("model_id"),
+            active_provider=active_provider,
+            active_model=active_model,
             search_ready=search_ready,
             recovery_commands=(
                 []
@@ -566,6 +665,7 @@ def create_app(
                     "--host 127.0.0.1 --port 8000",
                 ]
             ),
+            session_status=session_status,
         )
 
     def active_build_id() -> str | None:
@@ -607,6 +707,17 @@ def create_app(
             code="invalid_request",
             message=message,
             status_code=422,
+            build_id=active_build_id(),
+        )
+
+    @app.exception_handler(_AnswerSessionAccessError)
+    async def answer_session_error_handler(
+        request: Request, exc: _AnswerSessionAccessError
+    ) -> JSONResponse:
+        return _error(
+            code=exc.code,
+            message=exc.message,
+            status_code=exc.status_code,
             build_id=active_build_id(),
         )
 
@@ -660,8 +771,30 @@ def create_app(
             },
         },
     )
-    def answer(body: AnswerRequest) -> AnswerResponse:
+    def answer(request: Request, body: AnswerRequest) -> AnswerResponse:
         try:
+            profile = (
+                runtime_config.profile.value
+                if runtime_config is not None
+                else require_facade().profile
+            )
+            if profile == Profile.LOCAL_FULL.value:
+                status, session_config = resolve_answer_session(request)
+                if session_config is not None:
+                    return build_session_runtime(session_config).answer(
+                        body,
+                        timeout_seconds=body.timeout_seconds,
+                    )
+                if status in {"idle_expired", "absolute_expired"}:
+                    raise _AnswerSessionAccessError(
+                        code="answer_session_expired",
+                        message="answering session expired; configure DeepSeek again",
+                    )
+                if request.cookies.get(SESSION_COOKIE_NAME):
+                    raise _AnswerSessionAccessError(
+                        code="answer_session_required",
+                        message="answering session is not configured",
+                    )
             return require_facade().answer(body, timeout_seconds=body.timeout_seconds)
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -771,7 +904,7 @@ def create_app(
         return require_facade().health()
 
     @app.get("/v1/diagnostics", response_model=DiagnosticsResponse)
-    def diagnostics() -> DiagnosticsResponse:
+    def diagnostics(request: Request) -> DiagnosticsResponse:
         active_facade = require_facade()
         payload = active_facade.diagnostics().model_dump(mode="python")
         profile = (
@@ -779,9 +912,23 @@ def create_app(
             if runtime_config is not None
             else active_facade.profile
         )
+        answering = dict(payload.get("answering") or {})
+        if profile == Profile.LOCAL_FULL.value:
+            session_status, session_config = resolve_answer_session(request)
+            answering["session_status"] = session_status
+            if session_config is not None:
+                answering.update(
+                    {
+                        "status": "ready",
+                        "provider_id": session_config.provider,
+                        "model_id": session_config.model,
+                        "source": "session",
+                    }
+                )
         return DiagnosticsResponse.model_validate(
             {
                 **payload,
+                "answering": answering,
                 "profile": profile,
                 "detail": app.state.detail_diagnostics,
                 "capabilities": {
@@ -802,7 +949,7 @@ def create_app(
     )
     def get_answering_settings(request: Request) -> AnsweringSettingsResponse:
         require_answering_settings_access(request, mutation=False)
-        return answering_settings_state()
+        return answering_settings_state(request)
 
     @app.put(
         "/v1/settings/answering",
@@ -810,43 +957,74 @@ def create_app(
     )
     def update_answering_settings(
         request: Request,
+        response: Response,
         body: AnsweringSettingsUpdate,
     ) -> AnsweringSettingsResponse:
         active_facade = require_answering_settings_access(request, mutation=True)
-        search_service = active_facade.search_service
-        if search_service is None:
+        if active_facade.search_service is None:
             raise HTTPException(status_code=503, detail="search index is not ready")
-        current_runtime = active_facade.answer_runtime
-        retry_policy = (
-            current_runtime.retry_policy
-            if current_runtime is not None
-            else RetryPolicy()
+        old_session_id = request.cookies.get(SESSION_COOKIE_NAME)
+        session_id = app.state.answer_sessions.create(
+            AnswerSessionConfig(
+                provider="deepseek",
+                model=body.model,
+                credential=body.credential.get_secret_value(),
+            )
         )
-        runtime = AnswerRuntime.from_openai_compatible(
-            search_service,
-            credential=body.credential.get_secret_value(),
-            model_id=body.model,
-            base_url=DEEPSEEK_BASE_URL,
-            provider_id="deepseek",
-            retry_policy=retry_policy,
-            allow_proprietary_text=True,
+        app.state.answer_sessions.delete(old_session_id)
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            session_id,
+            max_age=int(app.state.answer_sessions.absolute_ttl_seconds),
+            path="/v1",
+            secure=True,
+            httponly=True,
+            samesite="strict",
         )
-        active_facade.set_answer_runtime(runtime)
-        app.state.answer_runtime = runtime
-        app.state.answer_settings_override = {"model": body.model}
-        return answering_settings_state()
+        request.cookies[SESSION_COOKIE_NAME] = session_id
+        return answering_settings_state(request)
+
+    @app.post(
+        "/v1/settings/answering/test",
+        response_model=AnsweringSettingsTestResponse,
+    )
+    def test_answering_settings(request: Request) -> AnsweringSettingsTestResponse:
+        require_answering_settings_access(request, mutation=True)
+        _, config = resolve_answer_session(request, required=True)
+        assert config is not None
+        try:
+            app.state.answer_provider_probe(config)
+        except Exception:
+            return AnsweringSettingsTestResponse(
+                model=config.model,
+                status="unavailable",
+                message="无法连接 DeepSeek；密钥、网络或上游服务可能不可用。",
+            )
+        return AnsweringSettingsTestResponse(
+            model=config.model,
+            status="reachable",
+            message="DeepSeek 连接测试通过。",
+        )
 
     @app.delete(
         "/v1/settings/answering",
         response_model=AnsweringSettingsResponse,
     )
-    def clear_answering_settings(request: Request) -> AnsweringSettingsResponse:
-        active_facade = require_answering_settings_access(request, mutation=True)
-        startup_runtime = app.state.startup_answer_runtime
-        active_facade.set_answer_runtime(startup_runtime)
-        app.state.answer_runtime = startup_runtime
-        app.state.answer_settings_override = None
-        return answering_settings_state()
+    def clear_answering_settings(
+        request: Request,
+        response: Response,
+    ) -> AnsweringSettingsResponse:
+        require_answering_settings_access(request, mutation=True)
+        app.state.answer_sessions.delete(request.cookies.get(SESSION_COOKIE_NAME))
+        response.delete_cookie(
+            SESSION_COOKIE_NAME,
+            path="/v1",
+            secure=True,
+            httponly=True,
+            samesite="strict",
+        )
+        request.cookies.pop(SESSION_COOKIE_NAME, None)
+        return answering_settings_state(request)
 
     @app.get("/v1/version", response_model=VersionResponse)
     def version() -> VersionResponse:
@@ -860,6 +1038,7 @@ __all__ = [
     "AnswerBody",
     "AnswerResponse",
     "AnsweringSettingsResponse",
+    "AnsweringSettingsTestResponse",
     "AnsweringSettingsUpdate",
     "DiagnosticResponse",
     "DiagnosticsResponse",

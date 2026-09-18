@@ -182,12 +182,18 @@ CREATE TABLE weapon_skill_relations (
     skill_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
     binding_kind TEXT NOT NULL CHECK (binding_kind IN ('built_in', 'ash_compatible', 'variant', 'unresolved')),
     is_primary INTEGER NOT NULL CHECK (is_primary IN (0, 1)),
+    slot_role TEXT NOT NULL CHECK (slot_role IN ('default_active', 'compatible_candidate')),
+    is_default INTEGER NOT NULL CHECK (is_default IN (0, 1)),
+    is_replaceable INTEGER NOT NULL CHECK (is_replaceable IN (0, 1)),
+    compatibility_category TEXT,
+    resolution_status TEXT NOT NULL CHECK (resolution_status IN ('resolved', 'unresolved')),
+    gem_entity_ids_json TEXT NOT NULL,
     source_refs_json TEXT NOT NULL,
     UNIQUE (build_id, weapon_entity_id, skill_entity_id, binding_kind)
 );
 
 CREATE INDEX idx_weapon_skill_weapon
-ON weapon_skill_relations(build_id, weapon_entity_id, is_primary, skill_entity_id);
+ON weapon_skill_relations(build_id, weapon_entity_id, slot_role, is_primary, skill_entity_id);
 
 CREATE INDEX idx_weapon_skill_skill
 ON weapon_skill_relations(build_id, skill_entity_id, weapon_entity_id);
@@ -230,6 +236,54 @@ ON creature_drop_relations(build_id, creature_entity_id, item_entity_id);
 
 CREATE INDEX idx_creature_drop_item
 ON creature_drop_relations(build_id, item_entity_id, creature_entity_id);
+
+-- Canonical P8 facts remain separate from raw Param rows and the RAG index.
+CREATE TABLE structured_entities (
+    entity_key TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    entity_kind TEXT NOT NULL CHECK (entity_kind IN ('grace', 'map_point', 'region', 'summon')),
+    authoritative_id TEXT NOT NULL,
+    name_en TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    source_refs_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL CHECK (length(content_hash) = 64),
+    visibility TEXT NOT NULL CHECK (visibility = 'local_only'),
+    UNIQUE (build_id, entity_kind, authoritative_id)
+);
+
+CREATE TABLE structured_facts (
+    fact_key TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    fact_type TEXT NOT NULL CHECK (fact_type IN ('located_in_region', 'spirit_ash_summons')),
+    source_entity_key TEXT NOT NULL,
+    target_entity_key TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    source_refs_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL CHECK (length(content_hash) = 64),
+    visibility TEXT NOT NULL CHECK (visibility = 'local_only'),
+    UNIQUE (build_id, fact_type, source_entity_key, target_entity_key)
+);
+
+CREATE TABLE structured_issues (
+    issue_key TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    issue_kind TEXT NOT NULL,
+    table_name TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    field_name TEXT NOT NULL,
+    referenced_value TEXT,
+    detail TEXT NOT NULL,
+    UNIQUE (build_id, issue_key)
+);
+
+CREATE INDEX idx_structured_entities_kind
+ON structured_entities(build_id, entity_kind, authoritative_id);
+CREATE INDEX idx_structured_facts_source
+ON structured_facts(build_id, source_entity_key, fact_type, target_entity_key);
+CREATE INDEX idx_structured_facts_target
+ON structured_facts(build_id, target_entity_key, fact_type, source_entity_key);
+CREATE INDEX idx_structured_issues_kind
+ON structured_issues(build_id, issue_kind, table_name);
 
 -- One row is a complete normalized mechanical projection for an entity and
 -- context.  Upgrade rows and infusion mappings are nested in their dedicated

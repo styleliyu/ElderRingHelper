@@ -684,8 +684,14 @@ class ReadOnlyRepository:
 
         if not self._table_exists("weapon_skill_relations"):
             return ()
+        modern = self._column_exists("weapon_skill_relations", "slot_role")
+        order_by = (
+            "r.is_primary DESC, r.slot_role, e.name_zh_normalized, r.skill_entity_id"
+            if modern
+            else "r.is_primary DESC, r.skill_entity_id"
+        )
         rows = self._connection.execute(
-            """
+            f"""
             SELECT r.*, e.game_id, e.entity_type, e.subcategory,
                    e.name_zh, e.name_en, e.description, e.is_dlc,
                    e.source_refs_json AS entity_source_refs_json
@@ -693,7 +699,7 @@ class ReadOnlyRepository:
             JOIN entities AS e
               ON e.build_id = r.build_id AND e.entity_id = r.skill_entity_id
             WHERE r.build_id = ? AND r.weapon_entity_id = ?
-            ORDER BY r.is_primary DESC, r.skill_entity_id
+            ORDER BY {order_by}
             """,
             (self.build_id, entity_id),
         ).fetchall()
@@ -704,8 +710,13 @@ class ReadOnlyRepository:
 
         if not self._table_exists("weapon_skill_relations"):
             return ()
+        active_filter = (
+            "AND r.slot_role = 'default_active'"
+            if self._column_exists("weapon_skill_relations", "slot_role")
+            else ""
+        )
         rows = self._connection.execute(
-            """
+            f"""
             SELECT r.*, e.game_id, e.entity_type, e.subcategory,
                    e.name_zh, e.name_en, e.description, e.is_dlc,
                    e.source_refs_json AS entity_source_refs_json
@@ -713,6 +724,7 @@ class ReadOnlyRepository:
             JOIN entities AS e
               ON e.build_id = r.build_id AND e.entity_id = r.weapon_entity_id
             WHERE r.build_id = ? AND r.skill_entity_id = ?
+              {active_filter}
             ORDER BY e.name_zh_normalized, e.entity_id
             """,
             (self.build_id, entity_id),
@@ -804,8 +816,14 @@ class ReadOnlyRepository:
     def _decode_skill_relation_row(row: sqlite3.Row) -> dict[str, Any]:
         value = dict(row)
         value["source_refs"] = json.loads(value.pop("source_refs_json"))
+        value["gem_entity_ids"] = json.loads(value.pop("gem_entity_ids_json", "[]"))
         value["entity_source_refs"] = json.loads(value.pop("entity_source_refs_json"))
         value["is_primary"] = bool(value["is_primary"])
+        value["slot_role"] = value.get("slot_role", "default_active")
+        value["is_default"] = bool(value.get("is_default", value["is_primary"]))
+        value["is_replaceable"] = bool(value.get("is_replaceable", False))
+        value["compatibility_category"] = value.get("compatibility_category")
+        value["resolution_status"] = value.get("resolution_status", "unresolved")
         value["is_dlc"] = bool(value["is_dlc"])
         return value
 
@@ -827,6 +845,14 @@ class ReadOnlyRepository:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
             (table,),
         ).fetchone() is not None
+
+    def _column_exists(self, table: str, column: str) -> bool:
+        if not self._table_exists(table):
+            return False
+        return any(
+            row[1] == column
+            for row in self._connection.execute(f"PRAGMA table_info({table})").fetchall()
+        )
 
     def iter_facts(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
         yield from self._iter_table("facts", limit=limit)

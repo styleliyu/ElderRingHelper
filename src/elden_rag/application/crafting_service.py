@@ -101,8 +101,8 @@ class CraftingService:
         if not has_projection:
             return self._empty_response(
                 normalized,
-                status="empty",
-                note="当前 schema 没有可用的制作投影",
+                status="unavailable",
+                note="当前 schema 没有可用的制作投影；这不是空制作关系",
             )
 
         links = self._project_links(
@@ -146,6 +146,7 @@ class CraftingService:
             direction=normalized.direction,
             game_version=normalized.game_version,
             status=status,
+            relationship_state="available" if status == "ok" else "empty",
             links=page.items,
             total_links=page.total,
             limit=normalized.limit,
@@ -504,7 +505,7 @@ class CraftingService:
         self,
         request: CraftingRequest,
         *,
-        status: Literal["empty", "restricted_by_profile"],
+        status: Literal["empty", "restricted_by_profile", "unavailable", "error"],
         note: str,
     ) -> CraftingLinks:
         return CraftingLinks(
@@ -514,6 +515,12 @@ class CraftingService:
             direction=request.direction,
             game_version=request.game_version,
             status=status,
+            relationship_state={
+                "empty": "empty",
+                "restricted_by_profile": "restricted",
+                "unavailable": "unavailable",
+                "error": "error",
+            }[status],
             links=(),
             total_links=0,
             limit=request.limit,

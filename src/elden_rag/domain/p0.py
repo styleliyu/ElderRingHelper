@@ -100,7 +100,31 @@ class WeaponSkillBinding(StrictModel):
     skill_entity_id: str = Field(pattern=r"^er:skill:.+$")
     binding_kind: Literal["built_in", "ash_compatible", "variant", "unresolved"]
     is_primary: bool
+    slot_role: Literal["default_active", "compatible_candidate"] = "default_active"
+    is_default: bool = True
+    is_replaceable: bool = False
+    compatibility_category: str | None = None
+    resolution_status: Literal["resolved", "unresolved"] = "resolved"
+    gem_entity_ids: tuple[str, ...] = ()
     source_refs: tuple[SourceRef, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def preserve_single_slot_semantics(self) -> "WeaponSkillBinding":
+        if self.slot_role == "default_active":
+            if not self.is_primary or not self.is_default:
+                raise ValueError("default active skill must remain primary and default")
+            if self.binding_kind not in {"built_in", "variant", "unresolved"}:
+                raise ValueError("default active skill cannot be an ash candidate")
+        else:
+            if self.is_primary or self.is_default:
+                raise ValueError("compatible candidates are not active or default")
+            if self.binding_kind != "ash_compatible":
+                raise ValueError("compatible candidates require ash_compatible binding")
+            if not self.is_replaceable:
+                raise ValueError("non-replaceable weapons cannot expose candidates")
+        if self.resolution_status == "resolved" and not self.compatibility_category:
+            raise ValueError("resolved weapon-skill relations require a category")
+        return self
 
 
 class SkillReferenceValue(StrictModel):

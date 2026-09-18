@@ -6,7 +6,6 @@ import { mountEntryDetailPage } from "./entry-detail/page";
 import { mountIntegrationsPage } from "./integrations/page";
 import { applyRouteRedirect, resolveRoute, type Route } from "./router";
 import { mountSearchPage } from "./search/page";
-import { mountSettingsPage } from "./settings/page";
 
 interface AppDependencies {
   api?: ApiClient;
@@ -45,12 +44,6 @@ function routeTitle(route: Route): { eyebrow: string; title: string; lede: strin
         title: "和交界地资料库对话。",
         lede: "配置第三方 API 后，在这里直接提问；回答只依据本地检索到的可核查资料。",
       };
-    case "settings":
-      return {
-        eyebrow: "LOCAL SETTINGS",
-        title: "设置问答模型。",
-        lede: "在本机配置 DeepSeek；密钥只在当前服务运行期间保存在内存中。",
-      };
     case "not-found":
       return {
         eyebrow: "ROUTE NOT FOUND",
@@ -79,12 +72,6 @@ function placeholderState(route: Route): ViewState {
         kind: "empty",
         title: "问答页面尚未启用",
         message: "配置第三方 API 后，这里会提供证据约束的聊天界面。",
-      };
-    case "settings":
-      return {
-        kind: "empty",
-        title: "设置页面尚未启用",
-        message: "问答模型设置只在本机 local-full 模式开放。",
       };
     case "not-found":
       return {
@@ -147,7 +134,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     nav.append(
       navLink("#/search", "检索", route.kind === "search"),
       navLink("#/integrations", "问答", route.kind === "integrations"),
-      navLink("#/settings", "设置", route.kind === "settings"),
+      navLink("#/integrations?settings=1", "设置", route.kind === "integrations" && route.query.get("settings") === "1"),
     );
 
     const service = element("span", "service-chip", "检查服务…");
@@ -158,7 +145,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     main.id = "main-content";
     main.tabIndex = -1;
     const hero = element("section", "hero");
-    if (route.kind === "entry" || route.kind === "integrations" || route.kind === "settings") hero.classList.add("hero--compact");
+    if (route.kind === "entry" || route.kind === "integrations") hero.classList.add("hero--compact");
     const heroTitle = route.kind === "entry"
       ? element("p", "hero-route-title", title.title)
       : element("h1", undefined, title.title);
@@ -189,9 +176,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     } else if (route.kind === "integrations") {
       disposePage = mountIntegrationsPage(content, {
         api,
+        openSettings: route.query.get("settings") === "1",
       });
-    } else if (route.kind === "settings") {
-      disposePage = mountSettingsPage(content, { api });
     } else {
       content.append(createStatePanel(placeholderState(route)));
     }

@@ -96,6 +96,11 @@ def test_duplicate_content_is_removed_only_inside_same_identity_and_version() ->
         "evidence:other-entity",
         "evidence:other-version",
     )
+    assert {source.source_id for source in bundle.evidence[0].source_refs} == {
+        "source:evidence:duplicate",
+        "source:evidence:duplicate-copy",
+    }
+    assert bundle.diagnostics["deduplicated_evidence_count"] == 1
     assert any(
         row["reason"] == "duplicate_content_same_identity_and_version"
         and row["evidence_id"] == "evidence:duplicate-copy"

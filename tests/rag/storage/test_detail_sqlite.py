@@ -77,7 +77,7 @@ def test_schema_v2_build_is_reproducible_read_only_and_rejects_v1(tmp_path: Path
     assert RAG_MANIFEST.read_bytes() == rag_before
     assert second.manifest.schema_version == 2
     assert second.manifest.counts["detail_records"] == 1587
-    assert second.manifest.counts["entities"] == 4442
+    assert second.manifest.counts["entities"] == 4514
     assert second.manifest.counts["chunks"] == 13988
 
     with DetailReadOnlyRepository.open_current(tmp_path) as repository:
@@ -154,7 +154,12 @@ def test_schema_v2_quality_report_and_migration_audit_cover_frozen_counts(
         "unmapped_unlocks": 181,
     }
     assert quality.relations["total"] == 22
-    assert quality.counts["entities"] == 4481
+    assert quality.structured_data["raw_rows"] == 3697
+    assert quality.structured_data["canonical_entities"] == 1069
+    assert quality.structured_data["canonical_facts"] == 998
+    assert quality.structured_data["buddy_stone_links"] == 0
+    assert quality.structured_data["issue_missing_name"] == 19
+    assert quality.counts["entities"] == 4553
     assert quality.counts["detail_records"] == 1626
     assert quality.table_hashes == result.manifest.table_hashes  # type: ignore[attr-defined]
     assert quality.rag_baseline["chunk_count"] == 13988
@@ -166,6 +171,35 @@ def test_schema_v2_quality_report_and_migration_audit_cover_frozen_counts(
     assert "table_counts_and_record_hashes" in audit.checks
     assert "rag_projection_unchanged" in audit.checks
     assert audit.public_release_status == "passed"
+
+
+def test_schema_v2_exposes_canonical_structured_facts_without_raw_rows(
+    migration_build: tuple[Path, object],
+) -> None:
+    output_root, _ = migration_build
+    with DetailReadOnlyRepository.open_current(output_root) as repository:
+        grace = repository.get_structured_entity("er:grace:61413500")
+        assert grace is not None
+        assert grace["name_en"] == "[Limgrave] Church of Dragon Communion"
+        assert grace["payload"]["is_warp_destination"] is True
+        assert "raw" not in grace["payload"]
+
+        summons = repository.structured_facts_for_entity(
+            "er:goods:203000", direction="outgoing"
+        )
+        assert {item["target_entity_key"] for item in summons} == {
+            "er:buddy:20300000",
+            "er:buddy:20300001",
+        }
+        assert repository.counts()["structured_entities"] == 1069
+        assert repository.counts()["structured_facts"] == 998
+        assert repository.counts()["structured_issues"] == 19
+
+    with DetailReadOnlyRepository.open_current(
+        output_root, public_only=True
+    ) as repository:
+        assert repository.get_structured_entity("er:grace:61413500") is None
+        assert repository.structured_facts_for_entity("er:goods:203000") == ()
 
 
 def test_schema_v2_rebuild_hashes_match_and_running_repository_stays_pinned(

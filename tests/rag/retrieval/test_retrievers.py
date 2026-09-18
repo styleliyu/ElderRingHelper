@@ -82,6 +82,16 @@ class FakeRepository:
         values = tuple({"alias_id": str(index), **item} for index, item in enumerate(self.aliases))
         yield from values[:limit] if limit else values
 
+    def get_entity(self, entity_id: str):
+        return self.entities.get(entity_id)
+
+    def get_entities_many(self, entity_ids):
+        return {
+            entity_id: self.entities[entity_id]
+            for entity_id in entity_ids
+            if entity_id in self.entities
+        }
+
     def iter_aliases(self):
         yield from (item["alias"] for item in self.aliases)
 
@@ -173,6 +183,27 @@ def test_exact_retriever_supports_bounded_single_cjk_name_contains() -> None:
     assert result[0].matched_fields == ("name_zh",)
     assert result[0].diagnostics["name_match_kinds"] == ("contains",)
     assert result[0].reasons == ("名称包含命中 name_zh: 黑刀",)
+
+
+def test_exact_retriever_uses_bounded_fuzzy_alias_fallback_without_changing_identity() -> None:
+    repository = FakeRepository()
+    result = ExactRetriever(repository).retrieve(SearchRequest("Black Kife", limit=5))
+
+    assert [item.entity_id for item in result] == ["er:weapon:black-knife"]
+    assert result[0].channel == "exact"
+    assert result[0].diagnostics["hit_channel"] == "fuzzy"
+    assert result[0].diagnostics["edit_distance"] == 1
+    assert result[0].diagnostics["fuzzy_candidate_count"] <= 256
+    assert result[0].diagnostics["admission_class"] == "competitive"
+
+
+def test_exact_retriever_keeps_precise_name_ahead_of_fuzzy_fallback() -> None:
+    repository = FakeRepository()
+    result = ExactRetriever(repository).retrieve(SearchRequest("Black Knife", limit=5))
+
+    assert [item.entity_id for item in result] == ["er:weapon:black-knife"]
+    assert result[0].diagnostics["hit_channel"] == "exact"
+    assert result[0].diagnostics["edit_distance"] is None
 
 
 def test_exact_retriever_hydrates_evidence_only_after_result_limit() -> None:

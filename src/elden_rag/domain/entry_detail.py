@@ -397,13 +397,41 @@ class SkillRecordData(DetailModel):
     classification: Literal["dedicated", "shared", "unresolved"]
     binding_kind: Literal["built_in", "ash_compatible", "variant", "unresolved"] | None = None
     is_primary: bool = False
+    slot_role: Literal["default_active", "compatible_candidate"] = "default_active"
+    is_default: bool = True
+    is_replaceable: bool = False
+    compatibility_category: str | None = None
+    resolution_status: Literal["resolved", "unresolved"] = "resolved"
     canonical_target: str = Field(min_length=1)
     linked_weapons: tuple[SkillLinkedEntity, ...] = ()
     reference_values: tuple[SkillReferenceValueData, ...] = ()
+    source_refs: tuple[DetailSourceRef, ...] = ()
+
+
+class WeaponSkillSlotData(DetailModel):
+    capacity: Literal[1] = 1
+    state: Literal["resolved", "unresolved"]
+    active_source: Literal["default"] = "default"
+    default_skill: SkillRecordData | None = None
+    active_skill: SkillRecordData | None = None
+    is_replaceable: bool
+    compatibility_category: str | None = None
+    compatible_candidates: tuple[SkillRecordData, ...] = ()
+
+    @model_validator(mode="after")
+    def preserve_single_active_skill(self) -> "WeaponSkillSlotData":
+        if self.active_skill != self.default_skill:
+            raise ValueError("static detail may only expose the default skill as active")
+        if not self.is_replaceable and self.compatible_candidates:
+            raise ValueError("fixed skill slots cannot expose compatible candidates")
+        if any(item.slot_role != "compatible_candidate" for item in self.compatible_candidates):
+            raise ValueError("slot candidates must be marked compatible_candidate")
+        return self
 
 
 class SkillData(DetailModel):
     records: tuple[SkillRecordData, ...] = ()
+    active_slot: WeaponSkillSlotData | None = None
 
 
 class DropLinkedEntity(DetailModel):

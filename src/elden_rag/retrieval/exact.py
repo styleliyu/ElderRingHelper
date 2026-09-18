@@ -13,6 +13,7 @@ from elden_rag.retrieval.base import (
     coerce_request,
     content_scope_allows,
 )
+from elden_rag.retrieval.fuzzy import FuzzyAliasIndex, FuzzySearchConfig
 from elden_rag.retrieval.ranking import RankingConfig, load_ranking_config
 from elden_rag.storage.repository import ReadOnlyRepository
 
@@ -21,7 +22,7 @@ _ROOT = Path(__file__).resolve().parents[3]
 
 
 class ExactRetriever:
-    """Match one normalized name/alias without fuzzy merging or text fallback."""
+    """Match names and aliases, with an independently bounded typo fallback."""
 
     channel = "exact"
 
@@ -42,6 +43,8 @@ class ExactRetriever:
         *,
         ranking_config: RankingConfig | None = None,
         ranking_config_path: Path | str | None = None,
+        fuzzy_config: FuzzySearchConfig | None = None,
+        fuzzy_config_path: Path | str | None = None,
         evidence_limit: int = 5,
     ) -> None:
         if evidence_limit < 0 or evidence_limit > 10000:
@@ -50,7 +53,24 @@ class ExactRetriever:
         self.ranking = ranking_config or load_ranking_config(
             ranking_config_path or _ROOT / "config" / "rag" / "ranking.toml"
         )
+        self.fuzzy_config = fuzzy_config or FuzzySearchConfig.from_toml(
+            fuzzy_config_path or _ROOT / "config" / "rag" / "fuzzy.toml"
+        )
+        self._fuzzy_index: FuzzyAliasIndex | None = None
+        self._fuzzy_diagnostics: dict[str, Any] = self._empty_fuzzy_diagnostics()
         self.evidence_limit = evidence_limit
+
+    @property
+    def fuzzy_diagnostics(self) -> dict[str, Any]:
+        return dict(self._fuzzy_diagnostics)
+
+    @staticmethod
+    def _empty_fuzzy_diagnostics() -> dict[str, Any]:
+        return {
+            "candidate_count": 0,
+            "candidate_truncated": False,
+            "result_count": 0,
+        }
 
     def retrieve(self, request: SearchRequest | str, **kwargs: Any) -> tuple[Candidate, ...]:
         # P2.2 may provide an entity boundary discovered inside a long query.
@@ -62,12 +82,19 @@ class ExactRetriever:
         anchor_kind = str(kwargs.pop("anchor_kind", "entity"))
         anchor_reason = str(kwargs.pop("anchor_reason", "explicit mention anchor"))
         request = coerce_request(request, **kwargs)
+        self._fuzzy_diagnostics = self._empty_fuzzy_diagnostics()
         aliases = list(
             self.repository.find_alias_matches(request.normalized_query, limit=10000)
         )
         name_finder = getattr(self.repository, "find_name_contains", None)
         if callable(name_finder):
             aliases.extend(name_finder(request.normalized_query, limit=10000))
+        has_exact_match = any(str(match.get("match_kind", "exact")) == "exact" for match in aliases)
+        if not anchor_entity_ids and not has_exact_match and self.fuzzy_config.enabled:
+            if self._fuzzy_index is None:
+                self._fuzzy_index = FuzzyAliasIndex(self.repository, self.fuzzy_config)
+            aliases.extend(self._fuzzy_index.find(request))
+            self._fuzzy_diagnostics = dict(self._fuzzy_index.last_diagnostics)
         grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
         seen_matches: set[tuple[str, str, str]] = set()
         for match in aliases:
@@ -165,8 +192,12 @@ class ExactRetriever:
                         "query": request.normalized_query,
                         "matched_values": matched_values,
                         "alias_types": fields,
+                        "primary_alias_type": str(best["alias_type"]),
                         "name_match_kinds": tuple(
                             dict.fromkeys(str(match.get("match_kind", "exact")) for match in matches)
+                        ),
+                        "primary_name_match_kind": str(
+                            best.get("match_kind", "exact")
                         ),
                         "entity_type": entity["entity_type"],
                         "name_zh": entity.get("name_zh"),
@@ -179,11 +210,28 @@ class ExactRetriever:
                         "ranking_config_version": self.ranking.config_version,
                         "ranking_config_sha256": self.ranking.sha256,
                         "evidence_count": len(evidence_ids),
-                        "admission_class": "hard_anchor",
                         "admission_reason": (
                             anchor_reason if anchor_entity_ids else "explicit exact alias"
                         ),
                         "explicit_anchor": bool(anchor_entity_ids),
+                        "hit_channel": (
+                            "fuzzy"
+                            if str(best.get("match_kind", "exact")) == "fuzzy"
+                            else "exact"
+                        ),
+                        "fuzzy_config_version": self.fuzzy_config.config_version,
+                        "fuzzy_config_sha256": self.fuzzy_config.sha256,
+                        "edit_distance": best.get("edit_distance"),
+                        "similarity": best.get("similarity"),
+                        "fuzzy_candidate_count": best.get("fuzzy_candidate_count", 0),
+                        "fuzzy_candidate_truncated": bool(
+                            best.get("fuzzy_candidate_truncated", False)
+                        ),
+                        "admission_class": (
+                            "competitive"
+                            if str(best.get("match_kind", "exact")) == "fuzzy"
+                            else "hard_anchor"
+                        ),
                     },
                 )
             )
@@ -253,9 +301,12 @@ class ExactRetriever:
 
     @staticmethod
     def _match_kind_order(value: Any) -> int:
-        return {"exact": 0, "prefix": 1, "contains": 2}.get(str(value), 3)
+        return {"exact": 0, "prefix": 1, "contains": 2, "fuzzy": 3}.get(str(value), 4)
 
     def _match_score(self, match: dict[str, Any]) -> float:
+        if str(match.get("match_kind", "exact")) == "fuzzy":
+            weight = "fuzzy_name" if match.get("alias_type") in {"name_zh", "name_en"} else "fuzzy_alias"
+            return self.ranking.weight(weight) * float(match.get("similarity", 0.0))
         base = self.ranking.weight(
             self._WEIGHT_BY_ALIAS_TYPE.get(match["alias_type"], "exact_alias")
         )
@@ -268,6 +319,11 @@ class ExactRetriever:
     @staticmethod
     def _match_reason(match: dict[str, Any]) -> str:
         kind = str(match.get("match_kind", "exact"))
+        if kind == "fuzzy":
+            return (
+                f"容错命中 {match['alias_type']}: {match['alias']} "
+                f"(编辑距离 {match.get('edit_distance', '?')})"
+            )
         label = {"exact": "精确命中", "prefix": "名称前缀命中", "contains": "名称包含命中"}.get(
             kind,
             "名称命中",

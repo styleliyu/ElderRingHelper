@@ -1,0 +1,20 @@
+schema_version = 1
+config_version = "p3-fuzzy-v1"
+enabled = true
+
+[limits]
+# Two-character names are too ambiguous for one-edit correction. Three- and
+# four-character terms admit one edit; longer terms may admit at most two.
+min_query_length = 3
+short_query_length = 4
+max_edit_distance = 2
+# One edit in a three-character CJK name is 0.667 similarity. The 0.66 floor
+# admits that case while the edit-distance and short-query gates stay strict.
+min_similarity = 0.66
+
+# Every stage is bounded independently: deletion variants per term, records per
+# deletion bucket, records scored per query, and results returned per query.
+max_delete_variants = 128
+max_bucket_size = 64
+max_candidates = 256
+max_results = 20

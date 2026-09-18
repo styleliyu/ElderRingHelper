@@ -371,3 +371,42 @@ h2 { margin-bottom: var(--space-2); font: 600 1.2rem/1.25 var(--font-display); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+.chat-heading__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.settings-drawer {
+  position: fixed;
+  z-index: 50;
+  inset: 0 0 0 auto;
+  width: min(34rem, 100vw);
+  overflow-y: auto;
+  padding: var(--space-4);
+  background: var(--color-surface, #161713);
+  border-left: 1px solid var(--color-border, #45473e);
+  box-shadow: -1rem 0 3rem rgb(0 0 0 / 35%);
+}
+
+.settings-drawer__header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  background: inherit;
+}
+
+.settings-drawer__header h2 { margin: 0; }
+
+@media (max-width: 42rem) {
+  .chat-heading__actions { justify-content: flex-start; }
+  .settings-drawer { width: 100vw; }
+}

@@ -355,12 +355,12 @@ def test_full_p0_import_is_read_only_and_matches_declared_counts() -> None:
     after = {path: _file_state(path) for path in input_paths}
     assert before == after
     assert snapshot.report.counts == {
-        "entities": 4442,
+        "entities": 4514,
         "numeric_stats": 1587,
         "acquisitions": 4786,
-        "theme_tags": 295,
+        "theme_tags": 300,
         "relationships": 22,
-        "weapon_skill_bindings": 487,
+        "weapon_skill_bindings": 9547,
         "skill_reference_values": 0,
         "creature_drop_relations": 15,
         "documents": 19618,
@@ -368,3 +368,44 @@ def test_full_p0_import_is_read_only_and_matches_declared_counts() -> None:
     }
     assert not snapshot.report.rejected
     assert len(snapshot.report.input_manifest.files) == 12
+    default_relations = [
+        relation
+        for relation in snapshot.weapon_skill_bindings
+        if relation.weapon_entity_id == "er:weapon:1000000"
+        and relation.slot_role == "default_active"
+    ]
+    candidates = [
+        relation
+        for relation in snapshot.weapon_skill_bindings
+        if relation.weapon_entity_id == "er:weapon:1000000"
+        and relation.slot_role == "compatible_candidate"
+    ]
+    assert len(default_relations) == 1
+    assert default_relations[0].skill_entity_id == "er:skill:800"
+    assert default_relations[0].is_replaceable is True
+    assert default_relations[0].compatibility_category == "dagger"
+    assert candidates
+    assert all(not relation.is_primary and not relation.is_default for relation in candidates)
+    assert all(relation.gem_entity_ids for relation in candidates)
+
+    fixed = next(
+        relation
+        for relation in snapshot.weapon_skill_bindings
+        if relation.weapon_entity_id == "er:weapon:3550000"
+        and relation.slot_role == "default_active"
+    )
+    assert fixed.skill_entity_id == "er:skill:5430"
+    assert fixed.is_replaceable is False
+    assert not any(
+        relation.weapon_entity_id == fixed.weapon_entity_id
+        and relation.slot_role == "compatible_candidate"
+        for relation in snapshot.weapon_skill_bindings
+    )
+    no_skill = next(
+        relation
+        for relation in snapshot.weapon_skill_bindings
+        if relation.weapon_entity_id == "er:weapon:33000000"
+        and relation.slot_role == "default_active"
+    )
+    assert no_skill.skill_entity_id == "er:skill:10"
+    assert no_skill.is_replaceable is False

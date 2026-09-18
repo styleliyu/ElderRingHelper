@@ -71,6 +71,10 @@ from elden_rag.storage import (
 from elden_rag.storage import RepositoryVersionError
 from elden_rag.storage.fts_benchmark import run_fts_benchmark
 from elden_rag.retrieval.benchmark import run_retriever_benchmark
+from elden_rag.retrieval.fuzzy_benchmark import (
+    FuzzyBenchmarkError,
+    run_fuzzy_benchmark,
+)
 
 
 def _load_p24_samples(path: Path) -> list[dict[str, object]]:
@@ -300,6 +304,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--ranking-config", type=Path, default=Path("config/rag/ranking.toml")
     )
     retrieval_benchmark_parser.add_argument("--report", type=Path, default=None)
+    fuzzy_benchmark_parser = subparsers.add_parser(
+        "benchmark-fuzzy",
+        help="gate bounded fuzzy name retrieval on the P8-P3 dev set",
+    )
+    fuzzy_benchmark_parser.add_argument(
+        "--output-root", type=Path, default=Path("artifacts/rag")
+    )
+    fuzzy_benchmark_parser.add_argument(
+        "--dev", type=Path, default=Path("evals/p8/p3-fuzzy-dev.jsonl")
+    )
+    fuzzy_benchmark_parser.add_argument(
+        "--p1-dev", type=Path, default=Path("evals/p1/dev.jsonl")
+    )
+    fuzzy_benchmark_parser.add_argument(
+        "--fuzzy-config", type=Path, default=Path("config/rag/fuzzy.toml")
+    )
+    fuzzy_benchmark_parser.add_argument(
+        "--gates", type=Path, default=Path("evals/p8/p3-fuzzy-gates.toml")
+    )
+    fuzzy_benchmark_parser.add_argument("--report", type=Path, default=None)
 
     hybrid_benchmark_parser = subparsers.add_parser(
         "benchmark-hybrid",
@@ -869,6 +893,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
         return 0
+
+    if args.command == "benchmark-fuzzy":
+        try:
+            report = run_fuzzy_benchmark(
+                output_root=args.output_root,
+                dev_path=args.dev,
+                p1_dev_path=args.p1_dev,
+                fuzzy_config_path=args.fuzzy_config,
+                gate_config_path=args.gates,
+                report_path=args.report,
+            )
+        except (FuzzyBenchmarkError, ValueError, FileNotFoundError, OSError) as exc:
+            print(f"fuzzy benchmark error: {exc}", file=sys.stderr)
+            return 2
+        metrics = report["metrics"]
+        print(
+            "fuzzy benchmark complete: "
+            f"exact@1={metrics['exact_hit_rate_at_1']}, "
+            f"typo@1={metrics['typo_hit_rate_at_1']}, "
+            f"false-positive={metrics['false_positive_rate']}, "
+            f"warm-p95-ms={metrics['warm_p95_ms']}, "
+            f"passed={report['gates']['passed']}"
+        )
+        return 0 if report["gates"]["passed"] else 1
 
     if args.command == "benchmark-hybrid":
         try:

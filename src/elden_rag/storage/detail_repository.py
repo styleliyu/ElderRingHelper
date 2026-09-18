@@ -27,6 +27,8 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         ),
         "recipes": frozenset({"source_refs_json"}),
         "recipe_ingredients": frozenset({"source_refs_json"}),
+        "structured_entities": frozenset({"payload_json", "source_refs_json"}),
+        "structured_facts": frozenset({"payload_json", "source_refs_json"}),
     }
 
     @property
@@ -186,7 +188,76 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                     (self.build_id,),
                 ).fetchone()[0]
             )
+        for table in ("structured_entities", "structured_facts"):
+            if self._table_exists(table):
+                counts[table] = int(
+                    self._connection.execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE build_id = ?"
+                        + (" AND visibility = 'public_only'" if self.public_only else ""),
+                        (self.build_id,),
+                    ).fetchone()[0]
+                )
+        if self._table_exists("structured_issues"):
+            counts["structured_issues"] = (
+                0
+                if self.public_only
+                else int(
+                    self._connection.execute(
+                        "SELECT COUNT(*) FROM structured_issues WHERE build_id = ?",
+                        (self.build_id,),
+                    ).fetchone()[0]
+                )
+            )
         return counts
+
+    def get_structured_entity(self, entity_key: str) -> dict[str, Any] | None:
+        if not self._table_exists("structured_entities") or self.public_only:
+            return None
+        entity_key = self._require_text(entity_key, "entity_key")
+        row = self._connection.execute(
+            "SELECT * FROM structured_entities WHERE build_id = ? AND entity_key = ?",
+            (self.build_id, entity_key),
+        ).fetchone()
+        return self._decode_row("structured_entities", row) if row is not None else None
+
+    def structured_facts_for_entity(
+        self,
+        entity_key: str,
+        *,
+        direction: str = "both",
+    ) -> tuple[dict[str, Any], ...]:
+        if not self._table_exists("structured_facts") or self.public_only:
+            return ()
+        entity_key = self._require_text(entity_key, "entity_key")
+        if direction == "outgoing":
+            predicate = "source_entity_key = ?"
+        elif direction == "incoming":
+            predicate = "target_entity_key = ?"
+        elif direction == "both":
+            predicate = "(source_entity_key = ? OR target_entity_key = ?)"
+        else:
+            raise ValueError("direction must be outgoing, incoming or both")
+        parameters: tuple[Any, ...] = (
+            (self.build_id, entity_key, entity_key)
+            if direction == "both"
+            else (self.build_id, entity_key)
+        )
+        rows = self._connection.execute(
+            "SELECT * FROM structured_facts WHERE build_id = ? AND "
+            + predicate
+            + " ORDER BY fact_type, source_entity_key, target_entity_key, fact_key",
+            parameters,
+        ).fetchall()
+        return tuple(self._decode_row("structured_facts", row) for row in rows)
+
+    def structured_issues(self) -> tuple[dict[str, Any], ...]:
+        if not self._table_exists("structured_issues") or self.public_only:
+            return ()
+        rows = self._connection.execute(
+            "SELECT * FROM structured_issues WHERE build_id = ? ORDER BY issue_kind, table_name, record_id, issue_key",
+            (self.build_id,),
+        ).fetchall()
+        return tuple(dict(row) for row in rows)
 
     def get_recipe(
         self,

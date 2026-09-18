@@ -1,0 +1,15 @@
+{"schema_version":1,"split":"dev","query_id":"p8-p3-exact-01","case":"exact","query":"黑刀","entity_type_filters":["weapon"],"expected_entity_id":"er:weapon:1010000","expected_hit_channel":"exact"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-exact-02","case":"exact","query":"Black Knife","entity_type_filters":["weapon"],"expected_entity_id":"er:weapon:1010000","expected_hit_channel":"exact"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-exact-03","case":"exact","query":"夜与火之剑","entity_type_filters":["weapon"],"expected_entity_id":"er:weapon:2140000","expected_hit_channel":"exact"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-exact-04","case":"exact","query":"火焰壶","entity_type_filters":["consumable"],"expected_entity_id":"er:goods:300","expected_hit_channel":"exact"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-typo-01","case":"typo","query":"夜与火剑","entity_type_filters":["weapon"],"expected_entity_id":"er:weapon:2140000","expected_hit_channel":"fuzzy"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-typo-02","case":"typo","query":"Black Kife","entity_type_filters":["weapon"],"expected_entity_id":"er:weapon:1010000","expected_hit_channel":"fuzzy"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-typo-03","case":"typo","query":"Sword of Nght and Flame","entity_type_filters":["weapon"],"expected_entity_id":"er:weapon:2140000","expected_hit_channel":"fuzzy"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-typo-04","case":"typo","query":"碎星拉塔","entity_type_filters":["character"],"expected_entity_id":"er:npc:904730000","expected_hit_channel":"fuzzy"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-typo-05","case":"typo","query":"红琥铂链坠","entity_type_filters":["talisman"],"expected_entity_id":"er:accessory:1000","expected_hit_channel":"fuzzy"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-typo-06","case":"typo","query":"Flame Grant Me Strengh","entity_type_filters":["incantation"],"expected_entity_id":"er:goods:6050","expected_hit_channel":"fuzzy"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-typo-07","case":"typo","query":"火陷壶","entity_type_filters":["consumable"],"expected_entity_id":"er:goods:300","expected_hit_channel":"fuzzy"}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-negative-01","case":"negative","query":"coffee machine","entity_type_filters":[],"expected_entity_id":null,"expected_hit_channel":null}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-negative-02","case":"negative","query":"拉塔恩滑板","entity_type_filters":[],"expected_entity_id":null,"expected_hit_channel":null}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-negative-03","case":"negative","query":"咖啡机","entity_type_filters":[],"expected_entity_id":null,"expected_hit_channel":null}
+{"schema_version":1,"split":"dev","query_id":"p8-p3-negative-04","case":"negative","query":"黑到","entity_type_filters":[],"expected_entity_id":null,"expected_hit_channel":null}

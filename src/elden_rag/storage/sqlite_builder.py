@@ -717,6 +717,12 @@ class SQLiteBuilder:
             binding.skill_entity_id,
             binding.binding_kind,
             int(binding.is_primary),
+            binding.slot_role,
+            int(binding.is_default),
+            int(binding.is_replaceable),
+            binding.compatibility_category,
+            binding.resolution_status,
+            _json(binding.gem_entity_ids),
             _json(binding.source_refs),
         )
 
@@ -861,7 +867,7 @@ class SQLiteBuilder:
             "relations": "INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             "chunks": "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             "chunk_entities": "INSERT INTO chunk_entities VALUES (?, ?, ?, ?, ?, ?)",
-            "weapon_skill_relations": "INSERT INTO weapon_skill_relations VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "weapon_skill_relations": "INSERT INTO weapon_skill_relations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             "skill_reference_values": "INSERT INTO skill_reference_values VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             "creature_drop_relations": "INSERT INTO creature_drop_relations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         }

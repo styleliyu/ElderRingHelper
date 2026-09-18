@@ -6,8 +6,9 @@ import type {
 } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 
-interface SettingsPageOptions {
+export interface SettingsPageOptions {
   api: ApiClient;
+  onChange?: (state: AnsweringSettingsResponse) => void;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -33,6 +34,7 @@ function renderSettings(
   initial: AnsweringSettingsResponse,
   api: ApiClient,
   controllers: Set<AbortController>,
+  onChange?: (state: AnsweringSettingsResponse) => void,
 ): void {
   let state = initial;
   const shell = element("div", "settings-page");
@@ -94,9 +96,11 @@ function renderSettings(
   save.type = "submit";
   const clear = element("button", "button button--quiet", "清除本次网页配置");
   clear.type = "button";
+  const test = element("button", "button button--secondary", "测试连接");
+  test.type = "button";
   const chat = element("a", "button button--secondary", "返回问答");
   chat.href = "#/integrations";
-  actions.append(save, clear, chat);
+  actions.append(save, test, clear, chat);
 
   const updateView = (next: AnsweringSettingsResponse, message = ""): void => {
     state = next;
@@ -106,8 +110,11 @@ function renderSettings(
     activeStatus.dataset.available = String(state.configured);
     model.value = state.selected_model;
     clear.disabled = state.source !== "session";
+    test.disabled = state.source !== "session";
     feedback.textContent = message || (
-      state.source === "session"
+      state.session_status === "idle_expired" || state.session_status === "absolute_expired"
+        ? "本次问答会话已过期，请重新填写 DeepSeek 密钥。"
+        : state.source === "session"
         ? "密钥只保存在当前本地服务的内存中；服务重启后需要重新填写。"
         : state.source === "startup"
           ? "当前使用服务启动配置。你可以在这里临时切换为 DeepSeek。"
@@ -144,7 +151,10 @@ function renderSettings(
       credential: value,
       allow_local_text: true,
     }, controller.signal).then(
-      (response) => updateView(response, "DeepSeek 已启用，可以返回问答页开始聊天。"),
+      (response) => {
+        updateView(response, "DeepSeek 已启用，可以开始聊天或先测试连接。");
+        onChange?.(response);
+      },
       (error: unknown) => {
         feedback.textContent = error instanceof ApiClientError
           ? error.message
@@ -154,6 +164,7 @@ function renderSettings(
       controllers.delete(controller);
       save.disabled = false;
       clear.disabled = state.source !== "session";
+      test.disabled = state.source !== "session";
     });
   });
 
@@ -165,7 +176,10 @@ function renderSettings(
     const controller = new AbortController();
     controllers.add(controller);
     void api.clearAnsweringSettings(controller.signal).then(
-      (response) => updateView(response, "本次网页配置已清除。"),
+      (response) => {
+        updateView(response, "本次网页配置已清除。");
+        onChange?.(response);
+      },
       (error: unknown) => {
         feedback.textContent = error instanceof ApiClientError
           ? error.message
@@ -175,6 +189,26 @@ function renderSettings(
       controllers.delete(controller);
       save.disabled = false;
       clear.disabled = state.source !== "session";
+      test.disabled = state.source !== "session";
+    });
+  });
+
+  test.addEventListener("click", () => {
+    if (test.disabled) return;
+    test.disabled = true;
+    feedback.textContent = "正在测试 DeepSeek 连接…";
+    const controller = new AbortController();
+    controllers.add(controller);
+    void api.testAnsweringSettings(controller.signal).then(
+      (result) => { feedback.textContent = result.message; },
+      (error: unknown) => {
+        feedback.textContent = error instanceof ApiClientError
+          ? error.message
+          : "连接测试失败，请稍后重试。";
+      },
+    ).finally(() => {
+      controllers.delete(controller);
+      test.disabled = state.source !== "session";
     });
   });
 
@@ -247,7 +281,7 @@ export function mountSettingsPage(container: HTMLElement, options: SettingsPageO
       ) {
         renderRecovery(loading, settings);
       } else {
-        renderSettings(loading, settings, options.api, controllers);
+        renderSettings(loading, settings, options.api, controllers, options.onChange);
       }
     } catch (error) {
       if (disposed) return;

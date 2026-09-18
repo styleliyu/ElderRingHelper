@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import math
@@ -560,6 +560,52 @@ def _content_key(evidence: Evidence) -> tuple[Any, ...]:
     )
 
 
+def _merge_evidence_provenance(primary: Evidence, duplicate: Evidence) -> Evidence:
+    """Keep one citeable evidence ID while retaining every stable source pointer."""
+
+    source_refs = tuple(
+        value
+        for _, value in sorted(
+            {
+                _canonical_json(source.model_dump(mode="json", exclude_none=True)): source
+                for source in (*primary.source_refs, *duplicate.source_refs)
+            }.items(),
+            key=lambda item: item[0],
+        )
+    )
+    entity_ids = tuple(
+        sorted(
+            {
+                *(str(value) for value in primary.entity_ids if str(value)),
+                *(str(value) for value in duplicate.entity_ids if str(value)),
+                *((primary.entity_id,) if primary.entity_id else ()),
+                *((duplicate.entity_id,) if duplicate.entity_id else ()),
+            }
+        )
+    )
+    return primary.model_copy(
+        update={
+            "source_refs": source_refs,
+            "entity_ids": entity_ids,
+            "publicly_releasable": bool(
+                primary.publicly_releasable and duplicate.publicly_releasable
+            ),
+        }
+    )
+
+
+def _merge_candidate_provenance(
+    primary: EvidenceCandidate,
+    duplicate: EvidenceCandidate,
+) -> EvidenceCandidate:
+    return replace(
+        primary,
+        evidence=_merge_evidence_provenance(primary.evidence, duplicate.evidence),
+        channels=tuple(dict.fromkeys((*primary.channels, *duplicate.channels))),
+        reasons=tuple(dict.fromkeys((*primary.reasons, *duplicate.reasons))),
+    )
+
+
 def _conflict_group_key(candidate: EvidenceCandidate) -> str | None:
     if candidate.conflict_group_id:
         boundary = _canonical_json(
@@ -812,9 +858,16 @@ class EvidenceSelector:
             if previous is None or _priority_key(candidate) < _priority_key(previous):
                 if previous is not None:
                     audits.append(_audit_entry(previous, decision="discarded", reason="duplicate_evidence_id"))
+                    if _content_key(previous.evidence) == _content_key(candidate.evidence):
+                        candidate = _merge_candidate_provenance(candidate, previous)
                 by_id[candidate.evidence_id] = candidate
             else:
                 audits.append(_audit_entry(candidate, decision="discarded", reason="duplicate_evidence_id"))
+                if _content_key(previous.evidence) == _content_key(candidate.evidence):
+                    by_id[candidate.evidence_id] = _merge_candidate_provenance(
+                        previous,
+                        candidate,
+                    )
         ordered = sorted(by_id.values(), key=_priority_key)
 
         # Keep conflict groups in the diagnostic even when a later budget
@@ -837,6 +890,7 @@ class EvidenceSelector:
 
         selected: list[Evidence] = []
         selected_content: set[tuple[Any, ...]] = set()
+        selected_content_indexes: dict[tuple[Any, ...], int] = {}
         selected_tokens = 0
         truncated_count = 0
         selected_audits: list[dict[str, Any]] = []
@@ -847,6 +901,11 @@ class EvidenceSelector:
             if content_key in selected_content:
                 reason = "duplicate_content_same_identity_and_version"
                 audits.append(_audit_entry(candidate, decision="discarded", reason=reason))
+                selected_index = selected_content_indexes[content_key]
+                selected[selected_index] = _merge_evidence_provenance(
+                    selected[selected_index],
+                    evidence,
+                )
                 if conflict_group in conflicts:
                     conflicts[conflict_group]["discarded_evidence_ids"].append(candidate.evidence_id)
                 continue
@@ -868,7 +927,11 @@ class EvidenceSelector:
             # identical long fragments could evade deduplication because the
             # first one was shortened to fit the remaining budget.
             selected_content.add(content_key)
-            selected_content.add(_content_key(fitted))
+            fitted_key = _content_key(fitted)
+            selected_content.add(fitted_key)
+            selected_index = len(selected) - 1
+            selected_content_indexes[content_key] = selected_index
+            selected_content_indexes[fitted_key] = selected_index
             selected_tokens += token_count
             truncated_count += int(truncated)
             selected_entry = _audit_entry(
@@ -914,6 +977,10 @@ class EvidenceSelector:
             "eligible_candidate_count": len(candidates),
             "selected_count": len(selected),
             "discarded_count": len(audits),
+            "deduplicated_evidence_count": sum(
+                str(item.get("reason", "")).startswith("duplicate_") for item in audits
+            ),
+            "selected_source_ref_count": sum(len(item.source_refs) for item in selected),
             "selected_evidence_ids": [item.evidence_id for item in selected],
             "discarded_evidence_ids": sorted(
                 str(item.get("evidence_id")) for item in audits if item.get("evidence_id") is not None

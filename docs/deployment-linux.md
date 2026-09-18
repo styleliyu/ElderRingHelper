@@ -4,7 +4,7 @@
 
 容器默认使用 `public-demo` profile：仅打包仓库跟踪的公开 SQLite、发布清单和 Web 静态资源，不读取或上传 `data/`、`artifacts/`、本地配置与密钥。默认只把应用映射到宿主机回环地址 `127.0.0.1:18081`，避免绕过现有 Nginx 直接暴露 Uvicorn。经数据所有者明确授权后，也可以通过服务器本地 `.env` 切换到只读挂载的 `local-full` 索引；私有索引仍须位于代码目录之外，且不得进入 Git 或 GitHub Actions 归档。
 
-本方案不包含域名、TLS、账户体系、私有数据的自动迁移或远程回答 Provider。需要这些能力时，应在上线后另行增加反向代理、证书和私有卷设计。
+仓库同时提供 `deploy/compose.local-full.yaml` 和受保护的 Nginx 配置，供已经取得数据所有者授权的私有站点使用。该模式要求 HTTPS、整站 Basic Auth、宿主机回环监听和单 worker；它不提供账户体系，也不自动迁移私有数据。访客的 DeepSeek Key 仅进入服务端进程内存中的独立会话，不写入 `.env`、TOML、文件、数据库、日志或镜像。
 
 ### 授权后的 local-full 挂载
 
@@ -17,7 +17,75 @@ ELDEN_RAG_DETAIL_HOST_PATH=/opt/elder-rag-private/artifacts/detail-v2
 ELDEN_RAG_DATA_HOST_PATH=/opt/elder-rag-private/data
 ```
 
-索引和数据卷均以只读方式挂载。`local-full` 默认仍不启用远程回答 Provider；如需问答能力，应另行使用服务器环境变量提供凭据，禁止把密钥写入 `.env`、TOML、镜像或仓库。
+索引和数据卷均以只读方式挂载。`local-full` 默认不携带共享 Provider 密钥；认证后的每位访客在问答页设置抽屉中临时填写自己的 DeepSeek Key。会话空闲 30 分钟或创建 8 小时后失效，手动清除和容器重启也会立即清空。
+
+## 受保护的 local-full 上线流程
+
+先在隔离状态下完成预检，不要直接切换 Nginx：
+
+```bash
+cd /opt/elden-rag
+test -r /opt/elder-rag-private/artifacts/rag/current-manifest.json
+test -r /opt/elder-rag-private/artifacts/detail-v2/current-manifest.json
+docker compose -f deploy/compose.local-full.yaml config >/dev/null
+docker compose -f deploy/compose.local-full.yaml build --pull
+docker compose -f deploy/compose.local-full.yaml up -d
+curl --fail http://127.0.0.1:18081/v1/health
+curl --fail http://127.0.0.1:18081/v1/diagnostics | grep '"profile":"local-full"'
+ss -ltnp | grep '127.0.0.1:18081'
+```
+
+`deploy/compose.local-full.yaml` 使用 Linux host network，使 Uvicorn 严格监听 `127.0.0.1:18081`；CLI 不提供 worker 参数，单个容器只启动一个 Uvicorn worker。不得增加副本或使用 `--workers`，除非先另行设计共享会话存储。
+
+创建 Basic Auth 文件并限制权限（用户名仅为示例）：
+
+```bash
+sudo install -d -m 0750 -o root -g www-data /etc/nginx/auth
+sudo htpasswd -c /etc/nginx/auth/elden-rag.htpasswd friend
+sudo chown root:www-data /etc/nginx/auth/elden-rag.htpasswd
+sudo chmod 0640 /etc/nginx/auth/elden-rag.htpasswd
+```
+
+确认 `/etc/letsencrypt/live/rag.still-fantasy.com/` 下证书有效，将 `deploy/nginx/rag.still-fantasy.com.conf` 安装到站点配置后执行 `sudo nginx -t`。切流前备份原配置，再 reload。配置在 HTTPS server 级启用 Basic Auth，因此页面、静态资源和全部 `/v1` 路径均受保护，并统一返回 `X-Robots-Tag: noindex, nofollow, noarchive`。
+
+上线验收矩阵：
+
+```bash
+# 三类匿名外部请求都必须是 401；-k 只可用于隔离预检，正式证书验收不要使用。
+curl -sS -o /dev/null -w '%{http_code}\n' https://rag.still-fantasy.com/
+curl -sS -o /dev/null -w '%{http_code}\n' https://rag.still-fantasy.com/ui/assets/index.js
+curl -sS -o /dev/null -w '%{http_code}\n' https://rag.still-fantasy.com/v1/health
+
+# 认证请求应成功，并带 noindex；实际静态资源名从 /ui/ HTML 读取。
+curl --fail -u friend https://rag.still-fantasy.com/v1/health
+curl -I -u friend https://rag.still-fantasy.com/ | grep -i x-robots-tag
+
+# 公网地址不得监听应用端口；输出必须仍为 127.0.0.1:18081。
+ss -ltnp | grep 18081
+```
+
+用两个独立浏览器配置不同测试 Key，分别读取设置状态并完成一次问答；模型 ID 和会话状态必须各自保持，任一响应、浏览器 Local/Session Storage、容器日志和挂载目录都不得出现 Key。上游测试只访问固定的 `https://api.deepseek.com`，网页不能提交其他 `base_url` 或未批准模型。
+
+凭据疑似泄漏时，用 `sudo htpasswd /etc/nginx/auth/elden-rag.htpasswd friend` 轮换共享入口密码并 reload Nginx。需要撤销单个朋友时，本方案的共享 Basic Auth 不足，必须轮换共享密码或另行设计个人账户。清空全部问答会话使用：
+
+```bash
+docker compose -f deploy/compose.local-full.yaml restart elden-rag
+```
+
+### 回滚到 public-demo
+
+切流前先备份 Nginx 配置并确认默认 Compose 可启动。回滚会主动销毁进程内会话并撤销所有私有挂载：
+
+```bash
+cd /opt/elden-rag
+docker compose -f deploy/compose.local-full.yaml down
+unset ELDEN_RAG_ARTIFACTS_HOST_PATH ELDEN_RAG_DETAIL_HOST_PATH ELDEN_RAG_DATA_HOST_PATH
+docker compose up -d --build
+curl --fail http://127.0.0.1:18081/v1/diagnostics | grep '"profile":"public-demo"'
+docker inspect elden-rag-elden-rag-1 --format '{{json .Mounts}}'
+```
+
+最后恢复已备份的 Nginx 上游/访问策略并执行 `nginx -t && systemctl reload nginx`。检查容器挂载中不存在 `/opt/elder-rag-private`，且 `public-demo` 的设置写接口返回 403；否则回滚不算完成。
 
 ## 服务器前置条件
 

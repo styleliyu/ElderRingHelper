@@ -35,6 +35,51 @@ ENTITY_TYPES = {
 }
 CONTEXTS = {"shared", "pve", "pvp"}
 SHIELD_WEAPON_TYPES = {65, 67, 69, 90}
+WEAPON_SKILL_COMPATIBILITY = {
+    1: ("dagger", "canMountWep_Dagger"),
+    3: ("straight_sword", "canMountWep_SwordNormal"),
+    5: ("greatsword", "canMountWep_SwordLarge"),
+    7: ("colossal_sword", "canMountWep_SwordGigantic"),
+    9: ("curved_sword", "canMountWep_SaberNormal"),
+    11: ("curved_greatsword", "canMountWep_SaberLarge"),
+    13: ("katana", "canMountWep_katana"),
+    14: ("twinblade", "canMountWep_SwordDoubleEdge"),
+    15: ("thrusting_sword", "canMountWep_SwordPierce"),
+    16: ("heavy_thrusting_sword", "canMountWep_RapierHeavy"),
+    17: ("axe", "canMountWep_AxeNormal"),
+    19: ("greataxe", "canMountWep_AxeLarge"),
+    21: ("hammer", "canMountWep_HammerNormal"),
+    23: ("great_hammer", "canMountWep_HammerLarge"),
+    24: ("flail", "canMountWep_Flail"),
+    25: ("spear", "canMountWep_SpearNormal"),
+    28: ("great_spear", "canMountWep_SpearHeavy"),
+    29: ("halberd", "canMountWep_SpearAxe"),
+    31: ("reaper", "canMountWep_Sickle"),
+    35: ("fist", "canMountWep_Knuckle"),
+    37: ("claw", "canMountWep_Claw"),
+    39: ("whip", "canMountWep_Whip"),
+    41: ("colossal_weapon", "canMountWep_AxhammerLarge"),
+    50: ("light_bow", "canMountWep_BowSmall"),
+    51: ("bow", "canMountWep_BowNormal"),
+    53: ("greatbow", "canMountWep_BowLarge"),
+    55: ("crossbow", "canMountWep_ClossBow"),
+    56: ("ballista", "canMountWep_Ballista"),
+    57: ("glintstone_staff", "canMountWep_Staff"),
+    59: ("dual_catalyst", "canMountWep_Sorcery"),
+    61: ("sacred_seal", "canMountWep_Talisman"),
+    65: ("small_shield", "canMountWep_ShieldSmall"),
+    67: ("medium_shield", "canMountWep_ShieldNormal"),
+    69: ("greatshield", "canMountWep_ShieldLarge"),
+    87: ("torch", "canMountWep_Torch"),
+    88: ("hand_to_hand", "canMountWep_HandToHand"),
+    89: ("perfume_bottle", "canMountWep_PerfumeBottle"),
+    90: ("thrusting_shield", "canMountWep_ThrustingShield"),
+    91: ("throwing_blade", "canMountWep_ThrowingWeapon"),
+    92: ("backhand_blade", "canMountWep_ReverseHandSword"),
+    93: ("light_greatsword", "canMountWep_LightGreatsword"),
+    94: ("great_katana", "canMountWep_GreatKatana"),
+    95: ("beast_claw", "canMountWep_BeastClaw"),
+}
 STATUS_BUILDUP_FIELDS = {
     "poizonAttackPower": "poison",
     "diseaseAttackPower": "scarlet_rot",
@@ -987,12 +1032,22 @@ def build_skills_and_bindings(
         if entity.get("entity_type") in {"weapon", "shield"}
         and str(entity.get("game_id") or "").startswith("Weapon:")
     }
-    gem_skill_ids = {
-        str(row.get("swordArtsParamId"))
-        for row in params["EquipParamGem"].values()
-        if number(row.get("swordArtsParamId")) is not None
-        and int(float(row["swordArtsParamId"])) > 0
+    ash_entities = {
+        entity["game_id"].split(":", 1)[1]: entity
+        for entity in entities
+        if entity.get("entity_type") == "ash_of_war"
+        and str(entity.get("game_id") or "").startswith("Gem:")
     }
+    gem_rows_by_skill: dict[str, list[tuple[str, dict[str, str]]]] = {}
+    for gem_id, entity in ash_entities.items():
+        row = params["EquipParamGem"].get(gem_id)
+        skill_value = number(None if row is None else row.get("swordArtsParamId"))
+        if row is None or skill_value is None or int(skill_value) <= 0:
+            continue
+        gem_rows_by_skill.setdefault(str(int(skill_value)), []).append(
+            (entity["entity_id"], row)
+        )
+    gem_skill_ids = set(gem_rows_by_skill)
     bound_weapons: dict[str, list[str]] = {}
     for weapon_id, entity in weapons.items():
         row = params["EquipParamWeapon"].get(weapon_id)
@@ -1003,7 +1058,10 @@ def build_skills_and_bindings(
     skills: list[dict[str, Any]] = []
     bindings: list[dict[str, Any]] = []
     classifications: Counter[str] = Counter()
-    for skill_id, weapon_entity_ids in sorted(bound_weapons.items(), key=lambda item: int(item[0])):
+    known_skill_ids = set(bound_weapons) | gem_skill_ids
+    skill_payloads: dict[str, dict[str, Any]] = {}
+    for skill_id in sorted(known_skill_ids, key=int):
+        weapon_entity_ids = bound_weapons.get(skill_id, [])
         arts_row = params["SwordArtsParam"][skill_id]
         text_id = str(arts_row.get("textId") or skill_id)
         name_zh = clean_text(zh.get("ArtsName.fmg", {}).get(text_id))
@@ -1025,7 +1083,7 @@ def build_skills_and_bindings(
             refs.append(source_ref(config, "local_game_en_text"))
         refs.append(source_ref(config, "local_regulation"))
         skill_entity_id = f"er:skill:{skill_id}"
-        skills.append({
+        payload = {
             "schema_version": 1,
             "entity_id": skill_entity_id,
             "game_id": f"SwordArts:{skill_id}",
@@ -1044,18 +1102,77 @@ def build_skills_and_bindings(
             "description": description_zh or description_en or None,
             "source_refs": refs,
             "verification_status": "verified_by_game_id",
-        })
-        for weapon_entity_id in sorted(weapon_entity_ids):
+        }
+        skills.append(payload)
+        skill_payloads[skill_id] = payload
+
+    compatibility_audit: Counter[str] = Counter()
+    for weapon_id, entity in sorted(weapons.items(), key=lambda item: int(item[0])):
+        row = params["EquipParamWeapon"].get(weapon_id)
+        if row is None:
+            continue
+        skill_value = number(row.get("swordArtsParamId"))
+        skill_id = "" if skill_value is None else str(int(skill_value))
+        category_rule = WEAPON_SKILL_COMPATIBILITY.get(int(number(row.get("wepType")) or -1))
+        category = category_rule[0] if category_rule else None
+        resolved = category is not None
+        replaceable = (
+            int(number(row.get("gemMountType")) or 0) == 2
+            and int(number(row.get("disableGemAttr")) or 0) == 0
+            and resolved
+        )
+        compatibility_audit["replaceable" if replaceable else "fixed"] += 1
+        if not resolved:
+            compatibility_audit["unresolved_category"] += 1
+        if skill_id in skill_payloads:
             bindings.append({
                 "schema_version": 1,
-                "relation_id": f"er-ws:{weapon_entity_id.rsplit(':', 1)[1]}:{skill_id}",
-                "weapon_entity_id": weapon_entity_id,
-                "skill_entity_id": skill_entity_id,
-                "binding_kind": "built_in",
+                "relation_id": f"er-ws:{weapon_id}:{skill_id}:default",
+                "weapon_entity_id": entity["entity_id"],
+                "skill_entity_id": f"er:skill:{skill_id}",
+                "binding_kind": "built_in" if resolved else "unresolved",
                 "is_primary": True,
+                "slot_role": "default_active",
+                "is_default": True,
+                "is_replaceable": replaceable,
+                "compatibility_category": category,
+                "resolution_status": "resolved" if resolved else "unresolved",
+                "gem_entity_ids": [],
                 "source_refs": [source_ref(config, "local_regulation")],
             })
-    return skills, bindings, dict(sorted(classifications.items()))
+        if not replaceable or category_rule is None:
+            continue
+        _, flag = category_rule
+        for candidate_skill_id, gem_rows in sorted(gem_rows_by_skill.items(), key=lambda item: int(item[0])):
+            if candidate_skill_id == skill_id or candidate_skill_id not in skill_payloads:
+                continue
+            matching_gems = sorted(
+                gem_entity_id
+                for gem_entity_id, gem_row in gem_rows
+                if int(number(gem_row.get(flag)) or 0) == 1
+            )
+            if not matching_gems:
+                continue
+            bindings.append({
+                "schema_version": 1,
+                "relation_id": f"er-ws:{weapon_id}:{candidate_skill_id}:candidate",
+                "weapon_entity_id": entity["entity_id"],
+                "skill_entity_id": f"er:skill:{candidate_skill_id}",
+                "binding_kind": "ash_compatible",
+                "is_primary": False,
+                "slot_role": "compatible_candidate",
+                "is_default": False,
+                "is_replaceable": True,
+                "compatibility_category": category,
+                "resolution_status": "resolved",
+                "gem_entity_ids": matching_gems,
+                "source_refs": [source_ref(config, "local_regulation")],
+            })
+            compatibility_audit["candidate_relations"] += 1
+    return skills, bindings, {
+        **dict(sorted(classifications.items())),
+        **dict(sorted(compatibility_audit.items())),
+    }
 
 
 def fire_subtype(text: str) -> str:

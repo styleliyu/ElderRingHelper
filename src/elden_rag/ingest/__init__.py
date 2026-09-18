@@ -32,6 +32,13 @@ from .recipes import (
     RecipeManifestImporter,
     load_recipes,
 )
+from .structured_data import (
+    STRUCTURED_FIELD_WHITELIST,
+    STRUCTURED_TABLE_ORDER,
+    StructuredDataImportError,
+    StructuredDataImporter,
+    buddy_group_id,
+)
 
 __all__ = [
     "ImportReport",
@@ -61,4 +68,9 @@ __all__ = [
     "RecipeImporter",
     "RecipeManifestImporter",
     "load_recipes",
+    "STRUCTURED_FIELD_WHITELIST",
+    "STRUCTURED_TABLE_ORDER",
+    "StructuredDataImportError",
+    "StructuredDataImporter",
+    "buddy_group_id",
 ]

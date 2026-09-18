@@ -7,6 +7,7 @@
 - 正式检索路径是 **P1**：精确、结构化、BM25 三通道，可解释、只读、无远程服务。
 - P2.4 已通过公开 dev 与稳定性能门禁；P2.5 修复候选的公开 dev、性能门禁和所有者认可的自编补充挑战均已通过，整体测试记为通过。独立 sealed acceptance 经所有者豁免且未执行；`enabled=false`，正式路径尚未切换。
 - Reranker 为 `backend=none`、`max_candidates=0`，未触发；P3 的 Answer/Evidence 契约、64 条冻结答案评测和公开演示已完成。P4–P6 现已完成统一只读门面、MCP stdio/HTTP、schema v2 类型化详情、机械数据、双向制作链、有界关系图和新 Web UI；旧 REST、schema v1 与 Demo 均保留并通过组合回滚。`public-demo` 仍严格受仓库发布清单约束。真实托管 Provider 未实现，也不属于已完成阶段的退出门禁。
+- P8 的 P1–P3 已完成：schema v2 新增 1,069 个规范位置/区域/召唤实体、998 条区域与骨灰召唤事实及 19 条显式数据问题；战技关系现区分单一默认/生效槽位与兼容候选，制作关系提供 available/empty/restricted/unavailable/error 五态，真实空态不会渲染制作区。名称/别名检索增加可关闭且有候选上限的容错通道，固定优先级保证精确官方名优先，跨通道实体和问答证据在分页/预算前去重并合并来源；P3 开发门禁的精确 Hit@1 为 1.0、错拼 Hit@1 为 0.8571、误报/截断/重复均为 0，暖态 p95 为 12.684 ms。原始参数只读保留，结构化结果保持 `local_only`，未进入 chunks/FTS。P8 P4 的仓库实现也已完成：提示词分层且保留旧构建器回退，会话级 BYOK 使用 HttpOnly/Secure Cookie 与服务端易失存储，设置并入问答页；受保护 `local-full` 的 Compose、HTTPS/Basic Auth/noindex 和回滚手册已落地。目标 Linux 主机实机验收与 VERIFY-004 仍待单独部署授权。
 
 ## 工程与数据边界
 

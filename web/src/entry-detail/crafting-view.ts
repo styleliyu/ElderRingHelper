@@ -86,13 +86,8 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
 
   const render = (response: CraftingResponse): void => {
     if (response.status === "empty" && direction === "both") {
-      const disclosure = element("details", "detail-section crafting-explorer crafting-explorer--empty");
-      disclosure.dataset.sectionKind = "crafting-links";
-      disclosure.append(
-        element("summary", undefined, "制作关系（暂无记录）"),
-        element("p", "muted", response.note),
-      );
-      container.replaceChildren(disclosure);
+      container.replaceChildren();
+      container.remove();
       return;
     }
     const shell = element("section", "detail-section crafting-explorer");
@@ -119,6 +114,16 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
 
     if (response.status === "restricted_by_profile") {
       shell.append(heading, createStatePanel({ kind: "restricted", title: "当前资料范围未开放制作详情", message: response.note }));
+      container.replaceChildren(shell);
+      return;
+    }
+
+    if (response.status === "unavailable" || response.status === "error") {
+      shell.append(heading, createStatePanel({
+        kind: "error",
+        title: response.status === "unavailable" ? "制作关系暂不可用" : "制作关系计算失败",
+        message: response.note,
+      }));
       container.replaceChildren(shell);
       return;
     }

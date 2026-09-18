@@ -46,6 +46,7 @@ function settings(configured = false): AnsweringSettingsResponse {
     local_only: true,
     search_ready: true,
     recovery_commands: [],
+    session_status: configured ? "active" : "missing",
   };
 }
 
@@ -63,6 +64,14 @@ describe("answering settings page", () => {
         });
         return response(settings(true));
       }
+      if (url.endsWith("/v1/settings/answering/test") && init?.method === "POST") {
+        return response({
+          provider: "deepseek",
+          model: "deepseek-flash",
+          status: "reachable",
+          message: "DeepSeek 连接测试通过。",
+        });
+      }
       if (url.endsWith("/v1/settings/answering")) return response(settings(false));
       throw new Error(`unexpected URL: ${url}`);
     });
@@ -77,6 +86,10 @@ describe("answering settings page", () => {
     await vi.waitFor(() => expect(container.textContent).toContain("DeepSeek 已启用"));
     expect(input?.value).toBe("");
     expect(container.textContent).not.toContain("test-session-value");
+    [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "测试连接")
+      ?.click();
+    await vi.waitFor(() => expect(container.textContent).toContain("DeepSeek 连接测试通过"));
     dispose();
   });
 

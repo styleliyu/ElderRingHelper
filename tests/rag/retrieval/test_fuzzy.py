@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from elden_rag.retrieval import SearchRequest
+from elden_rag.retrieval.fuzzy import (
+    FuzzyAliasIndex,
+    FuzzySearchConfig,
+    bounded_damerau_levenshtein,
+)
+
+
+def _config(**overrides: Any) -> FuzzySearchConfig:
+    values = {
+        "schema_version": 1,
+        "config_version": "test-fuzzy-v1",
+        "enabled": True,
+        "min_query_length": 3,
+        "short_query_length": 4,
+        "max_edit_distance": 2,
+        "min_similarity": 0.66,
+        "max_candidates": 8,
+        "max_results": 5,
+        "max_delete_variants": 128,
+        "max_bucket_size": 64,
+        "path": Path("fuzzy.toml"),
+        "sha256": "test",
+    }
+    values.update(overrides)
+    return FuzzySearchConfig(**values)
+
+
+class _Repository:
+    build_id = "test-build"
+
+    def __init__(self) -> None:
+        self.entities = {
+            "weapon:night-and-flame": {
+                "entity_id": "weapon:night-and-flame",
+                "entity_type": "weapon",
+                "name_zh": "夜与火之剑",
+                "name_en": "Sword of Night and Flame",
+                "is_dlc": 0,
+            },
+            "weapon:black-knife": {
+                "entity_id": "weapon:black-knife",
+                "entity_type": "weapon",
+                "name_zh": "黑刀",
+                "name_en": "Black Knife",
+                "is_dlc": 0,
+            },
+        }
+        self.aliases = (
+            {
+                "alias_id": "1",
+                "entity_id": "weapon:night-and-flame",
+                "alias": "夜与火之剑",
+                "normalized_alias": "夜与火之剑",
+                "alias_type": "name_zh",
+            },
+            {
+                "alias_id": "2",
+                "entity_id": "weapon:night-and-flame",
+                "alias": "Sword of Night and Flame",
+                "normalized_alias": "sword of night and flame",
+                "alias_type": "name_en",
+            },
+            {
+                "alias_id": "3",
+                "entity_id": "weapon:black-knife",
+                "alias": "Black Knife",
+                "normalized_alias": "black knife",
+                "alias_type": "name_en",
+            },
+        )
+
+    def iter_alias_records(self):
+        yield from self.aliases
+
+    def get_entities_many(self, entity_ids):
+        return {
+            entity_id: self.entities[entity_id]
+            for entity_id in entity_ids
+            if entity_id in self.entities
+        }
+
+
+def test_bounded_distance_supports_one_transposition_and_hard_limit() -> None:
+    assert bounded_damerau_levenshtein("balckknife", "blackknife", 1) == 1
+    assert bounded_damerau_levenshtein("unrelated", "blackknife", 2) is None
+
+
+def test_fuzzy_index_recalls_deletion_and_substitution_from_aliases_only() -> None:
+    index = FuzzyAliasIndex(_Repository(), _config())
+
+    chinese = index.find(SearchRequest("夜与火剑", limit=5))
+    english = index.find(SearchRequest("Black Kife", limit=5))
+
+    assert [item["entity_id"] for item in chinese] == ["weapon:night-and-flame"]
+    assert [item["entity_id"] for item in english] == ["weapon:black-knife"]
+    assert chinese[0]["edit_distance"] == 1
+    assert english[0]["similarity"] >= 0.9
+
+
+def test_fuzzy_index_rejects_short_ambiguous_terms_and_can_be_disabled() -> None:
+    repository = _Repository()
+
+    assert FuzzyAliasIndex(repository, _config()).find(SearchRequest("黑到")) == ()
+    assert FuzzyAliasIndex(repository, _config(enabled=False)).find(
+        SearchRequest("Black Kife")
+    ) == ()
+
+
+def test_fuzzy_index_reports_candidate_truncation_at_configured_bound() -> None:
+    repository = _Repository()
+    shared = tuple(
+        {
+            "alias_id": str(index),
+            "entity_id": "weapon:black-knife",
+            "alias": f"Black Knif{suffix}",
+            "normalized_alias": f"black knif{suffix}",
+            "alias_type": "alias",
+        }
+        for index, suffix in enumerate("abcdefgh")
+    )
+    repository.aliases = (*repository.aliases, *shared)
+    index = FuzzyAliasIndex(repository, _config(max_candidates=2))
+
+    results = index.find(SearchRequest("Black Kniff", limit=5))
+
+    assert results
+    assert results[0]["fuzzy_candidate_count"] == 2
+    assert results[0]["fuzzy_candidate_truncated"] is True

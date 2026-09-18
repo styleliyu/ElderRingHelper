@@ -1,6 +1,7 @@
 import { fixtureResponse } from "./fixtures";
 import type {
   AnsweringSettingsResponse,
+  AnsweringSettingsTestResponse,
   AnsweringSettingsUpdate,
   AnswerRequest,
   AnswerResponse,
@@ -86,6 +87,13 @@ export class ApiClient {
   clearAnsweringSettings(signal?: AbortSignal): Promise<AnsweringSettingsResponse> {
     return this.request<AnsweringSettingsResponse>("/v1/settings/answering", {
       method: "DELETE",
+      signal,
+    });
+  }
+
+  testAnsweringSettings(signal?: AbortSignal): Promise<AnsweringSettingsTestResponse> {
+    return this.request<AnsweringSettingsTestResponse>("/v1/settings/answering/test", {
+      method: "POST",
       signal,
     });
   }

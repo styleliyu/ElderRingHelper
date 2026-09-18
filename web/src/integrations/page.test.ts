@@ -103,8 +103,8 @@ describe("answer chat page", () => {
 
     await vi.waitFor(() => expect(container.textContent).toContain("等待 API 配置"));
     expect(container.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
-    expect(container.textContent).toContain("前往设置");
-    expect(container.querySelector<HTMLAnchorElement>('a[href="#/settings"]')).not.toBeNull();
+    expect(container.textContent).toContain("打开设置");
+    expect([...container.querySelectorAll("button")].some((button) => button.textContent === "打开设置")).toBe(true);
     expect(container.textContent).not.toMatch(/sk-[A-Za-z0-9]/);
     dispose();
   });
@@ -130,5 +130,45 @@ describe("answer chat page", () => {
     expect(container.textContent).not.toContain("可在菈妮支线后取得。");
     expect(container.textContent).toContain("你好。你可以问我武器");
     dispose();
+  });
+
+  it("opens the embedded settings drawer and restores focus on Escape", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/v1/diagnostics")) return response(diagnostics("disabled"));
+      if (url.endsWith("/v1/settings/answering")) {
+        return response({
+          provider: "deepseek",
+          display_name: "DeepSeek",
+          base_url: "https://api.deepseek.com",
+          models: ["deepseek-flash", "deepseek-v4-pro"],
+          selected_model: "deepseek-flash",
+          configured: false,
+          source: "none",
+          active_provider: null,
+          active_model: null,
+          session_only: true,
+          local_only: true,
+          search_ready: true,
+          recovery_commands: [],
+          session_status: "missing",
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+    const container = document.createElement("section");
+    document.body.append(container);
+    const dispose = mountIntegrationsPage(container, {
+      api: new ApiClient({ fetcher }),
+      openSettings: true,
+    });
+
+    await vi.waitFor(() => expect(container.querySelector('[role="dialog"]')).not.toBeNull());
+    expect(container.querySelector<HTMLInputElement>('input[type="password"]')).not.toBeNull();
+    container.querySelector('[role="dialog"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement?.textContent).toBe("问答设置");
+    dispose();
+    container.remove();
   });
 });

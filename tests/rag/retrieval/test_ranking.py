@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from elden_rag.retrieval import (
@@ -25,6 +27,10 @@ def _candidate(
     fields: tuple[str, ...] = (),
     relation_layer: str | None = None,
     entity_type: str = "weapon",
+    name_match_kinds: tuple[str, ...] = (),
+    alias_types: tuple[str, ...] = (),
+    hit_channel: str | None = None,
+    matched_values: tuple[str, ...] | None = None,
 ) -> Candidate:
     diagnostics = {
         "entity_type": entity_type,
@@ -34,7 +40,13 @@ def _candidate(
     if relation_layer is not None:
         diagnostics["relation_layer"] = relation_layer
     if channel == "exact":
-        diagnostics["matched_values"] = ("黑刀",)
+        diagnostics["matched_values"] = matched_values or ("黑刀",)
+    if name_match_kinds:
+        diagnostics["name_match_kinds"] = name_match_kinds
+    if alias_types:
+        diagnostics["alias_types"] = alias_types
+    if hit_channel is not None:
+        diagnostics["hit_channel"] = hit_channel
     return Candidate(
         entity_id=entity_id,
         channel=channel,  # type: ignore[arg-type]
@@ -67,9 +79,117 @@ def test_fusion_has_hard_exact_and_full_coverage_priorities() -> None:
     first = fuse_candidates((partial, exact, full), query_terms=("黑刀", "阴谋之夜"))
     second = fuse_candidates((full, partial, exact), query_terms=("黑刀", "阴谋之夜"))
 
-    assert [item.entity_id for item in first.candidates] == ["entity-full", "entity-exact", "entity-partial"]
-    assert [item.entity_id for item in second.candidates] == ["entity-full", "entity-exact", "entity-partial"]
-    assert first.candidates[0].diagnostics["fusion_features"]["all_terms"] is True
+    assert [item.entity_id for item in first.candidates] == ["entity-exact", "entity-full", "entity-partial"]
+    assert [item.entity_id for item in second.candidates] == ["entity-exact", "entity-full", "entity-partial"]
+    assert first.candidates[0].diagnostics["fusion_features"]["name_match_priority"] == 5
+
+
+def test_p3_fixed_name_channel_priority_precedes_body_mentions() -> None:
+    candidates = (
+        _candidate(
+            "official-exact",
+            "exact",
+            1.0,
+            name_match_kinds=("exact",),
+            alias_types=("name_zh",),
+            matched_values=("official exact",),
+        ),
+        _candidate(
+            "official-contains",
+            "exact",
+            100.0,
+            name_match_kinds=("contains",),
+            alias_types=("name_en",),
+            matched_values=("official contains",),
+        ),
+        _candidate(
+            "exact-alias",
+            "exact",
+            1000.0,
+            name_match_kinds=("exact",),
+            alias_types=("alias",),
+            matched_values=("alias value",),
+        ),
+        _candidate(
+            "fuzzy",
+            "exact",
+            9999.0,
+            name_match_kinds=("fuzzy",),
+            alias_types=("name_en",),
+            hit_channel="fuzzy",
+            matched_values=("fuzzy value",),
+        ),
+        _candidate("body", "bm25", 99999.0, matched_terms=("query",)),
+    )
+
+    result = fuse_candidates(reversed(candidates), query="query", query_terms=("query",))
+
+    assert [item.entity_id for item in result.candidates] == [
+        "official-exact",
+        "official-contains",
+        "exact-alias",
+        "fuzzy",
+        "body",
+    ]
+
+
+def test_mixed_official_contains_and_exact_alias_uses_primary_match_pair() -> None:
+    official_contains = _candidate(
+        "official-contains",
+        "exact",
+        1.0,
+        name_match_kinds=("contains",),
+        alias_types=("name_zh",),
+    )
+    mixed = _candidate(
+        "mixed",
+        "exact",
+        100.0,
+        name_match_kinds=("exact", "contains"),
+        alias_types=("alias", "name_zh"),
+    )
+    mixed = replace(
+        mixed,
+        diagnostics={
+            **mixed.diagnostics,
+            "primary_alias_type": "alias",
+            "primary_name_match_kind": "exact",
+        },
+    )
+
+    result = fuse_candidates((mixed, official_contains), query="query")
+
+    assert [item.entity_id for item in result.candidates] == [
+        "official-contains",
+        "mixed",
+    ]
+
+
+def test_cross_channel_entity_merge_keeps_highest_reason_and_unique_evidence() -> None:
+    exact = _candidate(
+        "same-entity",
+        "exact",
+        10.0,
+        name_match_kinds=("exact",),
+        alias_types=("name_zh",),
+    )
+    exact = replace(
+        exact,
+        reasons=("exact official name",),
+        evidence_ids=("evidence:shared",),
+    )
+    body = _candidate("same-entity", "bm25", 999.0, matched_terms=("黑刀",))
+    body = replace(
+        body,
+        reasons=("body mention",),
+        evidence_ids=("evidence:shared", "evidence:body"),
+    )
+
+    result = fuse_candidates((body, exact), query="黑刀", query_terms=("黑刀",))
+
+    assert len(result.candidates) == 1
+    assert result.candidates[0].reasons == ("exact official name", "body mention")
+    assert result.candidates[0].evidence_ids == ("evidence:shared", "evidence:body")
 
 
 def test_relation_candidates_are_weak_without_explicit_relation_intent() -> None:

@@ -201,6 +201,7 @@ export function fixtureCrafting(entityId: string, query = new URLSearchParams())
     direction,
     game_version: query.get("game_version") || "1.16",
     status: links.length ? "ok" : "empty",
+    relationship_state: links.length ? "available" : "empty",
     links,
     total_links: links.length,
     limit: 12,

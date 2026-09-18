@@ -1,9 +1,11 @@
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { AnswerEvidence, AnswerResponse, DiagnosticsResponse } from "../api/types";
+import type { AnswerEvidence, AnswerResponse, AnsweringSettingsResponse, DiagnosticsResponse } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
+import { mountSettingsPage } from "../settings/page";
 
 interface IntegrationsPageOptions {
   api: ApiClient;
+  openSettings?: boolean;
 }
 
 interface AnsweringDiagnostics {
@@ -91,23 +93,24 @@ function responseText(response: AnswerResponse): string {
   if (response.status === "no_evidence") return "当前知识库里没有找到足够证据来回答这个问题。你可以换一个更具体的名称或地点再试。";
   if (response.status === "insufficient_evidence") return "找到了相关资料，但证据还不足以形成可靠答案。你可以把问题问得更具体一些。";
   if (response.status === "refused") return response.answer?.trim() || "模型没有生成这次回答。";
-  if (response.error?.category === "provider_disabled") return "回答模型尚未启用。请前往设置页配置 DeepSeek。";
-  if (response.error?.category === "provider_configuration") return "DeepSeek 配置尚未就绪。请返回设置页重新填写密钥。";
+  if (response.error?.category === "provider_disabled") return "回答模型尚未启用。请打开设置配置 DeepSeek。";
+  if (response.error?.category === "provider_configuration") return "DeepSeek 配置尚未就绪。请打开设置重新填写密钥。";
   if (response.error?.category === "provider_timeout") return "第三方模型响应超时，请稍后重试。";
   if (response.status === "retrieval_error") return "知识库检索暂时不可用，请确认本地服务和索引状态。";
   return "这次回答没有成功生成，请稍后重试。";
 }
 
-function configurationGuide(): HTMLElement {
+function configurationGuide(openSettings: () => void): HTMLElement {
   const guide = element("section", "chat-setup");
   guide.append(element("h3", undefined, "配置 DeepSeek 后开始问答"));
   guide.append(element(
     "p",
     "muted",
-    "前往设置页填写 DeepSeek 密钥，保存后无需重启服务。",
+    "在当前问答页打开设置，填写 DeepSeek 密钥后无需重启服务。",
   ));
-  const action = element("a", "button button--primary", "前往设置");
-  action.href = "#/settings";
+  const action = element("button", "button button--primary", "打开设置");
+  action.type = "button";
+  action.addEventListener("click", openSettings);
   guide.append(action, element(
     "p",
     "integration-safety",
@@ -121,9 +124,10 @@ function renderChat(
   response: DiagnosticsResponse,
   api: ApiClient,
   controllers: Set<AbortController>,
-): void {
+  initiallyOpenSettings: boolean,
+): () => void {
   const diagnostics = answeringDiagnostics(response);
-  const ready = diagnostics.status === "ready";
+  let ready = diagnostics.status === "ready";
   const shell = element("div", "chat-page");
 
   const heading = element("section", "chat-heading");
@@ -135,7 +139,12 @@ function renderChat(
   );
   const status = element("span", "integration-status", ready ? "模型已就绪" : "等待 API 配置");
   status.dataset.available = String(ready);
-  heading.append(title, status);
+  const headingActions = element("div", "chat-heading__actions");
+  const settingsButton = element("button", "button button--secondary", "问答设置");
+  settingsButton.type = "button";
+  settingsButton.setAttribute("aria-haspopup", "dialog");
+  headingActions.append(status, settingsButton);
+  heading.append(title, headingActions);
 
   const thread = element("div", "chat-thread");
   thread.setAttribute("role", "log");
@@ -161,6 +170,81 @@ function renderChat(
   submit.disabled = !ready;
   actions.append(reset, submit);
   form.append(textarea, actions);
+
+  let guide: HTMLElement | null = null;
+  let drawer: HTMLElement | null = null;
+  let disposeSettings: (() => void) | null = null;
+
+  const updateReady = (next: AnsweringSettingsResponse): void => {
+    ready = next.configured;
+    status.textContent = ready ? "模型已就绪" : "等待 API 配置";
+    status.dataset.available = String(ready);
+    textarea.disabled = !ready;
+    submit.disabled = !ready;
+    textarea.placeholder = ready ? "例如：暗月大剑在哪里获得？" : "请先配置第三方 API";
+    if (ready) {
+      guide?.remove();
+      guide = null;
+      appendMessage(thread, "assistant", "DeepSeek 已为当前会话启用，现在可以直接提问。");
+    } else if (!guide) {
+      guide = configurationGuide(openDrawer);
+      shell.insertBefore(guide, shell.lastElementChild);
+    }
+  };
+
+  const closeDrawer = (): void => {
+    if (!drawer) return;
+    disposeSettings?.();
+    disposeSettings = null;
+    drawer.remove();
+    drawer = null;
+    settingsButton.setAttribute("aria-expanded", "false");
+    settingsButton.focus();
+  };
+
+  function openDrawer(): void {
+    if (drawer) return;
+    const panel = element("aside", "settings-drawer");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    panel.setAttribute("aria-labelledby", "answer-settings-title");
+    const drawerHeader = element("div", "settings-drawer__header");
+    const drawerTitle = element("h2", undefined, "问答设置");
+    drawerTitle.id = "answer-settings-title";
+    const close = element("button", "button button--quiet", "关闭设置");
+    close.type = "button";
+    close.addEventListener("click", closeDrawer);
+    drawerHeader.append(drawerTitle, close);
+    const content = element("div", "settings-drawer__content");
+    panel.append(drawerHeader, content);
+    panel.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        closeDrawer();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [...panel.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )];
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      if (!first || !last) return;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    shell.append(panel);
+    drawer = panel;
+    settingsButton.setAttribute("aria-expanded", "true");
+    disposeSettings = mountSettingsPage(content, { api, onChange: updateReady });
+    close.focus();
+  }
+
+  settingsButton.addEventListener("click", openDrawer);
 
   reset.addEventListener("click", () => {
     for (const controller of controllers) controller.abort();
@@ -214,19 +298,30 @@ function renderChat(
   });
 
   shell.append(heading, thread, form);
-  if (!ready) shell.append(configurationGuide());
+  if (!ready) {
+    guide = configurationGuide(openDrawer);
+    shell.append(guide);
+  }
   shell.append(element(
     "p",
     "chat-privacy",
     "会话只保留在当前页面内存中；刷新页面即清空。每条问题独立检索，历史回答不会被当作新证据。",
   ));
   target.replaceChildren(shell);
+  if (initiallyOpenSettings) openDrawer();
+  return () => {
+    disposeSettings?.();
+    disposeSettings = null;
+    drawer?.remove();
+    drawer = null;
+  };
 }
 
 export function mountIntegrationsPage(container: HTMLElement, options: IntegrationsPageOptions): () => void {
   let disposed = false;
   const diagnosticsController = new AbortController();
   const answerControllers = new Set<AbortController>();
+  let disposeChat: (() => void) | null = null;
   const workspace = element("div", "integrations-page");
   workspace.setAttribute("aria-busy", "true");
   workspace.append(createStatePanel({ kind: "loading", title: "正在读取问答状态", message: "确认知识库与回答模型是否就绪。" }));
@@ -236,7 +331,7 @@ export function mountIntegrationsPage(container: HTMLElement, options: Integrati
     (response) => {
       if (disposed) return;
       workspace.setAttribute("aria-busy", "false");
-      renderChat(workspace, response, options.api, answerControllers);
+      disposeChat = renderChat(workspace, response, options.api, answerControllers, Boolean(options.openSettings));
     },
     (error: unknown) => {
       if (disposed) return;
@@ -250,6 +345,7 @@ export function mountIntegrationsPage(container: HTMLElement, options: Integrati
 
   return () => {
     disposed = true;
+    disposeChat?.();
     diagnosticsController.abort();
     for (const controller of answerControllers) controller.abort();
     answerControllers.clear();

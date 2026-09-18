@@ -259,7 +259,8 @@ def test_local_answering_settings_enable_and_clear_deepseek_without_secret_echo(
     repository = ReadOnlyRepository.open_current(ARTIFACTS)
     service = SearchService(repository)
     client = TestClient(
-        create_app(service, config_path=ROOT / "config" / "rag" / "local-full.toml")
+        create_app(service, config_path=ROOT / "config" / "rag" / "local-full.toml"),
+        base_url="https://testserver",
     )
     credential = "session-value-that-must-not-be-returned"
     try:
@@ -292,6 +293,7 @@ def test_local_answering_settings_enable_and_clear_deepseek_without_secret_echo(
             "local_only": True,
             "search_ready": True,
             "recovery_commands": [],
+            "session_status": "active",
         }
         diagnostics = client.get("/v1/diagnostics")
         assert diagnostics.json()["answering"]["provider_id"] == "deepseek"

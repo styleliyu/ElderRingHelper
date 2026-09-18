@@ -6,6 +6,7 @@ import type {
   EntryIdentity,
   EvidenceItem,
   SkillRecord,
+  WeaponSkillSlot,
 } from "../api/types";
 import { entryHash } from "../router";
 
@@ -352,56 +353,96 @@ function canonicalSkillHref(target: string): string {
   return anchor ? `${base}?anchor=${encodeURIComponent(anchor)}` : base;
 }
 
+function renderSkillCard(item: SkillRecord, badge?: string): HTMLElement {
+  const card = element("article", "skill-card");
+  card.id = `skill-${item.entity_id.split(":").at(-1) ?? "unknown"}`;
+  const heading = element("div", "skill-card__heading");
+  const title = element("h3");
+  const link = element("a", undefined, item.name_zh ?? item.name_en ?? item.entity_id);
+  link.href = canonicalSkillHref(item.canonical_target);
+  title.append(link);
+  heading.append(
+    title,
+    element(
+      "span",
+      "detail-tag",
+      badge ?? SKILL_CLASSIFICATION_LABELS[item.classification] ?? "战技",
+    ),
+  );
+  card.append(heading);
+  if (item.name_en && item.name_en !== item.name_zh) card.append(element("p", "entry-name-en", item.name_en));
+  if (item.description) card.append(element("p", "detail-description", item.description));
+  if (item.linked_weapons.length > 0
+    && (item.linked_weapons.length > 1 || item.classification !== "dedicated")) {
+    const weapons = element("div", "skill-weapons");
+    weapons.append(element("h4", undefined, "关联武器"));
+    const links = element("div", "detail-tag-list");
+    for (const weapon of item.linked_weapons) {
+      const weaponLink = element("a", "detail-tag", weapon.name_zh ?? weapon.name_en ?? weapon.entity_id);
+      weaponLink.href = entryHash(weapon.entity_id);
+      links.append(weaponLink);
+    }
+    weapons.append(links);
+    card.append(weapons);
+  }
+  if (item.reference_values.length) {
+    const reference = element("details", "skill-reference");
+    reference.append(element("summary", undefined, "参考战斗数值（玩家整理）"));
+    const first = item.reference_values[0]!;
+    reference.append(element("p", "muted", `版本 ${first.game_version} · 来源：${first.source_credit} · 仅供对照，不参与检索或问答`));
+    for (const row of item.reference_values) {
+      const grid = element("dl", "detail-stat-grid");
+      addDefinition(grid, "动作阶段", row.action_label);
+      addDefinition(grid, "FP 消耗", row.fp_cost_display);
+      addDefinition(grid, "韧体", row.poise_display);
+      addDefinition(grid, "攻击倍率/基础攻击力", row.attack_display);
+      addDefinition(grid, "特殊加成", row.special_modifier_display);
+      addDefinition(grid, "削韧", row.stance_damage_display);
+      addDefinition(grid, "伤害类型", row.damage_type_display);
+      addDefinition(grid, "备注", row.notes);
+      reference.append(grid);
+    }
+    card.append(reference);
+  }
+  return card;
+}
+
 function skill(section: DetailSection): HTMLElement {
   const shell = sectionShell("战技", section);
   if (section.availability !== "available") return shell;
   const items = (Array.isArray(section.data?.records) ? section.data.records : []) as SkillRecord[];
+  const slot = record(section.data?.active_slot) as WeaponSkillSlot | null;
+  if (slot) {
+    const active = element("section", "skill-slot");
+    active.append(
+      element("h3", undefined, "当前生效槽位（最多 1 个）"),
+      element("p", "muted", "此处显示游戏资料中的默认生效战技，不代表玩家存档中的当前选择。"),
+    );
+    if (slot.active_skill) active.append(renderSkillCard(slot.active_skill, "默认生效"));
+    else active.append(element("p", "muted", "当前没有可确认的默认战技。"));
+    if (slot.state === "unresolved") {
+      active.append(element("p", "detail-availability detail-availability--unavailable", "战技兼容类别尚未解析，未推测候选。"));
+    } else if (!slot.is_replaceable) {
+      active.append(element("p", "muted", "此武器的默认战技不可替换。"));
+    }
+    shell.append(active);
+    if (slot.compatible_candidates.length) {
+      const candidates = element("section", "skill-candidates");
+      candidates.append(
+        element("h3", undefined, `兼容候选（${slot.compatible_candidates.length}）`),
+        element("p", "muted", "以下战技可替换默认槽位；候选不表示已经同时装备。"),
+      );
+      const list = element("div", "skill-list");
+      for (const item of slot.compatible_candidates) list.append(renderSkillCard(item, "可替换候选"));
+      candidates.append(list);
+      shell.append(candidates);
+    }
+    return shell;
+  }
   if (!items.length) return shell;
   const list = element("div", "skill-list");
   for (const item of items) {
-    const card = element("article", "skill-card");
-    card.id = `skill-${item.entity_id.split(":").at(-1) ?? "unknown"}`;
-    const heading = element("div", "skill-card__heading");
-    const title = element("h3");
-    const link = element("a", undefined, item.name_zh ?? item.name_en ?? item.entity_id);
-    link.href = canonicalSkillHref(item.canonical_target);
-    title.append(link);
-    heading.append(title, element("span", "detail-tag", SKILL_CLASSIFICATION_LABELS[item.classification] ?? "战技"));
-    card.append(heading);
-    if (item.name_en && item.name_en !== item.name_zh) card.append(element("p", "entry-name-en", item.name_en));
-    if (item.description) card.append(element("p", "detail-description", item.description));
-    if (item.linked_weapons.length > 1 || item.classification !== "dedicated") {
-      const weapons = element("div", "skill-weapons");
-      weapons.append(element("h4", undefined, "关联武器"));
-      const links = element("div", "detail-tag-list");
-      for (const weapon of item.linked_weapons) {
-        const weaponLink = element("a", "detail-tag", weapon.name_zh ?? weapon.name_en ?? weapon.entity_id);
-        weaponLink.href = entryHash(weapon.entity_id);
-        links.append(weaponLink);
-      }
-      weapons.append(links);
-      card.append(weapons);
-    }
-    if (item.reference_values.length) {
-      const reference = element("details", "skill-reference");
-      reference.append(element("summary", undefined, "参考战斗数值（玩家整理）"));
-      const first = item.reference_values[0]!;
-      reference.append(element("p", "muted", `版本 ${first.game_version} · 来源：${first.source_credit} · 仅供对照，不参与检索或问答`));
-      for (const row of item.reference_values) {
-        const grid = element("dl", "detail-stat-grid");
-        addDefinition(grid, "动作阶段", row.action_label);
-        addDefinition(grid, "FP 消耗", row.fp_cost_display);
-        addDefinition(grid, "韧体", row.poise_display);
-        addDefinition(grid, "攻击倍率/基础攻击力", row.attack_display);
-        addDefinition(grid, "特殊加成", row.special_modifier_display);
-        addDefinition(grid, "削韧", row.stance_damage_display);
-        addDefinition(grid, "伤害类型", row.damage_type_display);
-        addDefinition(grid, "备注", row.notes);
-        reference.append(grid);
-      }
-      card.append(reference);
-    }
-    list.append(card);
+    list.append(renderSkillCard(item));
   }
   shell.append(list);
   return shell;

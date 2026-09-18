@@ -22,7 +22,12 @@ CRAFTING_DEFAULT_LIMIT = 50
 CRAFTING_MAX_LIMIT = 200
 
 CraftingDirection = Literal["inputs", "outputs", "both"]
-CraftingStatus = Literal["ok", "empty", "restricted_by_profile"]
+CraftingStatus = Literal[
+    "ok", "empty", "restricted_by_profile", "unavailable", "error"
+]
+RelationshipState = Literal[
+    "available", "empty", "restricted", "unavailable", "error"
+]
 
 
 class CraftingRequest(DetailModel):
@@ -132,6 +137,7 @@ class CraftingLinks(DetailModel):
     direction: CraftingDirection
     game_version: StrictStr | None = Field(default=None, min_length=1)
     status: CraftingStatus
+    relationship_state: RelationshipState
     links: tuple[CraftingLink, ...] = ()
     total_links: StrictInt = Field(ge=0)
     limit: StrictInt = Field(ge=1, le=CRAFTING_MAX_LIMIT)
@@ -149,6 +155,15 @@ class CraftingLinks(DetailModel):
             raise ValueError("ok crafting responses need at least one link")
         if self.status != "ok" and self.total_links != 0:
             raise ValueError("empty or restricted crafting responses cannot contain links")
+        expected_state = {
+            "ok": "available",
+            "empty": "empty",
+            "restricted_by_profile": "restricted",
+            "unavailable": "unavailable",
+            "error": "error",
+        }[self.status]
+        if self.relationship_state != expected_state:
+            raise ValueError("crafting status and relationship_state do not agree")
         return self
 
     @property
@@ -195,4 +210,5 @@ __all__ = [
     "RecipeLink",
     "RecipeLinks",
     "RecipeLinksResponse",
+    "RelationshipState",
 ]

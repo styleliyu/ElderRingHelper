@@ -66,6 +66,7 @@ describe("crafting view", () => {
       ...populated,
       direction: "inputs",
       status: "empty",
+      relationship_state: "empty",
       links: [],
       total_links: 0,
       next_cursor: null,
@@ -100,6 +101,7 @@ describe("crafting view", () => {
     const restricted: CraftingResponse = {
       ...fixtureCrafting("demo:material:smithing-stone"),
       status: "restricted_by_profile",
+      relationship_state: "restricted",
       note: "当前公开资料范围不包含制作记录。",
     };
     const api = { crafting: vi.fn().mockResolvedValue(restricted) } as unknown as ApiClient;
@@ -109,13 +111,29 @@ describe("crafting view", () => {
     view.dispose();
   });
 
-  it("collapses the crafting section when no recipe relationship exists", async () => {
+  it("omits the crafting section DOM when no recipe relationship exists", async () => {
     const view = mount("demo:material:smithing-stone");
-    await vi.waitFor(() => expect(view.container.textContent).toContain("制作关系（暂无记录）"));
-    const disclosure = view.container.querySelector<HTMLDetailsElement>("details.crafting-explorer--empty");
-    expect(disclosure).not.toBeNull();
-    expect(disclosure?.open).toBe(false);
-    expect(view.container.querySelector(".explorer-controls")).toBeNull();
+    await vi.waitFor(() => expect(view.container.childElementCount).toBe(0));
+    expect(view.container.textContent).toBe("");
+    expect(view.container.isConnected).toBe(false);
+    expect(view.container.querySelector("[data-section-kind=crafting-links]")).toBeNull();
+    view.dispose();
+  });
+
+  it.each([
+    ["unavailable", "unavailable", "制作关系暂不可用"],
+    ["error", "error", "制作关系计算失败"],
+  ] as const)("keeps %s relationship failures visible", async (status, relationshipState, copy) => {
+    const response: CraftingResponse = {
+      ...fixtureCrafting("demo:material:smithing-stone"),
+      status,
+      relationship_state: relationshipState,
+      note: "制作投影状态异常。",
+    };
+    const api = { crafting: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
+    const view = mount("demo:material:smithing-stone", api);
+    await vi.waitFor(() => expect(view.container.textContent).toContain(copy));
+    expect(view.container.textContent).toContain("制作投影状态异常");
     view.dispose();
   });
 });

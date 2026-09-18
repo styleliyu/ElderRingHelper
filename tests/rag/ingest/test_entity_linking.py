@@ -265,10 +265,10 @@ def test_full_corpus_is_deterministic_and_preserves_p0_inputs() -> None:
 
     assert first.model_dump_json() == second.model_dump_json()
     assert first.report.chunks == 13988
-    assert first.report.linked_chunks == 11491
-    assert first.report.links == 17258
-    assert first.report.conflict_chunks == 3875
-    assert relations.report.candidate_relations == 383
+    assert first.report.linked_chunks == 11567
+    assert first.report.links == 17715
+    assert first.report.conflict_chunks == 3921
+    assert relations.report.candidate_relations == 381
     assert relations.report.confirmed_relationships == 22
     assert all(candidate.status == "unconfirmed" for candidate in relations.candidates)
     by_document = {

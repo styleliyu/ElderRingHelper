@@ -1,5 +1,5 @@
 schema_version = 1
-config_version = "p1-ranking-v2"
+config_version = "p3-ranking-v1"
 
 [retrieval_limits]
 # Selected on the 96-query development split: 200, 500, and 1000 rows had
@@ -14,6 +14,8 @@ exact_alias = 95.0
 exact_shared_alias = 90.0
 exact_form_alias = 92.0
 exact_evidence_alias = 88.0
+fuzzy_name = 70.0
+fuzzy_alias = 65.0
 
 # Structured rows explain a different field and therefore use independent
 # weights; they are not merged with BM25 scores in P1-T8.

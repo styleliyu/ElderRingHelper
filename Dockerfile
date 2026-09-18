@@ -41,7 +41,9 @@ COPY --chown=app:app src/ /app/src/
 COPY --chown=app:app config/rag/query-rules.toml /app/config/rag/query-rules.toml
 COPY --chown=app:app config/rag/lexical.toml /app/config/rag/lexical.toml
 COPY --chown=app:app config/rag/ranking.toml /app/config/rag/ranking.toml
+COPY --chown=app:app config/rag/fuzzy.toml /app/config/rag/fuzzy.toml
 COPY --chown=app:app config/rag/public-demo.toml /app/config/rag/public-demo.toml
+COPY --chown=app:app config/rag/local-full.toml /app/config/rag/local-full.toml
 COPY --chown=app:app demo/public_data/ /app/demo/public_data/
 
 USER app

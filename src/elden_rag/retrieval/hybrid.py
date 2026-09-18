@@ -23,6 +23,7 @@ from elden_rag.retrieval.fusion import (
     CandidateFeatures,
     FusedCandidate,
     FusionResult,
+    candidate_name_match_priority,
     fuse_candidates,
     relation_layer,
 )
@@ -461,7 +462,11 @@ def _make_hybrid_candidate(
         layer = "weak"
     else:
         layer = "none"
-    exact_match = any(candidate.channel == "exact" for candidate in candidates)
+    exact_match = any(
+        candidate.channel == "exact"
+        and candidate.diagnostics.get("hit_channel") != "fuzzy"
+        for candidate in candidates
+    )
     term_coverage = _term_coverage(candidates, query_terms)
     entity_type = _best_diagnostic_value(candidates, "entity_type") or "unknown"
     channel_diagnostics: dict[str, Any] = {}
@@ -534,6 +539,10 @@ def _make_hybrid_candidate(
         evidence_count=len(evidence_ids),
         normalized_score=score,
         matched_terms=tuple(diagnostics["matched_terms"]),
+        name_match_priority=max(
+            (candidate_name_match_priority(candidate) for candidate in candidates),
+            default=0,
+        ),
     )
     return FusedCandidate(
         entity_id=entity_id,

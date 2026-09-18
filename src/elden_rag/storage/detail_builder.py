@@ -22,6 +22,7 @@ from elden_rag.ingest.detail_mechanics import (
     DetailParamImporter,
 )
 from elden_rag.ingest.recipes import RecipeImporter
+from elden_rag.ingest.structured_data import StructuredDataImporter
 from elden_rag.storage.sqlite_builder import (
     BuildInputError,
     BuildIntegrityError,
@@ -63,6 +64,7 @@ class DetailDataQualityReport(StrictModel):
     mechanics_goldens: dict[str, Any] = Field(min_length=1)
     crafting: dict[str, int | bool]
     relations: dict[str, int]
+    structured_data: dict[str, int] = Field(default_factory=dict)
     rag_baseline: dict[str, Any]
     public_boundary: dict[str, int]
 
@@ -81,6 +83,7 @@ class DetailSQLiteBuildManifest(StrictModel):
     options: dict[str, Any]
     input_manifest: dict[str, Any]
     detail_input_manifest: dict[str, Any]
+    structured_input_manifest: dict[str, Any] | None = None
     recipe_input_manifest: dict[str, Any] | None = None
     source_artifacts: tuple[dict[str, Any], ...]
     counts: dict[str, int]
@@ -148,6 +151,11 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             contexts=contexts,
             verify_hash=verify_param_hash,
         )
+        self.structured_importer = StructuredDataImporter(
+            param_root=param_root,
+            source_manifest_path=source_manifest_path,
+            verify_hash=verify_param_hash,
+        )
         self.recipe_importer = None
         if include_crafting or any(
             value is not None
@@ -190,11 +198,13 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 f"detail Param import rejected {len(detail_import.rejected)} records; "
                 f"first={first.entity_id}: {first.reason}"
             )
+        structured_import = self.structured_importer.load(entities=entities)
 
         p0_input_manifest = _content_input_manifest(assets.snapshot.report.input_manifest)
         build_id = self._detail_build_id(
             assets.build_id,
             detail_import,
+            structured_import,
             recipe_import,
             p0_input_manifest=p0_input_manifest,
         )
@@ -209,6 +219,18 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         rows["detail_records"] = [
             self._detail_record_row(build_id, record)
             for record in detail_import.records
+        ]
+        rows["structured_entities"] = [
+            self._structured_entity_row(build_id, record)
+            for record in structured_import.entities
+        ]
+        rows["structured_facts"] = [
+            self._structured_fact_row(build_id, record)
+            for record in structured_import.facts
+        ]
+        rows["structured_issues"] = [
+            self._structured_issue_row(build_id, record)
+            for record in structured_import.issues
         ]
         if recipe_import is not None:
             rows["recipes"] = [
@@ -234,6 +256,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             build_id=build_id,
             assets=assets,
             detail_import=detail_import,
+            structured_import=structured_import,
             recipe_import=recipe_import,
             counts=counts,
             table_hashes=table_hashes,
@@ -256,11 +279,13 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 "detail_schema_version": detail_import.manifest.schema_version,
                 "detail_whitelist_version": detail_import.manifest.whitelist_version,
                 "detail_game_version": detail_import.manifest.game_version,
+                "structured_rules_version": structured_import.manifest.rules_version,
                 "contexts": list(self.detail_importer.contexts),
                 "crafting_enabled": recipe_import is not None,
             },
             "input_manifest": p0_input_manifest,
             "detail_input_manifest": detail_import.manifest.model_dump(mode="json"),
+            "structured_input_manifest": structured_import.manifest.model_dump(mode="json"),
             "source_artifacts": source_artifacts,
             "counts": counts,
             "table_hashes": table_hashes,
@@ -318,6 +343,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
     def _detail_build_id(
         base_build_id: str,
         detail_import: Any,
+        structured_import: Any,
         recipe_import: Any | None = None,
         *,
         p0_input_manifest: Mapping[str, Any] | None = None,
@@ -326,6 +352,14 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             "base_build_id": base_build_id,
             "detail_input_manifest": detail_import.manifest.model_dump(mode="json"),
             "records": [record.record_id for record in detail_import.records],
+            "structured_input_manifest": structured_import.manifest.model_dump(mode="json"),
+            "structured_entities": [
+                (record.entity_key, record.content_hash) for record in structured_import.entities
+            ],
+            "structured_facts": [
+                (record.fact_key, record.content_hash) for record in structured_import.facts
+            ],
+            "structured_issues": [record.issue_key for record in structured_import.issues],
             "p0_input_manifest": p0_input_manifest,
         }
         if recipe_import is not None:
@@ -394,6 +428,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         build_id: str,
         assets: _LoadedAssets,
         detail_import: Any,
+        structured_import: Any,
         recipe_import: Any | None,
         counts: dict[str, int],
         table_hashes: dict[str, str],
@@ -513,6 +548,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 edge.visibility == "public_only"
                 for edge in (() if recipe_import is None else recipe_import.edges)
             ),
+            "local_only_structured_entities": len(structured_import.entities),
+            "local_only_structured_facts": len(structured_import.facts),
+            "public_only_structured_entities": 0,
+            "public_only_structured_facts": 0,
         }
         if any(
             public_boundary[key]
@@ -523,6 +562,18 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             )
         ):
             raise BuildIntegrityError("local detail inputs unexpectedly contain public rows")
+
+        issue_counts: dict[str, int] = {}
+        for issue in structured_import.issues:
+            issue_counts[issue.issue_kind] = issue_counts.get(issue.issue_kind, 0) + 1
+        if issue_counts.get("entity_conflict", 0) or issue_counts.get("fact_conflict", 0):
+            raise BuildIntegrityError("structured canonical conflicts must be quarantined before publication")
+        if issue_counts.get("orphan_reference", 0):
+            raise BuildIntegrityError("structured relation endpoints contain orphan references")
+        structured_data = {
+            **structured_import.counts,
+            **{f"issue_{key}": value for key, value in sorted(issue_counts.items())},
+        }
 
         return DetailDataQualityReport(
             build_id=build_id,
@@ -537,10 +588,13 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 "crafting_counts_verified" if recipe_import is not None else "crafting_not_requested",
                 "rag_baseline_unchanged",
                 "local_visibility_boundary_verified",
+                "structured_sources_and_relations_verified",
+                "structured_canonical_dedup_verified",
             ),
             mechanics_goldens=mechanics_goldens,
             crafting=crafting,
             relations={"total": len(assets.snapshot.relationships), **assertion_counts},
+            structured_data=structured_data,
             rag_baseline=rag_baseline,
             public_boundary=public_boundary,
         )
@@ -581,6 +635,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
     def _source_artifacts(self, assets: _LoadedAssets) -> tuple[dict[str, Any], ...]:
         paths = [self.detail_importer.source_manifest_path]
         paths.extend(self.detail_importer.table_paths)
+        paths.extend(self.structured_importer.table_paths)
         if self.recipe_importer is not None:
             paths.extend(self.recipe_importer.source_paths)
         paths = list(dict.fromkeys(paths))
@@ -667,6 +722,47 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         )
 
     @staticmethod
+    def _structured_entity_row(build_id: str, record: Any) -> tuple[Any, ...]:
+        return (
+            record.entity_key,
+            build_id,
+            record.entity_kind,
+            record.authoritative_id,
+            record.name_en,
+            _json(record.payload),
+            _json(record.source_refs),
+            record.content_hash,
+            "local_only",
+        )
+
+    @staticmethod
+    def _structured_fact_row(build_id: str, record: Any) -> tuple[Any, ...]:
+        return (
+            record.fact_key,
+            build_id,
+            record.fact_type,
+            record.source_entity_key,
+            record.target_entity_key,
+            _json(record.payload),
+            _json(record.source_refs),
+            record.content_hash,
+            "local_only",
+        )
+
+    @staticmethod
+    def _structured_issue_row(build_id: str, record: Any) -> tuple[Any, ...]:
+        return (
+            record.issue_key,
+            build_id,
+            record.issue_kind,
+            record.table,
+            record.record_id,
+            record.field,
+            record.referenced_value,
+            record.detail,
+        )
+
+    @staticmethod
     def _recipe_row(build_id: str, recipe: Recipe) -> tuple[Any, ...]:
         payload = recipe.model_dump(mode="json")
         payload.pop("unlock_hint_en", None)
@@ -730,7 +826,14 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             base_rows = {
                 key: value
                 for key, value in rows.items()
-                if key not in {"detail_records", "recipes", "recipe_ingredients"}
+                if key not in {
+                    "detail_records",
+                    "recipes",
+                    "recipe_ingredients",
+                    "structured_entities",
+                    "structured_facts",
+                    "structured_issues",
+                }
             }
             SQLiteBuilder._insert_rows(connection, base_rows)
             if rows["detail_records"]:
@@ -747,6 +850,21 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 connection.executemany(
                     "INSERT INTO recipe_ingredients VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     rows["recipe_ingredients"],
+                )
+            if rows["structured_entities"]:
+                connection.executemany(
+                    "INSERT INTO structured_entities VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["structured_entities"],
+                )
+            if rows["structured_facts"]:
+                connection.executemany(
+                    "INSERT INTO structured_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["structured_facts"],
+                )
+            if rows["structured_issues"]:
+                connection.executemany(
+                    "INSERT INTO structured_issues VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["structured_issues"],
                 )
             lexicon = self._lexicon_from_rows(rows["aliases"])
             from elden_rag.storage.fts_builder import build_fts_index

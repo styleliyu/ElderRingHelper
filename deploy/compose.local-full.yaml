@@ -1,0 +1,57 @@
+services:
+  elden-rag:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        PIP_INDEX_URL: "${ELDEN_RAG_PIP_INDEX_URL:-https://pypi.org/simple}"
+    image: elden-rag:local-full
+    restart: unless-stopped
+    init: true
+    # Linux-only private deployment: host networking lets Uvicorn bind only
+    # 127.0.0.1 while Nginx on the same host proxies the protected site.
+    network_mode: host
+    command:
+      - python
+      - -m
+      - elden_rag.interfaces.cli
+      - serve
+      - --config
+      - /app/config/rag/local-full.toml
+      - --project-root
+      - /app
+      - --output-root
+      - /app/artifacts/rag
+      - --host
+      - 127.0.0.1
+      - --port
+      - "18081"
+    environment:
+      ELDEN_RAG_DATA_ROOT: /app/data
+      FORWARDED_ALLOW_IPS: "127.0.0.1"
+    volumes:
+      - "${ELDEN_RAG_ARTIFACTS_HOST_PATH:?set private RAG artifacts path}:/app/artifacts/rag:ro"
+      - "${ELDEN_RAG_DETAIL_HOST_PATH:?set private detail artifacts path}:/app/artifacts/detail-v2:ro"
+      - "${ELDEN_RAG_DATA_HOST_PATH:?set private data path}:/app/data:ro"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18081/v1/health', timeout=3).read()"
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

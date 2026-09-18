@@ -145,3 +145,13 @@ uv run elden-rag benchmark-hybrid-p2-4-performance `
 ```
 
 F1/F3/F4 报告只在输出不存在时创建；当前没有外部 runtime，因此尚未运行真实门禁。P2.4 acceptance 仍是工作区外 sealed 输入，未创建、未读取、未执行；正式 profile 保持 P1。详细执行台账见 [`docs/changes/p2-4-hybrid-warm-path/EXECUTION.md`](../docs/changes/p2-4-hybrid-warm-path/EXECUTION.md)。
+
+## P8-P3 有界模糊名称检索门禁
+
+`evals/p8/p3-fuzzy-dev.jsonl` 是仅供开发的 15 条小型集，分别覆盖精确名称、单/双编辑拼写错误和负例；它不引用或读取任何 acceptance 输入。`evals/p8/p3-fuzzy-gates.toml` 固定命中率、误报、候选截断、去重和同机冷/热延迟门槛，并以 P1 `exact_name_alias` 开发分层作为精确检索不可回归检查。
+
+```powershell
+uv run elden-rag benchmark-fuzzy --report artifacts/rag/p3-fuzzy-gate.json
+```
+
+门禁报告记录 build、数据集、配置哈希、机器信息、逐查询结果和全部阈值检查；命令在全部门槛通过时返回 0，质量或延迟门槛失败时返回 1，输入/配置错误时返回 2。

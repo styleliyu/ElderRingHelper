@@ -70,4 +70,52 @@ describe("drop relation detail section", () => {
     expect(details?.textContent).toContain("仅供对照，不参与检索或问答");
     expect(details?.textContent).toContain("1.16");
   });
+
+  it("renders one default active slot separately from compatible candidates", () => {
+    const defaultSkill = {
+      entity_id: "er:skill:800",
+      name_zh: "碎步",
+      classification: "shared",
+      binding_kind: "built_in",
+      is_primary: true,
+      slot_role: "default_active",
+      is_default: true,
+      is_replaceable: true,
+      compatibility_category: "dagger",
+      resolution_status: "resolved",
+      canonical_target: "er:skill:800",
+      linked_weapons: [],
+      reference_values: [],
+      source_refs: [],
+    };
+    const candidate = {
+      ...defaultSkill,
+      entity_id: "er:skill:100",
+      name_zh: "狮子斩",
+      binding_kind: "ash_compatible",
+      is_primary: false,
+      slot_role: "compatible_candidate",
+      is_default: false,
+      canonical_target: "er:skill:100",
+    };
+    const node = renderDetailSection(section({
+      records: [defaultSkill],
+      active_slot: {
+        capacity: 1,
+        state: "resolved",
+        active_source: "default",
+        default_skill: defaultSkill,
+        active_skill: defaultSkill,
+        is_replaceable: true,
+        compatibility_category: "dagger",
+        compatible_candidates: [candidate],
+      },
+    }, "skill"), entry);
+
+    expect(node.textContent).toContain("当前生效槽位（最多 1 个）");
+    expect(node.textContent).toContain("默认生效");
+    expect(node.textContent).toContain("兼容候选（1）");
+    expect(node.textContent).toContain("候选不表示已经同时装备");
+    expect(node.textContent).toContain("可替换候选");
+  });
 });

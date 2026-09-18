@@ -61,6 +61,7 @@ from elden_rag.domain.entry_detail import (
     SkillRecordData,
     SkillReferenceValueData,
     SkillSection,
+    WeaponSkillSlotData,
     WeaponData,
     WeaponSection,
 )
@@ -567,6 +568,7 @@ class EntryDetailService:
             return None
 
         records: list[SkillRecordData] = []
+        candidate_records: list[SkillRecordData] = []
         source_rows: list[Mapping[str, Any]] = []
         for skill in skill_rows:
             skill_entity_id = self._safe_text(
@@ -576,7 +578,7 @@ class EntryDetailService:
                 continue
             weapons = (
                 tuple(repository.weapons_for_skill(skill_entity_id))
-                if hasattr(repository, "weapons_for_skill")
+                if entity_type == "skill" and hasattr(repository, "weapons_for_skill")
                 else ()
             )
             references = (
@@ -586,7 +588,8 @@ class EntryDetailService:
                         weapon_entity_id=(entity_id if entity_type in {"weapon", "shield"} else None),
                     )
                 )
-                if hasattr(repository, "skill_references")
+                if self._safe_text(skill.get("slot_role")) != "compatible_candidate"
+                and hasattr(repository, "skill_references")
                 else ()
             )
             canonical_target = (
@@ -594,8 +597,7 @@ class EntryDetailService:
                 if hasattr(repository, "skill_canonical_target")
                 else skill_entity_id
             )
-            records.append(
-                SkillRecordData(
+            record = SkillRecordData(
                     entity_id=skill_entity_id,
                     name_zh=self._safe_text(skill.get("name_zh")),
                     name_en=self._safe_text(skill.get("name_en")),
@@ -605,6 +607,17 @@ class EntryDetailService:
                     ),
                     binding_kind=self._safe_text(skill.get("binding_kind")),
                     is_primary=self._bool_value(skill.get("is_primary"), entity_type == "skill"),
+                    slot_role=(
+                        self._safe_text(skill.get("slot_role")) or "default_active"
+                    ),
+                    is_default=self._bool_value(skill.get("is_default"), True),
+                    is_replaceable=self._bool_value(skill.get("is_replaceable"), False),
+                    compatibility_category=self._safe_text(
+                        skill.get("compatibility_category")
+                    ),
+                    resolution_status=(
+                        self._safe_text(skill.get("resolution_status")) or "resolved"
+                    ),
                     canonical_target=canonical_target,
                     linked_weapons=tuple(
                         SkillLinkedEntity(
@@ -631,16 +644,42 @@ class EntryDetailService:
                         )
                         for row in references
                     ),
+                    source_refs=self._sources_for_rows((skill,)),
                 )
-            )
+            if record.slot_role == "compatible_candidate":
+                candidate_records.append(record)
+            else:
+                records.append(record)
             source_rows.extend((skill, *references))
-        if not records:
+        if not records and not candidate_records:
             return None
         sources = self._sources_for_rows(source_rows, fallback_rows=(entity,))
+        active_slot = None
+        if entity_type in {"weapon", "shield"}:
+            default_skill = records[0] if records else None
+            state = (
+                default_skill.resolution_status
+                if default_skill is not None
+                else "unresolved"
+            )
+            active_slot = WeaponSkillSlotData(
+                state=state,
+                default_skill=default_skill,
+                active_skill=default_skill,
+                is_replaceable=(
+                    default_skill.is_replaceable if default_skill is not None else False
+                ),
+                compatibility_category=(
+                    default_skill.compatibility_category
+                    if default_skill is not None
+                    else None
+                ),
+                compatible_candidates=tuple(candidate_records),
+            )
         return SkillSection(
             availability="available",
             context=self._context(request, None, sources),
-            data=SkillData(records=tuple(records)),
+            data=SkillData(records=tuple(records), active_slot=active_slot),
             source_refs=sources,
         )
 

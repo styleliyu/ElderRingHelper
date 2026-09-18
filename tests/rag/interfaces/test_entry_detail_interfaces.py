@@ -87,6 +87,7 @@ default_entry = false
             )
             assert crafting.status_code == 200
             assert crafting.json()["total_links"] > 0
+            assert crafting.json()["relationship_state"] == "available"
             assert crafting.json()["build_id"].startswith("p5-")
             ranni = client.get("/v1/entries/er:npc:110600/detail").json()
             evidence = next(
@@ -148,6 +149,7 @@ def test_new_rest_and_mcp_projections_are_business_json_equivalent(tmp_path: Pat
         assert rest_detail.json()["entry"]["entity_id"] == detail_request["entity_id"]
         assert rest_graph.json()["center_entity_id"] == "er:npc:110600"
         assert rest_crafting.json()["status"] == "ok"
+        assert rest_crafting.json()["relationship_state"] == "available"
 
         mcp_detail = _run(_mcp_data(facade, "get_entry_detail", detail_request))
         mcp_graph = _run(
@@ -249,6 +251,7 @@ def test_public_profile_returns_restricted_crafting_instead_of_empty_data(
         rest = client.get("/v1/entries/er:goods:150/crafting")
         assert rest.status_code == 200
         assert rest.json()["status"] == "restricted_by_profile"
+        assert rest.json()["relationship_state"] == "restricted"
         assert rest.json()["links"] == []
 
         mcp = _run(
