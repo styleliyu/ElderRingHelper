@@ -100,7 +100,7 @@ curl --fail http://127.0.0.1:18081/v1/health
 
 ## GitHub Actions 自动更新
 
-仓库中的 `.github/workflows/deploy.yml` 会在 `main` 分支 push 后执行以下流程：
+仓库中的 `.github/workflows/deploy.yml` 会在 `main` 分支 push 后执行以下流程。验证阶段使用仓库内可复现的公开/无本地数据测试；依赖本机忽略数据的完整离线审计仍在有数据的开发机上执行，不会把私有数据上传到 GitHub。
 
 1. 在 GitHub runner 上运行后端测试、公开发布审计和前端验证；
 2. 通过 SSH 连接服务器 `/opt/elder-rag`；
