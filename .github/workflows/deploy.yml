@@ -1,0 +1,190 @@
+name: Verify and deploy
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+env:
+  DEPLOY_PATH: /opt/elder-rag
+
+jobs:
+  verify:
+    name: Verify backend and frontend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Run backend tests
+        run: uv run pytest -q
+
+      - name: Validate public demo release
+        run: |
+          uv run elden-rag config config/rag/public-demo.toml --resolve-data --project-root .
+          uv run elden-rag audit-release --project-root .
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.12.0"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix web ci
+
+      - name: Run frontend verification
+        run: npm --prefix web run verify
+
+  deploy:
+    name: Deploy to Linux server
+    needs: verify
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check required deployment secrets
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_HOST" || { echo "Missing DEPLOY_HOST" >&2; exit 1; }
+          test -n "$DEPLOY_USER" || { echo "Missing DEPLOY_USER" >&2; exit 1; }
+          test -n "$DEPLOY_SSH_KEY" || { echo "Missing DEPLOY_SSH_KEY" >&2; exit 1; }
+          test -n "$DEPLOY_KNOWN_HOSTS" || { echo "Missing DEPLOY_KNOWN_HOSTS" >&2; exit 1; }
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          key_file="$RUNNER_TEMP/elder-rag-deploy-key"
+          known_hosts_file="$RUNNER_TEMP/elder-rag-known-hosts"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          ssh-keygen -y -f "$key_file" >/dev/null
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$known_hosts_file"
+          chmod 644 "$known_hosts_file"
+          {
+            echo "DEPLOY_KEY_FILE=$key_file"
+            echo "DEPLOY_KNOWN_HOSTS_FILE=$known_hosts_file"
+          } >> "$GITHUB_ENV"
+
+      - name: Deploy and health-check
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          deploy_port="${DEPLOY_PORT:-22}"
+
+          timeout 45m ssh \
+            -i "$DEPLOY_KEY_FILE" \
+            -p "$deploy_port" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "DEPLOY_PATH=$DEPLOY_PATH TARGET_SHA=$TARGET_SHA bash -s" <<'REMOTE_SCRIPT'
+          set -Eeuo pipefail
+
+          cd "$DEPLOY_PATH"
+
+          git fetch --prune origin main
+          git cat-file -e "${TARGET_SHA}^{commit}"
+          git reset --hard "$TARGET_SHA"
+
+          previous_image=0
+          if docker image inspect elden-rag:public-demo >/dev/null 2>&1; then
+            docker image tag elden-rag:public-demo elden-rag:rollback
+            previous_image=1
+          fi
+
+          wait_for_health() {
+            local container_id health
+            for _ in $(seq 1 40); do
+              container_id="$(docker compose ps -q elden-rag)"
+              if [ -n "$container_id" ]; then
+                health="$(docker inspect --format '{{.State.Health.Status}}' "$container_id" 2>/dev/null || true)"
+                if [ "$health" = healthy ] && curl --fail --silent --show-error \
+                    http://127.0.0.1:18081/v1/health >/dev/null; then
+                  return 0
+                fi
+                if [ "$health" = unhealthy ]; then
+                  return 1
+                fi
+              fi
+              sleep 3
+            done
+            return 1
+          }
+
+          rollback() {
+            if [ "$previous_image" -ne 1 ]; then
+              echo "No previous image is available for rollback." >&2
+              return 0
+            fi
+
+            echo "Restoring the previous image." >&2
+            docker compose down || true
+            docker image tag elden-rag:rollback elden-rag:public-demo
+            docker compose up -d --no-build --remove-orphans
+            if wait_for_health; then
+              echo "Rollback is healthy." >&2
+            else
+              docker compose logs --tail=200 elden-rag || true
+              echo "Rollback did not become healthy." >&2
+            fi
+          }
+
+          export ELDEN_RAG_PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple
+          if ! docker compose build --pull; then
+            echo "Docker image build failed; the previous container was left untouched." >&2
+            exit 1
+          fi
+
+          if ! docker compose up -d --remove-orphans; then
+            docker compose logs --tail=200 elden-rag || true
+            rollback
+            exit 1
+          fi
+
+          if wait_for_health; then
+            docker compose ps
+            exit 0
+          fi
+
+          docker compose logs --tail=200 elden-rag || true
+
+          rollback
+          exit 1
+          REMOTE_SCRIPT

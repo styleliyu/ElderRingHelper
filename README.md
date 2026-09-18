@@ -203,6 +203,8 @@ $env:ELDEN_RAG_PROVIDER_CREDENTIAL = '你的密钥'
 
 两个跟踪 profile 在生产 build 存在时默认把根路径跳转到 `/ui/`；关闭 `ui.default_entry` 可恢复旧根入口，关闭 `ui.enabled` 可完全撤下新壳。旧静态 Demo 位于 [`demo/README.md`](demo/README.md)，仍保留于 `/index.html` 并在新 build 缺失时承担根入口；`public-demo` 始终只读取仓库内发布清单。
 
+Linux 服务器的 `public-demo` 容器部署、健康检查、更新与回滚步骤见 [`docs/deployment-linux.md`](docs/deployment-linux.md)。
+
 ![公开演示界面](docs/architecture/demo-public.png)
 
 ## 最终审计
