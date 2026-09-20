@@ -49,6 +49,44 @@ jobs:
             echo "DEPLOY_KNOWN_HOSTS_FILE=$known_hosts_file"
           } >> "$GITHUB_ENV"
 
+      - name: Package pinned P9 sources
+        run: |
+          set -euo pipefail
+          source_root="$RUNNER_TEMP/p9-sources"
+          mkdir -p "$source_root"
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/imCioco/ER_QuestPath-Lang.git \
+            "$source_root/questpath-lang"
+          git -C "$source_root/questpath-lang" checkout --detach \
+            8d48f8d8c7f7d392ed186848e65ee5e7165ee266
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/mhogeveen/er-quest-tracker.git \
+            "$source_root/er-quest-tracker"
+          git -C "$source_root/er-quest-tracker" checkout --detach \
+            a9d8542e5ae1625c29469ffe1bd789bb0209b446
+          archive_file="$RUNNER_TEMP/elder-rag-p9-sources-$GITHUB_RUN_ID.tar.gz"
+          tar --exclude='.git' -czf "$archive_file" -C "$source_root" questpath-lang er-quest-tracker
+          test -s "$archive_file"
+          echo "P9_SOURCE_ARCHIVE=$archive_file" >> "$GITHUB_ENV"
+
+      - name: Upload P9 source archive
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          deploy_port="${DEPLOY_PORT:-22}"
+          timeout 10m scp \
+            -i "$DEPLOY_KEY_FILE" \
+            -P "$deploy_port" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
+            "$P9_SOURCE_ARCHIVE" \
+            "$DEPLOY_USER@$DEPLOY_HOST:/tmp/elder-rag-p9-sources-$GITHUB_RUN_ID.tar.gz"
+
       - name: Build, activate, and verify P9 content
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -65,7 +103,7 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "DEPLOY_PATH=$DEPLOY_PATH bash -s" <<'REMOTE_SCRIPT'
+            "DEPLOY_PATH=$DEPLOY_PATH P9_SOURCE_ARCHIVE=/tmp/elder-rag-p9-sources-$GITHUB_RUN_ID.tar.gz bash -s" <<'REMOTE_SCRIPT'
           set -Eeuo pipefail
 
           cd "$DEPLOY_PATH"
@@ -84,20 +122,15 @@ jobs:
               /tmp/elder-rag-p9-sync.*) rm -rf -- "$sync_root" ;;
               *) echo "Refusing unsafe cleanup target: $sync_root" >&2 ;;
             esac
+            case "$P9_SOURCE_ARCHIVE" in
+              /tmp/elder-rag-p9-sources-*.tar.gz) rm -f -- "$P9_SOURCE_ARCHIVE" ;;
+              *) echo "Refusing unsafe archive cleanup target: $P9_SOURCE_ARCHIVE" >&2 ;;
+            esac
           }
           trap cleanup EXIT
 
-          git clone --filter=blob:none --no-checkout \
-            https://github.com/imCioco/ER_QuestPath-Lang.git \
-            "$sync_root/questpath-lang"
-          git -C "$sync_root/questpath-lang" checkout --detach \
-            8d48f8d8c7f7d392ed186848e65ee5e7165ee266
-
-          git clone --filter=blob:none --no-checkout \
-            https://github.com/mhogeveen/er-quest-tracker.git \
-            "$sync_root/er-quest-tracker"
-          git -C "$sync_root/er-quest-tracker" checkout --detach \
-            a9d8542e5ae1625c29469ffe1bd789bb0209b446
+          test -s "$P9_SOURCE_ARCHIVE"
+          tar -xzf "$P9_SOURCE_ARCHIVE" -C "$sync_root"
 
           mkdir -p "$sync_root/quest-output"
           rag_build_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["build_id"])' "$ELDEN_RAG_ARTIFACTS_HOST_PATH/current-manifest.json")"
