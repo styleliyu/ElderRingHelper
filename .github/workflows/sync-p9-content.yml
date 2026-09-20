@@ -2,6 +2,15 @@ name: Sync P9 questline content
 
 on:
   workflow_dispatch:
+    inputs:
+      asset_id:
+        description: Draft release asset ID containing the validated P9 projection
+        required: true
+        type: string
+      archive_sha256:
+        description: SHA-256 of the projection archive
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -49,27 +58,24 @@ jobs:
             echo "DEPLOY_KNOWN_HOSTS_FILE=$known_hosts_file"
           } >> "$GITHUB_ENV"
 
-      - name: Package pinned P9 sources
+      - name: Download validated P9 projection
+        env:
+          GH_TOKEN: ${{ github.token }}
+          P9_ASSET_ID: ${{ inputs.asset_id }}
+          P9_ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
         run: |
           set -euo pipefail
-          source_root="$RUNNER_TEMP/p9-sources"
-          mkdir -p "$source_root"
-          git clone --filter=blob:none --no-checkout \
-            https://github.com/imCioco/ER_QuestPath-Lang.git \
-            "$source_root/questpath-lang"
-          git -C "$source_root/questpath-lang" checkout --detach \
-            8d48f8d8c7f7d392ed186848e65ee5e7165ee266
-          git clone --filter=blob:none --no-checkout \
-            https://github.com/mhogeveen/er-quest-tracker.git \
-            "$source_root/er-quest-tracker"
-          git -C "$source_root/er-quest-tracker" checkout --detach \
-            a9d8542e5ae1625c29469ffe1bd789bb0209b446
-          archive_file="$RUNNER_TEMP/elder-rag-p9-sources-$GITHUB_RUN_ID.tar.gz"
-          tar -czf "$archive_file" -C "$source_root" questpath-lang er-quest-tracker
+          archive_file="$RUNNER_TEMP/elder-rag-p9-projection-$GITHUB_RUN_ID.tar.gz"
+          curl --fail --location --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/octet-stream' \
+            "https://api.github.com/repos/${{ github.repository }}/releases/assets/$P9_ASSET_ID" \
+            -o "$archive_file"
           test -s "$archive_file"
+          printf '%s  %s\n' "$P9_ARCHIVE_SHA256" "$archive_file" | sha256sum --check --strict
           echo "P9_SOURCE_ARCHIVE=$archive_file" >> "$GITHUB_ENV"
 
-      - name: Upload P9 source archive
+      - name: Upload P9 projection archive
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
@@ -85,7 +91,7 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
             "$P9_SOURCE_ARCHIVE" \
-            "$DEPLOY_USER@$DEPLOY_HOST:/tmp/elder-rag-p9-sources-$GITHUB_RUN_ID.tar.gz"
+            "$DEPLOY_USER@$DEPLOY_HOST:/tmp/elder-rag-p9-projection-$GITHUB_RUN_ID.tar.gz"
 
       - name: Build, activate, and verify P9 content
         env:
@@ -103,7 +109,7 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "DEPLOY_PATH=$DEPLOY_PATH P9_SOURCE_ARCHIVE=/tmp/elder-rag-p9-sources-$GITHUB_RUN_ID.tar.gz bash -s" <<'REMOTE_SCRIPT'
+            "DEPLOY_PATH=$DEPLOY_PATH P9_SOURCE_ARCHIVE=/tmp/elder-rag-p9-projection-$GITHUB_RUN_ID.tar.gz bash -s" <<'REMOTE_SCRIPT'
           set -Eeuo pipefail
 
           cd "$DEPLOY_PATH"
@@ -123,34 +129,17 @@ jobs:
               *) echo "Refusing unsafe cleanup target: $sync_root" >&2 ;;
             esac
             case "$P9_SOURCE_ARCHIVE" in
-              /tmp/elder-rag-p9-sources-*.tar.gz) rm -f -- "$P9_SOURCE_ARCHIVE" ;;
+              /tmp/elder-rag-p9-projection-*.tar.gz) rm -f -- "$P9_SOURCE_ARCHIVE" ;;
               *) echo "Refusing unsafe archive cleanup target: $P9_SOURCE_ARCHIVE" >&2 ;;
             esac
           }
           trap cleanup EXIT
 
           test -s "$P9_SOURCE_ARCHIVE"
-          tar -xzf "$P9_SOURCE_ARCHIVE" -C "$sync_root"
-
           mkdir -p "$sync_root/quest-output"
+          tar -xzf "$P9_SOURCE_ARCHIVE" -C "$sync_root/quest-output"
           rag_build_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["active_build_id"])' "$ELDEN_RAG_ARTIFACTS_HOST_PATH/current-manifest.json")"
           test -d "$ELDEN_RAG_ARTIFACTS_HOST_PATH/$rag_build_id"
-
-          docker run --rm --user 0 \
-            -e PYTHONPATH=/workspace/src \
-            -v "$DEPLOY_PATH/src:/workspace/src:ro" \
-            -v "$DEPLOY_PATH/scripts:/workspace/scripts:ro" \
-            -v "$DEPLOY_PATH/config:/workspace/config:ro" \
-            -v "$DEPLOY_PATH/docs:/workspace/docs:ro" \
-            -v "$ELDEN_RAG_DATA_HOST_PATH/p0:/workspace/data/p0:ro" \
-            -v "$sync_root/questpath-lang:/workspace/data/sources/questpath-lang:ro" \
-            -v "$sync_root/er-quest-tracker:/workspace/data/sources/er-quest-tracker:ro" \
-            -v "$sync_root/quest-output:/workspace/artifacts/quest-p9:rw" \
-            -w /workspace \
-            elden-rag:public-demo \
-            python scripts/build_quest_skeletons.py \
-              --mode full \
-              --output /workspace/artifacts/quest-p9
 
           docker run --rm --user 0 \
             -e PYTHONPATH=/workspace/src \
