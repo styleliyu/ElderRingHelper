@@ -146,6 +146,7 @@ jobs:
             -e ELDEN_RAG_DATA_ROOT=/workspace/data \
             -v "$DEPLOY_PATH/src:/workspace/src:ro" \
             -v "$DEPLOY_PATH/schemas:/workspace/schemas:ro" \
+            -v "$DEPLOY_PATH/config/rag:/workspace/config/rag:ro" \
             -v "$ELDEN_RAG_DATA_HOST_PATH/p0:/workspace/data/p0:ro" \
             -v "$ELDEN_RAG_DATA_HOST_PATH/normalized:/workspace/data/normalized:ro" \
             -v "$ELDEN_RAG_DATA_HOST_PATH/sources/detail-structured:/workspace/data/sources/detail-structured:ro" \
