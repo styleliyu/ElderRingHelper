@@ -238,7 +238,7 @@ jobs:
           }
 
           export ELDEN_RAG_PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple
-          if ! docker compose build --pull; then
+          if ! docker compose build; then
             echo "Docker image build failed; the previous container was left untouched." >&2
             exit 1
           fi
