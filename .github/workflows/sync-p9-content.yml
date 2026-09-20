@@ -65,7 +65,7 @@ jobs:
           git -C "$source_root/er-quest-tracker" checkout --detach \
             a9d8542e5ae1625c29469ffe1bd789bb0209b446
           archive_file="$RUNNER_TEMP/elder-rag-p9-sources-$GITHUB_RUN_ID.tar.gz"
-          tar --exclude='.git' -czf "$archive_file" -C "$source_root" questpath-lang er-quest-tracker
+          tar -czf "$archive_file" -C "$source_root" questpath-lang er-quest-tracker
           test -s "$archive_file"
           echo "P9_SOURCE_ARCHIVE=$archive_file" >> "$GITHUB_ENV"
 
@@ -141,6 +141,7 @@ jobs:
             -v "$DEPLOY_PATH/src:/workspace/src:ro" \
             -v "$DEPLOY_PATH/scripts:/workspace/scripts:ro" \
             -v "$DEPLOY_PATH/config:/workspace/config:ro" \
+            -v "$DEPLOY_PATH/docs:/workspace/docs:ro" \
             -v "$ELDEN_RAG_DATA_HOST_PATH/p0:/workspace/data/p0:ro" \
             -v "$sync_root/questpath-lang:/workspace/data/sources/questpath-lang:ro" \
             -v "$sync_root/er-quest-tracker:/workspace/data/sources/er-quest-tracker:ro" \
