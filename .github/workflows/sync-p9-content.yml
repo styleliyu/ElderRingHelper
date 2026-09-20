@@ -13,7 +13,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: production-deploy
@@ -181,3 +181,14 @@ jobs:
             'http://127.0.0.1:18081/v1/entries/er%3Anpc%3A122800/detail' \
             | python3 -c 'import json,sys; d=json.load(sys.stdin); q=[s for s in d["sections"] if s.get("kind")=="questline"]; assert q and q[0]["availability"] in {"available","partial"} and q[0].get("data"); print("P9 questline verified:", q[0]["availability"], q[0]["data"]["quest_id"], len(q[0]["data"].get("stages", [])))'
           REMOTE_SCRIPT
+
+      - name: Delete temporary projection asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          P9_ASSET_ID: ${{ inputs.asset_id }}
+        run: |
+          curl --fail --silent --show-error \
+            --request DELETE \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${{ github.repository }}/releases/assets/$P9_ASSET_ID"
