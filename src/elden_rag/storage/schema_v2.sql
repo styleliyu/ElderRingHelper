@@ -361,6 +361,135 @@ CREATE TABLE recipe_ingredients (
     UNIQUE (build_id, recipe_id, source_entity_id)
 );
 
+-- Questline records are an additive, bounded detail projection.  Nested
+-- typed fields stay JSON so the public response can preserve the P3 evidence
+-- contract without copying source text; endpoint tables keep the navigable
+-- graph foreign-keyed and indexed.
+CREATE TABLE questlines (
+    quest_id TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    name_zh TEXT,
+    name_en TEXT,
+    character_names_json TEXT NOT NULL,
+    character_entity_ids_json TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope IN ('base_game', 'dlc')),
+    source_refs_json TEXT NOT NULL,
+    field_evidence_json TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility IN ('local_only', 'public_only')),
+    UNIQUE (build_id, quest_id)
+);
+
+CREATE TABLE questline_characters (
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    quest_id TEXT NOT NULL REFERENCES questlines(quest_id),
+    character_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    display_order INTEGER NOT NULL CHECK (display_order >= 0),
+    visibility TEXT NOT NULL CHECK (visibility IN ('local_only', 'public_only')),
+    PRIMARY KEY (build_id, quest_id, character_entity_id)
+);
+
+CREATE TABLE quest_stages (
+    stage_id TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    quest_id TEXT NOT NULL REFERENCES questlines(quest_id),
+    display_order INTEGER NOT NULL CHECK (display_order >= 0),
+    title_zh TEXT,
+    title_en TEXT,
+    recap_zh TEXT,
+    recap_en TEXT,
+    next_zh TEXT,
+    next_en TEXT,
+    hint_zh TEXT,
+    hint_en TEXT,
+    warning_zh TEXT,
+    warning_en TEXT,
+    conditions_json TEXT NOT NULL,
+    state_changes_json TEXT NOT NULL,
+    location_names_json TEXT NOT NULL,
+    location_entity_ids_json TEXT NOT NULL,
+    rewards_json TEXT NOT NULL,
+    script_verification_status TEXT NOT NULL CHECK (
+        script_verification_status IN ('unverified', 'partial', 'verified', 'conflicted')
+    ),
+    source_refs_json TEXT NOT NULL,
+    field_evidence_json TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility IN ('local_only', 'public_only')),
+    UNIQUE (build_id, stage_id),
+    UNIQUE (build_id, quest_id, display_order)
+);
+
+CREATE TABLE quest_transitions (
+    transition_id TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    quest_id TEXT NOT NULL REFERENCES questlines(quest_id),
+    from_stage_id TEXT NOT NULL REFERENCES quest_stages(stage_id),
+    to_stage_id TEXT REFERENCES quest_stages(stage_id),
+    transition_type TEXT NOT NULL CHECK (
+        transition_type IN ('normal', 'optional', 'exclusive', 'failure', 'terminal')
+    ),
+    condition_ids_json TEXT NOT NULL,
+    branch_group TEXT,
+    label_zh TEXT,
+    label_en TEXT,
+    source_refs_json TEXT NOT NULL,
+    field_evidence_json TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility IN ('local_only', 'public_only')),
+    UNIQUE (build_id, transition_id)
+);
+
+CREATE TABLE quest_dialogue_links (
+    dialogue_link_id TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    stage_id TEXT NOT NULL REFERENCES quest_stages(stage_id),
+    document_id TEXT NOT NULL,
+    speaker_entity_id TEXT REFERENCES entities(entity_id),
+    speaker_attribution TEXT NOT NULL CHECK (
+        speaker_attribution IN ('script', 'manual_review', 'unknown')
+    ),
+    source_refs_json TEXT NOT NULL,
+    field_evidence_json TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility IN ('local_only', 'public_only')),
+    UNIQUE (build_id, dialogue_link_id)
+);
+
+CREATE INDEX idx_questline_characters_entity
+ON questline_characters(build_id, character_entity_id, quest_id);
+CREATE INDEX idx_questlines_scope
+ON questlines(build_id, scope, quest_id);
+CREATE INDEX idx_quest_stages_quest_order
+ON quest_stages(build_id, quest_id, display_order, stage_id);
+CREATE INDEX idx_quest_transitions_from
+ON quest_transitions(build_id, quest_id, from_stage_id, transition_type, transition_id);
+CREATE INDEX idx_quest_transitions_to
+ON quest_transitions(build_id, quest_id, to_stage_id, transition_id);
+CREATE INDEX idx_quest_dialogue_stage
+ON quest_dialogue_links(build_id, stage_id, dialogue_link_id);
+
+-- Search-only quest projection.  This table intentionally contains only
+-- readable, bounded text and release-safe source labels.  Internal flags,
+-- script paths, evidence paths and full dialogue are never copied here.
+CREATE TABLE quest_search_documents (
+    search_doc_id TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    quest_id TEXT NOT NULL REFERENCES questlines(quest_id),
+    stage_id TEXT REFERENCES quest_stages(stage_id),
+    entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    scope TEXT NOT NULL CHECK (scope IN ('base_game', 'dlc')),
+    text_zh TEXT NOT NULL,
+    text_en TEXT NOT NULL,
+    search_text TEXT NOT NULL,
+    projection_fields_json TEXT NOT NULL,
+    evidence_levels_json TEXT NOT NULL,
+    source_labels_json TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility IN ('local_only', 'public_only')),
+    UNIQUE (build_id, quest_id, stage_id, entity_id)
+);
+
+CREATE INDEX idx_quest_search_entity
+ON quest_search_documents(build_id, entity_id, quest_id, stage_id);
+CREATE INDEX idx_quest_search_scope
+ON quest_search_documents(build_id, scope, visibility, quest_id, stage_id);
+
 CREATE VIRTUAL TABLE chunks_fts USING fts5(
     chunk_id UNINDEXED,
     text,

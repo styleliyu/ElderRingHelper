@@ -5,6 +5,15 @@ import type {
   DropRelationData,
   EntryIdentity,
   EvidenceItem,
+  QuestConditionData,
+  QuestDialogueLinkData,
+  QuestEntityLink,
+  QuestEvidence,
+  QuestlineData,
+  QuestRewardData,
+  QuestStageData,
+  QuestStateChangeData,
+  QuestTransitionData,
   SkillRecord,
   WeaponSkillSlot,
 } from "../api/types";
@@ -44,6 +53,10 @@ function text(value: unknown): string | null {
 }
 
 const AVAILABILITY_COPY = {
+  empty: ["暂无支线资料", "当前词条没有关联的支线流程。"],
+  restricted: ["当前资料范围未开放", "此部分支线资料未包含在当前可用的数据范围中。"],
+  unavailable: ["支线资料不可用", "当前构建没有提供可读取的支线投影。"],
+  error: ["支线资料读取失败", "支线区块暂时无法读取，其他词条资料不受影响。"],
   no_data: ["暂无资料", "资料库中还没有可靠内容；这里不会用 0 或猜测补齐。"],
   not_applicable: ["不适用于此词条", "这类词条不需要这部分资料。"],
   restricted_by_profile: ["当前资料范围未开放", "此部分未包含在当前可用的数据范围中。"],
@@ -51,7 +64,7 @@ const AVAILABILITY_COPY = {
 } as const;
 
 function unavailable(section: DetailSection): HTMLElement | null {
-  if (section.availability === "available") return null;
+  if (section.availability === "available" || section.availability === "partial") return null;
   const copy = AVAILABILITY_COPY[section.availability] ?? ["暂不可用", "这部分资料目前无法展示。"];
   const panel = element("div", `detail-availability detail-availability--${section.availability}`);
   panel.append(element("strong", undefined, copy[0]), element("p", undefined, copy[1]));
@@ -470,6 +483,196 @@ function drops(section: DetailSection): HTMLElement {
   return shell;
 }
 
+const QUEST_EVIDENCE_LABELS: Record<string, string> = {
+  guide: "攻略提示",
+  game_script: "游戏脚本已验证",
+  reviewed_derivation: "人工审核推导",
+  unknown: "尚未验证",
+};
+
+const QUEST_STATUS_LABELS: Record<string, string> = {
+  available: "已收录",
+  partial: "部分验证",
+  unverified: "攻略骨架 · 尚未验证",
+  verified: "游戏脚本已验证",
+  conflicted: "证据冲突",
+};
+
+const QUEST_TRANSITION_LABELS: Record<string, string> = {
+  normal: "后续步骤",
+  optional: "可选分支",
+  exclusive: "互斥分支",
+  failure: "失败分支",
+  terminal: "终止分支",
+};
+
+function questLink(link: QuestEntityLink): HTMLElement {
+  const anchor = element("a", "questline-link", link.name_zh ?? link.name_en ?? "相关词条");
+  anchor.href = entryHash(link.entity_id);
+  if (link.name_en && link.name_en !== link.name_zh) anchor.title = link.name_en;
+  return anchor;
+}
+
+function questEvidenceTags(parent: HTMLElement, values: QuestEvidence[]): void {
+  const levels = [...new Set(values.map((item) => item.level))];
+  if (!levels.length) return;
+  const tags = element("div", "detail-tag-list questline-evidence-tags");
+  for (const level of levels) {
+    tags.append(element("span", "detail-tag", QUEST_EVIDENCE_LABELS[level] ?? "证据状态待确认"));
+  }
+  parent.append(tags);
+}
+
+function questText(value: string | null | undefined): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function questLocalized(zh: string | null | undefined, en: string | null | undefined): string | null {
+  return questText(zh) ?? questText(en);
+}
+
+function questTextBlock(parent: HTMLElement, title: string, value: string | null, className?: string): void {
+  if (!value) return;
+  const block = element("div", className ?? "questline-block");
+  block.append(element("h4", undefined, title), element("p", undefined, value));
+  parent.append(block);
+}
+
+function questSimpleList<T>(
+  parent: HTMLElement,
+  title: string,
+  values: T[],
+  render: (value: T) => HTMLElement | null,
+): void {
+  const items = values.map(render).filter((value): value is HTMLElement => value !== null);
+  if (!items.length) return;
+  const block = element("div", "questline-block");
+  block.append(element("h4", undefined, title));
+  const list = element("ul", "questline-list");
+  for (const item of items) {
+    const listItem = element("li");
+    listItem.append(item);
+    list.append(listItem);
+  }
+  block.append(list);
+  parent.append(block);
+}
+
+function questConditionItem(condition: QuestConditionData): HTMLElement {
+  const item = element("span", undefined, questLocalized(condition.summary_zh, condition.summary_en) ?? "触发条件待确认");
+  item.className = "questline-list__text";
+  return item;
+}
+
+function questStateItem(change: QuestStateChangeData): HTMLElement {
+  const item = element("span", undefined, questLocalized(change.summary_zh, change.summary_en) ?? "状态变化待确认");
+  item.className = "questline-list__text";
+  return item;
+}
+
+function questRewardItem(reward: QuestRewardData): HTMLElement {
+  const item = element("span", "questline-list__text");
+  const name = reward.entity ? questLink(reward.entity) : element("span", undefined, questLocalized(reward.name_zh, reward.name_en) ?? "奖励名称待确认");
+  item.append(name);
+  if (reward.amount !== null && reward.amount !== undefined) item.append(element("span", "muted", ` × ${reward.amount}`));
+  if (reward.mapping_status !== "mapped") {
+    item.append(element("span", "detail-tag", reward.mapping_status === "ambiguous" ? "映射有歧义" : "实体待映射"));
+  }
+  return item;
+}
+
+function questDialogueItem(dialogue: QuestDialogueLinkData): HTMLElement {
+  const item = element("span", "questline-list__text");
+  item.append(element("span", undefined, "相关对话已关联"));
+  if (dialogue.speaker) {
+    item.append(element("span", "muted", " · 说话者："), questLink(dialogue.speaker));
+  } else {
+    item.append(element("span", "muted", " · 说话者待确认"));
+  }
+  item.append(element("span", "detail-tag", dialogue.speaker_attribution === "script" ? "脚本绑定" : dialogue.speaker_attribution === "manual_review" ? "人工审核" : "归属未知"));
+  return item;
+}
+
+function questTransitionItem(transition: QuestTransitionData): HTMLElement {
+  const item = element("span", "questline-list__text");
+  item.append(
+    element("span", "detail-tag", QUEST_TRANSITION_LABELS[transition.transition_type] ?? "分支"),
+    element("span", undefined, ` ${questLocalized(transition.label_zh, transition.label_en) ?? "按条件继续"}`),
+  );
+  return item;
+}
+
+function renderQuestStage(stage: QuestStageData): HTMLElement {
+  const card = element("li", "questline-stage");
+  const heading = element("div", "questline-stage__heading");
+  const title = questLocalized(stage.title_zh, stage.title_en) ?? "未命名阶段";
+  heading.append(element("h3", undefined, `${stage.display_order}. ${title}`));
+  heading.append(element("span", "detail-tag", QUEST_STATUS_LABELS[stage.script_verification_status] ?? "证据状态待确认"));
+  card.append(heading);
+  questTextBlock(card, "阶段回顾", questLocalized(stage.recap_zh, stage.recap_en));
+  questTextBlock(card, "下一步", questLocalized(stage.next_zh, stage.next_en));
+  questTextBlock(card, "提示", questLocalized(stage.hint_zh, stage.hint_en));
+  questTextBlock(card, "注意", questLocalized(stage.warning_zh, stage.warning_en), "questline-block questline-block--warning");
+  questSimpleList(card, "触发条件", stage.conditions, questConditionItem);
+  questSimpleList(card, "地点", stage.locations, questLink);
+  questSimpleList(card, "相关对话", stage.dialogue_links, questDialogueItem);
+  questSimpleList(card, "状态变化", stage.state_changes, questStateItem);
+  questSimpleList(card, "奖励", stage.rewards, questRewardItem);
+  questSimpleList(card, "后续分支", stage.transitions, questTransitionItem);
+  const evidence = [
+    ...stage.field_evidence,
+    ...stage.conditions.flatMap((item) => item.field_evidence),
+    ...stage.state_changes.flatMap((item) => item.field_evidence),
+    ...stage.rewards.flatMap((item) => item.field_evidence),
+    ...stage.dialogue_links.flatMap((item) => item.field_evidence),
+    ...stage.transitions.flatMap((item) => item.field_evidence),
+  ];
+  questEvidenceTags(card, evidence);
+  return card;
+}
+
+function questline(section: DetailSection, _entry: EntryIdentity): HTMLElement {
+  const shell = sectionShell("角色支线", section);
+  if (section.availability !== "available" && section.availability !== "partial") return shell;
+  const data = section.data as unknown as QuestlineData | null | undefined;
+  if (!data) {
+    shell.append(element("p", "muted", "当前没有可展示的支线阶段。"));
+    return shell;
+  }
+  const status = element("div", "questline-status");
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  status.append(
+    element("strong", undefined, section.availability === "partial" ? "支线骨架已接入，脚本证据仍不完整" : "支线流程已接入"),
+    element("span", "detail-tag", section.availability === "partial" ? "部分验证" : "已收录"),
+  );
+  if (section.reason) status.append(element("p", undefined, section.reason));
+  shell.append(status);
+
+  const heading = element("div", "questline-heading");
+  heading.append(element("h3", undefined, questLocalized(data.name_zh, data.name_en) ?? "未命名支线"));
+  heading.append(element("span", "detail-tag", data.scope === "dlc" ? "黄金树幽影" : "基础游戏"));
+  if (data.name_en && data.name_en !== data.name_zh) heading.append(element("p", "entry-name-en", data.name_en));
+  shell.append(heading);
+  if (data.characters.length) {
+    const characters = element("div", "questline-related");
+    characters.append(element("h4", undefined, "相关人物"));
+    for (const character of data.characters) characters.append(questLink(character));
+    shell.append(characters);
+  }
+  const stages = [...data.stages].sort((left, right) => left.display_order - right.display_order || left.stage_id.localeCompare(right.stage_id));
+  if (stages.length) {
+    const list = element("ol", "questline-stages");
+    list.setAttribute("aria-label", "支线阶段顺序");
+    for (const stage of stages) list.append(renderQuestStage(stage));
+    shell.append(list);
+  } else {
+    shell.append(element("p", "muted", "当前只有流程名称，阶段内容尚未接入。"));
+  }
+  questEvidenceTags(shell, data.field_evidence);
+  return shell;
+}
+
 function unknown(section: DetailSection): HTMLElement {
   const shell = sectionShell("其他资料", section);
   if (section.availability === "available") {
@@ -493,6 +696,7 @@ const SECTION_REGISTRY: Record<string, SectionRenderer> = {
   generic,
   skill,
   drops,
+  questline,
 };
 
 export function renderDetailSection(section: DetailSection, entry: EntryIdentity): HTMLElement {

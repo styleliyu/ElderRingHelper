@@ -52,6 +52,16 @@ from elden_rag.domain.entry_detail import (
     MaterialSection,
     OverviewData,
     OverviewSection,
+    QuestConditionData,
+    QuestDialogueLinkData,
+    QuestEntityLink,
+    QuestEvidence,
+    QuestlineData,
+    QuestlineSection,
+    QuestRewardData,
+    QuestStageData,
+    QuestStateChangeData,
+    QuestTransitionData,
     RelationshipSummaryData,
     RelationshipSummarySection,
     SpellData,
@@ -92,6 +102,7 @@ class EntryDetailService:
             "generic",
             "skill",
             "drops",
+            "questline",
         }
     )
     _ITEM_LIKE_TYPES: ClassVar[frozenset[str]] = frozenset(
@@ -335,6 +346,7 @@ class EntryDetailService:
             result.append("acquisition")
         if normalized_type == "character" and detail_kind == "character":
             result.append("relationship_summary")
+            result.append("questline")
         # Evidence is part of the stable shell even when its state is no_data.
         result.append("evidence")
         return tuple(result)
@@ -413,6 +425,10 @@ class EntryDetailService:
                 request,
                 entity.get("entity_id") or request.entity_id,
                 relations,
+            )
+            sections_by_kind["questline"] = self._questline_section(
+                request,
+                entity.get("entity_id") or request.entity_id,
             )
         sections_by_kind["evidence"] = self._evidence_section(
             request,
@@ -902,6 +918,502 @@ class EntryDetailService:
             ),
             source_refs=sources,
         )
+
+    def _questline_section(
+        self,
+        request: EntryDetailRequest,
+        entity_id: Any,
+    ) -> QuestlineSection:
+        """Project the bounded quest tables without exposing raw provenance."""
+
+        repository = getattr(self.search_service, "repository", None)
+        status_reader = getattr(repository, "questline_status_for_character", None)
+        if not callable(status_reader):
+            return QuestlineSection(
+                availability="unavailable",
+                context=self._context(request, None, ()),
+                data=None,
+                source_refs=(),
+                reason="questline projection is not available in this build",
+            )
+
+        try:
+            status = self._text(status_reader(str(entity_id))) or "error"
+        except Exception:
+            return QuestlineSection(
+                availability="error",
+                context=self._context(request, None, ()),
+                data=None,
+                source_refs=(),
+                reason="questline projection could not be read",
+            )
+        if status in {"unavailable", "empty", "restricted"}:
+            reasons = {
+                "unavailable": "questline projection is not available in this build",
+                "empty": "no questline is associated with this character",
+                "restricted": "questline data is restricted by the active profile",
+            }
+            return QuestlineSection(
+                availability=status,  # type: ignore[arg-type]
+                context=self._context(request, None, ()),
+                data=None,
+                source_refs=(),
+                reason=reasons[status],
+            )
+        if status != "available":
+            return QuestlineSection(
+                availability="error",
+                context=self._context(request, None, ()),
+                data=None,
+                source_refs=(),
+                reason="questline projection returned an invalid status",
+            )
+
+        reader = getattr(repository, "questlines_for_character", None)
+        if not callable(reader):
+            reader = getattr(repository, "get_questlines_for_character", None)
+        if not callable(reader):
+            return QuestlineSection(
+                availability="unavailable",
+                context=self._context(request, None, ()),
+                data=None,
+                source_refs=(),
+                reason="questline projection does not support character lookup",
+            )
+        try:
+            quest_rows = tuple(reader(str(entity_id)))
+            if not quest_rows:
+                return QuestlineSection(
+                    availability="empty",
+                    context=self._context(request, None, ()),
+                    data=None,
+                    source_refs=(),
+                    reason="no questline is associated with this character",
+                )
+            data, source_rows, partial = self._questline_data(repository, quest_rows)
+            sources = self._sources_for_rows(source_rows)
+        except Exception:
+            return QuestlineSection(
+                availability="error",
+                context=self._context(request, None, ()),
+                data=None,
+                source_refs=(),
+                reason="questline projection could not be composed",
+            )
+        return QuestlineSection(
+            availability="partial" if partial else "available",
+            context=self._context(request, source_rows[0] if source_rows else None, sources),
+            data=data,
+            source_refs=sources,
+            reason="some questline fields are not script-verified" if partial else None,
+        )
+
+    def _questline_data(
+        self,
+        repository: Any,
+        quest_rows: tuple[Any, ...],
+    ) -> tuple[QuestlineData, list[dict[str, Any]], bool]:
+        normalized_quests = [
+            row for value in quest_rows if (row := self._as_mapping(value)) is not None
+        ]
+        if not normalized_quests:
+            raise ValueError("questline repository returned no mappings")
+        stage_reader = getattr(repository, "quest_stages_for_quest", None)
+        transition_reader = getattr(repository, "quest_transitions_for_quest", None)
+        dialogue_reader = getattr(repository, "quest_dialogue_links_for_quest", None)
+        if not all(callable(item) for item in (stage_reader, transition_reader, dialogue_reader)):
+            raise ValueError("questline repository is missing nested readers")
+
+        stage_rows: list[dict[str, Any]] = []
+        transition_rows: list[dict[str, Any]] = []
+        dialogue_rows: list[dict[str, Any]] = []
+        for quest in normalized_quests:
+            quest_id = self._text(quest.get("quest_id"))
+            if not quest_id:
+                raise ValueError("questline row has no quest_id")
+            stage_rows.extend(
+                row
+                for value in tuple(stage_reader(quest_id))
+                if (row := self._as_mapping(value)) is not None
+            )
+            transition_rows.extend(
+                row
+                for value in tuple(transition_reader(quest_id))
+                if (row := self._as_mapping(value)) is not None
+            )
+            dialogue_rows.extend(
+                row
+                for value in tuple(dialogue_reader(quest_id))
+                if (row := self._as_mapping(value)) is not None
+            )
+
+        all_entity_ids: list[str] = []
+        for quest in normalized_quests:
+            all_entity_ids.extend(self._quest_texts(quest, "character_entity_ids"))
+        for stage in stage_rows:
+            all_entity_ids.extend(self._quest_texts(stage, "location_entity_ids"))
+            for reward in self._quest_mappings(stage, "rewards"):
+                reward_id = self._text(reward.get("entity_id"))
+                if reward_id:
+                    all_entity_ids.append(reward_id)
+        for dialogue in dialogue_rows:
+            speaker_id = self._text(dialogue.get("speaker_entity_id"))
+            if speaker_id:
+                all_entity_ids.append(speaker_id)
+        entity_rows = self._quest_entity_rows(repository, all_entity_ids)
+
+        transitions_by_stage: dict[str, list[dict[str, Any]]] = {}
+        for row in transition_rows:
+            stage_id = self._text(row.get("from_stage_id"))
+            if stage_id:
+                transitions_by_stage.setdefault(stage_id, []).append(row)
+        dialogues_by_stage: dict[str, list[dict[str, Any]]] = {}
+        for row in dialogue_rows:
+            stage_id = self._text(row.get("stage_id"))
+            if stage_id:
+                dialogues_by_stage.setdefault(stage_id, []).append(row)
+
+        stages_by_quest: dict[str, list[dict[str, Any]]] = {}
+        for row in stage_rows:
+            quest_id = self._text(row.get("quest_id"))
+            if quest_id:
+                stages_by_quest.setdefault(quest_id, []).append(row)
+        stages: list[QuestStageData] = []
+        partial = not stage_rows
+        for quest in normalized_quests:
+            quest_id = self._text(quest.get("quest_id")) or ""
+            quest_stages = sorted(
+                stages_by_quest.get(quest_id, ()),
+                key=lambda row: (
+                    self._quest_int(row.get("display_order"), default=0),
+                    self._text(row.get("stage_id")) or "",
+                ),
+            )
+            for row in quest_stages:
+                stage = self._quest_stage_data(
+                    row,
+                    entity_rows,
+                    dialogues_by_stage.get(self._text(row.get("stage_id")) or "", ()),
+                    transitions_by_stage.get(self._text(row.get("stage_id")) or "", ()),
+                )
+                stages.append(stage)
+                if stage.script_verification_status != "verified":
+                    partial = True
+
+        first = normalized_quests[0]
+        scope = self._text(first.get("scope"))
+        if scope not in {"base_game", "dlc"}:
+            raise ValueError("questline row has an invalid scope")
+        characters: list[QuestEntityLink] = []
+        names = self._quest_texts(first, "character_names")
+        for index, entity_id in enumerate(self._quest_texts(first, "character_entity_ids")):
+            link = self._quest_entity_link(
+                entity_id,
+                "character",
+                entity_rows,
+                fallback_name=names[index] if index < len(names) else None,
+            )
+            if link is not None:
+                characters.append(link)
+        data = QuestlineData(
+            quest_id=self._text(first.get("quest_id")) or "",
+            name_zh=self._safe_text(first.get("name_zh")),
+            name_en=self._safe_text(first.get("name_en")),
+            scope=scope,  # type: ignore[arg-type]
+            characters=tuple(characters),
+            stages=tuple(stages),
+            field_evidence=self._quest_evidence(first),
+        )
+        return data, [*normalized_quests, *stage_rows, *transition_rows, *dialogue_rows], partial
+
+    def _quest_stage_data(
+        self,
+        row: Mapping[str, Any],
+        entity_rows: Mapping[str, Mapping[str, Any]],
+        dialogue_rows: Iterable[Mapping[str, Any]],
+        transition_rows: Iterable[Mapping[str, Any]],
+    ) -> QuestStageData:
+        stage_id = self._text(row.get("stage_id"))
+        if not stage_id:
+            raise ValueError("quest stage row has no stage_id")
+        location_ids = self._quest_texts(row, "location_entity_ids")
+        location_names = self._quest_texts(row, "location_names")
+        locations = tuple(
+            link
+            for index, entity_id in enumerate(location_ids)
+            if (
+                link := self._quest_entity_link(
+                    entity_id,
+                    "location",
+                    entity_rows,
+                    fallback_name=location_names[index] if index < len(location_names) else None,
+                )
+            )
+        )
+        status = self._text(row.get("script_verification_status")) or "unverified"
+        if status not in {"unverified", "partial", "verified", "conflicted"}:
+            status = "unverified"
+        return QuestStageData(
+            stage_id=stage_id,
+            display_order=self._quest_int(row.get("display_order"), default=0),
+            title_zh=self._safe_text(row.get("title_zh")),
+            title_en=self._safe_text(row.get("title_en")),
+            recap_zh=self._safe_text(row.get("recap_zh")),
+            recap_en=self._safe_text(row.get("recap_en")),
+            next_zh=self._safe_text(row.get("next_zh")),
+            next_en=self._safe_text(row.get("next_en")),
+            hint_zh=self._safe_text(row.get("hint_zh")),
+            hint_en=self._safe_text(row.get("hint_en")),
+            warning_zh=self._safe_text(row.get("warning_zh")),
+            warning_en=self._safe_text(row.get("warning_en")),
+            script_verification_status=status,  # type: ignore[arg-type]
+            conditions=tuple(
+                condition
+                for value in self._quest_mappings(row, "conditions")
+                if (condition := self._quest_condition_data(value)) is not None
+            ),
+            state_changes=tuple(
+                change
+                for value in self._quest_mappings(row, "state_changes")
+                if (change := self._quest_state_change_data(value)) is not None
+            ),
+            locations=locations,
+            dialogue_links=tuple(
+                link
+                for value in dialogue_rows
+                if (link := self._quest_dialogue_data(value, entity_rows)) is not None
+            ),
+            rewards=tuple(
+                reward
+                for value in self._quest_mappings(row, "rewards")
+                if (reward := self._quest_reward_data(value, entity_rows)) is not None
+            ),
+            transitions=tuple(
+                transition
+                for value in transition_rows
+                if (transition := self._quest_transition_data(value)) is not None
+            ),
+            field_evidence=self._quest_evidence(row),
+        )
+
+    def _quest_condition_data(self, value: Mapping[str, Any]) -> QuestConditionData | None:
+        condition_id = self._text(value.get("condition_id"))
+        condition_type = self._text(value.get("condition_type"))
+        operator = self._text(value.get("operator")) or "unknown"
+        if not condition_id or not condition_type:
+            return None
+        return QuestConditionData(
+            condition_id=condition_id,
+            condition_type=condition_type,
+            summary_zh=self._safe_text(value.get("summary_zh")),
+            summary_en=self._safe_text(value.get("summary_en")),
+            operator=operator,
+            expected_value=self._safe_value(value.get("expected_value")),
+            field_evidence=self._quest_evidence(value),
+        )
+
+    def _quest_state_change_data(self, value: Mapping[str, Any]) -> QuestStateChangeData | None:
+        state_id = self._text(value.get("state_change_id"))
+        state_type = self._text(value.get("state_type"))
+        operation = self._text(value.get("operation")) or "unknown"
+        if not state_id or not state_type:
+            return None
+        return QuestStateChangeData(
+            state_change_id=state_id,
+            state_type=state_type,
+            operation=operation,
+            summary_zh=self._safe_text(value.get("summary_zh")),
+            summary_en=self._safe_text(value.get("summary_en")),
+            resulting_value=self._safe_value(value.get("resulting_value")),
+            field_evidence=self._quest_evidence(value),
+        )
+
+    def _quest_reward_data(
+        self,
+        value: Mapping[str, Any],
+        entity_rows: Mapping[str, Mapping[str, Any]],
+    ) -> QuestRewardData | None:
+        reward_id = self._text(value.get("reward_ref_id"))
+        mapping_status = self._text(value.get("mapping_status")) or "unmapped"
+        if not reward_id or mapping_status not in {"mapped", "unmapped", "ambiguous"}:
+            return None
+        entity_id = self._text(value.get("entity_id"))
+        entity = (
+            self._quest_entity_link(entity_id, "reward", entity_rows, fallback_name=self._text(value.get("name_zh")) or self._text(value.get("name_en")))
+            if entity_id and mapping_status == "mapped"
+            else None
+        )
+        amount = self._quest_int(value.get("amount"), default=0)
+        return QuestRewardData(
+            reward_ref_id=reward_id,
+            name_zh=self._safe_text(value.get("name_zh")),
+            name_en=self._safe_text(value.get("name_en")),
+            amount=amount if amount > 0 else None,
+            mapping_status=mapping_status,  # type: ignore[arg-type]
+            entity=entity,
+            field_evidence=self._quest_evidence(value),
+        )
+
+    def _quest_dialogue_data(
+        self,
+        value: Mapping[str, Any],
+        entity_rows: Mapping[str, Mapping[str, Any]],
+    ) -> QuestDialogueLinkData | None:
+        link_id = self._text(value.get("dialogue_link_id"))
+        document_id = self._text(value.get("document_id"))
+        attribution = self._text(value.get("speaker_attribution")) or "unknown"
+        if not link_id or not document_id or attribution not in {"script", "manual_review", "unknown"}:
+            return None
+        speaker_id = self._text(value.get("speaker_entity_id"))
+        speaker = (
+            self._quest_entity_link(speaker_id, "character", entity_rows)
+            if speaker_id
+            else None
+        )
+        return QuestDialogueLinkData(
+            dialogue_link_id=link_id,
+            document_id=document_id,
+            speaker_attribution=attribution,  # type: ignore[arg-type]
+            speaker=speaker,
+            field_evidence=self._quest_evidence(value),
+        )
+
+    def _quest_transition_data(
+        self,
+        value: Mapping[str, Any],
+    ) -> QuestTransitionData | None:
+        transition_id = self._text(value.get("transition_id"))
+        from_stage_id = self._text(value.get("from_stage_id"))
+        transition_type = self._text(value.get("transition_type"))
+        if not transition_id or not from_stage_id or transition_type not in {
+            "normal",
+            "optional",
+            "exclusive",
+            "failure",
+            "terminal",
+        }:
+            return None
+        return QuestTransitionData(
+            transition_id=transition_id,
+            from_stage_id=from_stage_id,
+            to_stage_id=self._text(value.get("to_stage_id")),
+            transition_type=transition_type,  # type: ignore[arg-type]
+            condition_ids=tuple(self._quest_texts(value, "condition_ids")),
+            branch_group=self._safe_text(value.get("branch_group")),
+            label_zh=self._safe_text(value.get("label_zh")),
+            label_en=self._safe_text(value.get("label_en")),
+            field_evidence=self._quest_evidence(value),
+        )
+
+    def _quest_evidence(self, row: Mapping[str, Any]) -> tuple[QuestEvidence, ...]:
+        values = self._quest_sequence(row.get("field_evidence"), key="field_evidence")
+        result: list[QuestEvidence] = []
+        for value in values:
+            mapping = self._as_mapping(value)
+            if mapping is None:
+                continue
+            evidence_id = self._text(mapping.get("evidence_id"))
+            field_path = self._text(mapping.get("field_path"))
+            if not evidence_id or not field_path:
+                continue
+            level = self._text(mapping.get("level")) or "unknown"
+            if level not in {"guide", "game_script", "reviewed_derivation", "unknown"}:
+                level = "unknown"
+            result.append(
+                QuestEvidence(
+                    evidence_id=evidence_id,
+                    field_path=field_path,
+                    level=level,  # type: ignore[arg-type]
+                    note=self._safe_text(mapping.get("note")),
+                    source_refs=self._source_refs(mapping),
+                )
+            )
+        return tuple(result)
+
+    def _quest_entity_rows(
+        self,
+        repository: Any,
+        entity_ids: Iterable[str],
+    ) -> dict[str, dict[str, Any]]:
+        ids = tuple(dict.fromkeys(value for value in entity_ids if value))
+        if not ids:
+            return {}
+        get_many = getattr(repository, "get_entities_many", None)
+        if callable(get_many):
+            values = get_many(ids)
+            if isinstance(values, Mapping):
+                return {
+                    str(key): row
+                    for key, value in values.items()
+                    if (row := self._as_mapping(value)) is not None
+                }
+        get_one = getattr(repository, "get_entity", None)
+        if not callable(get_one):
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+        for entity_id in ids:
+            row = self._as_mapping(get_one(entity_id))
+            if row is not None:
+                result[entity_id] = row
+        return result
+
+    def _quest_entity_link(
+        self,
+        entity_id: str | None,
+        role: str,
+        entity_rows: Mapping[str, Mapping[str, Any]],
+        *,
+        fallback_name: str | None = None,
+    ) -> QuestEntityLink | None:
+        if not entity_id:
+            return None
+        entity = entity_rows.get(entity_id, {})
+        name_zh = self._safe_text(entity.get("name_zh")) or fallback_name
+        name_en = self._safe_text(entity.get("name_en"))
+        if not name_zh and not name_en:
+            return None
+        return QuestEntityLink(
+            entity_id=entity_id,
+            role=role,  # type: ignore[arg-type]
+            name_zh=name_zh,
+            name_en=name_en,
+        )
+
+    @classmethod
+    def _quest_mappings(cls, row: Mapping[str, Any], key: str) -> tuple[dict[str, Any], ...]:
+        return tuple(
+            mapping
+            for value in cls._quest_sequence(row.get(key), key=key)
+            if (mapping := cls._as_mapping(value)) is not None
+        )
+
+    @classmethod
+    def _quest_texts(cls, row: Mapping[str, Any], key: str) -> tuple[str, ...]:
+        return tuple(
+            text
+            for value in cls._quest_sequence(row.get(key), key=key)
+            if (text := cls._text(value)) is not None
+        )
+
+    @classmethod
+    def _quest_sequence(cls, value: Any, *, key: str) -> tuple[Any, ...]:
+        if isinstance(value, str):
+            import json
+
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError:
+                return ()
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return tuple(value)
+        return ()
+
+    @staticmethod
+    def _quest_int(value: Any, *, default: int) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
 
     def _evidence_section(
         self,

@@ -44,6 +44,406 @@ class SourceRef(StrictModel):
     usage_restrictions: str = Field(min_length=1)
 
 
+QuestEvidenceLevel = Literal[
+    "guide",
+    "game_script",
+    "reviewed_derivation",
+    "unknown",
+]
+
+
+class QuestFieldEvidence(StrictModel):
+    evidence_id: str = Field(pattern=r"^er:quest-evidence:[a-z0-9][a-z0-9._:-]*$")
+    field_path: str = Field(min_length=1)
+    level: QuestEvidenceLevel
+    source_refs: tuple[SourceRef, ...] = ()
+    note: str | None = None
+
+    @model_validator(mode="after")
+    def preserve_unknown_boundary(self) -> "QuestFieldEvidence":
+        if self.level == "unknown":
+            if self.source_refs:
+                raise ValueError("unknown evidence cannot cite a source")
+        elif not self.source_refs:
+            raise ValueError("non-unknown evidence requires at least one source")
+        if self.level == "game_script" and any(
+            source.kind != "fact" for source in self.source_refs
+        ):
+            raise ValueError("game-script evidence must use fact sources")
+        return self
+
+
+def _evidence_by_path(
+    evidence: tuple[QuestFieldEvidence, ...],
+) -> dict[str, QuestFieldEvidence]:
+    result: dict[str, QuestFieldEvidence] = {}
+    for item in evidence:
+        if item.field_path in result:
+            raise ValueError(f"duplicate field evidence: {item.field_path}")
+        result[item.field_path] = item
+    return result
+
+
+def _require_evidence_paths(
+    evidence: tuple[QuestFieldEvidence, ...], required: set[str]
+) -> dict[str, QuestFieldEvidence]:
+    indexed = _evidence_by_path(evidence)
+    missing = sorted(required - set(indexed))
+    if missing:
+        raise ValueError("missing field evidence: " + ", ".join(missing))
+    unexpected = sorted(set(indexed) - required)
+    if unexpected:
+        raise ValueError("unexpected field evidence: " + ", ".join(unexpected))
+    return indexed
+
+
+def _require_bound_evidence_sources(
+    source_refs: tuple[SourceRef, ...], evidence: tuple[QuestFieldEvidence, ...]
+) -> None:
+    declared = {
+        (source.source_id, source.path, source.revision) for source in source_refs
+    }
+    unbound = sorted(
+        {
+            (source.source_id, source.path, source.revision)
+            for item in evidence
+            for source in item.source_refs
+            if (source.source_id, source.path, source.revision) not in declared
+        }
+    )
+    if unbound:
+        raise ValueError("field evidence cites a source absent from source_refs")
+
+
+class QuestCondition(StrictModel):
+    condition_id: str = Field(pattern=r"^er:quest-condition:[a-z0-9][a-z0-9._:-]*$")
+    condition_type: Literal[
+        "guide_instruction",
+        "event_flag",
+        "world_state",
+        "item_state",
+        "boss_state",
+        "dialogue_choice",
+        "unknown",
+    ]
+    summary_zh: str | None = None
+    summary_en: str | None = None
+    operator: Literal[
+        "is_true",
+        "is_false",
+        "equals",
+        "not_equals",
+        "greater_or_equal",
+        "less_or_equal",
+        "unknown",
+    ] = "unknown"
+    expected_value: str | int | bool | None = None
+    internal_ref: str | None = None
+    field_evidence: tuple[QuestFieldEvidence, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_supported_assertion(self) -> "QuestCondition":
+        if not self.summary_zh and not self.summary_en and not self.internal_ref:
+            raise ValueError("quest condition requires a summary or internal reference")
+        required = {"condition_type"}
+        if self.summary_zh:
+            required.add("summary_zh")
+        if self.summary_en:
+            required.add("summary_en")
+        if self.internal_ref:
+            required.add("internal_ref")
+        if self.operator != "unknown":
+            required.add("operator")
+        if self.expected_value is not None:
+            required.add("expected_value")
+        indexed = _require_evidence_paths(self.field_evidence, required)
+        if self.condition_type not in {"guide_instruction", "unknown"} and not any(
+            item.level == "game_script" for item in indexed.values()
+        ):
+            raise ValueError("concrete trigger conditions require game-script evidence")
+        if self.internal_ref and indexed["internal_ref"].level != "game_script":
+            raise ValueError("internal trigger references require game-script evidence")
+        return self
+
+
+class QuestStateChange(StrictModel):
+    state_change_id: str = Field(pattern=r"^er:quest-state:[a-z0-9][a-z0-9._:-]*$")
+    state_type: Literal[
+        "event_flag",
+        "world_state",
+        "item_state",
+        "npc_state",
+        "quest_state",
+        "guide_outcome",
+        "unknown",
+    ]
+    operation: Literal["set", "clear", "increment", "decrement", "assign", "unknown"]
+    summary_zh: str | None = None
+    summary_en: str | None = None
+    resulting_value: str | int | bool | None = None
+    internal_ref: str | None = None
+    field_evidence: tuple[QuestFieldEvidence, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_supported_assertion(self) -> "QuestStateChange":
+        if not self.summary_zh and not self.summary_en and not self.internal_ref:
+            raise ValueError("quest state change requires a summary or internal reference")
+        required = {"state_type", "operation"}
+        if self.summary_zh:
+            required.add("summary_zh")
+        if self.summary_en:
+            required.add("summary_en")
+        if self.internal_ref:
+            required.add("internal_ref")
+        if self.resulting_value is not None:
+            required.add("resulting_value")
+        indexed = _require_evidence_paths(self.field_evidence, required)
+        if self.state_type not in {"guide_outcome", "unknown"} and not any(
+            item.level == "game_script" for item in indexed.values()
+        ):
+            raise ValueError("concrete state changes require game-script evidence")
+        if self.internal_ref and indexed["internal_ref"].level != "game_script":
+            raise ValueError("internal state references require game-script evidence")
+        return self
+
+
+class QuestRewardRef(StrictModel):
+    reward_ref_id: str = Field(pattern=r"^er:quest-reward:[a-z0-9][a-z0-9._:-]*$")
+    entity_id: str | None = Field(default=None, pattern=r"^er:[^:]+:.+$")
+    name_zh: str | None = None
+    name_en: str | None = None
+    amount: int | None = Field(default=None, ge=1)
+    mapping_status: Literal["mapped", "unmapped", "ambiguous"]
+    field_evidence: tuple[QuestFieldEvidence, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def preserve_mapping_boundary(self) -> "QuestRewardRef":
+        if not self.name_zh and not self.name_en:
+            raise ValueError("quest reward requires a source name")
+        if self.mapping_status == "mapped" and not self.entity_id:
+            raise ValueError("mapped quest rewards require an entity ID")
+        if self.mapping_status != "mapped" and self.entity_id:
+            raise ValueError("unmapped or ambiguous rewards cannot bind an entity")
+        required = {"mapping_status"}
+        if self.name_zh:
+            required.add("name_zh")
+        if self.name_en:
+            required.add("name_en")
+        if self.entity_id:
+            required.add("entity_id")
+        if self.amount is not None:
+            required.add("amount")
+        _require_evidence_paths(self.field_evidence, required)
+        return self
+
+
+class Questline(StrictModel):
+    schema_version: Literal[1]
+    quest_id: str = Field(pattern=r"^er:quest:[a-z0-9][a-z0-9._-]*$")
+    name_zh: str | None = None
+    name_en: str | None = None
+    character_names: tuple[str, ...] = Field(min_length=1)
+    character_entity_ids: tuple[str, ...] = ()
+    scope: Literal["base_game", "dlc"]
+    source_refs: tuple[SourceRef, ...] = Field(min_length=1)
+    field_evidence: tuple[QuestFieldEvidence, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def preserve_quest_identity(self) -> "Questline":
+        if not self.name_zh and not self.name_en:
+            raise ValueError("questline requires at least one name")
+        if len(set(self.character_names)) != len(self.character_names):
+            raise ValueError("questline character names must be unique")
+        if len(set(self.character_entity_ids)) != len(self.character_entity_ids):
+            raise ValueError("questline character entity IDs must be unique")
+        required = {"character_names", "scope"}
+        if self.name_zh:
+            required.add("name_zh")
+        if self.name_en:
+            required.add("name_en")
+        if self.character_entity_ids:
+            required.add("character_entity_ids")
+        _require_evidence_paths(self.field_evidence, required)
+        _require_bound_evidence_sources(self.source_refs, self.field_evidence)
+        return self
+
+
+class QuestStage(StrictModel):
+    schema_version: Literal[1]
+    stage_id: str = Field(
+        pattern=r"^er:quest:[a-z0-9][a-z0-9._-]*:stage:[a-z0-9][a-z0-9._-]*$"
+    )
+    quest_id: str = Field(pattern=r"^er:quest:[a-z0-9][a-z0-9._-]*$")
+    display_order: int = Field(ge=0)
+    title_zh: str | None = None
+    title_en: str | None = None
+    recap_zh: str | None = None
+    recap_en: str | None = None
+    next_zh: str | None = None
+    next_en: str | None = None
+    hint_zh: str | None = None
+    hint_en: str | None = None
+    warning_zh: str | None = None
+    warning_en: str | None = None
+    conditions: tuple[QuestCondition, ...] = ()
+    state_changes: tuple[QuestStateChange, ...] = ()
+    location_names: tuple[str, ...] = ()
+    location_entity_ids: tuple[str, ...] = ()
+    rewards: tuple[QuestRewardRef, ...] = ()
+    script_verification_status: Literal["unverified", "partial", "verified", "conflicted"]
+    source_refs: tuple[SourceRef, ...] = Field(min_length=1)
+    field_evidence: tuple[QuestFieldEvidence, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def preserve_stage_identity_and_evidence(self) -> "QuestStage":
+        if not self.stage_id.startswith(self.quest_id + ":stage:"):
+            raise ValueError("stage ID must be namespaced by quest ID")
+        if not self.title_zh and not self.title_en:
+            raise ValueError("quest stage requires at least one title")
+        if len(set(self.location_entity_ids)) != len(self.location_entity_ids):
+            raise ValueError("quest stage location entity IDs must be unique")
+        required: set[str] = {"display_order", "script_verification_status"}
+        for field_name in (
+            "title_zh",
+            "title_en",
+            "recap_zh",
+            "recap_en",
+            "next_zh",
+            "next_en",
+            "hint_zh",
+            "hint_en",
+            "warning_zh",
+            "warning_en",
+        ):
+            if getattr(self, field_name):
+                required.add(field_name)
+        if self.location_names:
+            required.add("location_names")
+        if self.location_entity_ids:
+            required.add("location_entity_ids")
+        indexed = _require_evidence_paths(self.field_evidence, required)
+        nested_evidence = [
+            evidence
+            for item in (*self.conditions, *self.state_changes, *self.rewards)
+            for evidence in item.field_evidence
+        ]
+        has_script = any(
+            item.level == "game_script" for item in (*indexed.values(), *nested_evidence)
+        )
+        if self.script_verification_status in {"partial", "verified"} and not has_script:
+            raise ValueError("script-verified stages require game-script evidence")
+        condition_ids = [item.condition_id for item in self.conditions]
+        state_ids = [item.state_change_id for item in self.state_changes]
+        reward_ids = [item.reward_ref_id for item in self.rewards]
+        for label, values in (
+            ("condition", condition_ids),
+            ("state change", state_ids),
+            ("reward", reward_ids),
+        ):
+            if len(set(values)) != len(values):
+                raise ValueError(f"quest stage {label} IDs must be unique")
+        _require_bound_evidence_sources(
+            self.source_refs,
+            tuple(
+                item
+                for record in (
+                    *self.conditions,
+                    *self.state_changes,
+                    *self.rewards,
+                )
+                for item in record.field_evidence
+            )
+            + self.field_evidence,
+        )
+        return self
+
+
+class QuestTransition(StrictModel):
+    schema_version: Literal[1]
+    transition_id: str = Field(
+        pattern=r"^er:quest-transition:[a-z0-9][a-z0-9._:-]*$"
+    )
+    quest_id: str = Field(pattern=r"^er:quest:[a-z0-9][a-z0-9._-]*$")
+    from_stage_id: str = Field(
+        pattern=r"^er:quest:[a-z0-9][a-z0-9._-]*:stage:[a-z0-9][a-z0-9._-]*$"
+    )
+    to_stage_id: str | None = Field(
+        default=None,
+        pattern=r"^er:quest:[a-z0-9][a-z0-9._-]*:stage:[a-z0-9][a-z0-9._-]*$",
+    )
+    transition_type: Literal["normal", "optional", "exclusive", "failure", "terminal"]
+    condition_ids: tuple[str, ...] = ()
+    branch_group: str | None = None
+    label_zh: str | None = None
+    label_en: str | None = None
+    source_refs: tuple[SourceRef, ...] = Field(min_length=1)
+    field_evidence: tuple[QuestFieldEvidence, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def preserve_explicit_branch_semantics(self) -> "QuestTransition":
+        if self.transition_type == "terminal":
+            if self.to_stage_id is not None:
+                raise ValueError("terminal transitions cannot have a target stage")
+        elif self.to_stage_id is None:
+            raise ValueError("non-terminal transitions require a target stage")
+        if self.transition_type == "exclusive" and not self.branch_group:
+            raise ValueError("exclusive transitions require a branch group")
+        if self.transition_type != "exclusive" and self.branch_group:
+            raise ValueError("only exclusive transitions may declare a branch group")
+        if len(set(self.condition_ids)) != len(self.condition_ids):
+            raise ValueError("transition condition IDs must be unique")
+        required = {"from_stage_id", "transition_type"}
+        if self.to_stage_id:
+            required.add("to_stage_id")
+        if self.condition_ids:
+            required.add("condition_ids")
+        if self.branch_group:
+            required.add("branch_group")
+        if self.label_zh:
+            required.add("label_zh")
+        if self.label_en:
+            required.add("label_en")
+        _require_evidence_paths(self.field_evidence, required)
+        _require_bound_evidence_sources(self.source_refs, self.field_evidence)
+        return self
+
+
+class QuestDialogueLink(StrictModel):
+    schema_version: Literal[1]
+    dialogue_link_id: str = Field(
+        pattern=r"^er:quest-dialogue:[a-z0-9][a-z0-9._:-]*$"
+    )
+    stage_id: str = Field(
+        pattern=r"^er:quest:[a-z0-9][a-z0-9._-]*:stage:[a-z0-9][a-z0-9._-]*$"
+    )
+    document_id: str = Field(min_length=1)
+    speaker_entity_id: str | None = Field(default=None, pattern=r"^er:[^:]+:.+$")
+    speaker_attribution: Literal["script", "manual_review", "unknown"]
+    source_refs: tuple[SourceRef, ...] = Field(min_length=1)
+    field_evidence: tuple[QuestFieldEvidence, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def preserve_dialogue_attribution_boundary(self) -> "QuestDialogueLink":
+        required = {"stage_id", "document_id", "speaker_attribution"}
+        if self.speaker_entity_id:
+            required.add("speaker_entity_id")
+        indexed = _require_evidence_paths(self.field_evidence, required)
+        document_level = indexed["document_id"].level
+        if document_level not in {"game_script", "reviewed_derivation"}:
+            raise ValueError("precise dialogue links require script or reviewed evidence")
+        if self.speaker_attribution == "unknown":
+            if self.speaker_entity_id is not None:
+                raise ValueError("unknown dialogue speakers cannot bind an entity")
+        elif self.speaker_entity_id is None:
+            raise ValueError("attributed dialogue speakers require an entity")
+        if self.speaker_attribution == "script" and indexed["speaker_entity_id"].level != "game_script":
+            raise ValueError("script speaker attribution requires game-script evidence")
+        if self.speaker_attribution == "manual_review" and indexed["speaker_entity_id"].level != "reviewed_derivation":
+            raise ValueError("manual speaker attribution requires reviewed evidence")
+        _require_bound_evidence_sources(self.source_refs, self.field_evidence)
+        return self
+
+
 class Entity(StrictModel):
     schema_version: Literal[1]
     entity_id: str = Field(pattern=r"^er:[^:]+:.+$")
@@ -317,4 +717,8 @@ class P0DomainContract(StrictModel):
     weapon_skill_bindings: tuple[WeaponSkillBinding, ...] = ()
     skill_reference_values: tuple[SkillReferenceValue, ...] = ()
     creature_drop_relations: tuple[CreatureDropRelation, ...] = ()
+    questlines: tuple[Questline, ...] = ()
+    quest_stages: tuple[QuestStage, ...] = ()
+    quest_transitions: tuple[QuestTransition, ...] = ()
+    quest_dialogue_links: tuple[QuestDialogueLink, ...] = ()
     documents: tuple[TextDocument, ...]

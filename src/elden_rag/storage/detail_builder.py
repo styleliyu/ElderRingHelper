@@ -8,10 +8,11 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
+import unicodedata
 
 from pydantic import Field
 
@@ -22,6 +23,11 @@ from elden_rag.ingest.detail_mechanics import (
     DetailParamImporter,
 )
 from elden_rag.ingest.recipes import RecipeImporter
+from elden_rag.ingest.quest_detail import (
+    QuestDetailImport,
+    QuestDetailImporter,
+    quest_record_visibility,
+)
 from elden_rag.ingest.structured_data import StructuredDataImporter
 from elden_rag.storage.sqlite_builder import (
     BuildInputError,
@@ -49,6 +55,72 @@ _DEFAULT_RECIPE_SOURCE_MANIFEST = (
     _ROOT / "data" / "sources" / "detail-structured" / "source_manifest.json"
 )
 DETAIL_QUALITY_SCHEMA_VERSION = "p5-detail-quality-v1"
+QUEST_SEARCH_PROJECTION_VERSION = "p4-t2-controlled-v1"
+
+
+def _quest_search_part(value: Any) -> str:
+    return " ".join(unicodedata.normalize("NFKC", str(value or "")).split())
+
+
+def _quest_search_join(values: Iterable[Any]) -> str:
+    return " ".join(
+        part
+        for value in values
+        if (part := _quest_search_part(value))
+    )
+
+
+def _quest_search_source_labels(records: Iterable[Any]) -> tuple[dict[str, str], ...]:
+    labels: dict[tuple[str, str, str], dict[str, str]] = {}
+    for record in records:
+        source_refs = list(getattr(record, "source_refs", ()))
+        evidence = list(getattr(record, "field_evidence", ()))
+        if hasattr(record, "conditions"):
+            evidence.extend(
+                item
+                for nested in (
+                    *getattr(record, "conditions", ()),
+                    *getattr(record, "state_changes", ()),
+                    *getattr(record, "rewards", ()),
+                )
+                for item in getattr(nested, "field_evidence", ())
+            )
+        for item in evidence:
+            source_refs.extend(getattr(item, "source_refs", ()))
+        for source in source_refs:
+            source_id = _quest_search_part(getattr(source, "source_id", ""))
+            revision = _quest_search_part(getattr(source, "revision", ""))
+            kind = _quest_search_part(getattr(source, "kind", ""))
+            if source_id:
+                key = (source_id, revision, kind)
+                labels[key] = {
+                    "source_id": source_id,
+                    "revision": revision,
+                    "kind": kind,
+                }
+    return tuple(labels[key] for key in sorted(labels))
+
+
+def _quest_search_evidence_levels(records: Iterable[Any]) -> tuple[str, ...]:
+    levels: set[str] = set()
+    for record in records:
+        evidence = list(getattr(record, "field_evidence", ()))
+        if hasattr(record, "conditions"):
+            evidence.extend(
+                item
+                for nested in (
+                    *getattr(record, "conditions", ()),
+                    *getattr(record, "state_changes", ()),
+                    *getattr(record, "rewards", ()),
+                )
+                for item in getattr(nested, "field_evidence", ())
+            )
+        levels.update(
+            _quest_search_part(getattr(item, "level", "unknown"))
+            for item in evidence
+            if _quest_search_part(getattr(item, "level", "unknown"))
+        )
+    return tuple(sorted(levels))
 
 
 class DetailDataQualityReport(StrictModel):
@@ -65,6 +137,7 @@ class DetailDataQualityReport(StrictModel):
     crafting: dict[str, int | bool]
     relations: dict[str, int]
     structured_data: dict[str, int] = Field(default_factory=dict)
+    quest: dict[str, Any] = Field(default_factory=dict)
     rag_baseline: dict[str, Any]
     public_boundary: dict[str, int]
 
@@ -85,6 +158,7 @@ class DetailSQLiteBuildManifest(StrictModel):
     detail_input_manifest: dict[str, Any]
     structured_input_manifest: dict[str, Any] | None = None
     recipe_input_manifest: dict[str, Any] | None = None
+    quest_input_manifest: dict[str, Any] | None = None
     source_artifacts: tuple[dict[str, Any], ...]
     counts: dict[str, int]
     table_hashes: dict[str, str] = Field(min_length=1)
@@ -130,6 +204,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         unlinked_outputs_path: Path | str | None = None,
         recipe_source_manifest_path: Path | str | None = None,
         verify_recipe_hash: bool = True,
+        quest_root: Path | str | None = None,
         schema_sql_path: Path | str | None = None,
         lexical_config_path: Path | str | None = None,
     ) -> None:
@@ -156,6 +231,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             source_manifest_path=source_manifest_path,
             verify_hash=verify_param_hash,
         )
+        self.quest_importer = QuestDetailImporter(quest_root)
         self.recipe_importer = None
         if include_crafting or any(
             value is not None
@@ -199,6 +275,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 f"first={first.entity_id}: {first.reason}"
             )
         structured_import = self.structured_importer.load(entities=entities)
+        quest_import = self.quest_importer.load(
+            entities=entities,
+            document_ids=(document.id for document in assets.snapshot.documents),
+        )
 
         p0_input_manifest = _content_input_manifest(assets.snapshot.report.input_manifest)
         build_id = self._detail_build_id(
@@ -206,6 +286,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             detail_import,
             structured_import,
             recipe_import,
+            quest_import,
             p0_input_manifest=p0_input_manifest,
         )
         build_snapshot = replace(assets.snapshot, entities=entities)
@@ -213,8 +294,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         source_catalog = _SourceCatalog(build_id)
         rows = self._prepare_rows(build_assets, source_catalog)
         source_catalog.add_ref(self._local_source_ref())
+        self._register_quest_sources(quest_import, source_catalog)
         if self.recipe_importer is not None:
             source_catalog.add_refs(self.recipe_importer.source_refs)
+        self._add_quest_rows(rows, build_id, quest_import)
         rows["sources"] = list(source_catalog.rows.values())
         rows["detail_records"] = [
             self._detail_record_row(build_id, record)
@@ -258,6 +341,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             detail_import=detail_import,
             structured_import=structured_import,
             recipe_import=recipe_import,
+            quest_import=quest_import,
             counts=counts,
             table_hashes=table_hashes,
             rag_baseline=rag_baseline,
@@ -265,7 +349,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         quality_bytes = (quality_report.model_dump_json(indent=2) + "\n").encode("utf-8")
         quality_report_sha256 = hashlib.sha256(quality_bytes).hexdigest()
         schema_bytes = self.schema_sql_path.read_bytes()
-        source_artifacts = self._source_artifacts(assets)
+        source_artifacts = (*self._source_artifacts(assets), *quest_import.source_artifacts)
         semantic_payload = {
             "schema_version": DETAIL_DATABASE_SCHEMA_VERSION,
             "build_id": build_id,
@@ -282,6 +366,9 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 "structured_rules_version": structured_import.manifest.rules_version,
                 "contexts": list(self.detail_importer.contexts),
                 "crafting_enabled": recipe_import is not None,
+                "quest_enabled": quest_import.enabled,
+                "quest_search_enabled": quest_import.enabled,
+                "quest_search_projection_version": QUEST_SEARCH_PROJECTION_VERSION,
             },
             "input_manifest": p0_input_manifest,
             "detail_input_manifest": detail_import.manifest.model_dump(mode="json"),
@@ -293,6 +380,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         }
         if recipe_import is not None:
             semantic_payload["recipe_input_manifest"] = recipe_import.manifest.model_dump(mode="json")
+        if quest_import.enabled:
+            semantic_payload["quest_input_manifest"] = quest_import.input_manifest
         manifest_sha256 = hashlib.sha256(_canonical(semantic_payload).encode("utf-8")).hexdigest()
 
         self.output_root.mkdir(parents=True, exist_ok=True)
@@ -345,6 +434,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         detail_import: Any,
         structured_import: Any,
         recipe_import: Any | None = None,
+        quest_import: QuestDetailImport | None = None,
         *,
         p0_input_manifest: Mapping[str, Any] | None = None,
     ) -> str:
@@ -366,6 +456,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             seed["recipe_input_manifest"] = recipe_import.manifest.model_dump(mode="json")
             seed["recipes"] = [recipe.recipe_id for recipe in recipe_import.recipes]
             seed["recipe_edges"] = [edge.relation_id for edge in recipe_import.edges]
+        if quest_import is not None:
+            seed["quest_input_manifest"] = quest_import.input_manifest
+            seed["quest_counts"] = quest_import.counts
+            seed["quest_search_projection_version"] = QUEST_SEARCH_PROJECTION_VERSION
         return "p5-" + hashlib.sha256(_canonical(seed).encode("utf-8")).hexdigest()[:16]
 
     def _rag_baseline(self, assets: _LoadedAssets) -> dict[str, Any]:
@@ -430,6 +524,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         detail_import: Any,
         structured_import: Any,
         recipe_import: Any | None,
+        quest_import: QuestDetailImport,
         counts: dict[str, int],
         table_hashes: dict[str, str],
         rag_baseline: dict[str, Any],
@@ -552,6 +647,38 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             "local_only_structured_facts": len(structured_import.facts),
             "public_only_structured_entities": 0,
             "public_only_structured_facts": 0,
+            "local_only_questlines": sum(
+                quest_record_visibility(record) == "local_only"
+                for record in quest_import.questlines
+            ),
+            "public_only_questlines": sum(
+                quest_record_visibility(record) == "public_only"
+                for record in quest_import.questlines
+            ),
+            "local_only_quest_stages": sum(
+                quest_record_visibility(record) == "local_only"
+                for record in quest_import.quest_stages
+            ),
+            "public_only_quest_stages": sum(
+                quest_record_visibility(record) == "public_only"
+                for record in quest_import.quest_stages
+            ),
+            "local_only_quest_transitions": sum(
+                quest_record_visibility(record) == "local_only"
+                for record in quest_import.quest_transitions
+            ),
+            "public_only_quest_transitions": sum(
+                quest_record_visibility(record) == "public_only"
+                for record in quest_import.quest_transitions
+            ),
+            "local_only_quest_dialogue_links": sum(
+                quest_record_visibility(record) == "local_only"
+                for record in quest_import.quest_dialogue_links
+            ),
+            "public_only_quest_dialogue_links": sum(
+                quest_record_visibility(record) == "public_only"
+                for record in quest_import.quest_dialogue_links
+            ),
         }
         if any(
             public_boundary[key]
@@ -574,6 +701,26 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             **structured_import.counts,
             **{f"issue_{key}": value for key, value in sorted(issue_counts.items())},
         }
+        quest_summary = {
+            "enabled": quest_import.enabled,
+            **quest_import.counts,
+            "search_documents": counts.get("quest_search_documents", 0),
+            "search_projection_version": QUEST_SEARCH_PROJECTION_VERSION,
+            "base_game_questlines": sum(
+                item.scope == "base_game" for item in quest_import.questlines
+            ),
+            "dlc_questlines": sum(
+                item.scope == "dlc" for item in quest_import.questlines
+            ),
+            "stages_with_script_evidence": sum(
+                item.script_verification_status in {"partial", "verified", "conflicted"}
+                for item in quest_import.quest_stages
+            ),
+            "unverified_stages": sum(
+                item.script_verification_status == "unverified"
+                for item in quest_import.quest_stages
+            ),
+        }
 
         return DetailDataQualityReport(
             build_id=build_id,
@@ -590,11 +737,14 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 "local_visibility_boundary_verified",
                 "structured_sources_and_relations_verified",
                 "structured_canonical_dedup_verified",
+                "quest_projection_verified",
+                "quest_search_projection_verified",
             ),
             mechanics_goldens=mechanics_goldens,
             crafting=crafting,
             relations={"total": len(assets.snapshot.relationships), **assertion_counts},
             structured_data=structured_data,
+            quest=quest_summary,
             rag_baseline=rag_baseline,
             public_boundary=public_boundary,
         )
@@ -684,6 +834,290 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 (*entities, *supplemental),
                 key=lambda entity: entity.entity_id,
             )
+        )
+
+    @staticmethod
+    def _register_quest_sources(
+        quest_import: QuestDetailImport,
+        sources: _SourceCatalog,
+    ) -> None:
+        for record in quest_import.all_records:
+            sources.add_refs(record.source_refs)
+            evidence = list(record.field_evidence)
+            if hasattr(record, "conditions"):
+                evidence.extend(
+                    item
+                    for nested in (
+                        *record.conditions,
+                        *record.state_changes,
+                        *record.rewards,
+                    )
+                    for item in nested.field_evidence
+                )
+            for item in evidence:
+                sources.add_refs(item.source_refs)
+
+    @classmethod
+    def _add_quest_rows(
+        cls,
+        rows: dict[str, list[tuple[Any, ...]]],
+        build_id: str,
+        quest_import: QuestDetailImport,
+    ) -> None:
+        rows.update(
+            {
+                "questlines": [
+                    cls._questline_row(build_id, record)
+                    for record in quest_import.questlines
+                ],
+                "questline_characters": [
+                    (
+                        build_id,
+                        record.quest_id,
+                        entity_id,
+                        display_order,
+                        quest_record_visibility(record),
+                    )
+                    for record in quest_import.questlines
+                    for display_order, entity_id in enumerate(record.character_entity_ids)
+                ],
+                "quest_stages": [
+                    cls._quest_stage_row(build_id, record)
+                    for record in quest_import.quest_stages
+                ],
+                "quest_transitions": [
+                    cls._quest_transition_row(build_id, record)
+                    for record in quest_import.quest_transitions
+                ],
+                "quest_dialogue_links": [
+                    cls._quest_dialogue_link_row(build_id, record)
+                    for record in quest_import.quest_dialogue_links
+                ],
+                "quest_search_documents": cls._quest_search_document_rows(
+                    build_id,
+                    quest_import,
+                ),
+            }
+        )
+
+    @staticmethod
+    def _questline_row(build_id: str, record: Any) -> tuple[Any, ...]:
+        return (
+            record.quest_id,
+            build_id,
+            record.name_zh,
+            record.name_en,
+            _json(record.character_names),
+            _json(record.character_entity_ids),
+            record.scope,
+            _json(record.source_refs),
+            _json(record.field_evidence),
+            quest_record_visibility(record),
+        )
+
+    @staticmethod
+    def _quest_stage_row(build_id: str, record: Any) -> tuple[Any, ...]:
+        return (
+            record.stage_id,
+            build_id,
+            record.quest_id,
+            record.display_order,
+            record.title_zh,
+            record.title_en,
+            record.recap_zh,
+            record.recap_en,
+            record.next_zh,
+            record.next_en,
+            record.hint_zh,
+            record.hint_en,
+            record.warning_zh,
+            record.warning_en,
+            _json(record.conditions),
+            _json(record.state_changes),
+            _json(record.location_names),
+            _json(record.location_entity_ids),
+            _json(record.rewards),
+            record.script_verification_status,
+            _json(record.source_refs),
+            _json(record.field_evidence),
+            quest_record_visibility(record),
+        )
+
+    @staticmethod
+    def _quest_transition_row(build_id: str, record: Any) -> tuple[Any, ...]:
+        return (
+            record.transition_id,
+            build_id,
+            record.quest_id,
+            record.from_stage_id,
+            record.to_stage_id,
+            record.transition_type,
+            _json(record.condition_ids),
+            record.branch_group,
+            record.label_zh,
+            record.label_en,
+            _json(record.source_refs),
+            _json(record.field_evidence),
+            quest_record_visibility(record),
+        )
+
+    @staticmethod
+    def _quest_dialogue_link_row(build_id: str, record: Any) -> tuple[Any, ...]:
+        return (
+            record.dialogue_link_id,
+            build_id,
+            record.stage_id,
+            record.document_id,
+            record.speaker_entity_id,
+            record.speaker_attribution,
+            _json(record.source_refs),
+            _json(record.field_evidence),
+            quest_record_visibility(record),
+        )
+
+    @classmethod
+    def _quest_search_document_rows(
+        cls,
+        build_id: str,
+        quest_import: QuestDetailImport,
+    ) -> list[tuple[Any, ...]]:
+        """Build one bounded, release-safe document per quest stage/character."""
+
+        quests = {record.quest_id: record for record in quest_import.questlines}
+        transitions: dict[str, list[Any]] = {}
+        for record in quest_import.quest_transitions:
+            transitions.setdefault(record.quest_id, []).append(record)
+        rows: list[tuple[Any, ...]] = []
+        for quest in quest_import.questlines:
+            for entity_id in quest.character_entity_ids:
+                rows.append(
+                    cls._quest_search_document_row(
+                        build_id=build_id,
+                        quest=quest,
+                        stage=None,
+                        character_entity_id=entity_id,
+                        transitions=(),
+                    )
+                )
+        for stage in quest_import.quest_stages:
+            quest = quests[stage.quest_id]
+            stage_transitions = tuple(
+                sorted(
+                    (
+                        transition
+                        for transition in transitions.get(stage.quest_id, ())
+                        if transition.from_stage_id == stage.stage_id
+                    ),
+                    key=lambda value: value.transition_id,
+                )
+            )
+            for entity_id in quest.character_entity_ids:
+                rows.append(
+                    cls._quest_search_document_row(
+                        build_id=build_id,
+                        quest=quest,
+                        stage=stage,
+                        character_entity_id=entity_id,
+                        transitions=stage_transitions,
+                    )
+                )
+        return rows
+
+    @classmethod
+    def _quest_search_document_row(
+        cls,
+        *,
+        build_id: str,
+        quest: Any,
+        stage: Any | None,
+        character_entity_id: str,
+        transitions: tuple[Any, ...],
+    ) -> tuple[Any, ...]:
+        text_zh: list[str] = []
+        text_en: list[str] = []
+        fields: list[str] = []
+
+        def add(field: str, zh: Any = None, en: Any = None) -> None:
+            zh_value = _quest_search_part(zh)
+            en_value = _quest_search_part(en)
+            if not zh_value and not en_value:
+                return
+            fields.append(field)
+            if zh_value:
+                text_zh.append(zh_value)
+            if en_value:
+                text_en.append(en_value)
+
+        add("questline.name", quest.name_zh, quest.name_en)
+        character_text = _quest_search_join(quest.character_names)
+        add("questline.character", character_text, character_text)
+        records_for_labels: list[Any] = [quest]
+        visibility_records: list[Any] = [quest]
+        if stage is not None:
+            records_for_labels.append(stage)
+            visibility_records.append(stage)
+            add("quest_stage.title", stage.title_zh, stage.title_en)
+            add("quest_stage.recap", stage.recap_zh, stage.recap_en)
+            add("quest_stage.next", stage.next_zh, stage.next_en)
+            add("quest_stage.hint", stage.hint_zh, stage.hint_en)
+            add("quest_stage.warning", stage.warning_zh, stage.warning_en)
+            location_text = _quest_search_join(stage.location_names)
+            add("quest_stage.location", location_text, location_text)
+            for condition in stage.conditions:
+                add("quest_stage.condition", condition.summary_zh, condition.summary_en)
+            for state_change in stage.state_changes:
+                add(
+                    "quest_stage.state_change",
+                    state_change.summary_zh,
+                    state_change.summary_en,
+                )
+            for reward in stage.rewards:
+                add("quest_stage.reward", reward.name_zh, reward.name_en)
+        for transition in transitions:
+            records_for_labels.append(transition)
+            visibility_records.append(transition)
+            label_zh = transition.label_zh
+            label_en = transition.label_en
+            if not label_zh and not label_en:
+                branch_labels = {
+                    "normal": "后续步骤",
+                    "optional": "可选分支",
+                    "exclusive": "互斥分支",
+                    "failure": "失败分支",
+                    "terminal": "终止分支",
+                }
+                label_zh = branch_labels.get(transition.transition_type)
+            add("quest_transition.label", label_zh, label_en)
+
+        visibility = (
+            "local_only"
+            if any(quest_record_visibility(record) == "local_only" for record in visibility_records)
+            else "public_only"
+        )
+        fields = list(dict.fromkeys(fields))
+        text_zh_value = _quest_search_join(text_zh)
+        text_en_value = _quest_search_join(text_en)
+        search_text = _quest_search_part(f"{text_zh_value} {text_en_value}").casefold()
+        stage_id = None if stage is None else stage.stage_id
+        search_doc_id = (
+            f"{quest.quest_id}:overview:{character_entity_id}"
+            if stage_id is None
+            else f"{stage_id}:{character_entity_id}"
+        )
+        return (
+            search_doc_id,
+            build_id,
+            quest.quest_id,
+            stage_id,
+            character_entity_id,
+            quest.scope,
+            text_zh_value,
+            text_en_value,
+            search_text,
+            _json(fields),
+            _json(_quest_search_evidence_levels(records_for_labels)),
+            _json(_quest_search_source_labels(records_for_labels)),
+            visibility,
         )
 
     @staticmethod
@@ -833,6 +1267,12 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                     "structured_entities",
                     "structured_facts",
                     "structured_issues",
+                    "questlines",
+                    "questline_characters",
+                    "quest_stages",
+                    "quest_transitions",
+                    "quest_dialogue_links",
+                    "quest_search_documents",
                 }
             }
             SQLiteBuilder._insert_rows(connection, base_rows)
@@ -865,6 +1305,36 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 connection.executemany(
                     "INSERT INTO structured_issues VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     rows["structured_issues"],
+                )
+            if rows.get("questlines"):
+                connection.executemany(
+                    "INSERT INTO questlines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["questlines"],
+                )
+            if rows.get("questline_characters"):
+                connection.executemany(
+                    "INSERT INTO questline_characters VALUES (?, ?, ?, ?, ?)",
+                    rows["questline_characters"],
+                )
+            if rows.get("quest_stages"):
+                connection.executemany(
+                    "INSERT INTO quest_stages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["quest_stages"],
+                )
+            if rows.get("quest_transitions"):
+                connection.executemany(
+                    "INSERT INTO quest_transitions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["quest_transitions"],
+                )
+            if rows.get("quest_dialogue_links"):
+                connection.executemany(
+                    "INSERT INTO quest_dialogue_links VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["quest_dialogue_links"],
+                )
+            if rows.get("quest_search_documents"):
+                connection.executemany(
+                    "INSERT INTO quest_search_documents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["quest_search_documents"],
                 )
             lexicon = self._lexicon_from_rows(rows["aliases"])
             from elden_rag.storage.fts_builder import build_fts_index

@@ -333,6 +333,7 @@ class QueryPlanner:
             "explicit_filter_fields": tuple(
                 field_name for field_name, value in explicit_filters.values() if value is not None
             ),
+            "explicit_entity_types": bool(explicit_types),
         }
         if resolution is not None:
             diagnostics["mention_resolution"] = resolution.as_dict()

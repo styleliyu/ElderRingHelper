@@ -181,6 +181,11 @@ export interface SearchResponse {
 
 export type DetailAvailability =
   | "available"
+  | "partial"
+  | "empty"
+  | "restricted"
+  | "unavailable"
+  | "error"
   | "no_data"
   | "not_applicable"
   | "restricted_by_profile"
@@ -342,6 +347,106 @@ export interface DetailSection {
   source_refs: DetailSourceReference[];
   reason?: string | null;
   data?: Record<string, unknown> | null;
+}
+
+export type QuestEvidenceLevel = "guide" | "game_script" | "reviewed_derivation" | "unknown";
+
+export interface QuestEvidence {
+  evidence_id: string;
+  field_path: string;
+  level: QuestEvidenceLevel;
+  note?: string | null;
+  source_refs?: DetailSourceReference[];
+}
+
+export interface QuestEntityLink {
+  entity_id: string;
+  role: "character" | "location" | "reward";
+  name_zh?: string | null;
+  name_en?: string | null;
+}
+
+export interface QuestConditionData {
+  condition_id: string;
+  condition_type: string;
+  summary_zh?: string | null;
+  summary_en?: string | null;
+  operator: string;
+  expected_value?: unknown;
+  field_evidence: QuestEvidence[];
+}
+
+export interface QuestStateChangeData {
+  state_change_id: string;
+  state_type: string;
+  operation: string;
+  summary_zh?: string | null;
+  summary_en?: string | null;
+  resulting_value?: unknown;
+  field_evidence: QuestEvidence[];
+}
+
+export interface QuestRewardData {
+  reward_ref_id: string;
+  name_zh?: string | null;
+  name_en?: string | null;
+  amount?: number | null;
+  mapping_status: "mapped" | "unmapped" | "ambiguous";
+  entity?: QuestEntityLink | null;
+  field_evidence: QuestEvidence[];
+}
+
+export interface QuestDialogueLinkData {
+  dialogue_link_id: string;
+  document_id: string;
+  speaker_attribution: "script" | "manual_review" | "unknown";
+  speaker?: QuestEntityLink | null;
+  field_evidence: QuestEvidence[];
+}
+
+export interface QuestTransitionData {
+  transition_id: string;
+  from_stage_id: string;
+  to_stage_id?: string | null;
+  transition_type: "normal" | "optional" | "exclusive" | "failure" | "terminal";
+  condition_ids: string[];
+  branch_group?: string | null;
+  label_zh?: string | null;
+  label_en?: string | null;
+  field_evidence: QuestEvidence[];
+}
+
+export interface QuestStageData {
+  stage_id: string;
+  display_order: number;
+  title_zh?: string | null;
+  title_en?: string | null;
+  recap_zh?: string | null;
+  recap_en?: string | null;
+  next_zh?: string | null;
+  next_en?: string | null;
+  hint_zh?: string | null;
+  hint_en?: string | null;
+  warning_zh?: string | null;
+  warning_en?: string | null;
+  script_verification_status: "unverified" | "partial" | "verified" | "conflicted";
+  conditions: QuestConditionData[];
+  state_changes: QuestStateChangeData[];
+  locations: QuestEntityLink[];
+  dialogue_links: QuestDialogueLinkData[];
+  rewards: QuestRewardData[];
+  transitions: QuestTransitionData[];
+  field_evidence: QuestEvidence[];
+}
+
+export interface QuestlineData {
+  quest_id: string;
+  name_zh?: string | null;
+  name_en?: string | null;
+  scope: "base_game" | "dlc";
+  characters: QuestEntityLink[];
+  stages: QuestStageData[];
+  field_evidence: QuestEvidence[];
 }
 
 export interface EntryDetailResponse {

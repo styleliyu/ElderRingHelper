@@ -28,6 +28,11 @@ DETAIL_SCHEMA_VERSION = ENTRY_DETAIL_SCHEMA_VERSION
 
 AvailabilityStatus: TypeAlias = Literal[
     "available",
+    "partial",
+    "empty",
+    "restricted",
+    "unavailable",
+    "error",
     "no_data",
     "not_applicable",
     "restricted_by_profile",
@@ -75,6 +80,7 @@ DetailSectionKind: TypeAlias = Literal[
     "crafting",
     "generic",
     "skill",
+    "questline",
 ]
 
 
@@ -457,6 +463,118 @@ class GenericData(DetailModel):
     subcategory: str = Field(min_length=1)
 
 
+QuestEvidenceLevel: TypeAlias = Literal[
+    "guide",
+    "game_script",
+    "reviewed_derivation",
+    "unknown",
+]
+
+
+class QuestEvidence(DetailModel):
+    evidence_id: str = Field(min_length=1)
+    field_path: str = Field(min_length=1)
+    level: QuestEvidenceLevel
+    note: str | None = None
+    source_refs: tuple[DetailSourceRef, ...] = ()
+
+
+class QuestEntityLink(DetailModel):
+    entity_id: str = Field(pattern=r"^er:[^:]+:.+$|^demo:[^:]+:.+$")
+    role: Literal["character", "location", "reward"]
+    name_zh: str | None = None
+    name_en: str | None = None
+
+    @model_validator(mode="after")
+    def require_a_name(self) -> "QuestEntityLink":
+        if not self.name_zh and not self.name_en:
+            raise ValueError("quest entity links require a display name")
+        return self
+
+
+class QuestConditionData(DetailModel):
+    condition_id: str = Field(min_length=1)
+    condition_type: str = Field(min_length=1)
+    summary_zh: str | None = None
+    summary_en: str | None = None
+    operator: str = Field(min_length=1)
+    expected_value: Any | None = None
+    field_evidence: tuple[QuestEvidence, ...] = ()
+
+
+class QuestStateChangeData(DetailModel):
+    state_change_id: str = Field(min_length=1)
+    state_type: str = Field(min_length=1)
+    operation: str = Field(min_length=1)
+    summary_zh: str | None = None
+    summary_en: str | None = None
+    resulting_value: Any | None = None
+    field_evidence: tuple[QuestEvidence, ...] = ()
+
+
+class QuestRewardData(DetailModel):
+    reward_ref_id: str = Field(min_length=1)
+    name_zh: str | None = None
+    name_en: str | None = None
+    amount: int | None = Field(default=None, ge=1)
+    mapping_status: Literal["mapped", "unmapped", "ambiguous"]
+    entity: QuestEntityLink | None = None
+    field_evidence: tuple[QuestEvidence, ...] = ()
+
+
+class QuestDialogueLinkData(DetailModel):
+    dialogue_link_id: str = Field(min_length=1)
+    document_id: str = Field(min_length=1)
+    speaker_attribution: Literal["script", "manual_review", "unknown"]
+    speaker: QuestEntityLink | None = None
+    field_evidence: tuple[QuestEvidence, ...] = ()
+
+
+class QuestTransitionData(DetailModel):
+    transition_id: str = Field(min_length=1)
+    from_stage_id: str = Field(min_length=1)
+    to_stage_id: str | None = None
+    transition_type: Literal["normal", "optional", "exclusive", "failure", "terminal"]
+    condition_ids: tuple[str, ...] = ()
+    branch_group: str | None = None
+    label_zh: str | None = None
+    label_en: str | None = None
+    field_evidence: tuple[QuestEvidence, ...] = ()
+
+
+class QuestStageData(DetailModel):
+    stage_id: str = Field(min_length=1)
+    display_order: int = Field(ge=0)
+    title_zh: str | None = None
+    title_en: str | None = None
+    recap_zh: str | None = None
+    recap_en: str | None = None
+    next_zh: str | None = None
+    next_en: str | None = None
+    hint_zh: str | None = None
+    hint_en: str | None = None
+    warning_zh: str | None = None
+    warning_en: str | None = None
+    script_verification_status: Literal["unverified", "partial", "verified", "conflicted"]
+    conditions: tuple[QuestConditionData, ...] = ()
+    state_changes: tuple[QuestStateChangeData, ...] = ()
+    locations: tuple[QuestEntityLink, ...] = ()
+    dialogue_links: tuple[QuestDialogueLinkData, ...] = ()
+    rewards: tuple[QuestRewardData, ...] = ()
+    transitions: tuple[QuestTransitionData, ...] = ()
+    field_evidence: tuple[QuestEvidence, ...] = ()
+
+
+class QuestlineData(DetailModel):
+    quest_id: str = Field(min_length=1)
+    name_zh: str | None = None
+    name_en: str | None = None
+    scope: Literal["base_game", "dlc"]
+    characters: tuple[QuestEntityLink, ...] = ()
+    stages: tuple[QuestStageData, ...] = ()
+    field_evidence: tuple[QuestEvidence, ...] = ()
+
+
 class DetailSectionBase(DetailModel):
     """Common envelope for every discriminated detail section."""
 
@@ -472,14 +590,19 @@ class DetailSectionBase(DetailModel):
     @model_validator(mode="after")
     def validate_availability_contract(self) -> "DetailSectionBase":
         data = getattr(self, "data", None)
-        if self.availability == "available":
+        if self.availability in {"available", "partial"}:
             if data is None:
-                raise ValueError("available detail sections require data")
+                raise ValueError("data-bearing detail sections require data")
             if not self.source_refs:
-                raise ValueError("available detail sections require source_refs")
+                raise ValueError("data-bearing detail sections require source_refs")
         elif data is not None:
             raise ValueError("unavailable detail sections must not contain data")
         return self
+
+
+class QuestlineSection(DetailSectionBase):
+    kind: Literal["questline"] = "questline"
+    data: QuestlineData | None = None
 
 
 class OverviewSection(DetailSectionBase):
@@ -566,7 +689,8 @@ EntryDetailSection: TypeAlias = Annotated[
     | CraftingSection
     | GenericSection
     | SkillSection
-    | DropRelationSection,
+    | DropRelationSection
+    | QuestlineSection,
     Field(discriminator="kind"),
 ]
 
@@ -649,6 +773,17 @@ __all__ = [
     "OverviewSection",
     "RelationshipSummaryData",
     "RelationshipSummarySection",
+    "QuestConditionData",
+    "QuestDialogueLinkData",
+    "QuestEntityLink",
+    "QuestEvidence",
+    "QuestEvidenceLevel",
+    "QuestlineData",
+    "QuestlineSection",
+    "QuestRewardData",
+    "QuestStageData",
+    "QuestStateChangeData",
+    "QuestTransitionData",
     "Section",
     "SectionAvailability",
     "SourceRef",

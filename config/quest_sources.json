@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-09-19",
+  "hash_algorithm": "sha256",
+  "hash_mode": "text_lf",
+  "license_allowlist": [
+    "MIT"
+  ],
+  "license_denylist": [
+    "GPL-3.0-only",
+    "LicenseRef-er-save-manager-source-available"
+  ],
+  "import_sources": {
+    "questpath_lang": {
+      "repository": "imCioco/ER_QuestPath-Lang",
+      "repository_url": "https://github.com/imCioco/ER_QuestPath-Lang.git",
+      "revision": "8d48f8d8c7f7d392ed186848e65ee5e7165ee266",
+      "revision_time": "2026-08-03T16:52:13+03:00",
+      "local_path": "data/sources/questpath-lang",
+      "authority": "guide",
+      "import_policy": "allow_transformed_fields",
+      "license": {
+        "spdx": "MIT",
+        "attribution": "Copyright (c) 2026 QuestPath contributors",
+        "source_path": "LICENSE",
+        "source_sha256": "c1447eec8565f5e1b86e6906d652fa1e294733622b36abd966224187aa691c10",
+        "snapshot_path": "docs/licenses/questlines/ER_QuestPath-Lang.LICENSE.txt",
+        "snapshot_sha256": "c1447eec8565f5e1b86e6906d652fa1e294733622b36abd966224187aa691c10"
+      },
+      "files": [
+        {
+          "path": "LICENSE",
+          "sha256": "c1447eec8565f5e1b86e6906d652fa1e294733622b36abd966224187aa691c10",
+          "purpose": "license_evidence"
+        },
+        {
+          "path": "lang/english.json",
+          "sha256": "a4dacbe76f805f293f1638ba7f8c4f9e6770f9434e80b3e162b2bda592d6921d",
+          "purpose": "canonical_key_order_and_english_guide"
+        },
+        {
+          "path": "lang/schinese.json",
+          "sha256": "c2d1a3fc75fa1fb6eed5478bbdf32c8475d628842a5bceb489cd3b0582185fd7",
+          "purpose": "simplified_chinese_guide"
+        }
+      ],
+      "field_permissions": {
+        "allow": [
+          "quest.id",
+          "quest.name",
+          "quest.character",
+          "quest.start",
+          "stage.id",
+          "stage.title",
+          "stage.recap",
+          "stage.next",
+          "stage.hint",
+          "stage.warn"
+        ],
+        "deny": [
+          "ui.*",
+          "runtime_progress_state",
+          "game_event_flag"
+        ]
+      },
+      "coverage": {
+        "base_game_quests": 30,
+        "dlc_quests": 11,
+        "questlines": 41,
+        "stage_titles": 404,
+        "stage_recaps": 404,
+        "next_steps": 397,
+        "hints": 363,
+        "warnings": 131,
+        "languages": [
+          "en",
+          "zh-CN"
+        ]
+      },
+      "usage_restrictions": "只转换声明允许的任务键；保留 MIT 归属和修订版。攻略文本只能形成 guide 证据，不能证明事件旗标、脚本状态或精确说话者。"
+    },
+    "er_quest_tracker": {
+      "repository": "mhogeveen/er-quest-tracker",
+      "repository_url": "https://github.com/mhogeveen/er-quest-tracker.git",
+      "revision": "a9d8542e5ae1625c29469ffe1bd789bb0209b446",
+      "revision_time": "2024-03-09T12:09:15+01:00",
+      "local_path": "data/sources/er-quest-tracker",
+      "authority": "guide",
+      "import_policy": "allow_transformed_fields",
+      "license": {
+        "spdx": "MIT",
+        "attribution": "Copyright (c) 2023 mhogeveen",
+        "source_path": "LICENSE",
+        "source_sha256": "6f6c53b57c77f4444e04f1a5c3bb7f6f228aa5c325979995fdac584e3a8a343f",
+        "snapshot_path": "docs/licenses/questlines/er-quest-tracker.LICENSE.txt",
+        "snapshot_sha256": "6f6c53b57c77f4444e04f1a5c3bb7f6f228aa5c325979995fdac584e3a8a343f"
+      },
+      "files": [
+        { "path": "LICENSE", "sha256": "6f6c53b57c77f4444e04f1a5c3bb7f6f228aa5c325979995fdac584e3a8a343f", "purpose": "license_evidence" },
+        { "path": "types/index.ts", "sha256": "876bf5f09a89973052db34e25973f959dab3075c1202f34851fd12955bfc3866", "purpose": "source_schema" },
+        { "path": "data/alexander.ts", "sha256": "70fce166af109d93b40a42a8de0fbb82e1a6564a88deaa556174a86c9e21a8e1", "purpose": "base_game_guide" },
+        { "path": "data/bernahl.ts", "sha256": "6bf230dbdda2693e3da1126c9052c097b008ed76488ed97090b94650cea5717c", "purpose": "base_game_guide" },
+        { "path": "data/blaidd.ts", "sha256": "cdee85301817ce2093f25cffe0e1f6d4592b58ba99e25e14b4dc148d5f1b8178", "purpose": "base_game_guide" },
+        { "path": "data/boc.ts", "sha256": "7de7daf64b0b0ac75421c4873f128fb817137cbe93934e079f6a5c5ba41720bc", "purpose": "base_game_guide" },
+        { "path": "data/boggart.ts", "sha256": "8174150d4293036b2253630f1ba1f5eaa5fb724215ab77699dc8a5d89ea2d8e4", "purpose": "base_game_guide" },
+        { "path": "data/corhyn.ts", "sha256": "2ca20a9f180b62f1ea828e4db80a2ca7f838645685226c0518f01c29cf475618", "purpose": "base_game_guide" },
+        { "path": "data/dHunter.ts", "sha256": "fa20560f988762c1b71f2fac0c04c71d0bb45edfe6eb01818bc48bda0e3aefaf", "purpose": "base_game_guide" },
+        { "path": "data/gideon.ts", "sha256": "97965e220959ac9eaf62eecd4657b95d989a145074ba8cadd0c59ebda3c066e2", "purpose": "base_game_guide" },
+        { "path": "data/index.ts", "sha256": "c6e61aba4be1482d4c15a097d4fdda30971b49db9d3f53d324012895e710ac8e", "purpose": "module_inventory" },
+        { "path": "data/irina.ts", "sha256": "9bdc492c2a0706cc06f0f6801adacd8aeac4a7d4d725a581f239abf5a2a238a4", "purpose": "base_game_guide" },
+        { "path": "data/latenna.ts", "sha256": "4ef282906dfbd3f49a6ebd8c04135b2722933b100fb012f090287788bab44d72", "purpose": "base_game_guide" }
+      ],
+      "field_permissions": {
+        "allow": [
+          "npc.id",
+          "npc.name",
+          "step.id",
+          "step.optional",
+          "step.description",
+          "step.note",
+          "step.zone",
+          "reward.name",
+          "reward.amount",
+          "failure_conditions"
+        ],
+        "deny": [
+          "npc.link",
+          "npc.image",
+          "reward.link",
+          "runtime_uuid",
+          "game_event_flag"
+        ]
+      },
+      "coverage": {
+        "base_game_modules": 10,
+        "dlc_modules": 0,
+        "languages": [
+          "en"
+        ]
+      },
+      "usage_restrictions": "只作为 QuestPath 骨架的补充来源；不导入图片、Wiki 链接或运行时 UUID。内容仍是 guide 证据，不能升级为游戏脚本事实。"
+    }
+  },
+  "reference_only_sources": {
+    "saveforge": {
+      "repository": "oisis/EldenRing-SaveForge",
+      "repository_url": "https://github.com/oisis/EldenRing-SaveForge.git",
+      "tag": "v1.8.1",
+      "revision": "ee1042d7a5bd933f91e6f8a0162e0e0237a1c4c5",
+      "license": {
+        "spdx": "GPL-3.0-only",
+        "evidence_url": "https://raw.githubusercontent.com/oisis/EldenRing-SaveForge/ee1042d7a5bd933f91e6f8a0162e0e0237a1c4c5/LICENSE",
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+      },
+      "import_policy": "forbidden",
+      "allowed_use": "manual_schema_and_sample_cross_check_only",
+      "forbidden_targets": [
+        "source_code",
+        "fixtures",
+        "canonical_records",
+        "generated_outputs"
+      ]
+    },
+    "er_save_manager": {
+      "repository": "Hapfel1/er-save-manager",
+      "repository_url": "https://github.com/Hapfel1/er-save-manager.git",
+      "revision": "47626a3c7880fb240dcf415c047b5d7f78677826",
+      "license": {
+        "spdx": "LicenseRef-er-save-manager-source-available",
+        "evidence_url": "https://raw.githubusercontent.com/Hapfel1/er-save-manager/47626a3c7880fb240dcf415c047b5d7f78677826/LICENSE",
+        "sha256": "a8d6f40c43e0f55ac8fc2fde7cc06ff399a4b9f59e08d541965f6a4fe7d924d8"
+      },
+      "import_policy": "forbidden",
+      "allowed_use": "manual_schema_and_sample_cross_check_only",
+      "forbidden_targets": [
+        "source_code",
+        "fixtures",
+        "canonical_records",
+        "generated_outputs"
+      ]
+    }
+  }
+}

@@ -378,6 +378,15 @@ def create_app(
                 profile=Profile.LOCAL_FULL,
                 owns_repository=True,
             )
+            attach_quest_projection = getattr(service, "attach_quest_projection", None)
+            if callable(attach_quest_projection):
+                quest_search_enabled = runtime_config.search.quest_search_enabled
+                if quest_search_enabled is None:
+                    quest_search_enabled = detail_projection_service.quest_search_enabled
+                attach_quest_projection(
+                    detail_repository,
+                    enabled=quest_search_enabled,
+                )
             counts = detail_repository.counts()
             detail_diagnostics = {
                 "status": "ready",

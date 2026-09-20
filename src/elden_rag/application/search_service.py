@@ -37,7 +37,11 @@ from elden_rag.retrieval.embedding import (
 )
 from elden_rag.retrieval.pagination import filter_hash
 from elden_rag.retrieval.query import normalize_user_query
-from elden_rag.storage import ReadOnlyRepository
+from elden_rag.storage import (
+    DetailReadOnlyRepository,
+    ReadOnlyRepository,
+    RepositoryVersionError,
+)
 
 
 API_SCHEMA_VERSION = "p1-search-v1"
@@ -51,6 +55,14 @@ _TOP_LEVEL_TIMING_STAGES = (
     "folding_and_pagination",
     "response_projection",
 )
+
+_QUEST_SEARCH_CANDIDATE_CAP = 200
+_QUEST_EVIDENCE_LABELS = {
+    "guide": "攻略提示",
+    "game_script": "游戏脚本已验证",
+    "reviewed_derivation": "人工审核推导",
+    "unknown": "尚未验证",
+}
 
 
 class _SearchTiming:
@@ -328,12 +340,17 @@ class SearchService:
         evidence_hydrator: EvidenceHydrator | None = None,
         detailed_timing: bool | None = None,
         reuse_hydrated_evidence: bool = True,
+        quest_search_enabled: bool | None = None,
+        quest_projection_repository: ReadOnlyRepository | None = None,
+        owns_quest_projection_repository: bool = False,
     ) -> None:
         if profile is Profile.PUBLIC_DEMO and not repository.public_only:
             raise ValueError("public-demo requires a public-only repository")
         self.repository = repository
+        self.quest_projection_repository = quest_projection_repository or repository
         self.profile = profile
         self._owns_repository = owns_repository
+        self._owns_quest_projection_repository = owns_quest_projection_repository
         self.hybrid_engine = hybrid_engine
         self.vector_retriever = vector_retriever
         self.detailed_timing = bool(
@@ -342,6 +359,17 @@ class SearchService:
             else detailed_timing
         )
         self.reuse_hydrated_evidence = bool(reuse_hydrated_evidence)
+        repository_quest_search = getattr(
+            self.quest_projection_repository, "quest_search_enabled", False
+        )
+        if callable(repository_quest_search):
+            repository_quest_search = repository_quest_search()
+        self.quest_search_enabled = (
+            bool(repository_quest_search)
+            if quest_search_enabled is None
+            else bool(quest_search_enabled)
+        )
+        self.quest_search_candidate_cap = _QUEST_SEARCH_CANDIDATE_CAP
         self.evidence_hydrator = evidence_hydrator or (
             EvidenceHydrator(repository) if hybrid_engine is not None else None
         )
@@ -370,13 +398,18 @@ class SearchService:
         hybrid_enabled: bool | None = None,
         detailed_timing: bool | None = None,
         reuse_hydrated_evidence: bool = True,
+        quest_search_enabled: bool | None = None,
     ) -> "SearchService":
+        quest_projection_repository: ReadOnlyRepository | None = None
+        owns_quest_projection_repository = False
         if config_path is None:
             repository = ReadOnlyRepository.open_current(output_root)
             profile = Profile.LOCAL_FULL
         else:
             config = load_config(config_path)
             profile = config.profile
+            if quest_search_enabled is None:
+                quest_search_enabled = config.search.quest_search_enabled
         if profile is Profile.PUBLIC_DEMO:
             assert config_path is not None
             access = resolve_data_access(config, project_root=project_root)
@@ -391,6 +424,18 @@ class SearchService:
             if config_path is not None:
                 resolve_data_access(config, project_root=project_root)
             repository = ReadOnlyRepository.open_current(output_root)
+            if config_path is not None and config.detail.enabled:
+                detail_root = (Path(project_root) / config.detail.output_root).resolve()
+                try:
+                    quest_projection_repository = DetailReadOnlyRepository.open_current(
+                        detail_root
+                    )
+                    owns_quest_projection_repository = True
+                except (RepositoryVersionError, FileNotFoundError, OSError, ValueError):
+                    # The optional v2 projection must never prevent the
+                    # established v1 search path from starting.
+                    quest_projection_repository = None
+                    owns_quest_projection_repository = False
         hybrid_engine: HybridEngine | None = None
         vector_retriever: VectorRetriever | None = None
         if hybrid_config_path is not None:
@@ -429,6 +474,9 @@ class SearchService:
                 vector_retriever=vector_retriever,
                 detailed_timing=detailed_timing,
                 reuse_hydrated_evidence=reuse_hydrated_evidence,
+                quest_search_enabled=quest_search_enabled,
+                quest_projection_repository=quest_projection_repository,
+                owns_quest_projection_repository=owns_quest_projection_repository,
             )
             active._owns_vector_retriever = vector_retriever is not None
             return active
@@ -438,6 +486,9 @@ class SearchService:
             owns_repository=True,
             detailed_timing=detailed_timing,
             reuse_hydrated_evidence=reuse_hydrated_evidence,
+            quest_search_enabled=quest_search_enabled,
+            quest_projection_repository=quest_projection_repository,
+            owns_quest_projection_repository=owns_quest_projection_repository,
         )
 
     @property
@@ -451,6 +502,36 @@ class SearchService:
                 store.close()
         if self._owns_repository:
             self.repository.close()
+        if (
+            self._owns_quest_projection_repository
+            and self.quest_projection_repository is not self.repository
+        ):
+            self.quest_projection_repository.close()
+
+    def attach_quest_projection(
+        self,
+        repository: ReadOnlyRepository,
+        *,
+        enabled: bool | None = None,
+    ) -> None:
+        """Attach an additive projection without replacing the P1 search build."""
+
+        if repository is None:
+            raise TypeError("quest projection repository is required")
+        if self.quest_projection_repository is repository:
+            if enabled is not None:
+                self.quest_search_enabled = bool(enabled)
+            return
+        if (
+            self._owns_quest_projection_repository
+            and self.quest_projection_repository is not self.repository
+            and self.quest_projection_repository is not repository
+        ):
+            self.quest_projection_repository.close()
+        self.quest_projection_repository = repository
+        self._owns_quest_projection_repository = False
+        if enabled is not None:
+            self.quest_search_enabled = bool(enabled)
 
     def __enter__(self) -> "SearchService":
         return self
@@ -507,6 +588,7 @@ class SearchService:
         )
         p1_started = timing.begin()
         raw: dict[str, list[Candidate]] = defaultdict(list)
+        quest_projection_count = 0
         p25_relation_supplement = bool(
             self.hybrid_engine is not None
             and self.hybrid_engine.enabled
@@ -717,6 +799,28 @@ class SearchService:
             # noise and makes three-term searches several seconds slower.
             if pass_has_candidates:
                 break
+        quest_projection_started = timing.begin()
+        quest_candidates = self._quest_projection_candidates(plan)
+        if form_boundary_ids:
+            form_ids = set(form_boundary_ids)
+            quest_candidates = tuple(
+                candidate
+                for candidate in quest_candidates
+                if candidate.entity_id in form_ids
+            )
+        if self.profile is Profile.PUBLIC_DEMO:
+            quest_candidates = tuple(
+                projected
+                for candidate in quest_candidates
+                if (projected := self._public_candidate(candidate)) is not None
+            )
+        raw["structured"].extend(quest_candidates)
+        quest_projection_count = len(quest_candidates)
+        timing.end_sub(
+            "p1_retrieval",
+            "quest_projection",
+            quest_projection_started,
+        )
         if plan.relationship_enabled and p25_relation_supplement:
             # A relationship question can contain role words instead of a
             # catalog alias (for example “半狼骑士…哪位女巫”).  When lexical or
@@ -763,7 +867,7 @@ class SearchService:
                 # budget and discarded by RRF admission.
                 raw["structured"][0:0] = supplemented
         timing.end("p1_retrieval", p1_started)
-        for channel in ("exact", "structured", "bm25"):
+        for channel in ("exact", "structured", "bm25", "quest_projection"):
             timing.ensure_sub("p1_retrieval", channel)
         degraded_reason: str | None = None
         channel_latency_ms: dict[str, float] = {}
@@ -1047,6 +1151,11 @@ class SearchService:
                     if self.hybrid_engine is not None
                     else "p1"
                 ),
+                "quest_search": {
+                    "enabled": self.quest_search_enabled,
+                    "candidate_cap": self.quest_search_candidate_cap,
+                    "candidate_count": quest_projection_count,
+                },
             }
         )
         if timing.enabled:
@@ -1073,6 +1182,170 @@ class SearchService:
         timing.end("response_projection", projection_started)
         self._attach_timing(response.query_plan, timing)
         return response
+
+    def _quest_projection_candidates(self, plan: Any) -> tuple[Candidate, ...]:
+        """Read the bounded quest projection without entering the old indexes."""
+
+        if not self.quest_search_enabled or plan.request is None:
+            return ()
+        # An explicit non-character filter is a caller boundary.  Inferred
+        # entity types remain eligible because a location/stage query should
+        # still be able to return the character whose quest contains it.
+        if (
+            bool(plan.diagnostics.get("explicit_entity_types"))
+            and plan.entity_types
+            and "character" not in plan.entity_types
+        ):
+            return ()
+        projection_repository = self.quest_projection_repository
+        search = getattr(projection_repository, "search_quest_projection", None)
+        if not callable(search):
+            return ()
+        terms = tuple(
+            dict.fromkeys(
+                normalize_user_query(str(value))
+                for value in (plan.keywords or (plan.normalized_query,))
+                if normalize_user_query(str(value))
+            )
+        )
+        if not terms:
+            return ()
+        try:
+            rows = search(
+                terms,
+                scope=plan.content_scope,
+                limit=self.quest_search_candidate_cap,
+            )
+        except TypeError:
+            # Keep injected read-only test repositories compatible with the
+            # small pre-P4 method shape while the real repository remains
+            # explicit about scope and the hard candidate cap.
+            try:
+                rows = search(terms, limit=self.quest_search_candidate_cap)
+            except Exception:
+                return ()
+        except Exception:
+            # The additive route is fail-closed: a malformed optional
+            # projection must not take down the established P1 search path.
+            return ()
+
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            entity_id = str(row.get("entity_id") or "")
+            quest_id = str(row.get("quest_id") or "")
+            if not entity_id or not quest_id:
+                continue
+            search_text = normalize_user_query(str(row.get("search_text") or ""))
+            matched_terms = tuple(term for term in terms if term in search_text)
+            if not matched_terms:
+                continue
+            stage_id_value = row.get("stage_id")
+            stage_id = str(stage_id_value) if stage_id_value else None
+            bucket = grouped.setdefault(
+                entity_id,
+                {
+                    "matched_terms": set(),
+                    "matched_fields": [],
+                    "matches": {},
+                    "source_refs": {},
+                    "evidence_levels": set(),
+                    "scope": str(row.get("scope") or "base_game"),
+                },
+            )
+            bucket["matched_terms"].update(matched_terms)
+            for field_name in row.get("projection_fields") or ():
+                value = str(field_name)
+                if value and value not in bucket["matched_fields"]:
+                    bucket["matched_fields"].append(value)
+            match_key = (quest_id, stage_id or "")
+            bucket["matches"].setdefault(
+                match_key,
+                {
+                    "quest_id": quest_id,
+                    "stage_id": stage_id,
+                    "scope": str(row.get("scope") or bucket["scope"]),
+                },
+            )
+            for source_ref in row.get("source_labels") or ():
+                if not isinstance(source_ref, Mapping):
+                    continue
+                source_id = str(source_ref.get("source_id") or "")
+                if not source_id:
+                    continue
+                safe_ref = {
+                    "source_id": source_id,
+                    "revision": str(source_ref.get("revision") or ""),
+                    "kind": str(source_ref.get("kind") or "fact"),
+                }
+                ref_key = json.dumps(safe_ref, ensure_ascii=False, sort_keys=True)
+                bucket["source_refs"][ref_key] = safe_ref
+            bucket["evidence_levels"].update(
+                str(value)
+                for value in row.get("evidence_levels") or ()
+                if str(value)
+            )
+
+        candidates: list[Candidate] = []
+        for entity_id, bucket in grouped.items():
+            matched = tuple(sorted(bucket["matched_terms"]))
+            coverage = len(matched) / len(terms)
+            matches = tuple(
+                bucket["matches"][key]
+                for key in sorted(bucket["matches"])
+            )
+            source_refs = tuple(
+                bucket["source_refs"][key]
+                for key in sorted(bucket["source_refs"])
+            )
+            evidence_levels = tuple(sorted(bucket["evidence_levels"]))
+            target_reasons = tuple(
+                "支线阶段命中："
+                + str(item["quest_id"])
+                + (f" / {item['stage_id']}" if item.get("stage_id") else "")
+                for item in matches
+            )
+            label_reasons = tuple(
+                f"证据标签：{_QUEST_EVIDENCE_LABELS.get(level, level)}"
+                for level in evidence_levels
+            )
+            candidates.append(
+                Candidate(
+                    entity_id=entity_id,
+                    channel="structured",
+                    matched_fields=tuple(bucket["matched_fields"]),
+                    raw_score=1.0 + coverage + min(0.25, len(matches) / 1000),
+                    evidence_ids=(),
+                    build_id=self.build_id,
+                    reasons=(*target_reasons, *label_reasons),
+                    diagnostics={
+                        "entity_type": "character",
+                        "quest_projection": True,
+                        "quest_visibility": "public_only"
+                        if projection_repository.public_only
+                        else "local_only",
+                        "quest_matches": matches,
+                        "quest_source_refs": source_refs,
+                        "quest_evidence_levels": evidence_levels,
+                        "matched_terms": matched,
+                        "query_terms": terms,
+                        "all_terms": len(matched) == len(terms),
+                        "term_coverage": coverage,
+                        "hit_channel": "questline",
+                        "quest_scope": bucket["scope"],
+                    },
+                )
+            )
+        candidates.sort(
+            key=lambda candidate: (
+                -int(candidate.diagnostics.get("all_terms", False)),
+                -float(candidate.diagnostics.get("term_coverage", 0.0)),
+                -candidate.raw_score,
+                candidate.entity_id,
+            )
+        )
+        return tuple(candidates)
 
     def _vector_request(self, request: SearchRequest) -> SearchRequest:
         """Expose the configured semantic Top-K to the fusion stage.
@@ -1385,6 +1658,11 @@ class SearchService:
                 if key not in seen_source_refs:
                     seen_source_refs.add(key)
                     source_refs.append(source_ref)
+        for source_ref in self._quest_source_refs(candidate):
+            key = json.dumps(source_ref, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            if key not in seen_source_refs:
+                seen_source_refs.add(key)
+                source_refs.append(source_ref)
         return ResultView(
             group_id=group.group_id,
             entity_id=group.entity_id,
@@ -1624,6 +1902,13 @@ class SearchService:
         return tuple(values)
 
     def _public_candidate(self, candidate: Candidate) -> Candidate | None:
+        if candidate.diagnostics.get("quest_projection"):
+            # Quest projection rows are intentionally evidence-light: their
+            # source labels are already path-free and their readable text is
+            # release-filtered by the repository query.
+            if candidate.diagnostics.get("quest_visibility") == "public_only":
+                return candidate
+            return None
         evidence_ids = tuple(
             evidence_id
             for evidence_id in candidate.evidence_ids
@@ -1641,6 +1926,41 @@ class SearchService:
             reasons=candidate.reasons,
             diagnostics=candidate.diagnostics,
         )
+
+    @staticmethod
+    def _quest_source_refs(candidate: Any) -> tuple[dict[str, Any], ...]:
+        """Extract only path-free quest source labels from fused diagnostics."""
+
+        values: list[Any] = []
+        diagnostics = getattr(candidate, "diagnostics", {})
+        channel_diagnostics = (
+            diagnostics.get("channel_diagnostics", {})
+            if isinstance(diagnostics, Mapping)
+            else {}
+        )
+        if isinstance(channel_diagnostics, Mapping):
+            structured = channel_diagnostics.get("structured", ())
+            values.extend(structured if isinstance(structured, list) else [structured])
+        if isinstance(diagnostics, Mapping) and diagnostics.get("quest_projection"):
+            values.append(diagnostics)
+        result: dict[str, dict[str, Any]] = {}
+        for item in values:
+            if not isinstance(item, Mapping) or not item.get("quest_projection"):
+                continue
+            for source_ref in item.get("quest_source_refs") or ():
+                if not isinstance(source_ref, Mapping):
+                    continue
+                source_id = str(source_ref.get("source_id") or "")
+                if not source_id:
+                    continue
+                safe_ref = {
+                    "source_id": source_id,
+                    "revision": str(source_ref.get("revision") or ""),
+                    "kind": str(source_ref.get("kind") or "fact"),
+                }
+                key = json.dumps(safe_ref, ensure_ascii=False, sort_keys=True)
+                result[key] = safe_ref
+        return tuple(result[key] for key in sorted(result))
 
     def _project_evidence(
         self,

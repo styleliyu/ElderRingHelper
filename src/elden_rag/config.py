@@ -86,6 +86,13 @@ class DetailConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class SearchConfig:
+    """Independent additive search projections and rollback switches."""
+
+    quest_search_enabled: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class UiConfig:
     """Optional P6 static UI mount; disabled until the migration gate passes."""
 
@@ -105,6 +112,7 @@ class RuntimeConfig:
     answering: AnsweringConfig = field(default_factory=AnsweringConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     detail: DetailConfig = field(default_factory=DetailConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
     ui: UiConfig = field(default_factory=UiConfig)
 
     @property
@@ -130,6 +138,7 @@ _ROOT_KEYS = {
     "answering",
     "mcp",
     "detail",
+    "search",
     "ui",
 }
 _CONTENT_KEYS = {
@@ -153,6 +162,7 @@ _ANSWERING_KEYS = {
 }
 _MCP_KEYS = {"enabled", "http_enabled", "stdio_enabled"}
 _DETAIL_KEYS = {"enabled", "output_root"}
+_SEARCH_KEYS = {"quest_search_enabled"}
 _UI_KEYS = {"enabled", "default_entry"}
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 
@@ -406,6 +416,18 @@ def _load_ui_config(raw: object, *, config_path: Path) -> UiConfig:
     return UiConfig(enabled=enabled, default_entry=default_entry)
 
 
+def _load_search_config(raw: object, *, config_path: Path) -> SearchConfig:
+    if raw is None:
+        return SearchConfig()
+    if not isinstance(raw, dict):
+        raise _error(config_path, "search", "must be a TOML table")
+    _expect_keys(raw, _SEARCH_KEYS, config_path, "search")
+    value = raw.get("quest_search_enabled")
+    if value is not None and type(value) is not bool:
+        raise _error(config_path, "search.quest_search_enabled", "must be a boolean when provided")
+    return SearchConfig(quest_search_enabled=value)
+
+
 def load_config(path: str | Path) -> RuntimeConfig:
     """Load and validate one profile; profiles never inherit from each other."""
 
@@ -526,6 +548,7 @@ def load_config(path: str | Path) -> RuntimeConfig:
     )
     mcp = _load_mcp_config(raw.get("mcp"), config_path=config_path)
     detail = _load_detail_config(raw.get("detail"), config_path=config_path)
+    search = _load_search_config(raw.get("search"), config_path=config_path)
     ui = _load_ui_config(raw.get("ui"), config_path=config_path)
 
     return RuntimeConfig(
@@ -539,6 +562,7 @@ def load_config(path: str | Path) -> RuntimeConfig:
         answering=answering,
         mcp=mcp,
         detail=detail,
+        search=search,
         ui=ui,
     )
 

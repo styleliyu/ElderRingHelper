@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/elden-rag/quest-source-manifest.schema.json",
+  "title": "Elden RAG quest source manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "captured_at",
+    "hash_algorithm",
+    "hash_mode",
+    "license_allowlist",
+    "license_denylist",
+    "import_sources",
+    "reference_only_sources"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "captured_at": { "type": "string", "format": "date" },
+    "hash_algorithm": { "const": "sha256" },
+    "hash_mode": { "const": "text_lf" },
+    "license_allowlist": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "license_denylist": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "import_sources": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/importSource" }
+    },
+    "reference_only_sources": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/referenceSource" }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![A-Za-z]:)(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$"
+    },
+    "licenseSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "spdx",
+        "attribution",
+        "source_path",
+        "source_sha256",
+        "snapshot_path",
+        "snapshot_sha256"
+      ],
+      "properties": {
+        "spdx": { "type": "string", "minLength": 1 },
+        "attribution": { "type": "string", "minLength": 1 },
+        "source_path": { "$ref": "#/$defs/relativePath" },
+        "source_sha256": { "$ref": "#/$defs/sha256" },
+        "snapshot_path": { "$ref": "#/$defs/relativePath" },
+        "snapshot_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "sourceFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "purpose"],
+      "properties": {
+        "path": { "$ref": "#/$defs/relativePath" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "purpose": { "type": "string", "minLength": 1 }
+      }
+    },
+    "fieldPermissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allow", "deny"],
+      "properties": {
+        "allow": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "deny": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "importSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "repository_url",
+        "revision",
+        "revision_time",
+        "local_path",
+        "authority",
+        "import_policy",
+        "license",
+        "files",
+        "field_permissions",
+        "coverage",
+        "usage_restrictions"
+      ],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "repository_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "revision": { "$ref": "#/$defs/revision" },
+        "revision_time": { "type": "string", "format": "date-time" },
+        "local_path": { "$ref": "#/$defs/relativePath" },
+        "authority": { "const": "guide" },
+        "import_policy": { "const": "allow_transformed_fields" },
+        "license": { "$ref": "#/$defs/licenseSnapshot" },
+        "files": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "$ref": "#/$defs/sourceFile" }
+        },
+        "field_permissions": { "$ref": "#/$defs/fieldPermissions" },
+        "coverage": { "type": "object", "minProperties": 1 },
+        "usage_restrictions": { "type": "string", "minLength": 1 }
+      }
+    },
+    "referenceLicense": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spdx", "evidence_url", "sha256"],
+      "properties": {
+        "spdx": { "type": "string", "minLength": 1 },
+        "evidence_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "referenceSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "repository_url",
+        "revision",
+        "license",
+        "import_policy",
+        "allowed_use",
+        "forbidden_targets"
+      ],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "repository_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "tag": { "type": "string", "minLength": 1 },
+        "revision": { "$ref": "#/$defs/revision" },
+        "license": { "$ref": "#/$defs/referenceLicense" },
+        "import_policy": { "const": "forbidden" },
+        "allowed_use": { "const": "manual_schema_and_sample_cross_check_only" },
+        "forbidden_targets": {
+          "type": "array",
+          "minItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "source_code",
+              "fixtures",
+              "canonical_records",
+              "generated_outputs"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

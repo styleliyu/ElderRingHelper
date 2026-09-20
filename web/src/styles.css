@@ -179,13 +179,15 @@ h2 { margin-bottom: var(--space-2); font: 600 1.2rem/1.25 var(--font-display); }
 .detail-control-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .detail-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); min-width: 0; }
 .detail-section, .source-summary { display: grid; align-content: start; gap: var(--space-3); min-width: 0; padding: var(--space-5); border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-surface-raised); }
-.detail-section[data-section-kind="overview"], .detail-section[data-section-kind="acquisition"], .detail-section[data-section-kind="weapon"], .detail-section[data-section-kind="armor"], .detail-section[data-section-kind="spell"], .detail-section[data-section-kind="equipment"], .detail-section[data-section-kind="skill"], .detail-section[data-section-kind="drops"], .detail-section[data-section-kind="evidence"], .source-summary { grid-column: 1 / -1; }
+.detail-section[data-section-kind="overview"], .detail-section[data-section-kind="acquisition"], .detail-section[data-section-kind="weapon"], .detail-section[data-section-kind="armor"], .detail-section[data-section-kind="spell"], .detail-section[data-section-kind="equipment"], .detail-section[data-section-kind="skill"], .detail-section[data-section-kind="drops"], .detail-section[data-section-kind="evidence"], .detail-section[data-section-kind="questline"], .source-summary { grid-column: 1 / -1; }
 .detail-section h2, .source-summary h2 { margin: 0; font-size: 1.45rem; }
 .detail-description { margin: 0; font-size: 1.02rem; line-height: 1.75; }
 .detail-availability { padding: var(--space-4); border-left: 0.25rem solid var(--color-muted); border-radius: var(--radius-sm); background: var(--color-canvas); }
 .detail-availability p { margin: var(--space-1) 0 0; color: var(--color-muted); }
 .detail-availability--restricted_by_profile { border-left-color: var(--color-restricted); }
 .detail-availability--unsupported_version { border-left-color: #aa7b24; }
+.detail-availability--restricted, .detail-availability--error { border-left-color: var(--color-restricted); }
+.detail-availability--empty, .detail-availability--unavailable { border-left-color: #aa7b24; }
 .fact-list { display: grid; gap: var(--space-2); margin: 0; padding-left: 1.2rem; color: var(--color-muted); }
 .acquisition-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
 .acquisition-card { min-width: 0; padding: var(--space-4); border-radius: var(--radius-sm); background: var(--color-canvas); }
@@ -219,6 +221,26 @@ h2 { margin-bottom: var(--space-2); font: 600 1.2rem/1.25 var(--font-display); }
 .detail-evidence__entity { padding: 0.2rem 0.55rem; border: 1px solid var(--color-line); border-radius: 999px; color: var(--color-accent-strong); font-size: 0.75rem; text-decoration: none; }
 .detail-evidence__languages { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--color-line); }
 .detail-evidence__languages summary { color: var(--color-muted); font-size: 0.82rem; }
+.questline-status { display: grid; gap: var(--space-1); padding: var(--space-4); border-left: 0.25rem solid var(--color-accent); border-radius: var(--radius-sm); background: var(--color-canvas); }
+.questline-status p { margin: 0; color: var(--color-muted); }
+.questline-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-3); }
+.questline-heading h3 { margin: 0; font-size: 1.2rem; }
+.questline-heading .entry-name-en { flex-basis: 100%; margin: 0; }
+.questline-related { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.questline-related h4 { width: 100%; margin: 0; }
+.questline-link { color: var(--color-accent-strong); font-weight: 750; text-decoration: none; }
+.questline-link:hover, .questline-link:focus-visible { text-decoration: underline; }
+.questline-stages { display: grid; gap: var(--space-4); margin: 0; padding: 0; list-style: none; counter-reset: quest-stage; }
+.questline-stage { display: grid; gap: var(--space-3); padding: var(--space-5); border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-canvas); counter-increment: quest-stage; }
+.questline-stage__heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+.questline-stage__heading h3 { margin: 0; font-size: 1.05rem; }
+.questline-block { display: grid; gap: var(--space-1); }
+.questline-block h4 { margin: 0; color: var(--color-accent-strong); font-size: 0.82rem; }
+.questline-block p { margin: 0; line-height: 1.7; white-space: pre-wrap; }
+.questline-block--warning { padding: var(--space-3); border-radius: var(--radius-sm); background: rgb(197 141 133 / 0.12); }
+.questline-list { display: grid; gap: var(--space-2); margin: 0; padding-left: 1.2rem; }
+.questline-list__text { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); line-height: 1.6; }
+.questline-evidence-tags { padding-top: var(--space-2); border-top: 1px solid var(--color-line); }
 .source-summary p { margin: 0; }
 .detail-widget-root { grid-column: 1 / -1; min-width: 0; }
 .detail-widget-root > .detail-section { width: 100%; }

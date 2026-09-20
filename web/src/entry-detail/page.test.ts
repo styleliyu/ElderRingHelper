@@ -236,6 +236,87 @@ describe("entry detail page", () => {
     dispose();
   });
 
+  it("renders ordered quest stages, evidence states, and safe entity links", async () => {
+    const response = structuredClone(fixtureEntryDetail("er:character:ranni"));
+    response.sections.splice(response.sections.length - 1, 0, {
+      kind: "questline",
+      availability: "partial",
+      context: { game_version: "1.16", context: "shared", upgrade_level: null, affinity: null },
+      source_refs: [{ source_id: "questpath_lang_zh_cn", kind: "fact", revision: "fixture-quest-v1" }],
+      reason: "部分阶段尚未有脚本证据",
+      data: {
+        quest_id: "er:quest:ranni",
+        name_zh: "菈妮的旅程",
+        name_en: "Ranni's Journey",
+        scope: "base_game",
+        characters: [{ entity_id: "er:character:ranni", role: "character", name_zh: "菈妮", name_en: "Ranni" }],
+        field_evidence: [{ evidence_id: "quest-evidence-1", field_path: "name_zh", level: "guide", source_refs: [] }],
+        stages: [{
+          stage_id: "er:quest:ranni:stage:s1",
+          display_order: 1,
+          title_zh: "与菈妮相会",
+          title_en: "Meet Ranni",
+          recap_zh: "在高塔与她交谈。",
+          recap_en: null,
+          next_zh: "前往月光祭坛。",
+          next_en: null,
+          hint_zh: "先完成必要的会面。",
+          hint_en: null,
+          warning_zh: "部分后续条件尚未验证。",
+          warning_en: null,
+          script_verification_status: "unverified",
+          conditions: [{ condition_id: "condition-1", condition_type: "guide_instruction", summary_zh: "在夜晚与她交谈。", summary_en: null, operator: "unknown", expected_value: null, field_evidence: [] }],
+          state_changes: [{ state_change_id: "state-1", state_type: "guide_outcome", operation: "unknown", summary_zh: "旅程继续。", summary_en: null, resulting_value: null, field_evidence: [] }],
+          locations: [{ entity_id: "er:location:moonlight-altar", role: "location", name_zh: "月光祭坛", name_en: "Moonlight Altar" }],
+          dialogue_links: [{ dialogue_link_id: "dialogue-1", document_id: "talk-internal-001", speaker_attribution: "unknown", speaker: null, field_evidence: [] }],
+          rewards: [{ reward_ref_id: "reward-1", name_zh: "奖励待确认", name_en: null, amount: 1, mapping_status: "unmapped", entity: null, field_evidence: [] }],
+          transitions: [{ transition_id: "transition-1", from_stage_id: "er:quest:ranni:stage:s1", to_stage_id: "er:quest:ranni:stage:s2", transition_type: "optional", condition_ids: [], branch_group: null, label_zh: "选择分支", label_en: null, field_evidence: [] }],
+          field_evidence: [{ evidence_id: "stage-evidence-1", field_path: "title_zh", level: "unknown", source_refs: [] }],
+        }],
+      },
+    });
+    const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
+    const { container, dispose } = mount(api, "er:character:ranni");
+    await rendered(container);
+
+    const section = container.querySelector<HTMLElement>('[data-section-kind="questline"]')!;
+    expect(section.textContent).toContain("角色支线");
+    expect(section.textContent).toContain("部分验证");
+    expect(section.textContent).toContain("与菈妮相会");
+    expect(section.textContent).toContain("攻略提示");
+    expect(section.textContent).toContain("触发条件");
+    expect(section.textContent).toContain("月光祭坛");
+    expect(section.querySelector<HTMLAnchorElement>("a.questline-link[href='#/entry/er%3Alocation%3Amoonlight-altar']")?.getAttribute("href"))
+      .toBe("#/entry/er%3Alocation%3Amoonlight-altar");
+    expect(section.textContent).not.toContain("talk-internal-001");
+    expect(section.textContent).not.toContain("er:quest:ranni:stage:s1");
+    expect(section.querySelector("ol[aria-label='支线阶段顺序']")).not.toBeNull();
+    expect(section.querySelector("[role=status]")?.getAttribute("aria-live")).toBe("polite");
+    dispose();
+  });
+
+  it.each([
+    ["empty", "暂无支线资料"],
+    ["restricted", "当前资料范围未开放"],
+    ["unavailable", "支线资料不可用"],
+    ["error", "支线资料读取失败"],
+  ] as const)("keeps the questline %s state explicit", async (availability, copy) => {
+    const response = structuredClone(fixtureEntryDetail("er:character:ranni"));
+    response.sections.push({
+      kind: "questline",
+      availability,
+      context: {},
+      source_refs: [],
+      reason: "fixture questline state",
+      data: null,
+    });
+    const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
+    const { container, dispose } = mount(api, "er:character:ranni");
+    await rendered(container);
+    expect(container.querySelector('[data-section-kind="questline"]')?.textContent).toContain(copy);
+    dispose();
+  });
+
   it("survives restricted and unknown sections without exposing raw payloads", async () => {
     const response = structuredClone(fixtureEntryDetail("demo:item:map"));
     response.sections[0] = {

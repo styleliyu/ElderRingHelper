@@ -244,6 +244,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("data/sources/detail-structured/source_manifest.json"),
     )
+    detail_build_parser.add_argument(
+        "--quest-root",
+        type=Path,
+        default=None,
+        help="optional P3 quest projection directory (questlines/stages/transitions JSONL)",
+    )
     detail_build_parser.add_argument("--include-pvp", action="store_true")
     detail_audit_parser = subparsers.add_parser(
         "audit-detail-v2", help="run the schema-v2 migration and public-release gate"
@@ -783,6 +789,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 output_root=args.output_root,
                 param_root=args.param_root,
                 source_manifest_path=args.source_manifest,
+                quest_root=args.quest_root,
                 include_pvp=args.include_pvp,
             )
         except (ValueError, BuildIntegrityError, FileNotFoundError, OSError) as exc:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections.abc import Iterable
 from typing import Any
 
@@ -29,6 +30,38 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         "recipe_ingredients": frozenset({"source_refs_json"}),
         "structured_entities": frozenset({"payload_json", "source_refs_json"}),
         "structured_facts": frozenset({"payload_json", "source_refs_json"}),
+        "questlines": frozenset(
+            {
+                "character_names_json",
+                "character_entity_ids_json",
+                "source_refs_json",
+                "field_evidence_json",
+            }
+        ),
+        "quest_stages": frozenset(
+            {
+                "conditions_json",
+                "state_changes_json",
+                "location_names_json",
+                "location_entity_ids_json",
+                "rewards_json",
+                "source_refs_json",
+                "field_evidence_json",
+            }
+        ),
+        "quest_transitions": frozenset(
+            {"condition_ids_json", "source_refs_json", "field_evidence_json"}
+        ),
+        "quest_dialogue_links": frozenset(
+            {"source_refs_json", "field_evidence_json"}
+        ),
+        "quest_search_documents": frozenset(
+            {
+                "projection_fields_json",
+                "evidence_levels_json",
+                "source_labels_json",
+            }
+        ),
     }
 
     @property
@@ -208,7 +241,247 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                     ).fetchone()[0]
                 )
             )
+        for table in (
+            "questlines",
+            "questline_characters",
+            "quest_stages",
+            "quest_transitions",
+            "quest_dialogue_links",
+            "quest_search_documents",
+        ):
+            if self._table_exists(table):
+                visibility = " AND visibility = 'public_only'" if self.public_only else ""
+                counts[table] = int(
+                    self._connection.execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE build_id = ?" + visibility,
+                        (self.build_id,),
+                    ).fetchone()[0]
+                )
         return counts
+
+    @property
+    def quest_search_enabled(self) -> bool:
+        """Whether the selected immutable build contains the opt-in projection."""
+
+        if not self._table_exists("quest_search_documents"):
+            return False
+        options = self.manifest.get("options")
+        return isinstance(options, dict) and bool(
+            options.get("quest_search_enabled", options.get("quest_enabled", False))
+        )
+
+    def search_quest_projection(
+        self,
+        terms: Iterable[str] | str,
+        *,
+        scope: str = "all",
+        limit: int = 200,
+        require_all_terms: bool = False,
+    ) -> tuple[dict[str, Any], ...]:
+        """Return bounded, release-filtered rows from the controlled projection."""
+
+        if not self._table_exists("quest_search_documents"):
+            return ()
+        self._validate_limit(limit)
+        if isinstance(terms, str):
+            values = (terms,)
+        else:
+            values = tuple(terms)
+        normalized = tuple(
+            dict.fromkeys(
+                " ".join(unicodedata.normalize("NFKC", str(value)).casefold().split())
+                for value in values
+                if " ".join(unicodedata.normalize("NFKC", str(value)).casefold().split())
+            )
+        )
+        if not normalized:
+            return ()
+        if scope not in {"all", "base", "dlc"}:
+            raise ValueError("scope must be all, base or dlc")
+
+        clauses = ["build_id = ?"]
+        parameters: list[Any] = [self.build_id]
+        term_clauses: list[str] = []
+        for value in normalized:
+            escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            term_clauses.append("search_text LIKE ? ESCAPE '\\'")
+            parameters.append(f"%{escaped}%")
+        clauses.append(
+            "(" + (" AND " if require_all_terms else " OR ").join(term_clauses) + ")"
+        )
+        if scope != "all":
+            clauses.append("scope = ?")
+            parameters.append("dlc" if scope == "dlc" else "base_game")
+        if self.public_only:
+            clauses.append("visibility = 'public_only'")
+        parameters.append(limit)
+        rows = self._connection.execute(
+            "SELECT * FROM quest_search_documents WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY CASE WHEN stage_id IS NULL THEN 0 ELSE 1 END, quest_id, stage_id, entity_id LIMIT ?",
+            parameters,
+        ).fetchall()
+        return tuple(self._decode_row("quest_search_documents", row) for row in rows)
+
+    _QUEST_TABLES = frozenset(
+        {
+            "questlines",
+            "questline_characters",
+            "quest_stages",
+            "quest_transitions",
+            "quest_dialogue_links",
+        }
+    )
+
+    def questline_storage_status(self) -> str:
+        """Return ``available`` or ``unavailable`` without exposing SQL errors."""
+
+        return (
+            "available"
+            if all(self._table_exists(table) for table in self._QUEST_TABLES)
+            else "unavailable"
+        )
+
+    def questline_status_for_character(self, entity_id: str) -> str:
+        """Distinguish empty public data from rows hidden by the profile."""
+
+        if self.questline_storage_status() == "unavailable":
+            return "unavailable"
+        entity_id = self._require_text(entity_id, "entity_id")
+        base = (
+            "FROM questline_characters AS c "
+            "JOIN questlines AS q ON q.build_id = c.build_id AND q.quest_id = c.quest_id "
+            "WHERE c.build_id = ? AND c.character_entity_id = ?"
+        )
+        total = int(
+            self._connection.execute(
+                "SELECT COUNT(*) " + base,
+                (self.build_id, entity_id),
+            ).fetchone()[0]
+        )
+        if total == 0:
+            return "empty"
+        if not self.public_only:
+            return "available"
+        visible = int(
+            self._connection.execute(
+                "SELECT COUNT(*) "
+                + base
+                + " AND c.visibility = 'public_only' AND q.visibility = 'public_only'",
+                (self.build_id, entity_id),
+            ).fetchone()[0]
+        )
+        return "available" if visible else "restricted"
+
+    def questlines_for_character(
+        self,
+        entity_id: str,
+        *,
+        limit: int = 50,
+    ) -> tuple[dict[str, Any], ...]:
+        if self.questline_storage_status() == "unavailable":
+            return ()
+        self._validate_limit(limit)
+        entity_id = self._require_text(entity_id, "entity_id")
+        visibility = (
+            " AND c.visibility = 'public_only' AND q.visibility = 'public_only'"
+            if self.public_only
+            else ""
+        )
+        rows = self._connection.execute(
+            "SELECT q.* FROM questlines AS q "
+            "JOIN questline_characters AS c "
+            "ON c.build_id = q.build_id AND c.quest_id = q.quest_id "
+            "WHERE q.build_id = ? AND c.character_entity_id = ?"
+            + visibility
+            + " ORDER BY q.scope, q.quest_id LIMIT ?",
+            (self.build_id, entity_id, limit),
+        ).fetchall()
+        return tuple(self._decode_row("questlines", row) for row in rows)
+
+    questlines_for_entity = questlines_for_character
+    get_questlines_for_character = questlines_for_character
+
+    def questline_by_id(self, quest_id: str) -> dict[str, Any] | None:
+        if self.questline_storage_status() == "unavailable":
+            return None
+        quest_id = self._require_text(quest_id, "quest_id")
+        clauses = ["build_id = ?", "quest_id = ?"]
+        parameters: list[Any] = [self.build_id, quest_id]
+        if self.public_only:
+            clauses.append("visibility = 'public_only'")
+        row = self._connection.execute(
+            "SELECT * FROM questlines WHERE " + " AND ".join(clauses),
+            parameters,
+        ).fetchone()
+        return self._decode_row("questlines", row) if row is not None else None
+
+    get_questline = questline_by_id
+
+    def quest_stages_for_quest(
+        self,
+        quest_id: str,
+        *,
+        limit: int = 1000,
+    ) -> tuple[dict[str, Any], ...]:
+        if self.questline_storage_status() == "unavailable":
+            return ()
+        self._validate_limit(limit)
+        quest_id = self._require_text(quest_id, "quest_id")
+        visibility = " AND visibility = 'public_only'" if self.public_only else ""
+        rows = self._connection.execute(
+            "SELECT * FROM quest_stages WHERE build_id = ? AND quest_id = ?"
+            + visibility
+            + " ORDER BY display_order, stage_id LIMIT ?",
+            (self.build_id, quest_id, limit),
+        ).fetchall()
+        return tuple(self._decode_row("quest_stages", row) for row in rows)
+
+    get_quest_stages = quest_stages_for_quest
+
+    def quest_transitions_for_quest(
+        self,
+        quest_id: str,
+        *,
+        limit: int = 2000,
+    ) -> tuple[dict[str, Any], ...]:
+        if self.questline_storage_status() == "unavailable":
+            return ()
+        self._validate_limit(limit)
+        quest_id = self._require_text(quest_id, "quest_id")
+        visibility = " AND visibility = 'public_only'" if self.public_only else ""
+        rows = self._connection.execute(
+            "SELECT * FROM quest_transitions WHERE build_id = ? AND quest_id = ?"
+            + visibility
+            + " ORDER BY from_stage_id, transition_type, transition_id LIMIT ?",
+            (self.build_id, quest_id, limit),
+        ).fetchall()
+        return tuple(self._decode_row("quest_transitions", row) for row in rows)
+
+    get_quest_transitions = quest_transitions_for_quest
+
+    def quest_dialogue_links_for_quest(
+        self,
+        quest_id: str,
+        *,
+        limit: int = 2000,
+    ) -> tuple[dict[str, Any], ...]:
+        if self.questline_storage_status() == "unavailable":
+            return ()
+        self._validate_limit(limit)
+        quest_id = self._require_text(quest_id, "quest_id")
+        visibility = " AND d.visibility = 'public_only'" if self.public_only else ""
+        rows = self._connection.execute(
+            "SELECT d.* FROM quest_dialogue_links AS d "
+            "JOIN quest_stages AS s ON s.build_id = d.build_id AND s.stage_id = d.stage_id "
+            "WHERE d.build_id = ? AND s.quest_id = ?"
+            + visibility
+            + " ORDER BY d.stage_id, d.dialogue_link_id LIMIT ?",
+            (self.build_id, quest_id, limit),
+        ).fetchall()
+        return tuple(self._decode_row("quest_dialogue_links", row) for row in rows)
+
+    get_quest_dialogue_links = quest_dialogue_links_for_quest
 
     def get_structured_entity(self, entity_key: str) -> dict[str, Any] | None:
         if not self._table_exists("structured_entities") or self.public_only:

@@ -21,6 +21,9 @@ stdio_enabled = true
 [detail]
 enabled = true
 
+[search]
+quest_search_enabled = true
+
 [ui]
 enabled = true
 default_entry = true

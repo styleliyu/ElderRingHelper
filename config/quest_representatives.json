@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "representatives": [
+    {
+      "case": "base_straight",
+      "source_key": "q27",
+      "slug": "latenna",
+      "scope": "base_game",
+      "character_entity_ids": ["er:npc:122800"],
+      "selected_stages": [1, 2, 3, 4, 99],
+      "tracker_supplement": {
+        "file": "data/latenna.ts",
+        "reward_stage_by_name": {
+          "Latenna the Albinauric": 2,
+          "Somber Ancient Dragon Smithing Stone": 4
+        },
+        "failure_transitions": [
+          {
+            "failure_condition_index": 0,
+            "from": 1,
+            "to": 99,
+            "label_en": "Meet Latenna before completing the medallion",
+            "label_zh": "在集齐圣树秘密符节前与勒缇娜见面"
+          }
+        ]
+      },
+      "transitions": [
+        {"from": 1, "to": 2, "type": "normal"},
+        {"from": 2, "to": 3, "type": "normal"},
+        {"from": 3, "to": 4, "type": "normal"},
+        {"from": 4, "to": null, "type": "terminal", "label_en": "Quest complete", "label_zh": "任务完成"},
+        {"from": 99, "to": null, "type": "terminal", "label_en": "Quest failed", "label_zh": "任务失败"}
+      ]
+    },
+    {
+      "case": "base_branch",
+      "source_key": "q24",
+      "slug": "millicent",
+      "scope": "base_game",
+      "character_entity_ids": ["er:npc:134800"],
+      "selected_stages": [1, 2, 3, 4, 5, 6, 7, 8],
+      "transitions": [
+        {"from": 1, "to": 2, "type": "normal"},
+        {"from": 2, "to": 3, "type": "normal"},
+        {"from": 3, "to": 4, "type": "normal"},
+        {"from": 4, "to": 5, "type": "normal"},
+        {"from": 5, "to": 6, "type": "normal"},
+        {"from": 6, "to": 7, "type": "exclusive", "branch_group": "millicent-outcome", "label_en": "Betray Millicent", "label_zh": "背叛米莉森"},
+        {"from": 6, "to": 8, "type": "exclusive", "branch_group": "millicent-outcome", "label_en": "Aid Millicent", "label_zh": "协助米莉森"},
+        {"from": 7, "to": null, "type": "terminal", "label_en": "Betrayal ending", "label_zh": "背叛结局"},
+        {"from": 8, "to": null, "type": "terminal", "label_en": "Aid ending", "label_zh": "协助结局"}
+      ]
+    },
+    {
+      "case": "dlc_branch",
+      "source_key": "q41",
+      "slug": "dragon-communion-priestess",
+      "scope": "dlc",
+      "character_entity_ids": ["er:npc:140600"],
+      "selected_stages": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+      "transitions": [
+        {"from": 1, "to": 2, "type": "normal"},
+        {"from": 2, "to": 3, "type": "optional", "label_en": "Ask about Bayle and Igon", "label_zh": "询问贝勒与伊贡"},
+        {"from": 2, "to": 6, "type": "normal", "label_en": "Continue toward Bayle", "label_zh": "继续前往挑战贝勒"},
+        {"from": 3, "to": 4, "type": "optional", "label_en": "Give Thiollier's Concoction", "label_zh": "交出休里耶的秘药"},
+        {"from": 3, "to": 6, "type": "normal", "label_en": "Do not give the concoction", "label_zh": "不交出秘药"},
+        {"from": 4, "to": 5, "type": "normal"},
+        {"from": 5, "to": 6, "type": "normal"},
+        {"from": 6, "to": 7, "type": "normal"},
+        {"from": 7, "to": 8, "type": "exclusive", "branch_group": "priestess-ending", "label_en": "Confess", "label_zh": "坦白"},
+        {"from": 7, "to": 9, "type": "exclusive", "branch_group": "priestess-ending", "label_en": "Do not confess", "label_zh": "不坦白"},
+        {"from": 8, "to": 9, "type": "normal"},
+        {"from": 9, "to": null, "type": "terminal", "label_en": "Quest complete", "label_zh": "任务完成"}
+      ]
+    }
+  ]
+}

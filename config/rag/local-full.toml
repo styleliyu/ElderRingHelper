@@ -32,6 +32,9 @@ stdio_enabled = true
 enabled = true
 output_root = "artifacts/detail-v2"
 
+[search]
+quest_search_enabled = true
+
 [ui]
 enabled = true
 default_entry = true

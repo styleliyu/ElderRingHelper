@@ -26,6 +26,7 @@ def test_tracked_profiles_are_distinct_and_valid() -> None:
     assert local.mcp.http_available is True
     assert local.mcp.stdio_available is True
     assert local.detail.enabled is True
+    assert local.search.quest_search_enabled is True
     assert local.ui.enabled is True
     assert local.ui.default_entry is True
 
@@ -36,6 +37,7 @@ def test_tracked_profiles_are_distinct_and_valid() -> None:
     assert public.mcp.http_available is True
     assert public.mcp.stdio_available is True
     assert public.detail.enabled is True
+    assert public.search.quest_search_enabled is True
     assert public.ui.enabled is True
     assert public.ui.default_entry is True
 

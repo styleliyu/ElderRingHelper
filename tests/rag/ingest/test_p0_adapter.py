@@ -6,8 +6,16 @@ from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 
-from elden_rag.domain.p0 import P0DomainContract
+from elden_rag.domain.p0 import (
+    P0DomainContract,
+    QuestCondition,
+    QuestDialogueLink,
+    QuestRewardRef,
+    QuestTransition,
+    Questline,
+)
 from elden_rag.ingest import ImportValidationError, P0Adapter
 
 
@@ -24,6 +32,20 @@ def _source_ref() -> dict[str, object]:
         "game_version": "fixture-game-v1",
         "license": "test-only",
         "usage_restrictions": "test-only",
+    }
+
+
+def _quest_evidence(
+    suffix: str,
+    field_path: str,
+    level: str = "guide",
+) -> dict[str, object]:
+    return {
+        "evidence_id": f"er:quest-evidence:{suffix}",
+        "field_path": field_path,
+        "level": level,
+        "source_refs": [] if level == "unknown" else [_source_ref()],
+        "note": None,
     }
 
 
@@ -47,7 +69,11 @@ def _build_fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
                 "$defs": {
                     "character_relationship": {
                         "properties": {"schema_version": {"const": 1}}
-                    }
+                    },
+                    "questline": {"properties": {"schema_version": {"const": 1}}},
+                    "quest_stage": {"properties": {"schema_version": {"const": 1}}},
+                    "quest_transition": {"properties": {"schema_version": {"const": 1}}},
+                    "quest_dialogue_link": {"properties": {"schema_version": {"const": 1}}},
                 }
             }
         ),
@@ -232,6 +258,214 @@ def _build_fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
     return p0_root, documents_path, schema_path
 
 
+def _add_quest_fixture(paths: tuple[Path, Path, Path]) -> None:
+    p0_root, _, _ = paths
+    questline = {
+        "schema_version": 1,
+        "quest_id": "er:quest:sample",
+        "name_zh": "示例支线",
+        "name_en": "Sample quest",
+        "character_names": ["甲"],
+        "character_entity_ids": ["er:npc:1"],
+        "scope": "base_game",
+        "source_refs": [_source_ref()],
+        "field_evidence": [
+            _quest_evidence("sample.name-zh", "name_zh"),
+            _quest_evidence("sample.name-en", "name_en"),
+            _quest_evidence("sample.characters", "character_names"),
+            _quest_evidence(
+                "sample.character-ids", "character_entity_ids", "reviewed_derivation"
+            ),
+            _quest_evidence("sample.scope", "scope"),
+        ],
+    }
+    condition = {
+        "condition_id": "er:quest-condition:sample.s1.talk",
+        "condition_type": "guide_instruction",
+        "summary_zh": "与甲交谈",
+        "summary_en": "Talk to A",
+        "operator": "unknown",
+        "expected_value": None,
+        "internal_ref": None,
+        "field_evidence": [
+            _quest_evidence("sample.s1.condition-type", "condition_type"),
+            _quest_evidence("sample.s1.condition-zh", "summary_zh"),
+            _quest_evidence("sample.s1.condition-en", "summary_en"),
+        ],
+    }
+    stages = [
+        {
+            "schema_version": 1,
+            "stage_id": "er:quest:sample:stage:s1",
+            "quest_id": "er:quest:sample",
+            "display_order": 1,
+            "title_zh": "初次交谈",
+            "title_en": "First meeting",
+            "recap_zh": None,
+            "recap_en": None,
+            "next_zh": "与甲交谈。",
+            "next_en": "Talk to A.",
+            "hint_zh": None,
+            "hint_en": None,
+            "warning_zh": None,
+            "warning_en": None,
+            "conditions": [condition],
+            "state_changes": [],
+            "location_names": ["测试地点"],
+            "location_entity_ids": [],
+            "rewards": [],
+            "script_verification_status": "unverified",
+            "source_refs": [_source_ref()],
+            "field_evidence": [
+                _quest_evidence("sample.s1.order", "display_order"),
+                _quest_evidence("sample.s1.title-zh", "title_zh"),
+                _quest_evidence("sample.s1.title-en", "title_en"),
+                _quest_evidence("sample.s1.next-zh", "next_zh"),
+                _quest_evidence("sample.s1.next-en", "next_en"),
+                _quest_evidence("sample.s1.locations", "location_names"),
+                _quest_evidence(
+                    "sample.s1.script-status",
+                    "script_verification_status",
+                    "unknown",
+                ),
+            ],
+        },
+        {
+            "schema_version": 1,
+            "stage_id": "er:quest:sample:stage:s2",
+            "quest_id": "er:quest:sample",
+            "display_order": 2,
+            "title_zh": "完成",
+            "title_en": "Complete",
+            "recap_zh": "你完成了示例支线。",
+            "recap_en": "You completed the sample quest.",
+            "next_zh": None,
+            "next_en": None,
+            "hint_zh": None,
+            "hint_en": None,
+            "warning_zh": None,
+            "warning_en": None,
+            "conditions": [],
+            "state_changes": [],
+            "location_names": [],
+            "location_entity_ids": [],
+            "rewards": [],
+            "script_verification_status": "unverified",
+            "source_refs": [_source_ref()],
+            "field_evidence": [
+                _quest_evidence("sample.s2.order", "display_order"),
+                _quest_evidence("sample.s2.title-zh", "title_zh"),
+                _quest_evidence("sample.s2.title-en", "title_en"),
+                _quest_evidence("sample.s2.recap-zh", "recap_zh"),
+                _quest_evidence("sample.s2.recap-en", "recap_en"),
+                _quest_evidence(
+                    "sample.s2.script-status",
+                    "script_verification_status",
+                    "unknown",
+                ),
+            ],
+        },
+    ]
+    transitions = [
+        {
+            "schema_version": 1,
+            "transition_id": "er:quest-transition:sample.s1-s2",
+            "quest_id": "er:quest:sample",
+            "from_stage_id": "er:quest:sample:stage:s1",
+            "to_stage_id": "er:quest:sample:stage:s2",
+            "transition_type": "normal",
+            "condition_ids": ["er:quest-condition:sample.s1.talk"],
+            "branch_group": None,
+            "label_zh": None,
+            "label_en": None,
+            "source_refs": [_source_ref()],
+            "field_evidence": [
+                _quest_evidence("sample.s1-s2.from", "from_stage_id"),
+                _quest_evidence("sample.s1-s2.to", "to_stage_id"),
+                _quest_evidence("sample.s1-s2.type", "transition_type"),
+                _quest_evidence("sample.s1-s2.conditions", "condition_ids"),
+            ],
+        },
+        {
+            "schema_version": 1,
+            "transition_id": "er:quest-transition:sample.s2-end",
+            "quest_id": "er:quest:sample",
+            "from_stage_id": "er:quest:sample:stage:s2",
+            "to_stage_id": None,
+            "transition_type": "terminal",
+            "condition_ids": [],
+            "branch_group": None,
+            "label_zh": "任务结束",
+            "label_en": "Quest complete",
+            "source_refs": [_source_ref()],
+            "field_evidence": [
+                _quest_evidence("sample.s2-end.from", "from_stage_id"),
+                _quest_evidence("sample.s2-end.type", "transition_type"),
+                _quest_evidence("sample.s2-end.label-zh", "label_zh"),
+                _quest_evidence("sample.s2-end.label-en", "label_en"),
+            ],
+        },
+    ]
+    dialogue_links = []
+    for suffix, stage_id, attribution in (
+        ("s1", "er:quest:sample:stage:s1", "script"),
+        ("s2", "er:quest:sample:stage:s2", "unknown"),
+    ):
+        evidence = [
+            _quest_evidence(
+                f"sample.{suffix}.dialogue-stage",
+                "stage_id",
+                "game_script",
+            ),
+            _quest_evidence(
+                f"sample.{suffix}.dialogue-document", "document_id", "game_script"
+            ),
+            _quest_evidence(
+                f"sample.{suffix}.speaker-attribution",
+                "speaker_attribution",
+                "game_script",
+            ),
+        ]
+        speaker_entity_id = "er:npc:1" if attribution == "script" else None
+        if speaker_entity_id:
+            evidence.append(
+                _quest_evidence(
+                    f"sample.{suffix}.speaker", "speaker_entity_id", "game_script"
+                )
+            )
+        dialogue_links.append(
+            {
+                "schema_version": 1,
+                "dialogue_link_id": f"er:quest-dialogue:sample.{suffix}.doc1",
+                "stage_id": stage_id,
+                "document_id": "fixture:doc:1",
+                "speaker_entity_id": speaker_entity_id,
+                "speaker_attribution": attribution,
+                "source_refs": [_source_ref()],
+                "field_evidence": evidence,
+            }
+        )
+
+    for name, records in (
+        ("questlines.jsonl", [questline]),
+        ("quest_stages.jsonl", stages),
+        ("quest_transitions.jsonl", transitions),
+        ("quest_dialogue_links.jsonl", dialogue_links),
+    ):
+        _write_jsonl(p0_root / name, records)
+    quality_path = p0_root / "quality_report.json"
+    quality = json.loads(quality_path.read_text(encoding="utf-8"))
+    quality["counts"].update(
+        {
+            "questlines.jsonl": 1,
+            "quest_stages.jsonl": 2,
+            "quest_transitions.jsonl": 2,
+            "quest_dialogue_links.jsonl": 2,
+        }
+    )
+    quality_path.write_text(json.dumps(quality, ensure_ascii=False), encoding="utf-8")
+
+
 def _adapter(paths: tuple[Path, Path, Path], *, include_pvp: bool = False) -> P0Adapter:
     p0_root, documents_path, schema_path = paths
     return P0Adapter(
@@ -282,7 +516,257 @@ def test_pydantic_contract_exports_all_record_schemas() -> None:
         "CharacterRelationship",
         "TextDocument",
         "SourceRef",
+        "QuestFieldEvidence",
+        "QuestCondition",
+        "QuestStateChange",
+        "QuestRewardRef",
+        "Questline",
+        "QuestStage",
+        "QuestTransition",
+        "QuestDialogueLink",
     } <= definitions.keys()
+
+
+def test_optional_quest_records_are_loaded_and_cross_linked(tmp_path: Path) -> None:
+    paths = _build_fixture(tmp_path)
+    _add_quest_fixture(paths)
+
+    snapshot = _adapter(paths).load()
+
+    assert snapshot.report.status == "accepted"
+    assert snapshot.report.counts["questlines"] == 1
+    assert snapshot.report.counts["quest_stages"] == 2
+    assert snapshot.report.counts["quest_transitions"] == 2
+    assert snapshot.report.counts["quest_dialogue_links"] == 2
+    assert snapshot.questlines[0].character_entity_ids == ("er:npc:1",)
+    assert snapshot.quest_transitions[-1].transition_type == "terminal"
+    assert {
+        link.stage_id for link in snapshot.quest_dialogue_links
+    } == {"er:quest:sample:stage:s1", "er:quest:sample:stage:s2"}
+
+    schema = json.loads((REPO_ROOT / "schemas" / "p0.schema.json").read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(schema)
+    for definition, records in (
+        ("questline", snapshot.questlines),
+        ("quest_stage", snapshot.quest_stages),
+        ("quest_transition", snapshot.quest_transitions),
+        ("quest_dialogue_link", snapshot.quest_dialogue_links),
+    ):
+        validator = Draft202012Validator(
+            {"$ref": f"#/$defs/{definition}", "$defs": schema["$defs"]}
+        )
+        for record in records:
+            validator.validate(record.model_dump(mode="json"))
+
+
+def test_dlc_quest_and_all_branch_types_share_one_contract() -> None:
+    quest = Questline.model_validate(
+        {
+            "schema_version": 1,
+            "quest_id": "er:quest:dlc-sample",
+            "name_zh": "DLC 示例",
+            "name_en": "DLC sample",
+            "character_names": ["DLC NPC"],
+            "character_entity_ids": [],
+            "scope": "dlc",
+            "source_refs": [_source_ref()],
+            "field_evidence": [
+                _quest_evidence("dlc.name-zh", "name_zh"),
+                _quest_evidence("dlc.name-en", "name_en"),
+                _quest_evidence("dlc.characters", "character_names"),
+                _quest_evidence("dlc.scope", "scope"),
+            ],
+        }
+    )
+    assert quest.scope == "dlc"
+
+    base = {
+        "schema_version": 1,
+        "quest_id": "er:quest:sample",
+        "from_stage_id": "er:quest:sample:stage:s1",
+        "condition_ids": [],
+        "label_zh": None,
+        "label_en": None,
+        "source_refs": [_source_ref()],
+    }
+    cases = (
+        ("normal", "er:quest:sample:stage:s2", None),
+        ("optional", "er:quest:sample:stage:s2", None),
+        ("failure", "er:quest:sample:stage:s2", None),
+        ("exclusive", "er:quest:sample:stage:s2", "ending"),
+        ("terminal", None, None),
+    )
+    for index, (transition_type, target, branch_group) in enumerate(cases):
+        transition = QuestTransition.model_validate(
+            {
+                **base,
+                "transition_id": f"er:quest-transition:sample.case-{index}",
+                "to_stage_id": target,
+                "transition_type": transition_type,
+                "branch_group": branch_group,
+                "field_evidence": [
+                    _quest_evidence(
+                        f"sample.case-{index}.from", "from_stage_id"
+                    ),
+                    *(
+                        [
+                            _quest_evidence(
+                                f"sample.case-{index}.to", "to_stage_id"
+                            )
+                        ]
+                        if target
+                        else []
+                    ),
+                    _quest_evidence(f"sample.case-{index}.type", "transition_type"),
+                    *(
+                        [
+                            _quest_evidence(
+                                f"sample.case-{index}.branch", "branch_group"
+                            )
+                        ]
+                        if branch_group
+                        else []
+                    ),
+                ],
+            }
+        )
+        assert transition.transition_type == transition_type
+
+
+def test_game_assertions_and_speaker_attribution_cannot_use_guide_evidence() -> None:
+    with pytest.raises(ValidationError, match="game-script evidence"):
+        QuestCondition.model_validate(
+            {
+                "condition_id": "er:quest-condition:sample.flag",
+                "condition_type": "event_flag",
+                "summary_zh": "旗标已开启",
+                "summary_en": None,
+                "operator": "is_true",
+                "expected_value": True,
+                "internal_ref": "event_flag:1",
+                "field_evidence": [
+                    _quest_evidence("sample.flag.type", "condition_type"),
+                    _quest_evidence("sample.flag.summary", "summary_zh"),
+                    _quest_evidence("sample.flag.internal", "internal_ref"),
+                    _quest_evidence("sample.flag.operator", "operator"),
+                    _quest_evidence("sample.flag.value", "expected_value"),
+                ],
+            }
+        )
+
+    with pytest.raises(ValidationError, match="script speaker attribution"):
+        QuestDialogueLink.model_validate(
+            {
+                "schema_version": 1,
+                "dialogue_link_id": "er:quest-dialogue:sample.invalid-speaker",
+                "stage_id": "er:quest:sample:stage:s1",
+                "document_id": "fixture:doc:1",
+                "speaker_entity_id": "er:npc:1",
+                "speaker_attribution": "script",
+                "source_refs": [_source_ref()],
+                "field_evidence": [
+                    _quest_evidence(
+                        "sample.invalid-speaker.stage",
+                        "stage_id",
+                        "game_script",
+                    ),
+                    _quest_evidence(
+                        "sample.invalid-speaker.document",
+                        "document_id",
+                        "game_script",
+                    ),
+                    _quest_evidence(
+                        "sample.invalid-speaker.mode",
+                        "speaker_attribution",
+                        "reviewed_derivation",
+                    ),
+                    _quest_evidence(
+                        "sample.invalid-speaker.entity",
+                        "speaker_entity_id",
+                        "reviewed_derivation",
+                    ),
+                ],
+            }
+        )
+
+
+def test_reward_mapping_and_field_provenance_fail_closed() -> None:
+    with pytest.raises(ValidationError, match="mapped quest rewards require"):
+        QuestRewardRef.model_validate(
+            {
+                "reward_ref_id": "er:quest-reward:sample.reward",
+                "entity_id": None,
+                "name_zh": "示例奖励",
+                "name_en": None,
+                "amount": 1,
+                "mapping_status": "mapped",
+                "field_evidence": [
+                    _quest_evidence("sample.reward.name", "name_zh"),
+                    _quest_evidence("sample.reward.amount", "amount"),
+                    _quest_evidence("sample.reward.status", "mapping_status"),
+                ],
+            }
+        )
+
+    with pytest.raises(ValidationError, match="missing field evidence"):
+        Questline.model_validate(
+            {
+                "schema_version": 1,
+                "quest_id": "er:quest:missing-evidence",
+                "name_zh": "缺证据",
+                "name_en": None,
+                "character_names": ["甲"],
+                "character_entity_ids": [],
+                "scope": "base_game",
+                "source_refs": [_source_ref()],
+                "field_evidence": [
+                    _quest_evidence("missing.name", "name_zh"),
+                    _quest_evidence("missing.characters", "character_names"),
+                ],
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("filename", "mutate", "expected_code"),
+    [
+        (
+            "quest_transitions.jsonl",
+            lambda records: records[0].update(
+                to_stage_id="er:quest:sample:stage:missing"
+            ),
+            "dangling_stage",
+        ),
+        (
+            "quest_transitions.jsonl",
+            lambda records: records.append(dict(records[0])),
+            "duplicate_id",
+        ),
+        (
+            "quest_dialogue_links.jsonl",
+            lambda records: records[0].update(document_id="missing:dialogue"),
+            "dangling_source",
+        ),
+    ],
+)
+def test_invalid_quest_links_are_rejected(
+    tmp_path: Path, filename: str, mutate, expected_code: str
+) -> None:
+    paths = _build_fixture(tmp_path)
+    _add_quest_fixture(paths)
+    path = paths[0] / filename
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    mutate(records)
+    _write_jsonl(path, records)
+    quality_path = paths[0] / "quality_report.json"
+    quality = json.loads(quality_path.read_text(encoding="utf-8"))
+    quality["counts"][filename] = len(records)
+    quality_path.write_text(json.dumps(quality), encoding="utf-8")
+
+    with pytest.raises(ImportValidationError) as caught:
+        _adapter(paths).load()
+
+    assert expected_code in {item.code for item in caught.value.report.rejected}
 
 
 @pytest.mark.parametrize(
