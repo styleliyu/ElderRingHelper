@@ -133,7 +133,7 @@ jobs:
           tar -xzf "$P9_SOURCE_ARCHIVE" -C "$sync_root"
 
           mkdir -p "$sync_root/quest-output"
-          rag_build_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["build_id"])' "$ELDEN_RAG_ARTIFACTS_HOST_PATH/current-manifest.json")"
+          rag_build_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["active_build_id"])' "$ELDEN_RAG_ARTIFACTS_HOST_PATH/current-manifest.json")"
           test -d "$ELDEN_RAG_ARTIFACTS_HOST_PATH/$rag_build_id"
 
           docker run --rm --user 0 \
