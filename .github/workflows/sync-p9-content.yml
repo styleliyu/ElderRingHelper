@@ -1,0 +1,154 @@
+name: Sync P9 questline content
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+env:
+  DEPLOY_PATH: /opt/elder-rag
+
+jobs:
+  sync:
+    name: Build and activate P9 detail content
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check required deployment secrets
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_HOST"
+          test -n "$DEPLOY_USER"
+          test -n "$DEPLOY_SSH_KEY"
+          test -n "$DEPLOY_KNOWN_HOSTS"
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          key_file="$RUNNER_TEMP/elder-rag-deploy-key"
+          known_hosts_file="$RUNNER_TEMP/elder-rag-known-hosts"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          ssh-keygen -y -f "$key_file" >/dev/null
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$known_hosts_file"
+          chmod 644 "$known_hosts_file"
+          {
+            echo "DEPLOY_KEY_FILE=$key_file"
+            echo "DEPLOY_KNOWN_HOSTS_FILE=$known_hosts_file"
+          } >> "$GITHUB_ENV"
+
+      - name: Build, activate, and verify P9 content
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          deploy_port="${DEPLOY_PORT:-22}"
+          timeout 30m ssh \
+            -i "$DEPLOY_KEY_FILE" \
+            -p "$deploy_port" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "DEPLOY_PATH=$DEPLOY_PATH bash -s" <<'REMOTE_SCRIPT'
+          set -Eeuo pipefail
+
+          cd "$DEPLOY_PATH"
+          set -a
+          . "$DEPLOY_PATH/.env"
+          set +a
+
+          test -d "$ELDEN_RAG_ARTIFACTS_HOST_PATH"
+          test -d "$ELDEN_RAG_DETAIL_HOST_PATH"
+          test -d "$ELDEN_RAG_DATA_HOST_PATH"
+          test -f "$ELDEN_RAG_ARTIFACTS_HOST_PATH/current-manifest.json"
+
+          sync_root="$(mktemp -d /tmp/elder-rag-p9-sync.XXXXXX)"
+          cleanup() {
+            case "$sync_root" in
+              /tmp/elder-rag-p9-sync.*) rm -rf -- "$sync_root" ;;
+              *) echo "Refusing unsafe cleanup target: $sync_root" >&2 ;;
+            esac
+          }
+          trap cleanup EXIT
+
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/imCioco/ER_QuestPath-Lang.git \
+            "$sync_root/questpath-lang"
+          git -C "$sync_root/questpath-lang" checkout --detach \
+            8d48f8d8c7f7d392ed186848e65ee5e7165ee266
+
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/mhogeveen/er-quest-tracker.git \
+            "$sync_root/er-quest-tracker"
+          git -C "$sync_root/er-quest-tracker" checkout --detach \
+            a9d8542e5ae1625c29469ffe1bd789bb0209b446
+
+          mkdir -p "$sync_root/quest-output"
+          rag_build_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["build_id"])' "$ELDEN_RAG_ARTIFACTS_HOST_PATH/current-manifest.json")"
+          test -d "$ELDEN_RAG_ARTIFACTS_HOST_PATH/$rag_build_id"
+
+          docker run --rm --user 0 \
+            -e PYTHONPATH=/workspace/src \
+            -v "$DEPLOY_PATH:/workspace:ro" \
+            -v "$ELDEN_RAG_DATA_HOST_PATH:/workspace/data:ro" \
+            -v "$sync_root/questpath-lang:/workspace/data/sources/questpath-lang:ro" \
+            -v "$sync_root/er-quest-tracker:/workspace/data/sources/er-quest-tracker:ro" \
+            -v "$sync_root/quest-output:/workspace/artifacts/quest-p9:rw" \
+            -w /workspace \
+            elden-rag:public-demo \
+            python scripts/build_quest_skeletons.py \
+              --mode full \
+              --output /workspace/artifacts/quest-p9
+
+          docker run --rm --user 0 \
+            -e PYTHONPATH=/workspace/src \
+            -e ELDEN_RAG_DATA_ROOT=/workspace/data \
+            -v "$DEPLOY_PATH:/workspace:ro" \
+            -v "$ELDEN_RAG_DATA_HOST_PATH:/workspace/data:ro" \
+            -v "$ELDEN_RAG_ARTIFACTS_HOST_PATH:/workspace/artifacts/rag:ro" \
+            -v "$ELDEN_RAG_DETAIL_HOST_PATH:/workspace/artifacts/detail-v2:rw" \
+            -v "$sync_root/quest-output:/workspace/artifacts/quest-p9:ro" \
+            -w /workspace \
+            elden-rag:public-demo \
+            python -m elden_rag.interfaces.cli build-detail-v2 \
+              --p0-root /workspace/data/p0 \
+              --documents /workspace/data/normalized/documents.jsonl \
+              --schema /workspace/schemas/p0.schema.json \
+              --rag-build-dir "/workspace/artifacts/rag/$rag_build_id" \
+              --output-root /workspace/artifacts/detail-v2 \
+              --param-root /workspace/data/sources/eldenring-local-params \
+              --source-manifest /workspace/data/sources/detail-structured/source_manifest.json \
+              --quest-root /workspace/artifacts/quest-p9
+
+          docker compose up -d --force-recreate --remove-orphans elden-rag
+
+          for _ in $(seq 1 40); do
+            health="$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q elden-rag)" 2>/dev/null || true)"
+            if [ "$health" = healthy ]; then
+              break
+            fi
+            test "$health" != unhealthy
+            sleep 3
+          done
+          test "$health" = healthy
+
+          curl --fail --silent --show-error \
+            'http://127.0.0.1:18081/v1/entries/er%3Anpc%3A122800/detail' \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); q=[s for s in d["sections"] if s.get("kind")=="questline"]; assert q and q[0]["availability"] in {"available","partial"} and q[0].get("data"); print("P9 questline verified:", q[0]["availability"], q[0]["data"]["quest_id"], len(q[0]["data"].get("stages", [])))'
+          REMOTE_SCRIPT
