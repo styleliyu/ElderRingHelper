@@ -1,19 +1,18 @@
 # P9 角色支线流程数据化执行台账
 
-- 执行状态：P5 审计完成，交付阻塞
+- 执行状态：修复发布进行中；公网验收受外部拦截
 - 设计文档：`DESIGN.md`
 - 设计契约指纹：sha256:5f5671f383a401a0974c0026429a0a30e75f5bc1a423dcdc101f4291e5d91f1e
 - 治理级别：严格
-- 最后更新：2026-09-20
+- 最后更新：2026-09-26（R4/R5 修复验证完成，开始发布）
 
 ## 1. 执行快照
 
-- 当前阶段：P5（审计完成，交付阻塞）
-- 当前任务单：P5-T1（已完成，结论为阻塞）
-- 下一任务单：无；需先修订设计或新增修复任务单
-- 阻塞项：最终全量投影没有任何 `exclusive/optional/failure` 显式转移，基础分支代表旅程不能通过；现有开关只关闭支线搜索，详情 API/UI 默认 section 集仍包含 `questline`，不能满足关闭功能后恢复旧 section 集的回滚契约。
-- 最近完成：P5-T1（全量验证、代表旅程、确定性、许可/发布边界、回滚与最终审计）
-- 最近验证：RAG 专项 418 passed，全套 Python 478 passed，前端 91 passed；来源 18 文件、release audit、detail audit、compileall、确定性双构建和 diff-check 通过。真实详情构建为 41/43/404/404/0/475，固定“圣人桥”暖查询中位 33.435 ms。发布扫描覆盖 53 个待提交文件，未发现数据库/游戏转储、大文件、绝对本地路径、凭据、外部整表或已跟踪 artifact。代表旅程中基础直线、DLC partial、无数据和关闭搜索通过；基础分支与完整关闭/回滚失败，故不得交付。
+- 当前阶段：R4/R5 本地修复及候选验收完成，正在发布与 R6。
+- 下一任务单：GitHub CI 通过后部署应用，校验服务器私有候选并显式激活，完成生产代表旅程和源站鉴权验收。
+- 已解决：统一关闭、组合回滚、线上基线对齐、显式分支、仅追加支线的候选包。历史 P1–P5 台账保留作为原始审计记录；当前结论以第 9–13 节修复证据为准。
+- 当前阻塞：未备案域名受到阿里云公网拦截；不阻塞已授权的私有服务器修复，公网验收单列。没有 TalkESD/EMEVD，因此流程为攻略来源 partial，脚本/对话保持 unknown。
+- 最近验证：517 项后端全量通过，唯一新增测试路径问题已修正；最新相关测试 25 passed；前端 92 passed，typecheck/build/audit 通过，release audit 零违规。真实候选接口的开/关、3 个角色与搜索旅程通过。
 
 ## 2. 阶段门禁
 
@@ -370,3 +369,129 @@
 - 批准状态：已批准
 - 实施授权：已授权
 - 残余风险：当前明确缺少 TalkESD/EMEVD 输入与解析器，404 个阶段为攻略骨架而非脚本验证；全量显式分支和统一详情/API/UI 关闭开关仍是交付阻塞项。外部来源已固定修订版并通过许可/哈希门禁。
+
+## 8. GitHub / 服务器复核与后续计划（2026-09-26）
+
+### 8.1 调查范围与结论
+
+- 用户本轮要求：调查 GitHub、服务器版本并生成接下来计划。已执行只读 GitHub API、Git 远端查询、SSH 状态/哈希/数据库元数据查询与 HTTP GET；未修改服务器、触发工作流、上传数据或切换构建。
+- 决策建议：保留 P9 底层实现，不立即整体回滚；先恢复既定入口保护和真正的功能关闭能力，再修复分支与数据交付。当前代码已部署，P9 内容未成功激活，不应将“部署成功”解释为“P9 已交付”。
+- 原 P5 结论继续有效：显式分支和完整关闭行为仍阻塞交付。原 13 张任务单的历史证据不改写为成功发布。
+
+### 8.2 已核实基线
+
+| 对象 | 观察结果 | 证据与限制 |
+|---|---|---|
+| GitHub main / 本地 HEAD | 同为 `4f2b54c78a761a823c5789fe5dc0e43e3c17c58d`，提交时间 2026-09-20T10:28:41Z；无开放 PR | GitHub REST 与 `git ls-remote`；[提交](https://github.com/styleliyu/ElderRingHelper/commit/4f2b54c78a761a823c5789fe5dc0e43e3c17c58d) |
+| 最新应用部署 | Verify and deploy 成功 | [运行 35505182429](https://github.com/styleliyu/ElderRingHelper/actions/runs/35505182429)；只证明现有部署门禁通过 |
+| 最新 P9 数据同步 | Sync P9 questline content 失败，失败于构建步骤，退出码 2 | [运行 35505260844](https://github.com/styleliyu/ElderRingHelper/actions/runs/35505260844)；日志明确为缺少 P0 JSONL/quality report 和 normalized documents；临时资产清理步骤被跳过 |
+| 运行服务 | healthy；`local-full`；应用包版本 `0.1.0`；正式检索为 P1；应用端口仅绑定 loopback | SSH 查询 Compose、`/v1/version`、`/v1/diagnostics`；包版本不能证明部署提交 |
+| 线上检索 / 详情 | RAG `p1-d0902c127b0685ea`；详情 `p5-d07d5aa6eb0b1b07` | 活跃指针与 diagnostics 一致；详情库无 `quest*` 表；扫描详情根只发现该旧构建 |
+| 线上 P9 行为 | 勒缇娜、米莉森、龙飨女巫和无支线代表角色均返回 `questline=unavailable` | 只读取 API 状态与计数，未导出完整游戏内容 |
+| 源码一致性 | 主机上的详情服务、搜索服务、全量映射配置、同步 workflow 哈希与本地 Git blob 一致；运行容器中的两个服务文件也一致 | 抽样验证，不能代替完整发布版本证明；镜像未记录 Git revision 标签 |
+| 镜像回滚 | 当前容器、`public-demo`、`rollback` 标签均指向 `sha256:0f21a6f91f90935d746a915311b4655a47e5b19de830120c0dc48c93ef12cb80` | 现有 rollback 标签不能恢复到 P9 前；本轮未枚举/试运行全部历史镜像 |
+| 构建输入 | 服务器数据挂载缺少 `p0/entities.jsonl`、`p0/pve_stats.jsonl`、`normalized/documents.jsonl`、结构化来源 manifest；参数目录存在 | 当前 RAG/详情构建目录仅见 manifest 与 SQLite，未见原构建 chunks/link 等旁路文件；仅补 P0 文件不能保证重建成功 |
+| 基线关联 | 旧详情 manifest 的 `base_build_id` 为 `p1-4529453fc01e697b`，活跃 RAG ID 不同 | 尚未证明二者内容不兼容；后续须按指纹、文档/实体 ID 和所需构建资产核对，不能直接替换本机详情库 |
+| 入口保护 | 从服务器对 HTTPS 域名的 `/`、`/v1/health`、`/v1/diagnostics` 匿名 GET 均为 200，未见 `X-Robots-Tag`；生效 Nginx 配置无 `auth_basic` 指令 | 与 `docs/deployment-linux.md` 约定不符；Windows 外部请求 TLS 握手失败，未完成独立公网可达性验收，不据此推断所有公网来源均可访问 |
+
+本轮 GitHub CLI 原登录失效；使用 Git 已有凭据仅在子进程内完成同一 GitHub 仓库的只读查询，未输出凭据或改写登录配置。
+
+本轮前序代码复核已通过 Python 478 tests、Web 91 tests/typecheck/build/release audit、18 个固定来源文件校验；支线报告输出哈希匹配。实际为 41 流程、404 阶段、363 normal/41 terminal、0 显式分支、0 对话链接、404 unverified；只有 19 阶段具有地点实体链接，9 条奖励分布于 3 条流程。这些验证不等于生产数据激活验收。
+
+### 8.3 待执行任务单
+
+以下为调查时建立的任务单；实施进度以第 9 节为准。不通过降低原分支或回滚契约换取交付；若拟降低契约，应另行修订设计。外部配置变更、推送、部署和数据传输必须在具体方案可审查后取得对应授权。
+
+| ID / 优先级 | 用户结果与范围 | 依赖 | 验收与停止条件 |
+|---|---|---|---|
+| R0 / 最高 | 恢复文档约定的受保护 local-full 入口。针对实际生效的面板 Nginx 配置准备最小变更、备份与恢复步骤，补齐 Basic Auth/noindex；避免直接覆盖整份站点配置 | 无；独立于 P9 模型修复 | 授权应用后，独立外部网络匿名页面/静态资源/API 均 401；认证后成功且带 noindex；TLS 有效、loopback 端口保持。证书/网络阻塞单独记录；不得把服务器自身请求当公网验收 |
+| R1 / 高 | 提供统一 P9 总开关，默认关闭；关闭后搜索不产生支线候选、默认及显式请求不暴露支线数据、UI 不留下标题或占位区块；保留既有数据 | 可本地准备；生产落地前先完成 R0、R2 | 覆盖开/关 × 新/旧/无支线数据库，REST/MCP/问答证据与前端保持一致；原精确搜索和其他详情区块不回退。与原 INV-007/MIG-003 对齐，子搜索开关不得绕过总开关 |
+| R2 / 高 | 建立可证明的发布版本与可用回滚。记录 Git SHA、不可变镜像 ID、配置版本及 RAG/详情指针；保护最后一个不同的已验收版本，避免反复部署相同镜像覆盖 rollback | 无；生产变更前置 | 隔离环境验证应用+配置+数据组合回退；失败部署保留原服务。补入 P9 无本地数据测试和功能关闭测试；main push 自动部署存在，推送前须确认部署授权 |
+| R3 / 高 | 明确数据交付方案，消除服务器隐式依赖本机输入。首选在具有合法完整输入的开发/构建环境产出经审计的不可变详情包，再经授权的私有通道传输到候选目录 | R2；R4 最终产物用于交付 | 对比线上 RAG 与候选详情的基线/内容指纹、实体/文档 ID 及所需旁路资产；不能仅比较 build ID，也不能直接覆盖当前指针。不上传原始游戏数据或用公开 Release 传递私有包。若必须服务器构建，先明确全部输入、传输边界和授权 |
+| R4 / 高 | 补齐真实全量配置的有来源分支映射；保留 guide/reviewed_derivation 与 game_script 的语义区分 | 无，可在本地准备；遵循现有逐任务执行规则 | 先通过米莉森基础分支与 DLC 分支，再审阅 71 个候选并逐项记录映射/非分支/未解决结论；不能按显示顺序或关键词自动猜测。验证互斥/可选/失败/终止语义及奖励所属路线，存在未解决的代表分支则继续阻塞 |
+| R5 / 高 | 将数据同步改成“候选构建/导入 → 审计 → 隔离启动 → 显式激活 → 验收”，避免生产指针先切换再发现错误 | R1–R4 | 复用现有不可变构建/原子选择能力；不直接把生产输出根交给会自动选择构建的 builder。失败保留/恢复原指针和服务；加入错误包、基线不符、启动失败、旅程失败的演练。临时资产按精确 ID 和保留策略处理，禁止无范围清理 |
+| R6 / 最终 | 重新完成交付门禁，再分两步上线：先部署默认关闭代码，数据候选验收后才启用 P9 | R0–R5 | 六类旅程（直线、基础分支、DLC、partial、无数据、完整关闭）通过；固定角色/阶段/地点/奖励查询、旧精确排序、公开/本地边界、冷暖延迟、响应大小与完整回滚有证据。记录实际 Git SHA、镜像、RAG/详情 build ID、报告指纹并更新本台账 |
+
+建议执行顺序：R0 入口保护 → R2 发布/回滚保障 → R1 默认关闭 → R3 数据基线与交付方案 → R4 分支 → R5 候选激活流程 → R6 最终验收与经授权上线。
+
+### 8.4 下一执行包与恢复条件
+
+- 下一步：从 R0 的实际配置差异、备份和外部验收方案开始；只读调查已完成，不重跑 P9 同步 workflow 来探测问题。
+- 不建议现在整体回滚：线上 P9 内容尚未激活，现有服务健康，且 rollback 标签并非旧版本。若后续必须退回 P9 前，`d0f7a46523cd205a58ff1ebfc211ce6db96a4ba7` 仅是候选源码基线，必须重新构建并验证与现有配置/数据的兼容，不能宣称是已验证回滚包。
+- 暂不要求补齐全部脚本证据；继续明确显示 partial/unverified。地点/奖励覆盖缺口保持量化，不以“41 条已接入”代替字段覆盖完成。
+- 当前阻塞：入口保护与手册不符；无已验证的独立回滚镜像；统一关闭缺失；真实分支缺失；服务器重建输入不完整；候选数据与线上检索基线关联尚待验证。
+- 本轮修改仅为此执行台账；未改 DESIGN 契约、生产代码、GitHub 状态、Nginx、容器或构建指针。
+
+
+## 9. 修复执行记录（2026-09-26）
+
+- 最终目标：修复第 8 节交付阻塞，默认关闭未验收的支线能力，最终在有版本证明和可恢复组合的前提下上线。
+- 实施授权：用户“开始修复”授权本地实现与验证。未据此执行 main 推送、生产部署、Nginx reload 或私有数据传输。
+- R1 当前实现：`[search].quest_enabled=false` 为统一总开关，省略同样默认关闭；仓储元数据、搜索子开关及 attach 均不能覆盖总开关。详情在组成和显式 include 选择时均过滤支线，保持其他 section；REST/MCP 共用服务，问答检索共用搜索门禁；不删除或迁移 SQLite。
+- 配置兼容：既有 TOML 无需新增必填键，但过去隐式启用的支线将默认关闭，这是预期修复；重新启用必须显式设为 true，并完成 R4–R6。搜索子开关保留，可单独关闭搜索而保留已启用详情。
+- R1 测试：覆盖详情 available/empty/unavailable/error 与默认/显式请求的关闭；缺少开关默认关闭；REST/MCP 开关一致；投影重复 attach 与问答检索门禁；真实填充投影关闭；前端缺少 section 时无标题/占位。CI 增加两份无需本地游戏数据的支线回归测试。
+- R0 准备：重新只读核对实际站点和反代配置；预期认证文件不存在，宿主 worker 为 www。精确变更、header 继承处理、凭据创建边界、备份/恢复和外部验收写入 `docs/deployment-linux.md` 的“R0 待授权变更清单”。尚未应用或执行 Nginx -t/reload，外部 TLS 验收仍未完成。
+- 修改文件：`src/elden_rag/config.py`、`application/search_service.py`、`application/entry_detail_service.py`、`interfaces/api.py`；两个 runtime TOML；三个支线应用测试文件、配置测试、Web 详情测试；部署 workflow 的 hermetic 测试列表；部署说明及本台账。未修改 DESIGN、分支数据、数据同步工作流或部署回滚实现。
+- 验证证据：`uv run pytest -q`：499 passed，302.96s；全量收集后新增的两项测试及相关回归分别由 `tests/rag/application/test_quest_search.py`（6 passed）与 `test_quest_feature_gate.py` / `test_questline_detail.py` / `tests/rag/test_config.py`（40 passed）覆盖。`npm --prefix web run verify`：92 passed，typecheck/build/release audit 通过；`git diff --check` 通过。仅有既存 Starlette anyio 弃用警告。DESIGN 文件 SHA256 与契约指纹一致。
+- 重要决策：保留原 P5“交付阻塞”结论；R1 本地关闭修复不等于 R2 镜像/配置/数据组合回滚或 R6 已发布。R0 需要访问凭据安排与正式配置变更授权，先准备可审查差异，不覆盖面板完整配置。
+- 下一步：R0 的正式配置变更与访问凭据安排待确认；下一本地执行包为 R2（发布 SHA/镜像/配置/指针快照，不同版本 rollback 保护，失败恢复与隔离验证）。当前 Windows 未发现 Docker CLI，组合回滚运行验证需具备 Docker 的隔离环境，不能拿生产服务作试验。随后推进 R3–R6；不要重跑当前 P9 同步流程来探测缺失输入。
+
+
+## 10. R0 应用与 R2 本地实现（2026-09-26）
+
+- 授权：用户“允许，开始下一步”明确授权上一轮提出的生产 Nginx 变更。本轮应用该配置，未推送 main、部署应用代码、切换数据构建或运行 P9 同步。
+- R0 结果：两个精确配置文件在 `/root/elder-rag-r0-20260926T042729Z` 备份并保存原始 SHA256；实际 Nginx `/www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf` 检查和 reload 成功。账号 elderrag；随机密码仅在服务器 `/root/elder-rag-access.txt`（0600），认证文件 root:www/0640，目录 0750。未向工具输出或仓库写入密码/哈希。
+- R0 验证：服务器自身对 `/`、`/ui/`、`/v1/health`、`/v1/diagnostics` 和真实 JS/CSS 请求均匿名 401，认证成功（根路径 307，其余 200），noindex/HSTS 存在；HTTP 返回 308。应用 healthy，镜像仍为原 `sha256:0f21a6f91f90935d746a915311b4655a47e5b19de830120c0dc48c93ef12cb80`，端口保持 loopback。
+- R0 未完成项：独立 Windows HTTPS（含指定 IP/SNI 和 Python TLS）握手失败；HTTP 返回中间层 Beaver 403；网页工具无法访问。没有用服务器自身请求代替外部验收，也没有关闭证书验证。应用配置已生效，但 R0 外部验收门禁保留。
+- R2 本地实现：`scripts/deployment_state.py` 保存健康运行版本的镜像 ID、OCI revision、配置文件及指纹、实际环境/命令、Compose 与 RAG/详情 active manifests；保留镜像标签。恢复前校验快照及数据库完整性，以冻结的配置/指针只读挂载恢复，保留宿主数据指针。相同组合重复发布不覆盖最后不同的回滚记录。
+- R2 workflow：覆盖源码前先 capture；构建/启动/门禁失败恢复冻结组合；accept 校验目标 Git SHA 后才记录已验收版本。Dockerfile 与两个 Compose 增加 revision 传递；CI 加入快照回归测试。未在生产执行此新 workflow。
+- R2 验证：`uv run pytest -q tests/test_deployment_state.py tests/rag/interfaces/test_private_deployment.py`：14 passed；Git Bash 对远程部署正文 `bash -n` 通过；新增脚本/测试 compileall 通过；diff-check 通过。未重复运行上一轮已通过且未改动的 Web/R1 全量测试。
+- R2 限制：本机无 Docker CLI，因此真实镜像/配置/数据嵌套挂载、失败启动后的组合回滚尚未实测；不把 mock/文件测试写成真实 Docker 演练通过。R2 保持“本地实现，待隔离验收”，R3–R6 依赖门禁尚未满足。
+- 修改文件：新增 `scripts/deployment_state.py`、`tests/test_deployment_state.py`；修改 `.github/workflows/deploy.yml`、`Dockerfile`、`compose.yaml`、`deploy/compose.local-full.yaml`、部署说明与本台账。保留上一轮全部 R1 改动。
+- 下一执行包：在可用的隔离 Docker 环境完成 R2 组合回滚与失败/重复发布演练，完成 R0 独立外部验收，再进入 R3 数据基线对齐。生产应用部署与数据激活仍需对应授权。
+
+
+## 11. R2 隔离演练与公网阻塞定位（2026-09-26）
+
+- 用户要求“开始下一步”；本轮执行 R2 隔离验证与 R0 排查，未部署正式应用或切换正式数据。
+- R0 新证据：Windows 匿名 HTTP 403 正文为 `Non-compliance ICP Filing`，iframe 指向阿里云备案拦截页；用户明确确认域名未备案，供自己和几个朋友使用。HTTP 阻塞已查明；HTTPS EOF 是否由同一机制引起未单独证明。公网验收保留为外部阻塞，不以更改 TLS/Nginx 掩盖，不代办备案或调整云资源。
+- R2 新增：`scripts/verify_deployment_rollback.py`，独立 Compose 项目、镜像标签与临时目录，非 root UID/GID 1000，48 MiB/0.15 CPU/32 PID、无网络与端口，只使用合成 SQLite 与配置；不挂载正式数据。`deployment_state.py` 新增 `--image-repository`，演练不触碰正式 rollback 标签。CI 已加入相同隔离演练。
+- 实际环境：服务器既有 Docker / Compose v2.27.0，复用已存在 Python 应用镜像；在独立容器中注入故障，不向正式服务注入故障。不另行安装 Docker 或下载应用基础镜像。
+- 演练结果：A 健康版本 capture → 发布 B → accept 校验 B → 重复 B 不覆盖 A rollback → 启动不健康候选 → restore 恢复 A 镜像/配置/两个 SQLite 指针 → 宿主 B 配置/指针不变 → 对恢复后的容器再次 capture 和完整性校验，全部通过。
+- 过程修正：首次演练因临时 Compose 文件名为 compose.json，未显式设置 COMPOSE_FILE，capture 找不到配置而失败；补齐 COMPOSE_FILE/PROJECT_NAME 后通过，随后明确非 root 用户复测再次通过。失败与成功运行均清理各自容器和标签，未删除其他资源。
+- 最终通过项目：`r2-check-2e3298362cae`；服务器报告 `/tmp/elder-rag-r2-tools-girqxsw6/run/report.json`，本地报告 `artifacts/rag/p9-r2-rollback-validation/nonroot-report.json`（ignored）。该项目剩余容器和镜像标签均为零。
+- 正式服务核验：仍 healthy；镜像 `sha256:0f21a6f91f90935d746a915311b4655a47e5b19de830120c0dc48c93ef12cb80`；StartedAt `2026-09-20T06:21:21.418904452Z`，RestartCount=0。没有改动生产代码、配置或数据指针。
+- 本地验证：快照/私有部署测试 15 passed；Python 3.6 语法检查、远程部署 Bash 语法检查、diff-check 通过。未重复无变更的 R1/Web 全量验证。
+- 结论：R2 组合回滚机制已完成本地实现与实际隔离容器验收；合成数据演练不等于真实游戏候选包、生产工作流发布或 R6 交付验收。R0 公网阻塞不妨碍继续 R3 的只读基线对齐与本地候选包设计。
+- 下一执行包 R3：读取线上与本机 RAG/详情 manifest 的数据库/文档/实体基线指纹，明确可构建候选包及依赖；先形成兼容性报告，禁止直接覆盖线上指针或上传原始数据。R4 分支、R5 候选激活与 R6 仍待完成。
+
+
+## 12. R3 数据基线复核与交付方案（2026-09-26）
+
+- 本轮边界：只读线上元数据与数据库哈希，在本地进行完整 SQLite 对比并形成候选包方案；未上传数据、构建新正式库或切换任何 current 指针。保留已有改动及新出现的 `p10-player-quality-upgrade` 未跟踪目录，未修改其内容。
+- 已证明本地镜像可代替线上完整数据调查：线上 RAG `p1-d0902c127b0685ea` 实际 DB SHA256 `b58780790f1cef4ff4a50b20047759a327b45c8b08aea529cb551e6a786e0e71`；详情 `p5-d07d5aa6eb0b1b07` 实际 SHA256 `445476e183ef1ab3e8b891fa30d400ccd308489719a8cbb19f5a7d4375ed065a`。二者与本地对应 DB 和声明 manifest 完全一致，无需导出线上游戏正文。
+- 当前候选为 `p5-2a4e6f70c75f847e`，实际 SHA256 `c7a25c0040c76b4127434e07d0dc80ed11c11e61ca1f66d3e8698f9c6c579488`，声明的基线仍是旧 `p1-4529453fc01e697b`，不修改历史声明。
+- 内容证据：13,988 个 chunks 去除 build_id 后所有列完全一致；候选与线上详情的 stats、acquisitions、relations、chunk_entities、detail_records、recipes、recipe_ingredients 等共有表内容相同。当前线上 RAG/详情组合共有实体没有修改，详情只多 39 个补充实体及对应别名，因此旧 base_build_id 不同本身不能推断内容不兼容。
+- 引用证据：候选所用 43 个角色、8 个地点、9 个奖励实体、43 个搜索角色均存在于当前 RAG，缺失数为零。对话/说话者引用数为零，不宣称已有脚本或对话证据。
+- 阻止直接整库替换的实质差异：候选相对线上详情新增 72 个技能实体、144 别名、5 事实；修改 2 个实体 subcategory；新增 structured_entities/facts/issues；weapon_skill_relations 从 487 扩至 9,547 且列结构改变。来源增加 6 行，也不能不加区分全部归为支线来源。这些非支线变化不得随本修复包静默发布。
+- 输入可用性：线上 source_artifacts 声明的六项文件，在本地旧 RAG 构建中全部找到实际 SHA256 匹配副本；但当前 entities、theme_tags、weapon_skill_bindings、quality_report、p0_schema 与线上输入哈希不同。不能简单补齐旁路文件后用当前全量 P0 冒充线上重建。
+- R3 决策：保持当前 RAG；以已核实的线上详情本地副本为不可变输入，在独立候选目录追加 R4 审计通过的六张 quest 表及必要来源。原业务表、列和内容哈希保持不变（新构建身份元数据除外）。新 manifest 记录实际基线和 P9 输入/审计指纹，不篡改旧候选基线。该方案沿用 schema-v2 加法契约，不引入非支线迁移；具体包构建与安全激活在 R5 实现。
+- 包边界：私有包包含候选 SQLite、manifest、质量报告、必要许可归属；不包含原始游戏转储、原始旁路 JSONL、凭据或无关输入。因库中保留私有既有正文，只能在单独授权后通过私有通道传输；先进入候选目录，基线、哈希、路径、引用和非支线保真门禁通过后才允许显式激活。当前没有生成或发布可上线包。
+- 可复现工具：新增 `scripts/audit_detail_compatibility.py`，只读打开 SQLite，先核验实际数据库哈希，再比较表结构/业务行指纹、增删改计数和支线引用，不输出游戏正文；新增五项回归测试并纳入 CI。
+- 证据路径：`artifacts/rag/p9-r3-compatibility/REPORT.md`、`comparison.json`、`input-inventory.json`、`server-hashes.json`、`server-manifests.json`，均 ignored。comparison.json SHA256 为 `a3a1d84c2843c42d7f41021edfb40c14728c7e1738abb29eac324273aa888c2c`。
+- 验证命令：`uv run python scripts/audit_detail_compatibility.py --rag-dir artifacts/rag/p1-d0902c127b0685ea --current-detail-dir artifacts/detail-v2/p5-d07d5aa6eb0b1b07 --candidate-dir artifacts/rag/p9-p5-detail-validation/p5-2a4e6f70c75f847e --output artifacts/rag/p9-r3-compatibility/comparison.json`；针对性测试通过，diff-check 通过。原 R1/Web 验证条件未变，不重复全套。
+- 下一执行包：R4 先审阅米莉森与 DLC 分支代表的固定许可来源及 71 个候选，记录映射/非分支/未解决结论；有明确来源才写 reviewed_derivation，保留 unknown/game_script 边界。随后 R5 按本方案实现保留线上业务数据的候选包，R6 验收实际候选与应用组合。
+
+
+## 13. R4/R5 修复及发布准备（2026-09-26）
+
+- 用户已明确授权完成后续工作并直接发布；私有数据库通过 SSH 传输，不进入 Git 历史或公开制品。保留 P10 未跟踪目录。
+- R4：固定许可来源的 71 个候选已逐项归类为 41 mapped、30 not_branch，配置绑定每项攻略文本 SHA256；文本或候选清单漂移会拒绝构建。41 条流程使用显式边，死亡 s99 不再自动成为正常后继。修正米莉森、瑟濂、柏克、赛尔维斯、菈雅及 DLC 互斥/可选路线；龙飨女巫区分未用秘药和用药后的坦白选择。Warrior Jar Shard 缺乏可靠阶段映射，撤回错误的正常阶段奖励绑定，保留 unmapped。
+- 当前投影：41 流程、404 阶段、448 转移、8 已映射奖励。脚本证据仍为零，对话关联仍为零；所有未验证脚本状态保留，不把攻略审阅提升为 game_script。
+- R5：新增 build_quest_overlay.py，从已核验线上详情副本追加六张 quest 表及必要来源，不重建 P0/装备/技能；完整比较业务行和 schema，仅允许更新构建身份。生成新 manifest、实际 RAG 基线、质量报告和兼容性报告，不自动选择生产指针。
+- 候选：p5-e6a815ba6eb75c10，位于 ignored 的 artifacts/rag/p9-r5-candidates。私有包 SHA256：04acf98c1549922d3a6009770f9300eda50acea0672576fc87e436e6628f6670。仅包含 SQLite、manifest、报告与两项 MIT 许可。
+- quest_release.py 实现严格归档成员白名单、文件哈希、SQLite/语义 manifest/逐表哈希/引用/线上基线/非支线保真验证，先不可变暂存，再显式激活。激活前冻结真实镜像+配置+指针，失败自动恢复并还原宿主指针/开关；成功保存代表流程验收结果。旧 sync-p9-content 工作流已移除线上原始数据重建逻辑，改为校验和激活不可变包。
+- 后续应用部署保留已显式选择的私有 quest_enabled 状态；公共示例及未设置开关时仍默认关闭。
+- 验证：全量后端 517 passed / 1 新测试 Windows 跨盘路径失败；修正测试注入方式后 ingest+snapshot 17 passed，发布包专项 4 passed（含实际私有候选重复构建一致性、质量篡改、路径穿越/符号链接拒绝）。Web verify 92 passed，typecheck/build/audit 全过，静态边界零违规。Python 3.6 语法校验通过。
+- 实际候选 REST+UI 验收：关/开两种配置下，3 个角色详情均返回 200，支线分别隐藏/可用（阶段 5/9/10），Millicent 搜索候选由 0 变为 2，UI 200。报告 artifacts/rag/p9-r5-candidates/journey-report.json；未修改本地已有 RAG current 指针。
+- 正在进行：服务器私有候选暂存、GitHub CI/应用部署、生产激活及 R6。域名未备案的阿里云拦截仍是独立公网阻塞，服务器内部验收不能冒充公网验收通过。

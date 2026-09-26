@@ -89,6 +89,7 @@ class DetailConfig:
 class SearchConfig:
     """Independent additive search projections and rollback switches."""
 
+    quest_enabled: bool = False
     quest_search_enabled: bool | None = None
 
 
@@ -162,7 +163,7 @@ _ANSWERING_KEYS = {
 }
 _MCP_KEYS = {"enabled", "http_enabled", "stdio_enabled"}
 _DETAIL_KEYS = {"enabled", "output_root"}
-_SEARCH_KEYS = {"quest_search_enabled"}
+_SEARCH_KEYS = {"quest_enabled", "quest_search_enabled"}
 _UI_KEYS = {"enabled", "default_entry"}
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 
@@ -425,7 +426,10 @@ def _load_search_config(raw: object, *, config_path: Path) -> SearchConfig:
     value = raw.get("quest_search_enabled")
     if value is not None and type(value) is not bool:
         raise _error(config_path, "search.quest_search_enabled", "must be a boolean when provided")
-    return SearchConfig(quest_search_enabled=value)
+    enabled = raw.get("quest_enabled", False)
+    if type(enabled) is not bool:
+        raise _error(config_path, "search.quest_enabled", "must be a boolean")
+    return SearchConfig(quest_enabled=enabled, quest_search_enabled=value)
 
 
 def load_config(path: str | Path) -> RuntimeConfig:

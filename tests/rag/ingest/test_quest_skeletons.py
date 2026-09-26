@@ -212,7 +212,7 @@ def test_representative_build_covers_straight_branch_and_dlc_deterministically(
     assert first_report["counts"] == {
         "questlines": 3,
         "quest_stages": 22,
-        "quest_transitions": 27,
+        "quest_transitions": 29,
         "quest_dialogue_links": 0,
         "tracker_rewards": 2,
         "tracker_failure_conditions": 1,
@@ -273,7 +273,7 @@ def test_full_build_covers_pinned_source_deterministically(tmp_path: Path) -> No
     assert first_report["counts"] == {
         "questlines": 41,
         "quest_stages": 404,
-        "quest_transitions": 404,
+        "quest_transitions": 448,
         "quest_dialogue_links": 0,
         "mapped_stage_locations": 19,
         "tracker_files": 3,
@@ -282,9 +282,9 @@ def test_full_build_covers_pinned_source_deterministically(tmp_path: Path) -> No
         "tracker_reward_inventory": 42,
         "unselected_tracker_rewards": 31,
         "source_rewards": 11,
-        "staged_rewards": 9,
-        "quest_rewards": 9,
-        "quest_reward_acquisitions": 9,
+        "staged_rewards": 8,
+        "quest_rewards": 8,
+        "quest_reward_acquisitions": 8,
     }
     assert first_report["scope_counts"] == {"base_game": 30, "dlc": 11}
     assert first_report["source_coverage"] == {
@@ -299,10 +299,10 @@ def test_full_build_covers_pinned_source_deterministically(tmp_path: Path) -> No
         "characters": 0,
         "locations": 385,
         "tracker_steps": 0,
-        "rewards": 2,
+        "rewards": 3,
         "ambiguous_rewards": 0,
         "unselected_tracker_rewards": 31,
-        "branch_candidates": 71,
+        "branch_candidates": 0,
         "dialogue_links": 0,
     }
     assert first_report["build_fingerprint"] == second_report["build_fingerprint"]
@@ -320,9 +320,9 @@ def test_full_build_covers_pinned_source_deterministically(tmp_path: Path) -> No
 
     assert {quest.scope for quest in first.questlines} == {"base_game", "dlc"}
     assert all(quest.character_entity_ids for quest in first.questlines)
-    assert len(first.acquisitions) == 9
+    assert len(first.acquisitions) == 8
     assert all(item.acquisition_type == "quest_reward" for item in first.acquisitions)
-    assert len({item.acquisition_id for item in first.acquisitions}) == 9
+    assert len({item.acquisition_id for item in first.acquisitions}) == 8
     assert all(item.entity_id.startswith("er:") for item in first.acquisitions)
     reward_names = {
         reward.name_en
@@ -333,7 +333,6 @@ def test_full_build_covers_pinned_source_deterministically(tmp_path: Path) -> No
     assert {
         "Latenna the Albinauric",
         "Somber Ancient Dragon Smithing Stone",
-        "Warrior Jar Shard",
         "Shard of Alexander",
         "Alexander's Innards",
         "Boiled Prawn",
@@ -345,13 +344,13 @@ def test_full_build_covers_pinned_source_deterministically(tmp_path: Path) -> No
         item["reward_name"]
         for item in first.report["reward_audit"]
         if item["mapping_status"] == "unmapped"
-    } == {"Gesture [Triumphant Delight]", "Jar [Helmet]"}
+    } == {"Gesture [Triumphant Delight]", "Jar [Helmet]", "Warrior Jar Shard"}
     assert first.report["reward_sources"] == {
-        "questpath_stage_contexts": 9,
+        "questpath_stage_contexts": 8,
         "er_quest_tracker_selected": 11,
         "er_quest_tracker_inventory": 42,
         "er_quest_tracker_unselected": 31,
-        "merged_stage_contexts": 9,
+        "merged_stage_contexts": 8,
     }
     assert first.report["boundaries"]["reward_coverage"] == (
         "selected_tracker_supplements_only; unselected tracker reward entries remain audit-only"
@@ -382,6 +381,29 @@ def test_full_build_covers_pinned_source_deterministically(tmp_path: Path) -> No
     assert first.report["evidence_levels"]["game_script"] == 0
     assert first.report["boundaries"]["coverage"] == "full_41"
     assert first.report["boundaries"]["source_records"] == "all_41_generated"
+    assert first.report["branch_review_counts"] == {"mapped": 41, "not_branch": 30}
+    assert "Warrior Jar Shard" not in reward_names
+    assert not any(t.transition_type == "normal" and (t.to_stage_id or "").endswith(":s99")
+                   for t in first.transitions)
+    millicent = [t for t in first.transitions if "millicent" in t.quest_id]
+    assert sum(t.transition_type == "exclusive" for t in millicent) == 2
+    assert any(t.from_stage_id.endswith(":s7") for t in millicent)
+    assert not any(t.from_stage_id.endswith(":s7") and t.to_stage_id for t in millicent)
+    priestess = [t for t in first.transitions if "dragon-communion-priestess" in t.quest_id]
+    assert sum(t.transition_type == "exclusive" for t in priestess) == 3
+
+
+def test_branch_review_is_invalidated_by_changed_source_hash(monkeypatch) -> None:
+    from elden_rag.ingest import quest_skeletons
+    path = ROOT / "config/quest_full.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config["branch_reviews"][0]["guide_sha256"] = "0" * 64
+    original = quest_skeletons._json
+    monkeypatch.setattr(quest_skeletons, "_json", lambda p: config if p == path else original(p))
+    with pytest.raises(QuestSkeletonBuildError, match="branch review guide text drift"):
+        build_quest_skeletons(repository_root=ROOT,
+                             source_manifest_path=ROOT / "config/quest_sources.json",
+                             quest_config_path=path)
 
 
 def test_tracker_reward_amount_is_preserved_when_declared() -> None:

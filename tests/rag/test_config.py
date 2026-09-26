@@ -26,6 +26,7 @@ def test_tracked_profiles_are_distinct_and_valid() -> None:
     assert local.mcp.http_available is True
     assert local.mcp.stdio_available is True
     assert local.detail.enabled is True
+    assert local.search.quest_enabled is False
     assert local.search.quest_search_enabled is True
     assert local.ui.enabled is True
     assert local.ui.default_entry is True
@@ -37,6 +38,7 @@ def test_tracked_profiles_are_distinct_and_valid() -> None:
     assert public.mcp.http_available is True
     assert public.mcp.stdio_available is True
     assert public.detail.enabled is True
+    assert public.search.quest_enabled is False
     assert public.search.quest_search_enabled is True
     assert public.ui.enabled is True
     assert public.ui.default_entry is True
@@ -186,3 +188,19 @@ def test_ui_default_entry_is_strict_and_requires_the_ui_mount(
 
     with pytest.raises(ConfigurationError, match="ui.default_entry"):
         load_config(path)
+
+
+@pytest.mark.parametrize("value", ['"false"', "1", "[]"])
+def test_quest_master_gate_rejects_non_boolean(tmp_path, value):
+    source = (CONFIG_ROOT / "public-demo.toml").read_text(encoding="utf-8")
+    target = tmp_path / "profile.toml"
+    target.write_text(source.replace("quest_enabled = false", f"quest_enabled = {value}"), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="search.quest_enabled"):
+        load_config(target)
+
+
+def test_legacy_config_defaults_quest_master_gate_off(tmp_path):
+    source = (CONFIG_ROOT / "public-demo.toml").read_text(encoding="utf-8")
+    target = tmp_path / "profile.toml"
+    target.write_text(source.replace("quest_enabled = false", ""), encoding="utf-8")
+    assert load_config(target).search.quest_enabled is False

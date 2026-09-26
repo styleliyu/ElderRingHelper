@@ -46,6 +46,7 @@ def _character_response() -> Any:
         "source_refs": [SOURCE],
     }
     return SimpleNamespace(
+        quest_enabled=True,
         build_id="fixture-build",
         profile="local-full",
         repository=None,
@@ -215,3 +216,52 @@ def test_old_detail_service_without_questline_reader_is_unavailable() -> None:
     )
     assert section.availability == "unavailable"
     assert section.data is None
+
+
+@pytest.mark.parametrize("status", ["available", "empty", "unavailable", "error"])
+@pytest.mark.parametrize("include", [None, ("questline",)])
+def test_disabled_questline_omits_even_explicit_section_without_reading(status, include):
+    service = _quest_repository(status)
+    service.quest_enabled = False
+    def forbidden(*args):
+        pytest.fail("disabled feature read the quest repository")
+    service.repository.questline_status_for_character = forbidden
+    request = {"entity_id": "er:npc:1"}
+    if include is not None:
+        request["include"] = include
+    detail = EntryDetailService(service).get_detail(request)
+    assert all(section.kind != "questline" for section in detail.sections)
+    assert "er:quest:fixture" not in detail.model_dump_json()
+
+
+def test_absent_master_switch_defaults_to_disabled():
+    service = _character_response()
+    del service.quest_enabled
+    detail = EntryDetailService(service).get_detail("er:npc:1")
+    assert all(section.kind != "questline" for section in detail.sections)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_rest_and_mcp_share_the_quest_gate(enabled):
+    import asyncio
+    from fastapi.testclient import TestClient
+    from mcp import Client
+    from elden_rag.application import KnowledgeFacade
+    from elden_rag.interfaces.api import create_app
+    from elden_rag.interfaces.mcp import create_mcp_server
+
+    service = _quest_repository()
+    service.quest_enabled = enabled
+    facade = KnowledgeFacade(service)
+    request = {"entity_id": "er:npc:1", "include": ["questline"]}
+    with TestClient(create_app(facade=facade, detail_enabled=True, mcp_enabled=False)) as client:
+        response = client.get("/v1/entries/er:npc:1/detail", params={"include": "questline"})
+        assert response.status_code == 200
+        assert any(s["kind"] == "questline" for s in response.json()["sections"]) is enabled
+
+    async def call():
+        async with Client(create_mcp_server(facade)) as client:
+            return await client.call_tool("get_entry_detail", {"request": request})
+    result = asyncio.run(call())
+    assert not result.is_error
+    assert any(s["kind"] == "questline" for s in result.structured_content["data"]["sections"]) is enabled

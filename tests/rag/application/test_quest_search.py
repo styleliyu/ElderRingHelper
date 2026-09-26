@@ -62,7 +62,7 @@ def test_projection_is_bounded_and_path_free(quest_build) -> None:
 
 def test_quest_search_preserves_exact_priority_and_reason_labels(quest_build) -> None:
     _result, repository = quest_build
-    service = SearchService(repository)
+    service = SearchService(repository, quest_enabled=True)
 
     stage_response = service.search(SearchRequest("圣人桥", limit=10))
     quest_results = _quest_results(stage_response)
@@ -85,6 +85,7 @@ def test_quest_projection_can_attach_to_the_legacy_search_build(quest_build) -> 
     with ReadOnlyRepository.open_manifest(RAG_BUILD / "build-manifest.json") as legacy:
         service = SearchService(
             legacy,
+            quest_enabled=True,
             quest_search_enabled=True,
             quest_projection_repository=detail_repository,
         )
@@ -117,6 +118,7 @@ enabled = true
 output_root = \"{detail_output.name}\"
 
 [search]
+quest_enabled = true
 quest_search_enabled = true
 """,
         encoding="utf-8",
@@ -138,7 +140,7 @@ quest_search_enabled = true
 
 def test_quest_search_switch_and_public_boundary(quest_build) -> None:
     result, repository = quest_build
-    disabled = SearchService(repository, quest_search_enabled=False)
+    disabled = SearchService(repository, quest_enabled=True, quest_search_enabled=False)
     response = disabled.search(SearchRequest("圣人桥", limit=10))
 
     assert not _quest_results(response)
@@ -152,7 +154,16 @@ def test_quest_search_switch_and_public_boundary(quest_build) -> None:
         result.build_manifest_path,
         public_only=True,
     ) as public_repository:
-        public = SearchService(public_repository, profile=Profile.PUBLIC_DEMO)
+        public = SearchService(public_repository, profile=Profile.PUBLIC_DEMO, quest_enabled=True)
         public_result = _quest_results(public.search(SearchRequest("圣人桥", limit=10)))[0]
         assert public_result.source_refs
         assert all('"path"' not in json.dumps(source, ensure_ascii=False) for source in public_result.source_refs)
+
+
+def test_master_gate_blocks_populated_projection_even_after_attach(quest_build):
+    _result, repository = quest_build
+    service = SearchService(repository, quest_search_enabled=True)
+    service.attach_quest_projection(repository, enabled=True)
+    response = service.search(SearchRequest("圣人桥", limit=10))
+    assert not _quest_results(response)
+    assert response.query_plan["diagnostics"]["quest_search"]["candidate_count"] == 0

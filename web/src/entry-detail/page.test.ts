@@ -28,6 +28,18 @@ async function rendered(container: HTMLElement): Promise<void> {
 }
 
 describe("entry detail page", () => {
+  it("omits quest titles and placeholders when the API omits the section", async () => {
+    const detail = fixtureEntryDetail("er:character:ranni")!;
+    detail.sections = detail.sections.filter((section) => section.kind !== "questline");
+    const api = { entryDetail: vi.fn().mockResolvedValue(detail) } as unknown as ApiClient;
+    const { container, dispose } = mount(api, "er:character:ranni");
+    await rendered(container);
+    expect(container.querySelector('[data-section-kind="questline"]')).toBeNull();
+    expect(container.textContent).not.toContain("支线流程");
+    expect(container.textContent).toContain("菈妮");
+    dispose();
+  });
+
   it.each([
     ["er:weapon:dark-moon-greatsword", "暗月大剑", "武器数值"],
     ["demo:armor:carian-knight", "卡利亚骑士铠甲", "防具数值"],

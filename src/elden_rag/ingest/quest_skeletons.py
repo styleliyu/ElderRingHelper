@@ -1510,6 +1510,11 @@ def build_quest_skeletons(
     acquisitions: list[Acquisition] = []
     issues: list[dict[str, Any]] = []
     branch_candidates: list[dict[str, Any]] = []
+    review_values = config.get("branch_reviews", [])
+    branch_reviews = {item["stage_id"]: item for item in review_values}
+    if len(branch_reviews) != len(review_values):
+        raise QuestSkeletonBuildError("duplicate branch review stage")
+
     reward_audit: list[dict[str, Any]] = []
     scope_counts: Counter[str] = Counter()
     tracker_counts: Counter[str] = Counter()
@@ -1742,13 +1747,20 @@ def build_quest_skeletons(
                     "source_field": "guide_text",
                     "marker": marker.group(0),
                 }
+                review = branch_reviews.get(candidate["stage_id"])
+                if review is not None:
+                    if review.get("decision") not in {"mapped", "not_branch"} or not review.get("note"):
+                        raise QuestSkeletonBuildError("invalid branch review decision")
+                    if review.get("guide_sha256") != hashlib.sha256(source_text.encode("utf-8")).hexdigest():
+                        raise QuestSkeletonBuildError("branch review guide text drift: " + candidate["stage_id"])
+                    candidate["review"] = review
                 branch_candidates.append(candidate)
                 add_issue(
                     issue_id=candidate["issue_id"],
-                    code="guide_branch_candidate",
+                    code="reviewed_guide_branch" if review else "guide_branch_candidate",
                     quest_id=quest_id,
                     path=f"stage:s{stage_number}",
-                    message="攻略文本包含可选/分支语义；本任务只保留候选，未将其升级为脚本分支事实",
+                    message=str(review["note"]) if review else "攻略文本包含可选/分支语义；未审阅，不升级为脚本事实",
                 )
             if not payload["location_entity_ids"]:
                 add_issue(
@@ -1791,6 +1803,9 @@ def build_quest_skeletons(
                 )
         stages.extend(built_stages)
         transitions.extend(built_transitions)
+
+    if branch_reviews and set(branch_reviews) != {item["stage_id"] for item in branch_candidates}:
+        raise QuestSkeletonBuildError("branch review inventory differs from guide candidates")
 
     expected_scopes = config.get("expected_scope_counts")
     if not isinstance(expected_scopes, Mapping):
@@ -1871,7 +1886,7 @@ def build_quest_skeletons(
             "rewards": reward_counts["unmapped_rewards"],
             "ambiguous_rewards": reward_counts["ambiguous_rewards"],
             "unselected_tracker_rewards": unselected_tracker_reward_count,
-            "branch_candidates": len(branch_candidates),
+            "branch_candidates": sum("review" not in item for item in branch_candidates),
             "dialogue_links": 0,
         },
         "reward_audit": sorted(
@@ -1893,6 +1908,9 @@ def build_quest_skeletons(
             "merged_stage_contexts": reward_counts["staged_rewards"],
         },
         "tracker_reward_inventory": tracker_reward_inventory,
+        "branch_review_counts": dict(Counter(
+            item.get("review", {}).get("decision", "unresolved") for item in branch_candidates
+        )),
         "branch_candidates": sorted(branch_candidates, key=lambda item: item["issue_id"]),
         "issues": sorted(issues, key=lambda item: item["issue_id"]),
         "boundaries": {
@@ -1901,7 +1919,7 @@ def build_quest_skeletons(
             "coverage": "full_41",
             "source_records": "all_41_generated",
             "reward_coverage": "selected_tracker_supplements_only; unselected tracker reward entries remain audit-only",
-            "branch_semantics": "guide_candidates_reported; default order edges remain reviewed_derivation",
+            "branch_semantics": "explicit reviewed guide edges; no game-script claim; review text hashes pinned",
             "ignored_tracker_fields": [
                 "npc.link",
                 "npc.image",

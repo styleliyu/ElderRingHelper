@@ -4,6 +4,7 @@ services:
       context: ..
       dockerfile: Dockerfile
       args:
+        GIT_REVISION: "${ELDEN_RAG_GIT_REVISION:-unknown}"
         PIP_INDEX_URL: "${ELDEN_RAG_PIP_INDEX_URL:-https://pypi.org/simple}"
     image: elden-rag:local-full
     restart: unless-stopped
@@ -30,6 +31,7 @@ services:
       ELDEN_RAG_DATA_ROOT: /app/data
       FORWARDED_ALLOW_IPS: "127.0.0.1"
     volumes:
+      - ../config/rag:/app/config/rag:ro
       - "${ELDEN_RAG_ARTIFACTS_HOST_PATH:?set private RAG artifacts path}:/app/artifacts/rag:ro"
       - "${ELDEN_RAG_DETAIL_HOST_PATH:?set private detail artifacts path}:/app/artifacts/detail-v2:ro"
       - "${ELDEN_RAG_DATA_HOST_PATH:?set private data path}:/app/data:ro"

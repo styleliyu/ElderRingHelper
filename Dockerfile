@@ -26,6 +26,9 @@ RUN /build/.venv/bin/python -m pip install --no-cache-dir --require-hashes \
 
 FROM python:3.11.14-slim-bookworm AS runtime
 
+ARG GIT_REVISION=unknown
+LABEL org.opencontainers.image.revision=${GIT_REVISION}
+
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONPATH="/app/src" \
     PYTHONUNBUFFERED=1 \

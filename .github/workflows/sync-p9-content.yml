@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       asset_id:
-        description: Draft release asset ID containing the validated P9 projection
+        description: Draft release asset ID containing the validated private P9 database package
         required: true
         type: string
       archive_sha256:
@@ -24,7 +24,7 @@ env:
 
 jobs:
   sync:
-    name: Build and activate P9 detail content
+    name: Validate and activate immutable P9 detail package
     runs-on: ubuntu-latest
     steps:
       - name: Check required deployment secrets
@@ -58,7 +58,7 @@ jobs:
             echo "DEPLOY_KNOWN_HOSTS_FILE=$known_hosts_file"
           } >> "$GITHUB_ENV"
 
-      - name: Download validated P9 projection
+      - name: Download validated private P9 database package
         env:
           GH_TOKEN: ${{ github.token }}
           P9_ASSET_ID: ${{ inputs.asset_id }}
@@ -71,6 +71,7 @@ jobs:
             -H 'Accept: application/octet-stream' \
             "https://api.github.com/repos/${{ github.repository }}/releases/assets/$P9_ASSET_ID" \
             -o "$archive_file"
+          [[ "$P9_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           test -s "$archive_file"
           printf '%s  %s\n' "$P9_ARCHIVE_SHA256" "$archive_file" | sha256sum --check --strict
           echo "P9_SOURCE_ARCHIVE=$archive_file" >> "$GITHUB_ENV"
@@ -93,8 +94,9 @@ jobs:
             "$P9_SOURCE_ARCHIVE" \
             "$DEPLOY_USER@$DEPLOY_HOST:/tmp/elder-rag-p9-projection-$GITHUB_RUN_ID.tar.gz"
 
-      - name: Build, activate, and verify P9 content
+      - name: Stage, activate, and verify immutable P9 content
         env:
+          P9_ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -109,78 +111,16 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "DEPLOY_PATH=$DEPLOY_PATH P9_SOURCE_ARCHIVE=/tmp/elder-rag-p9-projection-$GITHUB_RUN_ID.tar.gz bash -s" <<'REMOTE_SCRIPT'
+            "P9_ARCHIVE_SHA256=$P9_ARCHIVE_SHA256 DEPLOY_PATH=$DEPLOY_PATH P9_SOURCE_ARCHIVE=/tmp/elder-rag-p9-projection-$GITHUB_RUN_ID.tar.gz bash -s" <<'REMOTE_SCRIPT'
           set -Eeuo pipefail
-
           cd "$DEPLOY_PATH"
-          set -a
-          . "$DEPLOY_PATH/.env"
-          set +a
-
-          test -d "$ELDEN_RAG_ARTIFACTS_HOST_PATH"
-          test -d "$ELDEN_RAG_DETAIL_HOST_PATH"
-          test -d "$ELDEN_RAG_DATA_HOST_PATH"
-          test -f "$ELDEN_RAG_ARTIFACTS_HOST_PATH/current-manifest.json"
-
-          sync_root="$(mktemp -d /tmp/elder-rag-p9-sync.XXXXXX)"
-          cleanup() {
-            case "$sync_root" in
-              /tmp/elder-rag-p9-sync.*) rm -rf -- "$sync_root" ;;
-              *) echo "Refusing unsafe cleanup target: $sync_root" >&2 ;;
-            esac
-            case "$P9_SOURCE_ARCHIVE" in
-              /tmp/elder-rag-p9-projection-*.tar.gz) rm -f -- "$P9_SOURCE_ARCHIVE" ;;
-              *) echo "Refusing unsafe archive cleanup target: $P9_SOURCE_ARCHIVE" >&2 ;;
-            esac
-          }
-          trap cleanup EXIT
-
-          test -s "$P9_SOURCE_ARCHIVE"
-          mkdir -p "$sync_root/quest-output"
-          tar -xzf "$P9_SOURCE_ARCHIVE" -C "$sync_root/quest-output"
-          rag_build_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["active_build_id"])' "$ELDEN_RAG_ARTIFACTS_HOST_PATH/current-manifest.json")"
-          test -d "$ELDEN_RAG_ARTIFACTS_HOST_PATH/$rag_build_id"
-
-          docker run --rm --user 0 \
-            -e PYTHONPATH=/workspace/src \
-            -e ELDEN_RAG_DATA_ROOT=/workspace/data \
-            -v "$DEPLOY_PATH/src:/workspace/src:ro" \
-            -v "$DEPLOY_PATH/schemas:/workspace/schemas:ro" \
-            -v "$DEPLOY_PATH/config/rag:/workspace/config/rag:ro" \
-            -v "$ELDEN_RAG_DATA_HOST_PATH/p0:/workspace/data/p0:ro" \
-            -v "$ELDEN_RAG_DATA_HOST_PATH/normalized:/workspace/data/normalized:ro" \
-            -v "$ELDEN_RAG_DATA_HOST_PATH/sources/detail-structured:/workspace/data/sources/detail-structured:ro" \
-            -v "$ELDEN_RAG_DATA_HOST_PATH/sources/eldenring-local-params:/workspace/data/sources/eldenring-local-params:ro" \
-            -v "$ELDEN_RAG_ARTIFACTS_HOST_PATH:/workspace/artifacts/rag:ro" \
-            -v "$ELDEN_RAG_DETAIL_HOST_PATH:/workspace/artifacts/detail-v2:rw" \
-            -v "$sync_root/quest-output:/workspace/artifacts/quest-p9:ro" \
-            -w /workspace \
-            elden-rag:public-demo \
-            python -m elden_rag.interfaces.cli build-detail-v2 \
-              --p0-root /workspace/data/p0 \
-              --documents /workspace/data/normalized/documents.jsonl \
-              --schema /workspace/schemas/p0.schema.json \
-              --rag-build-dir "/workspace/artifacts/rag/$rag_build_id" \
-              --output-root /workspace/artifacts/detail-v2 \
-              --param-root /workspace/data/sources/eldenring-local-params \
-              --source-manifest /workspace/data/sources/detail-structured/source_manifest.json \
-              --quest-root /workspace/artifacts/quest-p9
-
-          docker compose up -d --force-recreate --remove-orphans elden-rag
-
-          for _ in $(seq 1 40); do
-            health="$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q elden-rag)" 2>/dev/null || true)"
-            if [ "$health" = healthy ]; then
-              break
-            fi
-            test "$health" != unhealthy
-            sleep 3
-          done
-          test "$health" = healthy
-
-          curl --fail --silent --show-error \
-            'http://127.0.0.1:18081/v1/entries/er%3Anpc%3A122800/detail' \
-            | python3 -c 'import json,sys; d=json.load(sys.stdin); q=[s for s in d["sections"] if s.get("kind")=="questline"]; assert q and q[0]["availability"] in {"available","partial"} and q[0].get("data"); print("P9 questline verified:", q[0]["availability"], q[0]["data"]["quest_id"], len(q[0]["data"].get("stages", [])))'
+          test -f scripts/quest_release.py
+          # The package contains immutable SQLite/report/license files, never raw inputs.
+          # Validation and staging do not change current-manifest.json.
+          candidate="$(python3 scripts/quest_release.py stage \
+            --archive "$P9_SOURCE_ARCHIVE" --sha256 "$P9_ARCHIVE_SHA256")"
+          python3 scripts/quest_release.py activate --candidate "$candidate"
+          rm -f -- "$P9_SOURCE_ARCHIVE"
           REMOTE_SCRIPT
 
       - name: Delete temporary projection asset

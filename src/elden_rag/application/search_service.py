@@ -340,6 +340,7 @@ class SearchService:
         evidence_hydrator: EvidenceHydrator | None = None,
         detailed_timing: bool | None = None,
         reuse_hydrated_evidence: bool = True,
+        quest_enabled: bool = False,
         quest_search_enabled: bool | None = None,
         quest_projection_repository: ReadOnlyRepository | None = None,
         owns_quest_projection_repository: bool = False,
@@ -364,7 +365,8 @@ class SearchService:
         )
         if callable(repository_quest_search):
             repository_quest_search = repository_quest_search()
-        self.quest_search_enabled = (
+        self.quest_enabled = bool(quest_enabled)
+        self._quest_search_enabled = (
             bool(repository_quest_search)
             if quest_search_enabled is None
             else bool(quest_search_enabled)
@@ -398,6 +400,7 @@ class SearchService:
         hybrid_enabled: bool | None = None,
         detailed_timing: bool | None = None,
         reuse_hydrated_evidence: bool = True,
+        quest_enabled: bool | None = None,
         quest_search_enabled: bool | None = None,
     ) -> "SearchService":
         quest_projection_repository: ReadOnlyRepository | None = None
@@ -408,6 +411,8 @@ class SearchService:
         else:
             config = load_config(config_path)
             profile = config.profile
+            if quest_enabled is None:
+                quest_enabled = config.search.quest_enabled
             if quest_search_enabled is None:
                 quest_search_enabled = config.search.quest_search_enabled
         if profile is Profile.PUBLIC_DEMO:
@@ -474,6 +479,7 @@ class SearchService:
                 vector_retriever=vector_retriever,
                 detailed_timing=detailed_timing,
                 reuse_hydrated_evidence=reuse_hydrated_evidence,
+                quest_enabled=bool(quest_enabled),
                 quest_search_enabled=quest_search_enabled,
                 quest_projection_repository=quest_projection_repository,
                 owns_quest_projection_repository=owns_quest_projection_repository,
@@ -486,10 +492,20 @@ class SearchService:
             owns_repository=True,
             detailed_timing=detailed_timing,
             reuse_hydrated_evidence=reuse_hydrated_evidence,
+            quest_enabled=bool(quest_enabled),
             quest_search_enabled=quest_search_enabled,
             quest_projection_repository=quest_projection_repository,
             owns_quest_projection_repository=owns_quest_projection_repository,
         )
+
+    @property
+    def quest_search_enabled(self) -> bool:
+        """The projection switch can never override the master feature gate."""
+        return self.quest_enabled and self._quest_search_enabled
+
+    @quest_search_enabled.setter
+    def quest_search_enabled(self, enabled: bool) -> None:
+        self._quest_search_enabled = bool(enabled)
 
     @property
     def build_id(self) -> str:

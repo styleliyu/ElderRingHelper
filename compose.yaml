@@ -4,6 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
+        GIT_REVISION: "${ELDEN_RAG_GIT_REVISION:-unknown}"
         PIP_INDEX_URL: "${ELDEN_RAG_PIP_INDEX_URL:-https://pypi.org/simple}"
     image: elden-rag:public-demo
     restart: unless-stopped

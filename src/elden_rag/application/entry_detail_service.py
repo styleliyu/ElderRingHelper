@@ -426,10 +426,11 @@ class EntryDetailService:
                 entity.get("entity_id") or request.entity_id,
                 relations,
             )
-            sections_by_kind["questline"] = self._questline_section(
-                request,
-                entity.get("entity_id") or request.entity_id,
-            )
+            if getattr(self.search_service, "quest_enabled", False):
+                sections_by_kind["questline"] = self._questline_section(
+                    request,
+                    entity.get("entity_id") or request.entity_id,
+                )
         sections_by_kind["evidence"] = self._evidence_section(
             request,
             evidence,
@@ -446,6 +447,8 @@ class EntryDetailService:
         selected_kinds = self._selected_section_kinds(request, default_kinds)
         sections: list[EntryDetailSection] = []
         for kind in selected_kinds:
+            if kind == "questline" and not getattr(self.search_service, "quest_enabled", False):
+                continue
             section = sections_by_kind.get(kind)
             if section is None:
                 if kind == "crafting":

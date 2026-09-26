@@ -6,8 +6,16 @@
       "source_key": "q27",
       "slug": "latenna",
       "scope": "base_game",
-      "character_entity_ids": ["er:npc:122800"],
-      "selected_stages": [1, 2, 3, 4, 99],
+      "character_entity_ids": [
+        "er:npc:122800"
+      ],
+      "selected_stages": [
+        1,
+        2,
+        3,
+        4,
+        99
+      ],
       "tracker_supplement": {
         "file": "data/latenna.ts",
         "reward_stage_by_name": {
@@ -25,11 +33,35 @@
         ]
       },
       "transitions": [
-        {"from": 1, "to": 2, "type": "normal"},
-        {"from": 2, "to": 3, "type": "normal"},
-        {"from": 3, "to": 4, "type": "normal"},
-        {"from": 4, "to": null, "type": "terminal", "label_en": "Quest complete", "label_zh": "任务完成"},
-        {"from": 99, "to": null, "type": "terminal", "label_en": "Quest failed", "label_zh": "任务失败"}
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": null,
+          "type": "terminal",
+          "label_en": "Quest complete",
+          "label_zh": "任务完成"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_en": "Quest failed",
+          "label_zh": "任务失败"
+        }
       ]
     },
     {
@@ -37,18 +69,75 @@
       "source_key": "q24",
       "slug": "millicent",
       "scope": "base_game",
-      "character_entity_ids": ["er:npc:134800"],
-      "selected_stages": [1, 2, 3, 4, 5, 6, 7, 8],
+      "character_entity_ids": [
+        "er:npc:134800"
+      ],
+      "selected_stages": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
       "transitions": [
-        {"from": 1, "to": 2, "type": "normal"},
-        {"from": 2, "to": 3, "type": "normal"},
-        {"from": 3, "to": 4, "type": "normal"},
-        {"from": 4, "to": 5, "type": "normal"},
-        {"from": 5, "to": 6, "type": "normal"},
-        {"from": 6, "to": 7, "type": "exclusive", "branch_group": "millicent-outcome", "label_en": "Betray Millicent", "label_zh": "背叛米莉森"},
-        {"from": 6, "to": 8, "type": "exclusive", "branch_group": "millicent-outcome", "label_en": "Aid Millicent", "label_zh": "协助米莉森"},
-        {"from": 7, "to": null, "type": "terminal", "label_en": "Betrayal ending", "label_zh": "背叛结局"},
-        {"from": 8, "to": null, "type": "terminal", "label_en": "Aid ending", "label_zh": "协助结局"}
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "exclusive",
+          "branch_group": "millicent-outcome",
+          "label_en": "Betray Millicent",
+          "label_zh": "背叛米莉森"
+        },
+        {
+          "from": 6,
+          "to": 8,
+          "type": "exclusive",
+          "branch_group": "millicent-outcome",
+          "label_en": "Aid Millicent",
+          "label_zh": "协助米莉森"
+        },
+        {
+          "from": 7,
+          "to": null,
+          "type": "terminal",
+          "label_en": "Betrayal ending",
+          "label_zh": "背叛结局"
+        },
+        {
+          "from": 8,
+          "to": null,
+          "type": "terminal",
+          "label_en": "Aid ending",
+          "label_zh": "协助结局"
+        }
       ]
     },
     {
@@ -56,21 +145,110 @@
       "source_key": "q41",
       "slug": "dragon-communion-priestess",
       "scope": "dlc",
-      "character_entity_ids": ["er:npc:140600"],
-      "selected_stages": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+      "character_entity_ids": [
+        "er:npc:140600"
+      ],
+      "selected_stages": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
       "transitions": [
-        {"from": 1, "to": 2, "type": "normal"},
-        {"from": 2, "to": 3, "type": "optional", "label_en": "Ask about Bayle and Igon", "label_zh": "询问贝勒与伊贡"},
-        {"from": 2, "to": 6, "type": "normal", "label_en": "Continue toward Bayle", "label_zh": "继续前往挑战贝勒"},
-        {"from": 3, "to": 4, "type": "optional", "label_en": "Give Thiollier's Concoction", "label_zh": "交出休里耶的秘药"},
-        {"from": 3, "to": 6, "type": "normal", "label_en": "Do not give the concoction", "label_zh": "不交出秘药"},
-        {"from": 4, "to": 5, "type": "normal"},
-        {"from": 5, "to": 6, "type": "normal"},
-        {"from": 6, "to": 7, "type": "normal"},
-        {"from": 7, "to": 8, "type": "exclusive", "branch_group": "priestess-ending", "label_en": "Confess", "label_zh": "坦白"},
-        {"from": 7, "to": 9, "type": "exclusive", "branch_group": "priestess-ending", "label_en": "Do not confess", "label_zh": "不坦白"},
-        {"from": 8, "to": 9, "type": "normal"},
-        {"from": 9, "to": null, "type": "terminal", "label_en": "Quest complete", "label_zh": "任务完成"}
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "optional",
+          "label_zh": "可选：询问贝勒与伊贡",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 2,
+          "to": 6,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 2,
+          "to": 4,
+          "type": "optional",
+          "label_zh": "略过闲谈，夜间给予秘药",
+          "label_en": "Skip conversation; give concoction at night"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "optional",
+          "label_zh": "夜间交出休里耶秘药",
+          "label_en": "Give Thiollier concoction at night"
+        },
+        {
+          "from": 3,
+          "to": 6,
+          "type": "normal",
+          "label_zh": "不交秘药，挑战贝勒",
+          "label_en": "Without concoction, challenge Bayle"
+        },
+        {
+          "from": 7,
+          "to": 9,
+          "type": "exclusive",
+          "label_zh": "未给予秘药：女巫心脏与花岩槌",
+          "label_en": "No concoction: Priestess Heart and Flowerstone Gavel",
+          "branch_group": "dragon-communion-priestess-choice-7"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "exclusive",
+          "label_zh": "曾给予秘药：坦白后可取得骨灰",
+          "label_en": "Concoction given: confess to receive ashes",
+          "branch_group": "dragon-communion-priestess-choice-7"
+        },
+        {
+          "from": 7,
+          "to": 9,
+          "type": "exclusive",
+          "label_zh": "曾给予秘药但不坦白：仅取得龙雷",
+          "label_en": "Concoction given, no confession: Dragonbolt only",
+          "branch_group": "dragon-communion-priestess-choice-7"
+        }
       ]
     }
   ]

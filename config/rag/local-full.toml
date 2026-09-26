@@ -33,6 +33,8 @@ enabled = true
 output_root = "artifacts/detail-v2"
 
 [search]
+# Master gate for quest details, search, and retrieved answer evidence.
+quest_enabled = false
 quest_search_enabled = true
 
 [ui]

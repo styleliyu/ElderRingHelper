@@ -43,8 +43,13 @@ jobs:
           uv run pytest -q \
             tests/rag/test_cli.py \
             tests/rag/test_config.py \
+            tests/test_deployment_state.py \
+            tests/test_detail_compatibility_audit.py \
+            tests/test_quest_release.py \
             tests/rag/answering \
             tests/rag/domain \
+            tests/rag/application/test_questline_detail.py \
+            tests/rag/application/test_quest_feature_gate.py \
             tests/rag/ingest/test_chunking.py \
             tests/rag/ingest/test_entity_linking.py \
             tests/rag/retrieval/test_embedding.py \
@@ -61,6 +66,13 @@ jobs:
             tests/rag/release/test_release_audit.py::test_public_release_audit_passes \
             tests/rag/release/test_release_audit.py::test_public_demo_serves_api_and_five_representative_journeys \
             -k "not full_corpus and not disabled_provider_is_explicit_and_structured_search_remains_available"
+
+      - name: Verify isolated Docker release rollback
+        run: |
+          docker pull python:3.11.14-slim-bookworm
+          uv run python scripts/verify_deployment_rollback.py \
+            --base-image python:3.11.14-slim-bookworm \
+            --root "$RUNNER_TEMP/elder-rag-rollback-check"
 
       - name: Validate public demo release
         run: |
@@ -174,13 +186,25 @@ jobs:
           cd "$DEPLOY_PATH"
 
           test -s "$ARCHIVE_PATH"
+          # Read the new helper before replacing the old checkout/configuration.
+          state_helper="$(mktemp /tmp/elder-rag-state-XXXXXX.py)"
+          tar -xOf "$ARCHIVE_PATH" scripts/deployment_state.py > "$state_helper"
+          previous_snapshot="$(python3 "$state_helper" capture)"
+          trap 'rm -f -- "$state_helper"' EXIT
+          rollback() {
+            trap - ERR
+            echo "Restoring the previous image, configuration and data pointers." >&2
+            python3 "$state_helper" restore --snapshot "$previous_snapshot"
+          }
+
+          trap 'failure=$?; trap - ERR; rollback; exit "$failure"' ERR
           manifest_file="$DEPLOY_PATH/.deploy-manifest"
           if [ -f "$manifest_file" ]; then
             while IFS= read -r relative_path; do
               case "$relative_path" in
                 ""|/*|..|../*|*/../*)
                   echo "Unsafe deployment manifest path: $relative_path" >&2
-                  exit 1
+                  false
                   ;;
               esac
               target_path="$DEPLOY_PATH/$relative_path"
@@ -191,14 +215,9 @@ jobs:
           fi
 
           tar -xzf "$ARCHIVE_PATH" -C "$DEPLOY_PATH"
+          python3 "$state_helper" carry-quest-gate --snapshot "$previous_snapshot"
           tar -tzf "$ARCHIVE_PATH" | sed '/\/$/d' > "$manifest_file"
           rm -f -- "$ARCHIVE_PATH"
-
-          previous_image=0
-          if docker image inspect elden-rag:public-demo >/dev/null 2>&1; then
-            docker image tag elden-rag:public-demo elden-rag:rollback
-            previous_image=1
-          fi
 
           wait_for_health() {
             local container_id health
@@ -219,27 +238,11 @@ jobs:
             return 1
           }
 
-          rollback() {
-            if [ "$previous_image" -ne 1 ]; then
-              echo "No previous image is available for rollback." >&2
-              return 0
-            fi
-
-            echo "Restoring the previous image." >&2
-            docker compose down || true
-            docker image tag elden-rag:rollback elden-rag:public-demo
-            docker compose up -d --no-build --remove-orphans
-            if wait_for_health; then
-              echo "Rollback is healthy." >&2
-            else
-              docker compose logs --tail=200 elden-rag || true
-              echo "Rollback did not become healthy." >&2
-            fi
-          }
-
+          export ELDEN_RAG_GIT_REVISION="$TARGET_SHA"
           export ELDEN_RAG_PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple
           if ! docker compose build; then
-            echo "Docker image build failed; the previous container was left untouched." >&2
+            echo "Docker image build failed; restoring the saved runtime configuration." >&2
+            rollback
             exit 1
           fi
 
@@ -266,6 +269,10 @@ jobs:
             elif printf '%s' "$runtime_command" | grep -q -- '--workers'; then
               echo "Deployment gate failed: BYOK sessions require a single worker." >&2
             else
+              if ! python3 "$state_helper" accept --snapshot "$previous_snapshot" --revision "$TARGET_SHA"; then
+                rollback
+                exit 1
+              fi
               docker compose ps
               exit 0
             fi

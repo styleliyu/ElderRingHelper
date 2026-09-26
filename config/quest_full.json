@@ -14,64 +14,3486 @@
     "dlc": 11
   },
   "zone_mappings": {
-    "LIMGRAVE": {"name_en": "Limgrave", "name_zh": "宁姆格福", "entity_id": "er:place:61000"},
-    "CAELID": {"name_en": "Caelid", "name_zh": "盖利德", "entity_id": "er:place:64000"},
-    "LIURNIA": {"name_en": "Liurnia of the Lakes", "name_zh": "湖之利耶尼亚", "entity_id": "er:place:62000"},
-    "MOUNT_GELMIR": {"name_en": "Mt. Gelmir", "name_zh": "格密尔火山", "entity_id": "er:place:63001"},
-    "MOUNTAINTOP": {"name_en": "Mountaintops of the Giants", "name_zh": "巨人山顶", "entity_id": "er:place:65000"},
-    "FARUM_AZULA": {"name_en": "Crumbling Farum Azula", "name_zh": "逐渐崩毁的法姆·亚兹拉", "entity_id": "er:place:13000"},
-    "LEYNDELL": {"name_en": "Leyndell, Royal Capital", "name_zh": "王城罗德尔", "entity_id": "er:place:11000"},
-    "ROUNDTABLE_HOLD": {"name_en": "Roundtable Hold", "name_zh": "圆桌厅堂", "entity_id": "er:place:11100"},
-    "SIOFRA_RIVER": {"name_en": "Siofra River", "name_zh": "希芙拉河", "entity_id": "er:place:12070"},
-    "ALTUS": {"name_en": "Altus Plateau", "name_zh": "亚坛高原", "entity_id": "er:place:63000"},
-    "LEYNDELL_ASHEN": {"name_en": "Leyndell, Ashen Capital", "name_zh": "灰城罗德尔", "entity_id": "er:place:11050"},
-    "LANDS_BETWEEN": {"name_en": "The Lands Between", "name_zh": "交界地", "entity_id": null},
-    "NOKRON": {"name_en": "Nokron, Eternal City", "name_zh": "“永恒之城”诺克隆恩", "entity_id": "er:place:12020"},
-    "WEEPING_PENINSULA": {"name_en": "Weeping Peninsula", "name_zh": "啜泣半岛", "entity_id": "er:place:61002"},
-    "CONSECRATED_SNOWFIELDS": {"name_en": "Consecrated Snowfield", "name_zh": "化圣雪原", "entity_id": "er:place:65002"},
-    "MULTIPLE": {"name_en": "Multiple locations possible", "name_zh": "多个地点均可能", "entity_id": null}
+    "LIMGRAVE": {
+      "name_en": "Limgrave",
+      "name_zh": "宁姆格福",
+      "entity_id": "er:place:61000"
+    },
+    "CAELID": {
+      "name_en": "Caelid",
+      "name_zh": "盖利德",
+      "entity_id": "er:place:64000"
+    },
+    "LIURNIA": {
+      "name_en": "Liurnia of the Lakes",
+      "name_zh": "湖之利耶尼亚",
+      "entity_id": "er:place:62000"
+    },
+    "MOUNT_GELMIR": {
+      "name_en": "Mt. Gelmir",
+      "name_zh": "格密尔火山",
+      "entity_id": "er:place:63001"
+    },
+    "MOUNTAINTOP": {
+      "name_en": "Mountaintops of the Giants",
+      "name_zh": "巨人山顶",
+      "entity_id": "er:place:65000"
+    },
+    "FARUM_AZULA": {
+      "name_en": "Crumbling Farum Azula",
+      "name_zh": "逐渐崩毁的法姆·亚兹拉",
+      "entity_id": "er:place:13000"
+    },
+    "LEYNDELL": {
+      "name_en": "Leyndell, Royal Capital",
+      "name_zh": "王城罗德尔",
+      "entity_id": "er:place:11000"
+    },
+    "ROUNDTABLE_HOLD": {
+      "name_en": "Roundtable Hold",
+      "name_zh": "圆桌厅堂",
+      "entity_id": "er:place:11100"
+    },
+    "SIOFRA_RIVER": {
+      "name_en": "Siofra River",
+      "name_zh": "希芙拉河",
+      "entity_id": "er:place:12070"
+    },
+    "ALTUS": {
+      "name_en": "Altus Plateau",
+      "name_zh": "亚坛高原",
+      "entity_id": "er:place:63000"
+    },
+    "LEYNDELL_ASHEN": {
+      "name_en": "Leyndell, Ashen Capital",
+      "name_zh": "灰城罗德尔",
+      "entity_id": "er:place:11050"
+    },
+    "LANDS_BETWEEN": {
+      "name_en": "The Lands Between",
+      "name_zh": "交界地",
+      "entity_id": null
+    },
+    "NOKRON": {
+      "name_en": "Nokron, Eternal City",
+      "name_zh": "“永恒之城”诺克隆恩",
+      "entity_id": "er:place:12020"
+    },
+    "WEEPING_PENINSULA": {
+      "name_en": "Weeping Peninsula",
+      "name_zh": "啜泣半岛",
+      "entity_id": "er:place:61002"
+    },
+    "CONSECRATED_SNOWFIELDS": {
+      "name_en": "Consecrated Snowfield",
+      "name_zh": "化圣雪原",
+      "entity_id": "er:place:65002"
+    },
+    "MULTIPLE": {
+      "name_en": "Multiple locations possible",
+      "name_zh": "多个地点均可能",
+      "entity_id": null
+    }
   },
   "questlines": [
-    {"source_key": "q1", "slug": "irina", "scope": "base_game", "character_entity_ids": ["er:npc:131000"]},
-    {"source_key": "q2", "slug": "roderika", "scope": "base_game", "character_entity_ids": ["er:npc:132000"]},
-    {"source_key": "q3", "slug": "sellen", "scope": "base_game", "character_entity_ids": ["er:npc:131600"]},
-    {"source_key": "q4", "slug": "kenneth-haight", "scope": "base_game", "character_entity_ids": ["er:npc:132100"]},
-    {"source_key": "q5", "slug": "boc", "scope": "base_game", "character_entity_ids": ["er:npc:122310"]},
-    {"source_key": "q6", "slug": "blaidd", "scope": "base_game", "character_entity_ids": ["er:npc:121600"]},
-    {"source_key": "q7", "slug": "thops", "scope": "base_game", "character_entity_ids": ["er:npc:133300"]},
-    {"source_key": "q8", "slug": "patches", "scope": "base_game", "character_entity_ids": ["er:npc:130900"]},
-    {"source_key": "q9", "slug": "ranni", "scope": "base_game", "character_entity_ids": ["er:npc:110600"]},
-    {"source_key": "q10", "slug": "rya", "scope": "base_game", "character_entity_ids": ["er:npc:131300"]},
-    {"source_key": "q11", "slug": "gowry", "scope": "base_game", "character_entity_ids": ["er:npc:134900"]},
-    {"source_key": "q12", "slug": "d-hunter", "scope": "base_game", "character_entity_ids": ["er:npc:131900"]},
-    {"source_key": "q13", "slug": "gurranq", "scope": "base_game", "character_entity_ids": ["er:npc:120200"]},
-    {"source_key": "q14", "slug": "diallos", "scope": "base_game", "character_entity_ids": ["er:npc:131400"]},
-    {"source_key": "q15", "slug": "seluvis", "scope": "base_game", "character_entity_ids": ["er:npc:130700"]},
-    {"source_key": "q16", "slug": "dung-eater", "scope": "base_game", "character_entity_ids": ["er:npc:132300"]},
-    {"source_key": "q17", "slug": "rogier", "scope": "base_game", "character_entity_ids": ["er:npc:132500"]},
-    {"source_key": "q18", "slug": "nepheli", "scope": "base_game", "character_entity_ids": ["er:npc:133400"]},
-    {"source_key": "q19", "slug": "hyetta", "scope": "base_game", "character_entity_ids": ["er:npc:131010"]},
-    {"source_key": "q20", "slug": "alexander", "scope": "base_game", "character_entity_ids": ["er:npc:122000"], "tracker_supplement": {"file": "data/alexander.ts", "stage_location_map": {"1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8}, "reward_stage_by_name": {"Gesture [Triumphant Delight]": null, "Jar [Helmet]": null, "Warrior Jar Shard": 4, "Shard of Alexander": 8, "Alexander's Innards": 8}}},
-    {"source_key": "q21", "slug": "yura", "scope": "base_game", "character_entity_ids": ["er:npc:131800"]},
-    {"source_key": "q22", "slug": "fia", "scope": "base_game", "character_entity_ids": ["er:npc:132200"]},
-    {"source_key": "q23", "slug": "varre", "scope": "base_game", "character_entity_ids": ["er:npc:130100"]},
-    {"source_key": "q24", "slug": "millicent", "scope": "base_game", "character_entity_ids": ["er:npc:134800"]},
-    {"source_key": "q25", "slug": "jar-bairn", "scope": "base_game", "character_entity_ids": ["er:npc:122600"]},
-    {"source_key": "q26", "slug": "corhyn", "scope": "base_game", "character_entity_ids": ["er:npc:135100"]},
-    {"source_key": "q27", "slug": "latenna", "scope": "base_game", "character_entity_ids": ["er:npc:122800"], "tracker_supplement": {"file": "data/latenna.ts", "stage_location_map": {"1": 1, "2": 2, "3": 3, "4": 4, "5": 99}, "reward_stage_by_name": {"Latenna the Albinauric": 2, "Somber Ancient Dragon Smithing Stone": 4}}},
-    {"source_key": "q28", "slug": "bernahl", "scope": "base_game", "character_entity_ids": ["er:npc:132600"]},
-    {"source_key": "q29", "slug": "freyja-ansbach", "scope": "dlc", "character_entity_ids": ["er:npc:141700", "er:npc:141600"]},
-    {"source_key": "q30", "slug": "leda", "scope": "dlc", "character_entity_ids": ["er:npc:141800"]},
-    {"source_key": "q31", "slug": "hornsent", "scope": "dlc", "character_entity_ids": ["er:npc:141400"]},
-    {"source_key": "q32", "slug": "queelign", "scope": "dlc", "character_entity_ids": ["er:npc:141300"]},
-    {"source_key": "q33", "slug": "ymir-jolan", "scope": "dlc", "character_entity_ids": ["er:npc:142000", "er:npc:140906"]},
-    {"source_key": "q34", "slug": "igon", "scope": "dlc", "character_entity_ids": ["er:npc:140300"]},
-    {"source_key": "q35", "slug": "thiollier", "scope": "dlc", "character_entity_ids": ["er:npc:141900"]},
-    {"source_key": "q36", "slug": "boggart", "scope": "base_game", "character_entity_ids": ["er:npc:133100"], "tracker_supplement": {"file": "data/boggart.ts", "stage_location_map": {"1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6}, "reward_stage_by_name": {"Boiled Prawn": 2, "Boiled Crabs": 3, "Blackguard's Iron Mask": 6, "Iron Ball": 6}, "reward_entity_overrides": {"Boiled Crabs": "er:goods:820"}}},
-    {"source_key": "q37", "slug": "tanith", "scope": "base_game", "character_entity_ids": ["er:npc:130000"]},
-    {"source_key": "q38", "slug": "moore", "scope": "dlc", "character_entity_ids": ["er:npc:141500"]},
-    {"source_key": "q39", "slug": "hornsent-grandam", "scope": "dlc", "character_entity_ids": ["er:npc:140200"]},
-    {"source_key": "q40", "slug": "dryleaf-dane", "scope": "dlc", "character_entity_ids": ["er:npc:142500"]},
-    {"source_key": "q41", "slug": "dragon-communion-priestess", "scope": "dlc", "character_entity_ids": ["er:npc:140600"]}
-  ]
+    {
+      "source_key": "q1",
+      "slug": "irina",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:131000"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": null,
+          "type": "terminal"
+        }
+      ]
+    },
+    {
+      "source_key": "q2",
+      "slug": "roderika",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:132000"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": null,
+          "type": "terminal"
+        }
+      ]
+    },
+    {
+      "source_key": "q3",
+      "slug": "sellen",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:131600"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "exclusive",
+          "label_zh": "协助杰廉",
+          "label_en": "Side with Jerren",
+          "branch_group": "sellen-choice-5"
+        },
+        {
+          "from": 5,
+          "to": 7,
+          "type": "exclusive",
+          "label_zh": "协助瑟濂",
+          "label_en": "Side with Sellen",
+          "branch_group": "sellen-choice-5"
+        },
+        {
+          "from": 6,
+          "to": 9,
+          "type": "normal",
+          "label_zh": "击败瑟濂后领取头冠",
+          "label_en": "Claim crown after defeating Sellen"
+        }
+      ]
+    },
+    {
+      "source_key": "q4",
+      "slug": "kenneth-haight",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:132100"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q5",
+      "slug": "boc",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:122310"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 6,
+          "to": 99,
+          "type": "failure",
+          "label_zh": "给予泪滴幼体：重生后死亡",
+          "label_en": "Give Larval Tear: rebirth leads to death"
+        },
+        {
+          "from": 6,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "使用你长得很好看唤声泥颅：存活",
+          "label_en": "Use You Are Beautiful Prattling Pate: alive ending"
+        }
+      ]
+    },
+    {
+      "source_key": "q6",
+      "slug": "blaidd",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:121600"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q7",
+      "slug": "thops",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:133300"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q8",
+      "slug": "patches",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:130900"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "normal"
+        },
+        {
+          "from": 11,
+          "to": 12,
+          "type": "normal"
+        },
+        {
+          "from": 12,
+          "to": 13,
+          "type": "normal"
+        },
+        {
+          "from": 13,
+          "to": 14,
+          "type": "normal"
+        },
+        {
+          "from": 14,
+          "to": 15,
+          "type": "normal"
+        },
+        {
+          "from": 15,
+          "to": 16,
+          "type": "normal"
+        },
+        {
+          "from": 16,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "optional",
+          "label_zh": "可选：询问菈雅",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 4,
+          "to": 6,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "optional",
+          "label_zh": "可选：接受铁少女人偶传送",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 6,
+          "to": 8,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 1,
+          "to": 99,
+          "type": "failure",
+          "label_zh": "攻击并杀死帕奇",
+          "label_en": "Attack and kill Patches"
+        },
+        {
+          "from": 15,
+          "to": 99,
+          "type": "failure",
+          "label_zh": "攻击并杀死帕奇",
+          "label_en": "Attack and kill Patches"
+        }
+      ]
+    },
+    {
+      "source_key": "q9",
+      "slug": "ranni",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:110600"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "normal"
+        },
+        {
+          "from": 11,
+          "to": 12,
+          "type": "normal"
+        },
+        {
+          "from": 12,
+          "to": 13,
+          "type": "normal"
+        },
+        {
+          "from": 13,
+          "to": 14,
+          "type": "normal"
+        },
+        {
+          "from": 14,
+          "to": 15,
+          "type": "normal"
+        },
+        {
+          "from": 15,
+          "to": 16,
+          "type": "normal"
+        },
+        {
+          "from": 16,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q10",
+      "slug": "rya",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:131300"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "normal"
+        },
+        {
+          "from": 12,
+          "to": 13,
+          "type": "normal"
+        },
+        {
+          "from": 15,
+          "to": 16,
+          "type": "normal"
+        },
+        {
+          "from": 16,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 11,
+          "to": 12,
+          "type": "optional",
+          "label_zh": "可选：取得遗忘秘药",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 11,
+          "to": 13,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 13,
+          "to": 99,
+          "type": "exclusive",
+          "label_zh": "按请求杀死菈雅",
+          "label_en": "Kill Rya as requested",
+          "branch_group": "rya-choice-13"
+        },
+        {
+          "from": 13,
+          "to": 14,
+          "type": "exclusive",
+          "label_zh": "交出已取得的遗忘秘药",
+          "label_en": "Give the previously obtained tonic",
+          "branch_group": "rya-choice-13"
+        },
+        {
+          "from": 13,
+          "to": 15,
+          "type": "exclusive",
+          "label_zh": "拒绝杀害且不交秘药",
+          "label_en": "Refuse both killing and tonic",
+          "branch_group": "rya-choice-13"
+        },
+        {
+          "from": 14,
+          "to": 16,
+          "type": "normal",
+          "label_zh": "遗忘结局：无信件",
+          "label_en": "Tonic ending: no letter"
+        }
+      ]
+    },
+    {
+      "source_key": "q11",
+      "slug": "gowry",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:134900"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "normal"
+        },
+        {
+          "from": 11,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q12",
+      "slug": "d-hunter",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:131900"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q13",
+      "slug": "gurranq",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:120200"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q14",
+      "slug": "diallos",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:131400"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q15",
+      "slug": "seluvis",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:130700"
+      ],
+      "transitions": [
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "normal"
+        },
+        {
+          "from": 12,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 1,
+          "to": 2,
+          "type": "exclusive",
+          "label_zh": "交给涅斐丽",
+          "label_en": "Give to Nepheli",
+          "branch_group": "seluvis-choice-1"
+        },
+        {
+          "from": 1,
+          "to": 3,
+          "type": "exclusive",
+          "label_zh": "交给食粪者",
+          "label_en": "Give to Dung Eater",
+          "branch_group": "seluvis-choice-1"
+        },
+        {
+          "from": 1,
+          "to": 4,
+          "type": "exclusive",
+          "label_zh": "交给基甸销毁",
+          "label_en": "Give to Gideon for disposal",
+          "branch_group": "seluvis-choice-1"
+        },
+        {
+          "from": 2,
+          "to": 5,
+          "type": "normal",
+          "label_zh": "回报塞尔维斯",
+          "label_en": "Report to Seluvis"
+        },
+        {
+          "from": 3,
+          "to": 5,
+          "type": "normal",
+          "label_zh": "回报塞尔维斯",
+          "label_en": "Report to Seluvis"
+        },
+        {
+          "from": 11,
+          "to": 12,
+          "type": "optional",
+          "label_zh": "尝试让菈妮饮下琥珀药剂",
+          "label_en": "Offer the Amber Draught to Ranni"
+        },
+        {
+          "from": 11,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "保留药剂，不背叛菈妮",
+          "label_en": "Keep the draught; do not betray Ranni"
+        }
+      ]
+    },
+    {
+      "source_key": "q16",
+      "slug": "dung-eater",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:132300"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q17",
+      "slug": "rogier",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:132500"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q18",
+      "slug": "nepheli",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:133400"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q19",
+      "slug": "hyetta",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:131010"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "normal"
+        },
+        {
+          "from": 11,
+          "to": 12,
+          "type": "normal"
+        },
+        {
+          "from": 12,
+          "to": 13,
+          "type": "normal"
+        },
+        {
+          "from": 13,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q20",
+      "slug": "alexander",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:122000"
+      ],
+      "tracker_supplement": {
+        "file": "data/alexander.ts",
+        "stage_location_map": {
+          "1": 1,
+          "2": 2,
+          "3": 3,
+          "4": 4,
+          "5": 5,
+          "6": 6,
+          "7": 7,
+          "8": 8
+        },
+        "reward_stage_by_name": {
+          "Gesture [Triumphant Delight]": null,
+          "Jar [Helmet]": null,
+          "Warrior Jar Shard": null,
+          "Shard of Alexander": 8,
+          "Alexander's Innards": 8
+        }
+      },
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q21",
+      "slug": "yura",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:131800"
+      ],
+      "transitions": [
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "normal"
+        },
+        {
+          "from": 11,
+          "to": 12,
+          "type": "normal"
+        },
+        {
+          "from": 12,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 1,
+          "to": 2,
+          "type": "optional",
+          "label_zh": "可选：召唤尤拉协助飞龙战",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 1,
+          "to": 3,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        }
+      ]
+    },
+    {
+      "source_key": "q22",
+      "slug": "fia",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:132200"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": null,
+          "type": "terminal"
+        }
+      ]
+    },
+    {
+      "source_key": "q23",
+      "slug": "varre",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:130100"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q24",
+      "slug": "millicent",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:134800"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "exclusive",
+          "label_zh": "红符：背叛米莉森，获得义手",
+          "label_en": "Red sign: betray Millicent; Prosthesis",
+          "branch_group": "millicent-choice-6"
+        },
+        {
+          "from": 6,
+          "to": 8,
+          "type": "exclusive",
+          "label_zh": "金符：协助米莉森，获得腐败翼剑徽章",
+          "label_en": "Gold sign: aid Millicent; Rotten Winged Sword Insignia",
+          "branch_group": "millicent-choice-6"
+        },
+        {
+          "from": 7,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "背叛结局，不进入协助路线",
+          "label_en": "Betrayal ending; no aid route"
+        }
+      ]
+    },
+    {
+      "source_key": "q25",
+      "slug": "jar-bairn",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:122600"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q26",
+      "slug": "corhyn",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:135100"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q27",
+      "slug": "latenna",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:122800"
+      ],
+      "tracker_supplement": {
+        "file": "data/latenna.ts",
+        "stage_location_map": {
+          "1": 1,
+          "2": 2,
+          "3": 3,
+          "4": 4,
+          "5": 99
+        },
+        "reward_stage_by_name": {
+          "Latenna the Albinauric": 2,
+          "Somber Ancient Dragon Smithing Stone": 4
+        }
+      },
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 1,
+          "to": 99,
+          "type": "failure",
+          "label_zh": "取得骨灰前先拿到左半符节",
+          "label_en": "Obtain left medallion before receiving her ashes"
+        }
+      ]
+    },
+    {
+      "source_key": "q28",
+      "slug": "bernahl",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:132600"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q29",
+      "slug": "freyja-ansbach",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:141700",
+        "er:npc:141600"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "normal"
+        },
+        {
+          "from": 11,
+          "to": 12,
+          "type": "normal"
+        },
+        {
+          "from": 12,
+          "to": 13,
+          "type": "normal"
+        },
+        {
+          "from": 13,
+          "to": 14,
+          "type": "normal"
+        },
+        {
+          "from": 16,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "optional",
+          "label_zh": "可选：召唤弗蕾亚后交谈",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 2,
+          "to": 4,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "optional",
+          "label_zh": "可选：报告十字记号",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 3,
+          "to": 5,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 2,
+          "to": 5,
+          "type": "normal",
+          "label_zh": "跳过两段可选对话",
+          "label_en": "Skip both optional conversations"
+        },
+        {
+          "from": 14,
+          "to": 15,
+          "type": "optional",
+          "label_zh": "回应蕾妲与安帕赫的符印",
+          "label_en": "Respond to the duelling signs"
+        },
+        {
+          "from": 14,
+          "to": 16,
+          "type": "normal",
+          "label_zh": "跳过对决，保留安帕赫",
+          "label_en": "Skip duel; preserve Ansbach"
+        },
+        {
+          "from": 15,
+          "to": 16,
+          "type": "normal",
+          "label_zh": "协助安帕赫后继续；两次战斗均召唤才可最终召唤",
+          "label_en": "After aiding Ansbach; final summon requires earlier summon"
+        },
+        {
+          "from": 15,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "协助蕾妲：安帕赫死亡，结束其路线",
+          "label_en": "Aid Leda: Ansbach dies, ending his route"
+        }
+      ]
+    },
+    {
+      "source_key": "q30",
+      "slug": "leda",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:141800"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 11,
+          "to": 12,
+          "type": "normal"
+        },
+        {
+          "from": 12,
+          "to": 13,
+          "type": "normal"
+        },
+        {
+          "from": 13,
+          "to": 14,
+          "type": "normal"
+        },
+        {
+          "from": 14,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "optional",
+          "label_zh": "可选：询问同伴",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 2,
+          "to": 4,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "optional",
+          "label_zh": "可选：提出怀疑对象",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 4,
+          "to": 6,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "exclusive",
+          "label_zh": "协助蕾妲：角人装备，回报取得交错树",
+          "label_en": "Aid Leda: Hornsent gear and Crossed-Tree",
+          "branch_group": "leda-choice-7"
+        },
+        {
+          "from": 7,
+          "to": 12,
+          "type": "exclusive",
+          "label_zh": "协助角人：迅斩与蕾妲卢恩；蕾妲前往终战",
+          "label_en": "Aid Hornsent: Swift Slash and rune; Leda leaves",
+          "branch_group": "leda-choice-7"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "exclusive",
+          "label_zh": "忽略对决，击败梅瑟莫后交谈",
+          "label_en": "Skip duel; speak after Messmer",
+          "branch_group": "leda-choice-7"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "exclusive",
+          "label_zh": "协助蕾妲：取得安帕赫装备并回报",
+          "label_en": "Aid Leda: Ansbach gear, then report",
+          "branch_group": "leda-choice-10"
+        },
+        {
+          "from": 10,
+          "to": 12,
+          "type": "exclusive",
+          "label_zh": "协助安帕赫：长弓与蕾妲卢恩",
+          "label_en": "Aid Ansbach: longbow and rune",
+          "branch_group": "leda-choice-10"
+        },
+        {
+          "from": 10,
+          "to": 12,
+          "type": "exclusive",
+          "label_zh": "忽略对决，保留安帕赫",
+          "label_en": "Skip duel and preserve Ansbach",
+          "branch_group": "leda-choice-10"
+        }
+      ]
+    },
+    {
+      "source_key": "q31",
+      "slug": "hornsent",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:141400"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 11,
+          "to": 12,
+          "type": "normal"
+        },
+        {
+          "from": 12,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "optional",
+          "label_zh": "可选：交付蝎子炖汤",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 2,
+          "to": 4,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 8,
+          "to": 12,
+          "type": "exclusive",
+          "label_zh": "协助蕾妲：角人死亡",
+          "label_en": "Aid Leda: Hornsent dies",
+          "branch_group": "hornsent-choice-8"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "exclusive",
+          "label_zh": "协助角人或忽略对决，随后召唤角人",
+          "label_en": "Aid Hornsent or skip duel, then summon him",
+          "branch_group": "hornsent-choice-8"
+        },
+        {
+          "from": 8,
+          "to": 10,
+          "type": "exclusive",
+          "label_zh": "保留角人，但不在梅瑟莫战召唤",
+          "label_en": "Preserve Hornsent but do not summon for Messmer",
+          "branch_group": "hornsent-choice-8"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "exclusive",
+          "label_zh": "曾召唤角人并耗尽对话：劳弗入侵",
+          "label_en": "Summoned him and exhausted dialogue: Rauh invasion",
+          "branch_group": "hornsent-choice-10"
+        },
+        {
+          "from": 10,
+          "to": 12,
+          "type": "exclusive",
+          "label_zh": "未召唤角人：跳过劳弗入侵",
+          "label_en": "Did not summon him: skip Rauh invasion",
+          "branch_group": "hornsent-choice-10"
+        }
+      ]
+    },
+    {
+      "source_key": "q32",
+      "slug": "queelign",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:141300"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "exclusive",
+          "label_zh": "赐福覆眼膜：骨灰",
+          "label_en": "Iris of Grace: spirit ashes",
+          "branch_group": "queelign-choice-3"
+        },
+        {
+          "from": 3,
+          "to": 5,
+          "type": "exclusive",
+          "label_zh": "黑暗覆眼膜：大剑",
+          "label_en": "Iris of Occultation: greatsword",
+          "branch_group": "queelign-choice-3"
+        },
+        {
+          "from": 4,
+          "to": 6,
+          "type": "normal",
+          "label_zh": "赐福路线结束",
+          "label_en": "Grace outcome"
+        }
+      ]
+    },
+    {
+      "source_key": "q33",
+      "slug": "ymir-jolan",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:142000",
+        "er:npc:140906"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "normal"
+        },
+        {
+          "from": 11,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "exclusive",
+          "label_zh": "赐福覆眼膜：约兰骨灰，可合并安娜",
+          "label_en": "Iris of Grace: Jolan ashes; Anna can be reunited",
+          "branch_group": "ymir-jolan-choice-8"
+        },
+        {
+          "from": 8,
+          "to": 10,
+          "type": "exclusive",
+          "label_zh": "黑暗覆眼膜：黑夜刀",
+          "label_en": "Iris of Occultation: Sword of Night",
+          "branch_group": "ymir-jolan-choice-8"
+        },
+        {
+          "from": 9,
+          "to": 11,
+          "type": "normal",
+          "label_zh": "骨灰路线结束",
+          "label_en": "Ashes route complete"
+        }
+      ]
+    },
+    {
+      "source_key": "q34",
+      "slug": "igon",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:140300"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q35",
+      "slug": "thiollier",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:141900"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": 10,
+          "type": "normal"
+        },
+        {
+          "from": 10,
+          "to": 11,
+          "type": "normal"
+        },
+        {
+          "from": 11,
+          "to": 12,
+          "type": "normal"
+        },
+        {
+          "from": 12,
+          "to": 13,
+          "type": "normal"
+        },
+        {
+          "from": 13,
+          "to": 14,
+          "type": "normal"
+        },
+        {
+          "from": 14,
+          "to": 15,
+          "type": "normal"
+        },
+        {
+          "from": 15,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q36",
+      "slug": "boggart",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:133100"
+      ],
+      "tracker_supplement": {
+        "file": "data/boggart.ts",
+        "stage_location_map": {
+          "1": 1,
+          "2": 2,
+          "3": 3,
+          "4": 4,
+          "5": 5,
+          "6": 6
+        },
+        "reward_stage_by_name": {
+          "Boiled Prawn": 2,
+          "Boiled Crabs": 3,
+          "Blackguard's Iron Mask": 6,
+          "Iron Ball": 6
+        },
+        "reward_entity_overrides": {
+          "Boiled Crabs": "er:goods:820"
+        }
+      },
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q37",
+      "slug": "tanith",
+      "scope": "base_game",
+      "character_entity_ids": [
+        "er:npc:130000"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q38",
+      "slug": "moore",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:141500"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "optional",
+          "label_zh": "可选：取得黑色浓浆",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 2,
+          "to": 4,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "optional",
+          "label_zh": "可选：温暖集物虫",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 3,
+          "to": 6,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 2,
+          "to": 6,
+          "type": "normal",
+          "label_zh": "跳过浓浆与集物虫支线",
+          "label_en": "Skip syrup and forager errands"
+        },
+        {
+          "from": 7,
+          "to": 9,
+          "type": "exclusive",
+          "label_zh": "劝其放下：加入蕾妲终战",
+          "label_en": "Put it behind you: joins Leda",
+          "branch_group": "moore-choice-7"
+        },
+        {
+          "from": 7,
+          "to": 9,
+          "type": "exclusive",
+          "label_zh": "永远悲伤：前往教堂死亡",
+          "label_en": "Remain sad forever: dies near church",
+          "branch_group": "moore-choice-7"
+        },
+        {
+          "from": 7,
+          "to": 7,
+          "type": "optional",
+          "label_zh": "不知道：留在原处，稍后可再回答",
+          "label_en": "I do not know: stay, answer later"
+        },
+        {
+          "from": 2,
+          "to": 8,
+          "type": "failure",
+          "label_zh": "杀死两只友善集物虫触发穆尔入侵",
+          "label_en": "Kill two friendly foragers to trigger Moore invasion"
+        }
+      ]
+    },
+    {
+      "source_key": "q39",
+      "slug": "hornsent-grandam",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:140200"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        }
+      ]
+    },
+    {
+      "source_key": "q40",
+      "slug": "dryleaf-dane",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:142500"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "optional",
+          "label_zh": "可选：阅读留言",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 3,
+          "to": 5,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        }
+      ]
+    },
+    {
+      "source_key": "q41",
+      "slug": "dragon-communion-priestess",
+      "scope": "dlc",
+      "character_entity_ids": [
+        "er:npc:140600"
+      ],
+      "transitions": [
+        {
+          "from": 1,
+          "to": 2,
+          "type": "normal"
+        },
+        {
+          "from": 4,
+          "to": 5,
+          "type": "normal"
+        },
+        {
+          "from": 5,
+          "to": 6,
+          "type": "normal"
+        },
+        {
+          "from": 6,
+          "to": 7,
+          "type": "normal"
+        },
+        {
+          "from": 8,
+          "to": 9,
+          "type": "normal"
+        },
+        {
+          "from": 9,
+          "to": null,
+          "type": "terminal"
+        },
+        {
+          "from": 99,
+          "to": null,
+          "type": "terminal",
+          "label_zh": "死亡或中断（不属于正常后续）",
+          "label_en": "Death or interruption; not the normal next step"
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "type": "optional",
+          "label_zh": "可选：询问贝勒与伊贡",
+          "label_en": "Optional guide step"
+        },
+        {
+          "from": 2,
+          "to": 6,
+          "type": "normal",
+          "label_zh": "跳过可选步骤",
+          "label_en": "Skip optional step"
+        },
+        {
+          "from": 2,
+          "to": 4,
+          "type": "optional",
+          "label_zh": "略过闲谈，夜间给予秘药",
+          "label_en": "Skip conversation; give concoction at night"
+        },
+        {
+          "from": 3,
+          "to": 4,
+          "type": "optional",
+          "label_zh": "夜间交出休里耶秘药",
+          "label_en": "Give Thiollier concoction at night"
+        },
+        {
+          "from": 3,
+          "to": 6,
+          "type": "normal",
+          "label_zh": "不交秘药，挑战贝勒",
+          "label_en": "Without concoction, challenge Bayle"
+        },
+        {
+          "from": 7,
+          "to": 9,
+          "type": "exclusive",
+          "label_zh": "未给予秘药：女巫心脏与花岩槌",
+          "label_en": "No concoction: Priestess Heart and Flowerstone Gavel",
+          "branch_group": "dragon-communion-priestess-choice-7"
+        },
+        {
+          "from": 7,
+          "to": 8,
+          "type": "exclusive",
+          "label_zh": "曾给予秘药：坦白后可取得骨灰",
+          "label_en": "Concoction given: confess to receive ashes",
+          "branch_group": "dragon-communion-priestess-choice-7"
+        },
+        {
+          "from": 7,
+          "to": 9,
+          "type": "exclusive",
+          "label_zh": "曾给予秘药但不坦白：仅取得龙雷",
+          "label_en": "Concoction given, no confession: Dragonbolt only",
+          "branch_group": "dragon-communion-priestess-choice-7"
+        }
+      ]
+    }
+  ],
+  "branch_reviews": [
+    {
+      "stage_id": "er:quest:alexander:stage:s4",
+      "decision": "not_branch",
+      "note": "召唤协战，不是互斥剧情",
+      "guide_sha256": "f07df6f8b75a3f8d6d563ebe4052e589d920d1d4ed333b098f237891e53b7da2"
+    },
+    {
+      "stage_id": "er:quest:bernahl:stage:s5",
+      "decision": "not_branch",
+      "note": "入侵委托的固定符印",
+      "guide_sha256": "45812ce72fddf99f816e18b1dc656c1343cd0afa2dd49168a5c1444a50b9c3b8"
+    },
+    {
+      "stage_id": "er:quest:boc:stage:s6",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "bb04f076536686db80bdb33511bd00e9d05ef04a8e354045f60238f81af73d89"
+    },
+    {
+      "stage_id": "er:quest:corhyn:stage:s7",
+      "decision": "not_branch",
+      "note": "两名教师均解锁同一所需祷告",
+      "guide_sha256": "4398e5f6e15133497bb71c0b1a0e95085b82590fc3d7a8a7bfed9762e7c7fec2"
+    },
+    {
+      "stage_id": "er:quest:dragon-communion-priestess:stage:s1",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "236dd53e5456e413dde9854a71c9d038a4d172b224e3c5bd750007bb5820b1cb"
+    },
+    {
+      "stage_id": "er:quest:dragon-communion-priestess:stage:s2",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "e8029c714a20351067d8e6e4fe27156f1bd50410d17838a049a06e9693967ab6"
+    },
+    {
+      "stage_id": "er:quest:dragon-communion-priestess:stage:s3",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "0a3980489a6682c7d84b0f29090a93d768d6595f3cd98bd005bca86dc330f9f1"
+    },
+    {
+      "stage_id": "er:quest:dragon-communion-priestess:stage:s4",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "ae4407c6cfbacff4b12cf03ee09b03371a715a2b4dc27a6f48fb74313ec53ea0"
+    },
+    {
+      "stage_id": "er:quest:dragon-communion-priestess:stage:s8",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "932cc6736011e4f97aef30b3ffb1d9594c207242e52e7fd2954eb95f6fa1acfd"
+    },
+    {
+      "stage_id": "er:quest:dragon-communion-priestess:stage:s9",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "a4806375b6d076551a8c215f739fac2e9b335bde444ac3d1b583b49f3e8982d6"
+    },
+    {
+      "stage_id": "er:quest:dryleaf-dane:stage:s4",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "717ea5339180ea50c1828b79112ddc3212084a080198c555a0c92b2b1b4ceb46"
+    },
+    {
+      "stage_id": "er:quest:dung-eater:stage:s3",
+      "decision": "not_branch",
+      "note": "召唤窗口说明",
+      "guide_sha256": "89f8beb65089cd83b9400e1f043f02c9c30460b4ea2f986cc4e9883847607cb5"
+    },
+    {
+      "stage_id": "er:quest:dung-eater:stage:s5",
+      "decision": "not_branch",
+      "note": "召唤窗口关闭说明",
+      "guide_sha256": "29aba2459626018eba6ebd808f887ceb31fcf62dc2d667b5c1b8c5e9b6571f4f"
+    },
+    {
+      "stage_id": "er:quest:freyja-ansbach:stage:s3",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "8f55ae742cc2610e103b18ed0c2b55af4a4e4142c75d24e4bd3d17f9707bf205"
+    },
+    {
+      "stage_id": "er:quest:freyja-ansbach:stage:s4",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "b4e7685e6ee104e7dd159544564f56a542291b2954a9a08e3e887149a80c27c5"
+    },
+    {
+      "stage_id": "er:quest:freyja-ansbach:stage:s15",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "3667970e4255a6fc7de3ed7107bc2c372799a1508f78321c29a6471f5e66970f"
+    },
+    {
+      "stage_id": "er:quest:freyja-ansbach:stage:s16",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "0093a5a9a0edccef6dfd1fe826b8765e8e6e6e19159e9bc7ab6f75130d02dbf4"
+    },
+    {
+      "stage_id": "er:quest:gowry:stage:s3",
+      "decision": "not_branch",
+      "note": "休息与重载是同一步的替代操作",
+      "guide_sha256": "19cddbafa8a1fe278206901a1201082291bd6754bec087b426cd7f66528f1621"
+    },
+    {
+      "stage_id": "er:quest:hornsent:stage:s3",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "d2c9aca54a471f2e1172fdc6f86fabb31534acd10f9dbdb65217a988fa496025"
+    },
+    {
+      "stage_id": "er:quest:hornsent:stage:s7",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "a9d852e1c4e6ba25d140e543193b784872c2c40fcf3c712c5b048398424c7dc9"
+    },
+    {
+      "stage_id": "er:quest:hornsent:stage:s8",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "7cb84b7b9c091a95d7411ac158ca0183dbc706318d50c35e76379acb91d506bc"
+    },
+    {
+      "stage_id": "er:quest:hornsent:stage:s9",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "06f2443c55f120dbf6b9a34face0458115729bea5d2b36fb71ff590c33aa4535"
+    },
+    {
+      "stage_id": "er:quest:igon:stage:s5",
+      "decision": "not_branch",
+      "note": "固定任务的召唤符位置",
+      "guide_sha256": "78db642350634523e8e3da038ce5e2c604d9e0d341b150f3a9f067b7df568e05"
+    },
+    {
+      "stage_id": "er:quest:irina:stage:s1",
+      "decision": "not_branch",
+      "note": "警告另一角色出现条件，不是当前阶段的可选后继",
+      "guide_sha256": "becacff19f70dd84b5c5f8a6421a3a8eb89b4f8be96b216421dafd7cd2dc89c9"
+    },
+    {
+      "stage_id": "er:quest:latenna:stage:s3",
+      "decision": "not_branch",
+      "note": "可选台词不改变步骤；提前取得符节的失败边已在 s1 映射",
+      "guide_sha256": "21d3d5274f2397e9b4c521be342c3baccc1ba1e326581de2f40c1e0882dbe905"
+    },
+    {
+      "stage_id": "er:quest:leda:stage:s2",
+      "decision": "not_branch",
+      "note": "蕾菈娜战召唤窗口",
+      "guide_sha256": "c4a7e5c496a2fa94dee6a0d11976256405f3904e488c3160de4965b17e74cf8f"
+    },
+    {
+      "stage_id": "er:quest:leda:stage:s3",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "5d05c3f8a459829094a96e55196cc7b2e84f23d1fd9ae0121816b9d1f97f299e"
+    },
+    {
+      "stage_id": "er:quest:leda:stage:s5",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "bd0d88513c234189f3f4d8ea0e4d0fe7a8e9540eda233ed6b82895ed74e727d1"
+    },
+    {
+      "stage_id": "er:quest:leda:stage:s6",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "b477ba557c0ff46bd620dfbacdf5aadb64782c72da8b9aebfcf4428d7169b160"
+    },
+    {
+      "stage_id": "er:quest:leda:stage:s7",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "93f9cb96c3ee93d7fcd102ecfe7342cab21b7dc708343614f901dfdb08dd7e00"
+    },
+    {
+      "stage_id": "er:quest:leda:stage:s8",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "e4039b316980fa0df5e3aeea969879e71279203c8985201eb5f53429af2e5a38"
+    },
+    {
+      "stage_id": "er:quest:leda:stage:s9",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "e48098fd711a7e06f1dafa9e327d5c80270f03714fc56a8663b165870215e557"
+    },
+    {
+      "stage_id": "er:quest:leda:stage:s10",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "918609dd6a694e65810825fb1f1279e4e3adea30fd8d7d7dc5344d03352ad99a"
+    },
+    {
+      "stage_id": "er:quest:leda:stage:s11",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "039de417e5866b4ae5bf07a1e0e8796c0294f09de13275f15fb96c72ba24e1be"
+    },
+    {
+      "stage_id": "er:quest:millicent:stage:s4",
+      "decision": "not_branch",
+      "note": "风车村协战召唤",
+      "guide_sha256": "ce3f421b3b41acccbec50ae8aa464a57153cd98682d856f09a5b6654e7b281cc"
+    },
+    {
+      "stage_id": "er:quest:millicent:stage:s7",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "18074e809728fa11be9865d88080ee0f8066292a987a675a54d5266fdd5ed5fb"
+    },
+    {
+      "stage_id": "er:quest:millicent:stage:s8",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "a85f5b827f446791b7c3e9c22fc92842f42dc3dd5bc1fc994fde1676d1846ccb"
+    },
+    {
+      "stage_id": "er:quest:moore:stage:s3",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "a04e4a698f5ebc5893d405ea9e03064e5a981a719e49ad21a98fa1a69048666d"
+    },
+    {
+      "stage_id": "er:quest:moore:stage:s4",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "c33038ab22c38a7ff2075acbd2cb59cc5716ff455864c4691fee1e42ab65ede2"
+    },
+    {
+      "stage_id": "er:quest:moore:stage:s8",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "759026f4eec5da1d3c14b617fee5758c3866888bc0e8cf105029d8dcee09bcda"
+    },
+    {
+      "stage_id": "er:quest:nepheli:stage:s1",
+      "decision": "not_branch",
+      "note": "葛瑞克协战召唤",
+      "guide_sha256": "70b2ff7c0a97c55f4265e10c4d989fa2fe68898bc5471d5ace0b739efad90141"
+    },
+    {
+      "stage_id": "er:quest:patches:stage:s2",
+      "decision": "not_branch",
+      "note": "两种回答结果相同",
+      "guide_sha256": "f7bcf7be7beb850128b70128a7654df6cecc41aa159f19542595caf10656c124"
+    },
+    {
+      "stage_id": "er:quest:patches:stage:s5",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "87ee9288c43719ad8e9e0ec97f416243f7cf738c7ec2630a6c32493c9240a49e"
+    },
+    {
+      "stage_id": "er:quest:patches:stage:s7",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "3bccfa187818cb28d49983717f3fd30fb936ff4c9fcab96edc3f52f538f5c4d5"
+    },
+    {
+      "stage_id": "er:quest:patches:stage:s12",
+      "decision": "not_branch",
+      "note": "委托战斗固定符印",
+      "guide_sha256": "360f1e1aee925dc287fdcdd40a6f0c76144520cf2e8931477b8990843515494f"
+    },
+    {
+      "stage_id": "er:quest:queelign:stage:s6",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "381b1c1ec4c2bbb8a9d85962a9d082f2457174e4c9c2772ad2e9e63f14f5e093"
+    },
+    {
+      "stage_id": "er:quest:ranni:stage:s14",
+      "decision": "not_branch",
+      "note": "重复选择同一对话使流程推进",
+      "guide_sha256": "6e96d75efc1b9f8a381a8be5e3a1e2d3df52342a132fd00dbe63de617fd629e1"
+    },
+    {
+      "stage_id": "er:quest:rya:stage:s12",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "50f1354368f29f26c7968681fff971edbf71f718d4216393335e6118f5228a29"
+    },
+    {
+      "stage_id": "er:quest:rya:stage:s14",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "8e1995ecb66fcc8fd3776413448b1627847ce9fdd1781306cb2721b579d67ea1"
+    },
+    {
+      "stage_id": "er:quest:rya:stage:s15",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "d3a57dc34db4873a9d4f854e48cee14e77b36abb07105afbffac9b0a4d706c79"
+    },
+    {
+      "stage_id": "er:quest:sellen:stage:s6",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "f8cdac8a730bc1afa76ef483f5482a5468e41aa1e8d2991c571822cdf9d267d8"
+    },
+    {
+      "stage_id": "er:quest:sellen:stage:s7",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "7465242544f777842963d4405764c0f764f5810c2473ef9a076779c161b49afc"
+    },
+    {
+      "stage_id": "er:quest:seluvis:stage:s4",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "bbaaeba6b64cf94e401ec9446b0e86be5a41cd19f3c7c714334f6e92476c490a"
+    },
+    {
+      "stage_id": "er:quest:seluvis:stage:s6",
+      "decision": "not_branch",
+      "note": "同一阶段内选择傀儡商品，不改变后继步骤",
+      "guide_sha256": "eff5454b290d0a8d293d619736288f829af6e70c08ee0ebe03a3f16d4f5e531a"
+    },
+    {
+      "stage_id": "er:quest:tanith:stage:s2",
+      "decision": "not_branch",
+      "note": "委托战斗固定符印",
+      "guide_sha256": "8ca638238811cb101dd424eb940c796e62ec7f4e75a289f69f54450d0f0c589f"
+    },
+    {
+      "stage_id": "er:quest:thiollier:stage:s2",
+      "decision": "not_branch",
+      "note": "固定交付对话",
+      "guide_sha256": "4eb5b1b53d1d5076c72a8cddea68e79dbd3febefdc9a29879b6daff307c1dce1"
+    },
+    {
+      "stage_id": "er:quest:thiollier:stage:s3",
+      "decision": "not_branch",
+      "note": "影响女巫路线的道具取得条件，已在女巫图中表达",
+      "guide_sha256": "be10ad372bd5cb4cf4471dc089076d0eba40479921c5d6188eeae688212c0584"
+    },
+    {
+      "stage_id": "er:quest:thiollier:stage:s4",
+      "decision": "not_branch",
+      "note": "同一破咒触发的两种到达方式",
+      "guide_sha256": "92d5b3ab617196a8be7ceaaf2a979ab1693529e93638a17c1721af5f836b09a1"
+    },
+    {
+      "stage_id": "er:quest:thiollier:stage:s6",
+      "decision": "not_branch",
+      "note": "相同迁移阶段的多个触发条件",
+      "guide_sha256": "a518446bdcbb8ca00d3e93abb82abc0167bb60a8c7b04c82070c1254c598f9b9"
+    },
+    {
+      "stage_id": "er:quest:thiollier:stage:s7",
+      "decision": "not_branch",
+      "note": "可用召唤说明",
+      "guide_sha256": "1938b1f86b69421c3812abb0c3c74279d6cf3abfcc839eb043e11a4201937a26"
+    },
+    {
+      "stage_id": "er:quest:thiollier:stage:s8",
+      "decision": "not_branch",
+      "note": "固定重复饮蜜步骤",
+      "guide_sha256": "b25febd2ff0295df382041634d3372da2677744583bc786605a15ba003f19495"
+    },
+    {
+      "stage_id": "er:quest:thiollier:stage:s10",
+      "decision": "not_branch",
+      "note": "固定传话步骤",
+      "guide_sha256": "262941b415882a561dc5985612eb6f3e24a1b3c6aa79887c67d83491c6c5d175"
+    },
+    {
+      "stage_id": "er:quest:thiollier:stage:s11",
+      "decision": "not_branch",
+      "note": "固定再次传话步骤",
+      "guide_sha256": "cb9c7c04cb24a863062aeb358bb7311ebee8e65e7de015d149f13ef2466e34f7"
+    },
+    {
+      "stage_id": "er:quest:thiollier:stage:s13",
+      "decision": "not_branch",
+      "note": "固定传话步骤",
+      "guide_sha256": "435f6d4efd50c0b5ad68e5891b76189a3b1c6d957f79eabeadafdb74eb23e65a"
+    },
+    {
+      "stage_id": "er:quest:thiollier:stage:s14",
+      "decision": "not_branch",
+      "note": "召唤可用性说明",
+      "guide_sha256": "c810830456b23f1249808bb420a7ad812680b7eed5b4a2e00f461dddab113d1f"
+    },
+    {
+      "stage_id": "er:quest:varre:stage:s3",
+      "decision": "not_branch",
+      "note": "在线或离线入侵满足同一前置，不是独立阶段",
+      "guide_sha256": "a035919b8da09f998e2160abed02a69993c582649e1e41c3dd6f2b1764cc4f03"
+    },
+    {
+      "stage_id": "er:quest:ymir-jolan:stage:s4",
+      "decision": "not_branch",
+      "note": "多个协战召唤地点",
+      "guide_sha256": "b6486d33efb1833e55089aeb8d22d634f19d148a59c916835d39eb8b50140723"
+    },
+    {
+      "stage_id": "er:quest:ymir-jolan:stage:s9",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "200b662b14db6034d74384c96ac79ba4ee542c84f809f2c4d75ef2df54c664ff"
+    },
+    {
+      "stage_id": "er:quest:ymir-jolan:stage:s10",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "bb1df2c756bff90b31ef9685a10bbe9349da43f9346a8a984056b3405e983d64"
+    },
+    {
+      "stage_id": "er:quest:yura:stage:s2",
+      "decision": "mapped",
+      "note": "逐项审阅固定攻略；可选步骤、互斥结局或合流由本流程显式 transitions 表达。",
+      "guide_sha256": "9c942c2668a2de103eed2509c2faa7070ca3f0612bee2de20c2411e98d55839c"
+    },
+    {
+      "stage_id": "er:quest:yura:stage:s7",
+      "decision": "not_branch",
+      "note": "固定协战委托，不是选边",
+      "guide_sha256": "5f5cd3bb004541f8086380e7f67828bfcc7986e91706f9c326b1a349bce8972e"
+    }
+  ],
+  "review_policy": "Guide-derived edges only; stage 99 is an interruption endpoint, never an automatic normal successor. Unmapped rewards remain unknown."
 }

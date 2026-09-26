@@ -351,6 +351,9 @@ def create_app(
     elif config_path is not None:
         runtime_config = load_config(config_path)
 
+    if runtime_config is not None and isinstance(service, SearchService):
+        service.quest_enabled = runtime_config.search.quest_enabled
+
     if answer_runtime is not None and answer_service is not None:
         raise ValueError("answer_runtime cannot be combined with answer_service")
     if facade is None and answer_runtime is None:
@@ -377,6 +380,8 @@ def create_app(
                 detail_repository,
                 profile=Profile.LOCAL_FULL,
                 owns_repository=True,
+                quest_enabled=runtime_config.search.quest_enabled,
+                quest_search_enabled=runtime_config.search.quest_search_enabled,
             )
             attach_quest_projection = getattr(service, "attach_quest_projection", None)
             if callable(attach_quest_projection):
