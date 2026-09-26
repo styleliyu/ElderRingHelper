@@ -1,18 +1,19 @@
 # P9 角色支线流程数据化执行台账
 
-- 执行状态：修复发布进行中；公网验收受外部拦截
+- 执行状态：私有源站修复发布完成；公网验收受外部拦截
 - 设计文档：`DESIGN.md`
 - 设计契约指纹：sha256:5f5671f383a401a0974c0026429a0a30e75f5bc1a423dcdc101f4291e5d91f1e
 - 治理级别：严格
-- 最后更新：2026-09-26（R4/R5 修复验证完成，开始发布）
+- 最后更新：2026-09-26（R1–R6 修复上线及私有源站验收完成）
 
 ## 1. 执行快照
 
-- 当前阶段：R4/R5 本地修复及候选验收完成，正在发布与 R6。
-- 下一任务单：GitHub CI 通过后部署应用，校验服务器私有候选并显式激活，完成生产代表旅程和源站鉴权验收。
-- 已解决：统一关闭、组合回滚、线上基线对齐、显式分支、仅追加支线的候选包。历史 P1–P5 台账保留作为原始审计记录；当前结论以第 9–13 节修复证据为准。
-- 当前阻塞：未备案域名受到阿里云公网拦截；不阻塞已授权的私有服务器修复，公网验收单列。没有 TalkESD/EMEVD，因此流程为攻略来源 partial，脚本/对话保持 unknown。
-- 最近验证：517 项后端全量通过，唯一新增测试路径问题已修正；最新相关测试 25 passed；前端 92 passed，typecheck/build/audit 通过，release audit 零违规。真实候选接口的开/关、3 个角色与搜索旅程通过。
+- 当前阶段：R1–R6 应用/数据修复已上线，私有源站验收通过；R0 公网验收仍受阿里云域名备案拦截。
+- 部署版本：052b43a004a2fc85dd6d3cfd18d0bc7c6ca493c3，GitHub run 36220696923 全部成功。生产详情 p5-e6a815ba6eb75c10；原 RAG p1-d0902c127b0685ea 保持不变。
+- 已解决：统一关闭、组合回滚、线上基线对齐、显式分支、只追加支线的数据包与实际生产激活。历史 P1–P5 台账保留作为原始审计记录；最终结论以第 14 节为准。
+- 验收：生产 43 个关联角色、3 个代表流程、支线搜索、3 个真实 HTTP MCP 调用通过；页面/API/静态资源匿名 401，认证后可用，noindex 生效。当前/回滚快照完整性均通过。
+- 保留限制：没有 TalkESD/EMEVD，攻略流程保持 partial，404 阶段脚本未验证、对话关联为零；不宣称游戏脚本验证完成。公网 HTTP 403 备案拦截、HTTPS EOF，与源站功能验收分开记录。
+- 下一步：如需要朋友通过公网域名访问，需要确定可用的托管/接入方式；当前应用及数据无需因此整体回滚。该外部条件不列为代码修复未完成。
 
 ## 2. 阶段门禁
 
@@ -495,3 +496,19 @@
 - 验证：全量后端 517 passed / 1 新测试 Windows 跨盘路径失败；修正测试注入方式后 ingest+snapshot 17 passed，发布包专项 4 passed（含实际私有候选重复构建一致性、质量篡改、路径穿越/符号链接拒绝）。Web verify 92 passed，typecheck/build/audit 全过，静态边界零违规。Python 3.6 语法校验通过。
 - 实际候选 REST+UI 验收：关/开两种配置下，3 个角色详情均返回 200，支线分别隐藏/可用（阶段 5/9/10），Millicent 搜索候选由 0 变为 2，UI 200。报告 artifacts/rag/p9-r5-candidates/journey-report.json；未修改本地已有 RAG current 指针。
 - 正在进行：服务器私有候选暂存、GitHub CI/应用部署、生产激活及 R6。域名未备案的阿里云拦截仍是独立公网阻塞，服务器内部验收不能冒充公网验收通过。
+
+
+## 14. R6 生产发布与最终验收（2026-09-26）
+
+- 发布提交：`052b43a004a2fc85dd6d3cfd18d0bc7c6ca493c3`（fix: repair quest branches and transactional private releases）。GitHub 私有仓库确认完成；[工作流 36220696923](https://github.com/styleliyu/ElderRingHelper/actions/runs/36220696923) verify/deploy 均 success，包含 hermetic backend、真实 Docker 隔离故障回滚、公共示例审计及 Web verify。
+- 生产镜像：`sha256:2ff63008c1e37eb5f72d49d0fee1f84969c7f03e3c3650f0526d6c813f166255`，OCI revision 与发布提交一致，容器 healthy，仍绑定 `127.0.0.1:18081`，local-full、单 worker。
+- 私有包通过 SSH 上传至 `/opt/elder-rag-private/p9-incoming-20260926/quest-release.tar.gz`；服务器使用已发布 `quest_release.py stage` 校验归档/逐文件/语义 manifest/SQLite/逐表哈希/实际基线/引用/原数据保真。暂存后显式 activate，成功启用私有配置总开关。
+- 生产详情：`p5-e6a815ba6eb75c10`，数据库 SHA256 `96f9684f86838beba371ba4f7d9c7d8e6ae879c461eef10b6cae2ef03b700b38`；新增六张 quest 表、6 个必要来源，已有来源 modified/removed 均为零，其余业务表结构和去除 build_id 的业务行全部相同。41 流程、404 阶段、448 转移、0 对话关联。
+- 原 RAG 未切换：`p1-d0902c127b0685ea`，实际数据库 SHA256 `b58780790f1cef4ff4a50b20047759a327b45c8b08aea529cb551e6a786e0e71`。
+- 源站实际 HTTPS/Nginx 验收：根路径、UI、health、diagnostics、MCP、实际 JS/CSS 共 7 条路径匿名均 401；认证后根路径 307、页面/API/资产 200。MCP 普通 GET 无合适 Accept 时 406 是协议响应，另用真实 MCP HTTP Client 完成 3 次 get_entry_detail，全部成功。所有上述路径 noindex 生效；凭据只在服务器内存中用于验收，未输出或提交。
+- 实际用户旅程：43 个角色详情均成功；勒缇娜/米莉森/龙飨女巫为 partial，阶段数 5/9/10。Millicent 支线搜索开启，返回 2 个候选；没有正常边流入 s99，米莉森背叛结局没有后继到协助结局。此前本地实际候选已验证开关两态、4 类非支线详情与 MCP 一致性。
+- 回滚：当前快照 `/opt/elder-rag-private/releases/release-jetkyamm`；支线激活前快照 `/opt/elder-rag-private/releases/release-qd9wz2lj`（同一已修复应用镜像、总开关关闭、旧详情 `p5-d07d5aa6eb0b1b07`）。两者配置/Compose/指针/实际 DB 哈希完整性复验通过。执行 `cd /opt/elder-rag && python3 scripts/deployment_state.py restore --snapshot /opt/elder-rag-private/releases/release-qd9wz2lj` 可恢复该完整组合。旧应用镜像及更早发布快照仍保留。
+- 新增失败激活回归：模拟代表流程验收失败，证明宿主配置、指针字节和运行时快照均恢复；测试使用 Linux 发布包 LF 换行，避免 Windows 测试环境伪造不同输入。此测试及本节记录不改变生产应用代码。
+- 收尾验证：private_deployment、deployment_state、quest_release、quest_skeletons 四组最新测试 26 passed；diff-check 通过。
+- 最终边界：源站修复上线完成，不建议整段回滚。公网复测 HTTP 403 / Server Beaver / 明确 ICP 拦截标记，HTTPS 仍 EOF；因此不能声称朋友通过该域名已可访问，也不把源站通过等同公网通过。脚本和对话证据仍缺失，保留 partial/unknown。
+- 验收材料：服务器 `/opt/elder-rag-private/releases/{quest-release-report.json,p9-r6-origin-report.json}`；本地 ignored 的 `artifacts/rag/p9-r5-candidates/{journey-report.json,full-journey-report.json,server-origin-report.json,server-mcp-report.json,server-release-state.json,public-ingress-report.json}`。P10 未跟踪目录保持未修改、未提交。

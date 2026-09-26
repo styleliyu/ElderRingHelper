@@ -36,6 +36,47 @@ def test_archive_hash_mismatch_fails_before_extraction(tmp_path):
         quest_release.stage(archive, "0" * 64, tmp_path, tmp_path)
 
 
+def test_activation_failure_restores_host_pointer_gate_and_runtime(tmp_path, monkeypatch):
+    import json
+    deploy = tmp_path / "deploy"
+    config = deploy / "config/rag/local-full.toml"
+    config.parent.mkdir(parents=True)
+    # Deployment inputs come from git archive on Linux (LF, regardless of test host).
+    config.write_bytes(b"[search]\nquest_enabled = false\n")
+    detail = tmp_path / "detail"
+    detail.mkdir()
+    pointer = detail / "current-manifest.json"
+    pointer.write_text('{"active_build_id":"old"}\n', encoding="utf-8")
+    original_config, original_pointer = config.read_bytes(), pointer.read_bytes()
+    snapshot = tmp_path / "snapshot"
+    restored = []
+    manifest = {k: {} for k in ("options", "rag_baseline")}
+    manifest.update({k: "fixture" for k in ("database_path", "quality_report_path", "database_sha256",
+                                           "manifest_sha256", "quality_report_sha256")})
+    manifest.update(schema_version=2, build_id="p5-" + "1" * 16)
+    manifest["options"]["quest_overlay"] = {"rag_database_sha256": "rag", "detail_database_sha256": "detail"}
+    monkeypatch.setattr(quest_release, "current_build", lambda p: p)
+    monkeypatch.setattr(quest_release, "validate_candidate", lambda *a: manifest)
+    monkeypatch.setattr(quest_release.deployment_state, "capture", lambda *a: snapshot)
+    monkeypatch.setattr(quest_release.deployment_state, "validate_snapshot", lambda *a: {
+        "identity": {"data": [{"target": "/app/artifacts/rag", "database_sha256": "rag"},
+                               {"target": "/app/artifacts/detail-v2", "database_sha256": "detail"}]}})
+    monkeypatch.setattr(quest_release.deployment_state, "command", lambda *a:
+                        json.dumps([{"State": {"Health": {"Status": "healthy"}}}]) if "inspect" in a else "container")
+    monkeypatch.setattr(quest_release.deployment_state, "restore", restored.append)
+    def failed_smoke():
+        assert "quest_enabled = true" in config.read_text(encoding="utf-8")
+        assert json.loads(pointer.read_text(encoding="utf-8"))["active_build_id"] == manifest["build_id"]
+        raise ValueError("representative journey failed")
+    monkeypatch.setattr(quest_release, "smoke", failed_smoke)
+    monkeypatch.chdir(tmp_path)  # Restore the caller's working directory after activate().
+    with pytest.raises(ValueError, match="representative journey failed"):
+        quest_release.activate(tmp_path / "candidate", tmp_path / "rag", detail, deploy)
+    assert restored == [snapshot]
+    assert config.read_bytes() == original_config
+    assert pointer.read_bytes() == original_pointer
+
+
 def test_private_overlay_preserves_baseline_and_is_immutable(tmp_path):
     # Full private acceptance runs locally; CI cannot contain game databases.
     from build_quest_overlay import build_overlay
