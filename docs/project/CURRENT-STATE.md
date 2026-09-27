@@ -41,6 +41,16 @@
 - 验证后推送 main，沿现有 GitHub Actions 执行备份、构建、健康检查及失败回滚；保留服务器私有配置、数据和支线开关。
 - 运行证据保存在忽略目录 `artifacts/rag/maintenance-20260927/`；最终发布结果另在本节追加。
 
+### 本轮最终结果（2026-09-27）
+
+- 应用提交 `7f84fe31a1f51a7c045a4039812ecefef88fc80d` 已推送 main 并部署。[GitHub Actions 36306484403](https://github.com/styleliyu/ElderRingHelper/actions/runs/36306484403) 的后端、公开发布审计、前端、隔离 Docker 组合回滚及服务器发布全部 success。
+- 实机镜像 revision 与上述提交一致，容器 healthy；三条搜索返回新的统一排序字段且无重复，角色详情与当前 JS/CSS 正常，源站有效证书 HTTPS health 返回 200。生产 RAG `p1-d0902c127b0685ea` 与详情 `p5-e6a815ba6eb75c10` 保持；本地 P10 数据候选未激活。
+- 本地 Web 124 项测试、typecheck、build、发布审计通过；公开数据审计 9 文件、0 违规；compileall 与暂存 diff 检查通过。
+- 本地全量 pytest 683 passed、1 failed、1 skipped（608.86 秒）：进程启动时已加载旧 Basic Auth 断言，修改后仍按旧字节码执行。该唯一失败在当前源码的部署测试复测中已解决（4 passed，XML 留存），没有把首次失败改写为全量通过。跳过为 Windows 符号链接权限；另有上游弃用警告。
+- 清理了 26 个缓存目录、337 个文件，共 7,723,910 bytes；直接递归删除被自动审批策略阻止，改为移至仓库外 `../elderring-cleanup-20260927/`，可恢复。未删除依赖环境、源码、原始输入、验收证据或不可变构建。
+- 独立 Windows 公网复测仍为 HTTPS 握手失败 / HTTP 403；源站成功不代表公网访问问题已解决，该项继续待处理。
+- 后续入口：按上表及 P10 各交付文档继续补缺，不重新生成已冻结基线，也不将本次部署记为 P10 数据覆盖或全部阶段完成。
+
 > 快照日期：2026-09-17。正式运行以仓库配置为准；`artifacts/` 下报告与 build 是本机可复现证据，不进入 Git。
 
 ## 当前结论

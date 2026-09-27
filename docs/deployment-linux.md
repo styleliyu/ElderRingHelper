@@ -276,7 +276,9 @@ add_header Strict-Transport-Security "max-age=31536000" always;
 
 独立 Windows 请求：DNS 正确指向服务器；直接 HTTPS、指定 IP/SNI 的 HTTPS 均握手失败。HTTP 403 的正文已核实为 `Non-compliance ICP Filing`，指向阿里云备案拦截页；用户确认域名未备案、供自己与朋友使用。因此 HTTP 阻塞已定位到平台备案拦截，HTTPS 是否同因仍不能仅凭 EOF 确认。Nginx 登录保护不会消除现有平台拦截；公网验收继续阻塞，未关闭 TLS 验证。[阿里云备案信息核查说明](https://help.aliyun.com/en/icp-filing/basic-icp-service/special-verification-icp-registration-information/)可用于核对处理路径；账户侧备案处理或托管变更不在本轮修改范围。应用部署、数据激活仍是另一步授权。
 
-## 发布组合快照与回滚（本地实现，尚未部署）
+## 发布组合快照与回滚（已部署，2026-09-27 复验）
+
+2026-09-27 应用提交 `7f84fe31a1f51a7c045a4039812ecefef88fc80d` 经 [Actions 36306484403](https://github.com/styleliyu/ElderRingHelper/actions/runs/36306484403) 完成验证、隔离回滚演练与生产发布，实机镜像 revision、healthy、搜索/详情/静态资源及源站有效 TLS 检查通过。保留现有生产数据和支线开关；本地 P10 详情候选基线不同，未直接替换。完整缺口与发布记录见 [当前状态](project/CURRENT-STATE.md)。独立 Windows 公网 HTTPS 握手失败、HTTP 403 仍待处理。
 
 发布 workflow 在覆盖源码前运行 `scripts/deployment_state.py capture`，将当前健康容器的不可变镜像 ID、实际启动命令/环境、解析后的 Compose、配置文件及两个 active manifest 冻结到 `/opt/elder-rag-private/releases/release-*`。目录仅宿主管理员可访问；配置和环境不可提交或公开。数据不复制，保留不可变数据库引用及 SHA256；镜像保留独立标签，避免被 mutable tag 覆盖后失去引用。
 
