@@ -79,12 +79,12 @@ export async function createRelationGraph(
     maxZoom: 2,
     selectionType: "single",
     style: [
-      { selector: "node", style: { "background-color": "#fffaf2", "border-color": "#9b3f25", "border-width": 2, color: "#30251d", label: "data(label)", "font-size": "12px", "text-wrap": "wrap", "text-max-width": "96px", "text-valign": "center", width: 82, height: 48, shape: "round-rectangle" } },
-      { selector: "node[center = 'yes']", style: { "background-color": "#9b3f25", color: "#fffaf2", "border-color": "#742c1b" } },
-      { selector: "edge", style: { width: 2, "line-color": "#8c7766", "target-arrow-color": "#8c7766", "target-arrow-shape": "triangle", "curve-style": "bezier", label: "data(label)", "font-size": "9px", color: "#69594d", "text-background-color": "#fffaf2", "text-background-opacity": 0.92, "text-background-padding": "2px" } },
-      { selector: "edge[directionality = 'symmetric']", style: { "source-arrow-color": "#8c7766", "source-arrow-shape": "triangle" } },
-      { selector: "edge[assertion = 'plot_inference']", style: { "line-style": "dashed", "line-color": "#6a4e87", "target-arrow-color": "#6a4e87" } },
-      { selector: ":selected", style: { "overlay-color": "#245f75", "overlay-opacity": 0.16, "overlay-padding": 8, "border-color": "#245f75", "line-color": "#245f75", "target-arrow-color": "#245f75" } },
+      { selector: "node", style: { "background-color": "#191c17", "border-color": "#c6ab6b", "border-width": 2, color: "#eee9dc", label: "data(label)", "font-size": "12px", "text-wrap": "wrap", "text-max-width": "96px", "text-valign": "center", width: 82, height: 48, shape: "round-rectangle" } },
+      { selector: "node[center = 'yes']", style: { "background-color": "#c6ab6b", color: "#191c17", "border-color": "#e5cd8f" } },
+      { selector: "edge", style: { width: 2, "line-color": "#a69b79", "target-arrow-color": "#a69b79", "target-arrow-shape": "triangle", "curve-style": "bezier", label: "data(label)", "font-size": "9px", color: "#b7b5a6", "text-background-color": "#191c17", "text-background-opacity": 0.92, "text-background-padding": "2px" } },
+      { selector: "edge[directionality = 'symmetric']", style: { "source-arrow-color": "#a69b79", "source-arrow-shape": "triangle" } },
+      { selector: "edge[assertion = 'plot_inference']", style: { "line-style": "dashed", "line-color": "#c6b5df", "target-arrow-color": "#c6b5df" } },
+      { selector: ":selected", style: { "overlay-color": "#a8d4de", "overlay-opacity": 0.16, "overlay-padding": 8, "border-color": "#a8d4de", "line-color": "#a8d4de", "target-arrow-color": "#a8d4de" } },
     ],
     layout: {
       name: "breadthfirst",

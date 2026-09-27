@@ -36,7 +36,7 @@ function mount(query: string, api: SearchApi = resolvedApi()) {
 }
 
 describe("search page", () => {
-  it("uses server relevance across types, previews only referenced text, and collapses debug fields", async () => {
+  it("uses server relevance across types, omits previews and placeholders, and collapses debug fields", async () => {
     const api = apiFrom(async (body) => {
       const response = fixtureSearchResponse(body);
       const result = response.groups[0]!.results[0]!;
@@ -49,8 +49,9 @@ describe("search page", () => {
     const view = mount("q=moon", api);
     await tick();
     expect(view.container.querySelector(".result-link")?.textContent).toBe("名称匹配地点");
-    expect(view.container.querySelectorAll(".result-preview")[1]?.textContent).toBe("当前词条的可靠简介");
-    expect(view.container.querySelector(".result-preview")?.textContent).toBe("暂无可靠简介");
+    expect(view.container.querySelector(".result-preview")).toBeNull();
+    expect(view.container.textContent).not.toContain("当前词条的可靠简介");
+    expect(view.container.textContent).not.toContain("暂无可靠简介");
     expect(view.container.querySelector<HTMLDetailsElement>(".result-evidence")?.open).toBe(false);
     expect(view.container.querySelector(".result-meta")?.textContent).not.toContain("build");
     view.dispose();

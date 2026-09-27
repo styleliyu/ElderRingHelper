@@ -360,13 +360,6 @@ function renderResultCard(result: SearchResult, weak = false): HTMLElement {
   title.append(link);
   heading.append(title, element("span", "entity-type", entityTypeLabel(result.entity_type || "unknown")));
   card.append(heading);
-  const preview = result.preview;
-  const evidenceIds = new Set(result.evidence.map((item) => item.evidence_id));
-  if (preview?.text.trim() && preview.evidence_ids.length && preview.evidence_ids.every((id) => evidenceIds.has(id))) {
-    card.append(element("p", "result-preview", preview.text));
-  } else {
-    card.append(element("p", "muted result-preview", "暂无可靠简介"));
-  }
   const details = element("details", "result-evidence");
   details.append(element("summary", undefined, "依据与匹配详情"));
 
