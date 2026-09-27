@@ -360,6 +360,7 @@ def paginate_groups(
     build_id: str | None = None,
     filter_hash_value: str | None = None,
     filter_hash: str | None = None,
+    key: Callable[[Any], Sequence[Any]] | None = None,
 ) -> GroupedPage:
     """Paginate every category with one composite cursor."""
 
@@ -379,6 +380,7 @@ def paginate_groups(
     if filter_hash_value is None:
         filter_hash_value = _compute_filter_hash(tuple(materialized))
     positions: dict[str, int] = {}
+    item_key = key or _item_key
     if cursor is not None:
         decoded = decode_cursor(cursor, expected_build_id=build_id, expected_filter_hash=filter_hash_value, expected_group="groups")
         positions = dict(decoded.positions)
@@ -392,13 +394,14 @@ def paginate_groups(
             build_id=build_id,
             filter_hash_value=filter_hash_value,
             group=group,
+            key=item_key,
             cursor=(
                 encode_cursor(
                     build_id=build_id,
                     filter_hash_value=filter_hash_value,
                     group=group,
                     position=position,
-                    last_key=_safe_key(_item_key(tuple(sorted(values, key=_item_key))[position - 1])) if position else (),
+                    last_key=_safe_key(item_key(tuple(sorted(values, key=item_key))[position - 1])) if 0 < position <= len(values) else (),
                 )
                 if position
                 else None

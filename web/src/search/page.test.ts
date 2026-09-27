@@ -36,6 +36,25 @@ function mount(query: string, api: SearchApi = resolvedApi()) {
 }
 
 describe("search page", () => {
+  it("uses server relevance across types, previews only referenced text, and collapses debug fields", async () => {
+    const api = apiFrom(async (body) => {
+      const response = fixtureSearchResponse(body);
+      const result = response.groups[0]!.results[0]!;
+      result.preview = { text: "当前词条的可靠简介", evidence_ids: [result.evidence[0]!.evidence_id], kind: "description" };
+      const other = { ...result, entity_id: "demo:location:1", display_name: "名称匹配地点", entity_type: "location", preview: null };
+      response.groups = [{ name: "weapon", total: 1, results: [result] }, { name: "location", total: 1, results: [other] }];
+      response.ordered_result_ids = [other.entity_id, result.entity_id];
+      return response;
+    });
+    const view = mount("q=moon", api);
+    await tick();
+    expect(view.container.querySelector(".result-link")?.textContent).toBe("名称匹配地点");
+    expect(view.container.querySelectorAll(".result-preview")[1]?.textContent).toBe("当前词条的可靠简介");
+    expect(view.container.querySelector(".result-preview")?.textContent).toBe("暂无可靠简介");
+    expect(view.container.querySelector<HTMLDetailsElement>(".result-evidence")?.open).toBe(false);
+    expect(view.container.querySelector(".result-meta")?.textContent).not.toContain("build");
+    view.dispose();
+  });
   it("restores filters from the URL and renders safe result links and evidence", async () => {
     const view = mount("q=%E6%9A%97%E6%9C%88&type=weapon&scope=dlc&context=pvp&theme=moon&stat_min=10");
     await tick();

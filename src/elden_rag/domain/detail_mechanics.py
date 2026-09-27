@@ -20,7 +20,9 @@ MECHANICS_SCHEMA_VERSION = "detail-mechanics-v1"
 DETAIL_DATABASE_SCHEMA_VERSION = 2
 DETAIL_GAME_VERSION = "1.17.1"
 DETAIL_FORMULA_VERSION = "p5-t2-base-projection-v1"
-DETAIL_WHITELIST_VERSION = "p5-t2-param-whitelist-v1"
+DETAIL_WHITELIST_VERSION = "p10-t2-param-whitelist-v2"
+EQUIPMENT_PROJECTION_VERSION = "p10-equipment-v1"
+ENEMY_PROJECTION_VERSION = "p10-enemy-v1"
 
 MechanicalKind = Literal[
     "weapon",
@@ -30,6 +32,8 @@ MechanicalKind = Literal[
     "talisman",
     "sorcery",
     "incantation",
+    "boss",
+    "creature",
 ]
 MechanicalContext = Literal["shared", "pve", "pvp"]
 MechanicalVisibility = Literal["local_only", "public_only"]
@@ -186,6 +190,8 @@ __all__ = [
     "DetailImportResult",
     "DetailParamImportManifest",
     "EffectStatus",
+    "EQUIPMENT_PROJECTION_VERSION",
+    "ENEMY_PROJECTION_VERSION",
     "MechanicalContext",
     "MechanicalEffect",
     "MechanicalKind",

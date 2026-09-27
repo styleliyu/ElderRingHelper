@@ -17,9 +17,31 @@ from elden_rag.application import (
     SearchService,
 )
 from elden_rag.domain.entry_detail import (
+    EvidenceItem,
+    EvidenceRelatedEntity,
     EntryDetailRequest,
     WeaponSection,
 )
+
+
+def test_evidence_dedup_preserves_cross_source_and_numeric_contexts() -> None:
+    from elden_rag.domain.entry_detail import DetailSourceRef
+
+    base = EvidenceItem(
+        evidence_id="first", evidence_type="chunk", text="测试词条\n同文",
+        evidence_kind="物品说明", language="zh",
+        source_refs=(DetailSourceRef(source_id="one"),),
+        related_entities=(EvidenceRelatedEntity(
+            entity_id="er:weapon:1", name_zh="测试词条", role="当前词条",
+        ),),
+        upgrade_level=2,
+    )
+    cross_source = base.model_copy(update={"evidence_id": "second", "source_refs": (DetailSourceRef(source_id="two"),)})
+    upgraded = base.model_copy(update={"evidence_id": "third", "upgrade_level": 10})
+    version = base.model_copy(update={"evidence_id": "fourth", "game_version": "new"})
+    result = EntryDetailService._deduplicate_evidence_items((base, base, cross_source, upgraded, version))
+    assert len(result) == 4
+    assert {item.evidence_id for item in result} == {"first", "second", "third", "fourth"}
 
 
 def _response(
@@ -242,6 +264,54 @@ def test_acquisition_projects_chinese_first_with_original_location_preserved() -
     assert acquisition.location == (
         "Liurnia :: Dark Moon Greatsword - near Cathedral of Manus Celes"
     )
+
+
+def test_acquisition_preserves_list_requirements_and_per_record_provenance() -> None:
+    service = EntryDetailService(_response("weapon"))
+    section = service._acquisition_section(EntryDetailRequest(entity_id="er:weapon:1"), [
+        {"acquisition_id": "first", "acquisition_type": "quest_reward",
+         "requirements": ["完成前置任务", {"summary_zh": "尚未进入终局", "path": "D:/private"}],
+         "prerequisites": ["先取得信物"], "game_version": "1.17.1",
+         "source_refs": [{"source_id": "one", "game_version": "1.17.1", "path": "D:/private"}]},
+        {"acquisition_id": "second", "acquisition_type": "merchant",
+         "requirements": None, "prerequisites": [],
+         "source_refs": [{"source_id": "two", "game_version": "1.16"}]},
+    ])
+    assert section.data is not None
+    first, second = section.data.records
+    assert first.requirements == ("完成前置任务", {"summary_zh": "尚未进入终局"})
+    assert first.prerequisites == ("先取得信物",)
+    assert first.game_version == "1.17.1"
+    assert [source.source_id for source in first.source_refs] == ["one"]
+    assert [source.source_id for source in second.source_refs] == ["two"]
+    assert second.game_version is None
+    assert second.requirements is None
+    assert second.prerequisites == ()
+    assert "D:/private" not in section.model_dump_json()
+
+
+def test_acquisition_public_record_provenance_uses_release_only() -> None:
+    service = EntryDetailService(_response("weapon", profile="public-demo", public_only=True))
+    item = service._acquisition({"acquisition_type": "pickup", "source_refs": [
+        {"source_id": "private-source", "revision": "private-revision"},
+    ]})
+    assert [source.source_id for source in item.source_refs] == ["release:fixture-release"]
+    assert "private-source" not in item.model_dump_json()
+    assert "private-revision" not in item.model_dump_json()
+
+
+@pytest.mark.parametrize("second_name", ["同名地点", None])
+def test_acquisition_ambiguous_location_keeps_original_instead_of_picking_first(second_name: str | None) -> None:
+    fake = _response("weapon")
+    fake.repository.find_entities_by_name = lambda name, limit=50: (
+        {"entity_id": "er:location:1", "entity_type": "location", "name_zh": "同名地点"},
+        {"entity_id": "er:location:2", "entity_type": "location", "name_zh": second_name},
+    )
+    item = EntryDetailService(fake)._acquisition({
+        "acquisition_type": "pickup", "location": "Liurnia :: Item - near Same Name",
+    })
+    assert item.location_zh is None
+    assert item.location == "Liurnia :: Item - near Same Name"
 
 
 def test_aliases_exclude_formal_names_and_normalized_duplicates() -> None:
@@ -544,3 +614,129 @@ def test_facade_exposes_typed_detail_and_maps_unknown_entries() -> None:
         assert caught.value.code is FacadeErrorCode.NOT_FOUND
     finally:
         repository.close()
+
+
+def test_equipment_detail_uses_selected_variant_and_keeps_safe_sources() -> None:
+    fake = _response("weapon", stats=[{"weight": 999}])
+    rows = [
+        {"upgrade_level": level, "affinity": affinity, "weight": 1,
+         "attack_power": {"physical": value, "magic": 0},
+         "scaling_coefficients": {"strength": 0.5},
+         "source_refs": [{"source_id": "params", "revision": "sha256:" + "a" * 64,
+                          "table": "EquipParamWeapon", "record_id": "private-row"}]}
+        for level, affinity, value in [(0, "standard", 10), (25, "standard", 20), (25, "heavy", 30)]
+    ]
+    fake.repository.detail_records_for_entity = lambda entity_id: [{
+        "game_version": "1.17.1", "context": "shared",
+        "computed": {"equipment": {"schema_version": "p10-equipment-v1", "rows": rows}},
+    }]
+    service = EntryDetailService(fake)
+    default = next(s for s in service.get_detail("er:fixture:1").sections if s.kind == "weapon")
+    assert len(default.data.stats) == 1
+    assert default.data.stats[0].attack_power["physical"] == 10
+    assert default.data.available_upgrade_levels == (0, 25)
+    assert set(default.data.available_affinities) == {"standard", "heavy"}
+    assert default.data.supports_affinity is True
+    detail = service.get_detail(EntryDetailRequest(entity_id="er:fixture:1", upgrade_level=25, affinity="heavy", context="pve"))
+    selected = next(s for s in detail.sections if s.kind == "weapon")
+    assert selected.data.stats[0].attack_power["physical"] == 30
+    assert selected.data.stats[0].damage_types["physical"] == 30
+    assert selected.data.stats[0].context == "shared"
+    assert selected.data.stats[0].source_refs[0].source_id == "params"
+    wire = selected.model_dump_json()
+    assert "private-row" not in wire
+    assert "EquipParamWeapon" not in wire
+    for request in [
+        EntryDetailRequest(entity_id="er:fixture:1", upgrade_level=10),
+        EntryDetailRequest(entity_id="er:fixture:1", affinity="occult"),
+        EntryDetailRequest(entity_id="er:fixture:1", game_version="1.17.1", upgrade_level=99),
+    ]:
+        missing = next(s for s in service.get_detail(request).sections if s.kind == "weapon")
+        assert missing.availability == "no_data"
+        assert missing.data is None
+    fake.repository.detail_records_for_entity = lambda entity_id: [{
+        "game_version": "1.17.1", "context": "shared",
+        "computed": {"equipment": {"schema_version": "p10-equipment-v1", "rows": rows[:1]}},
+    }]
+    unique = next(s for s in service.get_detail("er:fixture:1").sections if s.kind == "weapon")
+    assert unique.data.supports_affinity is False
+    fake.repository.detail_records_for_entity = lambda entity_id: [{
+        "game_version": "1.17.1", "context": "shared",
+        "computed": {"equipment": {"schema_version": "p10-equipment-v1", "rows": []}},
+    }]
+    empty = next(s for s in service.get_detail("er:fixture:1").sections if s.kind == "weapon")
+    assert empty.availability == "no_data"
+    assert empty.data is None
+
+
+def test_public_detail_never_reads_private_equipment_projection() -> None:
+    fake = _response("weapon", profile="public-demo", public_only=True)
+    def forbidden(entity_id):
+        raise AssertionError("public profile must not read local mechanics")
+    fake.repository.detail_records_for_entity = forbidden
+    detail = EntryDetailService(fake).get_detail("er:fixture:1")
+    section = next(s for s in detail.sections if s.kind == "weapon")
+    assert section.availability == "restricted_by_profile"
+    assert section.data is None
+
+
+def test_unknown_equipment_projection_version_is_rejected() -> None:
+    fake = _response("weapon")
+    fake.repository.detail_records_for_entity = lambda entity_id: [{
+        "computed": {"equipment": {"schema_version": "p10-equipment-v99", "rows": []}},
+    }]
+    with pytest.raises(ValueError, match="unsupported equipment"):
+        EntryDetailService(fake).get_detail("er:fixture:1")
+
+
+def _enemy_response(**kwargs: Any) -> Any:
+    from elden_rag.ingest.enemies import project_enemy
+    fake = _response("boss", **kwargs)
+    sources = [{"source_id": "local_regulation", "game_version": "1.17.1", "path": "D:/private/enemy.xml", "record_id": "123"}]
+    stat = project_enemy({"hp": 0, "superArmorDurability": 80, "resist_poison": 999},
+        {"regions": []}, sources, variant_id="npc:123", phase="boss_phase_1")
+    fake.repository.detail_records_for_entity = lambda entity_id: [{
+        "game_version": "1.17.1", "context": "pve", "source_refs": sources,
+        "computed": {"enemy": {"schema_version": "p10-enemy-v1", "rows": [stat]}},
+    }]
+    return fake
+
+
+def test_enemy_detail_preserves_base_scope_zero_and_safe_provenance() -> None:
+    result = EntryDetailService(_enemy_response()).get_detail("er:fixture:1")
+    section = next(s for s in result.sections if s.kind == "enemy")
+    assert section.availability == "partial"
+    assert section.context.context == "pve"
+    assert section.data.stats[0].hp == 0
+    assert section.data.stats[0].cycle is None
+    assert section.data.stats[0].resistances["poison"].state == "known"
+    assert "private" not in section.model_dump_json()
+    assert "record_id" not in section.model_dump_json()
+
+
+@pytest.mark.parametrize("selectors,expected", [({"game_version": "unknown"}, "unsupported_version"), ({"context": "pvp"}, "no_data"), ({"upgrade_level": 1}, "no_data")])
+def test_enemy_detail_rejects_unavailable_conditions(selectors: dict, expected: str) -> None:
+    result = EntryDetailService(_enemy_response()).get_detail(EntryDetailRequest(entity_id="er:fixture:1", **selectors))
+    section = next(s for s in result.sections if s.kind == "enemy")
+    assert section.availability == expected and section.data is None
+
+
+def test_public_enemy_detail_does_not_read_local_parameters() -> None:
+    fake = _enemy_response(profile="public-demo", public_only=True)
+    def forbidden(entity_id: str):
+        raise AssertionError("public profile accessed local enemy data")
+    fake.repository.detail_records_for_entity = forbidden
+    section = next(s for s in EntryDetailService(fake).get_detail("er:fixture:1").sections if s.kind == "enemy")
+    assert section.availability == "restricted_by_profile"
+
+
+def test_enemy_projection_version_is_strict_and_old_build_remains_readable() -> None:
+    fake = _response("creature")
+    section = next(s for s in EntryDetailService(fake).get_detail("er:fixture:1").sections if s.kind == "enemy")
+    assert section.availability == "no_data"
+    fake.repository.detail_records_for_entity = lambda entity_id: [{"computed": {"enemy": {"schema_version": "future", "rows": []}}}]
+    with pytest.raises(ValueError, match="unsupported enemy"):
+        EntryDetailService(fake).get_detail("er:fixture:1")
+    # Existing sections can still be consumed independently.
+    result = EntryDetailService(fake).get_detail(EntryDetailRequest(entity_id="er:fixture:1", include=("overview", "evidence")))
+    assert [s.kind for s in result.sections] == ["overview", "evidence"]

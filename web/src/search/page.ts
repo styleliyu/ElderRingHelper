@@ -2,6 +2,7 @@ import { ApiClientError, type ApiClient } from "../api/client";
 import type { SearchEvidence, SearchResponse, SearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { entryHash } from "../router";
+import { SearchCache, type SearchPosition } from "./cache";
 import {
   ENTITY_TYPES,
   parseSearchState,
@@ -12,11 +13,14 @@ import {
 } from "./state";
 
 interface SearchPageOptions {
-  api: Pick<ApiClient, "search">;
+  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics">>;
   query: URLSearchParams;
   navigate: (hash: string) => void;
   currentUrl: () => string;
   copyText?: (value: string) => Promise<void>;
+  cache?: SearchCache;
+  readPosition?: () => SearchPosition | null;
+  writePosition?: (position: SearchPosition) => void;
 }
 
 const PLAYER_CATEGORIES = [
@@ -250,7 +254,10 @@ function createSearchForm(state: SearchState): HTMLFormElement {
   copyStatus.setAttribute("aria-live", "polite");
   actions.append(reset, copy, copyStatus);
 
-  form.append(primary, quickFilters, selected, advanced, validation, actions);
+  const filters = element("aside", "search-filters");
+  filters.setAttribute("aria-label", "缩小搜索范围");
+  filters.append(element("h2", undefined, "缩小范围"), quickFilters, selected, advanced, validation, actions);
+  form.append(primary, filters);
   refreshSelected();
   return form;
 }
@@ -347,16 +354,26 @@ function renderResultCard(result: SearchResult, weak = false): HTMLElement {
   const card = element("article", weak ? "result-card result-card--weak" : "result-card");
   const heading = element("div", "result-card__heading");
   const title = element("h3");
-  const link = element("a", "result-link", result.display_name || result.entity_id);
+  const link = element("a", "result-link", result.display_name || "未命名词条");
+  link.id = `search-result-${result.entity_id}`;
   link.href = entryHash(result.entity_id);
   title.append(link);
   heading.append(title, element("span", "entity-type", entityTypeLabel(result.entity_type || "unknown")));
   card.append(heading);
+  const preview = result.preview;
+  const evidenceIds = new Set(result.evidence.map((item) => item.evidence_id));
+  if (preview?.text.trim() && preview.evidence_ids.length && preview.evidence_ids.every((id) => evidenceIds.has(id))) {
+    card.append(element("p", "result-preview", preview.text));
+  } else {
+    card.append(element("p", "muted result-preview", "暂无可靠简介"));
+  }
+  const details = element("details", "result-evidence");
+  details.append(element("summary", undefined, "依据与匹配详情"));
 
   if (result.reasons.length) {
     const reasons = element("ul", "reason-list");
     for (const reason of result.reasons.slice(0, 3)) reasons.append(element("li", undefined, reason));
-    card.append(reasons);
+    details.append(reasons);
   }
 
   const evidence = result.evidence.slice(0, 2);
@@ -364,10 +381,11 @@ function renderResultCard(result: SearchResult, weak = false): HTMLElement {
     const list = element("ul", "evidence-list");
     list.setAttribute("aria-label", "证据摘要");
     for (const item of evidence) list.append(renderEvidence(item));
-    card.append(list);
+    details.append(list);
   } else {
-    card.append(element("p", "muted result-card__notice", "当前响应没有可展示的证据摘要。"));
+    details.append(element("p", "muted result-card__notice", "暂无可展示的依据。"));
   }
+  card.append(details);
   return card;
 }
 
@@ -390,19 +408,19 @@ function renderResponse(
   const meta = element("div", "result-meta");
   const summary = element("div");
   summary.append(
-    element("p", "eyebrow", "SEARCH RESULTS"),
-    element("h2", undefined, `${response.total} 条主要结果`),
-    element("p", "muted", `build ${response.build_id} · ${response.retrieval_profile ?? "standard"} · ${response.backend ?? "default"}`),
+    element("p", "eyebrow", "相关词条"),
+    element("h2", undefined, `${response.total} 条结果`),
+    element("p", "muted", state.cursor ? "后续结果 · 名称匹配优先" : "名称匹配优先"),
   );
   const stateTag = element("span", "result-status", response.status === "ok" ? "检索完成" : response.status === "ambiguous" ? "存在歧义" : "无主要结果");
   meta.append(summary, stateTag);
   target.append(meta);
 
   if (response.status === "ambiguous") {
-    target.append(statusNotice("ambiguous", "查询存在多个合理解释", "请结合分组、命中原因与证据选择目标，或增加实体类型和地点筛选。"));
+    target.append(statusNotice("ambiguous", "查询存在多个合理解释", "请选择要查找的词条，或增加类型和地点筛选。"));
   }
   if (response.degraded_reason) {
-    target.append(statusNotice("degraded", "服务已降级但仍返回结果", response.degraded_reason));
+    target.append(statusNotice("degraded", "服务已降级但仍返回结果", "部分检索方式暂不可用，当前显示可用资料。"));
   }
 
   if (response.groups.length === 0) {
@@ -413,7 +431,13 @@ function renderResponse(
     }));
   } else {
     const groups = element("div", "result-groups");
-    for (const group of response.groups) {
+    const byId = new Map(response.groups.flatMap((group) => group.results).map((result) => [result.entity_id, result]));
+    const ordered = response.ordered_result_ids;
+    if (ordered && ordered.length === byId.size && new Set(ordered).size === ordered.length && ordered.every((id) => byId.has(id))) {
+      const grid = element("div", "result-grid result-grid--ordered");
+      for (const id of ordered) grid.append(renderResultCard(byId.get(id)!));
+      groups.append(grid);
+    } else for (const group of response.groups) {
       const section = element("section", "result-group");
       const heading = element("div", "result-group__heading");
       heading.append(element("h2", undefined, entityTypeLabel(group.name)), element("span", "count-badge", String(group.total)));
@@ -477,13 +501,32 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   const validation = form.querySelector<HTMLElement>("#search-form-error");
   const copyButton = form.querySelector<HTMLButtonElement>("[data-action=copy-url]");
   const copyStatus = form.querySelector<HTMLElement>(".copy-status");
+  const restored = options.readPosition?.();
+  const savePosition = (): void => {
+    const active = document.activeElement;
+    options.writePosition?.({
+      hash: searchHash(state), scrollY: window.scrollY,
+      focus: active instanceof HTMLElement && workspace.contains(active) ? active.id || null : null,
+    });
+  };
+  // Stable focus identifiers cover filters, pagination and action buttons too.
+  const assignFocusIds = (): void => {
+    workspace.querySelectorAll<HTMLElement>("a,button,input,select,summary").forEach((node, index) => {
+      if (!node.id) node.id = `search-control-${index}`;
+    });
+  };
+  assignFocusIds();
+  window.addEventListener("scroll", savePosition, { passive: true });
+  workspace.addEventListener("focusin", savePosition);
+  workspace.addEventListener("click", savePosition, { capture: true });
 
   const navigate = (nextState: SearchState): void => {
+    savePosition();
     state = nextState;
     options.navigate(searchHash(nextState));
   };
 
-  const run = async (nextState: SearchState): Promise<void> => {
+  const run = async (nextState: SearchState, refresh = false, restore = false): Promise<void> => {
     const invalid = validateSearchState(nextState);
     if (invalid) {
       if (validation) {
@@ -501,13 +544,24 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     results.setAttribute("aria-busy", "true");
     results.replaceChildren(createStatePanel({ kind: "loading", title: "正在检索", message: "正在查询实体、结构化事实与可用证据。" }));
     try {
-      const response = await options.api.search<SearchResponse>(toSearchRequest(nextState), controller.signal);
+      const response = options.cache && options.api.diagnostics
+        ? await options.cache.search(options.api as Pick<ApiClient, "search" | "diagnostics">, toSearchRequest(nextState), controller.signal, refresh)
+        : await options.api.search<SearchResponse>(toSearchRequest(nextState), controller.signal);
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
       renderResponse(results, response, nextState, (cursor) => {
         const pageState = { ...nextState, cursor };
         navigate(pageState);
         void run(pageState);
       });
+      const refreshButton = element("button", "button button--quiet", "重新搜索");
+      refreshButton.type = "button";
+      refreshButton.addEventListener("click", () => void run(nextState, true));
+      results.append(refreshButton);
+      assignFocusIds();
+      if (restore && restored?.hash === searchHash(nextState)) {
+        if (restored.focus) document.getElementById(restored.focus)?.focus({ preventScroll: true });
+        window.scrollTo({ top: restored.scrollY, behavior: "instant" });
+      }
     } catch (error) {
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
       results.setAttribute("aria-busy", "false");
@@ -515,7 +569,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       const panel = createStatePanel({ kind: "error", title: details.title, message: details.message });
       const retry = element("button", "button button--secondary", "重试");
       retry.type = "button";
-      retry.addEventListener("click", () => void run(nextState));
+      retry.addEventListener("click", () => void run(nextState, true));
       panel.querySelector("div")?.append(retry);
       results.replaceChildren(panel);
     }
@@ -533,7 +587,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       return;
     }
     navigate(nextState);
-    void run(nextState);
+    void run(nextState, true);
   });
 
   form.addEventListener("reset", (event) => {
@@ -565,7 +619,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   });
 
   if (state.query) {
-    void run(state);
+    void run(state, false, true);
   } else {
     results.append(createStatePanel({ kind: "empty", title: "从一个问题开始", message: "输入实体名称、地点、主题或关系；筛选条件会保存在可分享 URL 中。" }));
   }
@@ -573,5 +627,6 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   return () => {
     disposed = true;
     requestController?.abort();
+    window.removeEventListener("scroll", savePosition);
   };
 }

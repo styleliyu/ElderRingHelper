@@ -22,6 +22,7 @@ from elden_rag.domain.recipes import Recipe, RecipeEdge
 from elden_rag.ingest.detail_mechanics import (
     DetailParamImporter,
 )
+from elden_rag.ingest.enemies import EnemyParamImporter
 from elden_rag.ingest.recipes import RecipeImporter
 from elden_rag.ingest.quest_detail import (
     QuestDetailImport,
@@ -159,6 +160,7 @@ class DetailSQLiteBuildManifest(StrictModel):
     structured_input_manifest: dict[str, Any] | None = None
     recipe_input_manifest: dict[str, Any] | None = None
     quest_input_manifest: dict[str, Any] | None = None
+    enemy_input_manifest: dict[str, Any] | None = None
     source_artifacts: tuple[dict[str, Any], ...]
     counts: dict[str, int]
     table_hashes: dict[str, str] = Field(min_length=1)
@@ -205,6 +207,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         recipe_source_manifest_path: Path | str | None = None,
         verify_recipe_hash: bool = True,
         quest_root: Path | str | None = None,
+        enemy_source_manifest_path: Path | str | None = None,
         schema_sql_path: Path | str | None = None,
         lexical_config_path: Path | str | None = None,
     ) -> None:
@@ -232,6 +235,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             verify_hash=verify_param_hash,
         )
         self.quest_importer = QuestDetailImporter(quest_root)
+        self.enemy_importer = (
+            EnemyParamImporter(enemy_source_manifest_path, project_root=_ROOT)
+            if enemy_source_manifest_path is not None else None
+        )
         self.recipe_importer = None
         if include_crafting or any(
             value is not None
@@ -275,6 +282,12 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 f"first={first.entity_id}: {first.reason}"
             )
         structured_import = self.structured_importer.load(entities=entities)
+        if self.enemy_importer is not None:
+            enemy_records = self.enemy_importer.load(entities)
+            detail_import = detail_import.model_copy(update={
+                "records": tuple(sorted((*detail_import.records, *enemy_records), key=lambda record: record.record_id)),
+                "counts": {**detail_import.counts, "records": len(detail_import.records) + len(enemy_records)},
+            })
         quest_import = self.quest_importer.load(
             entities=entities,
             document_ids=(document.id for document in assets.snapshot.documents),
@@ -288,6 +301,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             recipe_import,
             quest_import,
             p0_input_manifest=p0_input_manifest,
+            enemy_input_manifest=self.enemy_importer.input_manifest if self.enemy_importer else None,
         )
         build_snapshot = replace(assets.snapshot, entities=entities)
         build_assets = replace(assets, snapshot=build_snapshot, build_id=build_id)
@@ -382,6 +396,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             semantic_payload["recipe_input_manifest"] = recipe_import.manifest.model_dump(mode="json")
         if quest_import.enabled:
             semantic_payload["quest_input_manifest"] = quest_import.input_manifest
+        if self.enemy_importer is not None:
+            semantic_payload["enemy_input_manifest"] = self.enemy_importer.input_manifest
         manifest_sha256 = hashlib.sha256(_canonical(semantic_payload).encode("utf-8")).hexdigest()
 
         self.output_root.mkdir(parents=True, exist_ok=True)
@@ -437,6 +453,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         quest_import: QuestDetailImport | None = None,
         *,
         p0_input_manifest: Mapping[str, Any] | None = None,
+        enemy_input_manifest: Mapping[str, Any] | None = None,
     ) -> str:
         seed = {
             "base_build_id": base_build_id,
@@ -456,6 +473,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             seed["recipe_input_manifest"] = recipe_import.manifest.model_dump(mode="json")
             seed["recipes"] = [recipe.recipe_id for recipe in recipe_import.recipes]
             seed["recipe_edges"] = [edge.relation_id for edge in recipe_import.edges]
+        if enemy_input_manifest is not None:
+            seed["enemy_input_manifest"] = enemy_input_manifest
         if quest_import is not None:
             seed["quest_input_manifest"] = quest_import.input_manifest
             seed["quest_counts"] = quest_import.counts
@@ -786,6 +805,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         paths = [self.detail_importer.source_manifest_path]
         paths.extend(self.detail_importer.table_paths)
         paths.extend(self.structured_importer.table_paths)
+        if self.enemy_importer is not None:
+            paths.extend(self.enemy_importer.source_paths)
         if self.recipe_importer is not None:
             paths.extend(self.recipe_importer.source_paths)
         paths = list(dict.fromkeys(paths))
@@ -884,6 +905,11 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 "quest_stages": [
                     cls._quest_stage_row(build_id, record)
                     for record in quest_import.quest_stages
+                ],
+                "quest_mentions": [
+                    (build_id, record.stage_id, record.field_path, record.start, record.end,
+                     _json(record.model_dump(mode="json")), quest_record_visibility(next(stage for stage in quest_import.quest_stages if stage.stage_id == record.stage_id)))
+                    for record in quest_import.quest_mentions
                 ],
                 "quest_transitions": [
                     cls._quest_transition_row(build_id, record)
@@ -1270,6 +1296,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                     "questlines",
                     "questline_characters",
                     "quest_stages",
+                    "quest_mentions",
                     "quest_transitions",
                     "quest_dialogue_links",
                     "quest_search_documents",
@@ -1325,6 +1352,11 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 connection.executemany(
                     "INSERT INTO quest_transitions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     rows["quest_transitions"],
+                )
+            if rows.get("quest_mentions"):
+                connection.executemany(
+                    "INSERT INTO quest_mentions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    rows["quest_mentions"],
                 )
             if rows.get("quest_dialogue_links"):
                 connection.executemany(

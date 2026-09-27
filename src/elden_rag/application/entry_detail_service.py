@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
+import json
 import re
 import unicodedata
 from typing import Any, ClassVar
@@ -40,6 +41,9 @@ from elden_rag.domain.entry_detail import (
     EntryIdentity,
     EquipmentData,
     EquipmentSection,
+    EnemyData,
+    EnemyStat,
+    EnemySection,
     EvidenceData,
     EvidenceItem,
     EvidenceRelatedEntity,
@@ -58,6 +62,7 @@ from elden_rag.domain.entry_detail import (
     QuestEvidence,
     QuestlineData,
     QuestlineSection,
+    QuestMention,
     QuestRewardData,
     QuestStageData,
     QuestStateChangeData,
@@ -77,6 +82,7 @@ from elden_rag.domain.entry_detail import (
 )
 from elden_rag.domain.relation_graph import RelationGraph, RelationGraphRequest
 from elden_rag.application.relation_graph_service import RelationGraphService
+from elden_rag.domain.detail_mechanics import EQUIPMENT_PROJECTION_VERSION, ENEMY_PROJECTION_VERSION
 
 
 class EntryDetailNotFound(LookupError):
@@ -103,6 +109,7 @@ class EntryDetailService:
             "skill",
             "drops",
             "questline",
+            "enemy",
         }
     )
     _ITEM_LIKE_TYPES: ClassVar[frozenset[str]] = frozenset(
@@ -329,6 +336,8 @@ class EntryDetailService:
             result.append("weapon")
         elif detail_kind == "armor":
             result.append("armor")
+        elif detail_kind in {"boss", "creature"}:
+            result.append("enemy")
         elif detail_kind in {"sorcery", "incantation"}:
             result.append("spell")
         elif detail_kind in {"talisman", "ash_of_war", "spirit_ash"}:
@@ -381,6 +390,8 @@ class EntryDetailService:
         )
 
         stats = self._rows(response.get("stats"))
+        if detail_kind in {"weapon", "ammo", "shield", "armor"}:
+            stats = self._equipment_stats(request.entity_id, stats)
         facts = self._rows(response.get("facts"))
         acquisitions = self._rows(response.get("acquisitions"))
         relations = self._rows(response.get("relations"))
@@ -516,6 +527,10 @@ class EntryDetailService:
             }
         if detail_kind == "armor":
             return {"armor": self._armor_section(request, stats)}
+        if detail_kind in {"boss", "creature"}:
+            if request.include and "enemy" not in request.include:
+                return {}
+            return {"enemy": self._enemy_section(request)}
         if detail_kind in {"sorcery", "incantation"}:
             return {
                 "spell": self._spell_section(request, detail_kind, stats)
@@ -766,9 +781,17 @@ class EntryDetailService:
                     if detail_kind == "ammo"
                     else "weapon"
                 ),
-                supports_affinity=bool(self._available_affinities(stats)),
+                supports_affinity=(
+                    any(affinity != "standard" for affinity in self._available_affinities(stats))
+                    if any(row.get("projection_version") == EQUIPMENT_PROJECTION_VERSION for row in stats)
+                    else bool(self._available_affinities(stats))
+                ),
                 available_affinities=self._available_affinities(stats),
                 available_contexts=self._available_contexts(stats),
+                available_upgrade_levels=tuple(sorted({
+                    level for row in stats
+                    if (level := self._int_value(row, "upgrade_level")) is not None
+                })),
                 stats=tuple(self._stat(row) for row in selected),
             ),
             WeaponSection,
@@ -844,7 +867,9 @@ class EntryDetailService:
         if not selected:
             availability: AvailabilityStatus = (
                 "unsupported_version"
-                if stats and request.game_version is not None
+                if stats and request.game_version is not None and not any(
+                    row.get("game_version") == request.game_version for row in stats
+                )
                 else "no_data"
             )
             reason = (
@@ -866,6 +891,68 @@ class EntryDetailService:
             data=data_factory(selected),
             source_refs=sources,
         )
+
+    def _enemy_section(self, request: EntryDetailRequest) -> EnemySection:
+        context = self._context(request, None, ())
+        if self.is_public_profile:
+            return EnemySection(availability="restricted_by_profile", context=context, reason="enemy data is local-only")
+        reader = getattr(self.search_service.repository, "detail_records_for_entity", None)
+        if not callable(reader):
+            return EnemySection(availability="no_data", context=context, reason="enemy projection is not present in this build")
+        records = []
+        for value in reader(request.entity_id):
+            projection = (value.get("computed") or {}).get("enemy")
+            if projection is None:
+                continue
+            if projection.get("schema_version") != ENEMY_PROJECTION_VERSION:
+                raise ValueError("unsupported enemy projection version")
+            records.append(value)
+        selected = self._select_stats(request, records)
+        if not selected:
+            version_missing = bool(records and request.game_version and not any(row["game_version"] == request.game_version for row in records))
+            return EnemySection(availability="unsupported_version" if version_missing else "no_data", context=context,
+                reason="requested enemy conditions are unavailable" if records else "no verified enemy parameter binding")
+        stats = []
+        for record in selected:
+            for row in record["computed"]["enemy"]["rows"]:
+                stats.append(EnemyStat.model_validate({**row, "source_refs": self._source_refs(row)}))
+        if not stats:
+            return EnemySection(availability="no_data", context=context, reason="enemy projection contains no variants")
+        sources = self._sources_for_rows(selected)
+        return EnemySection(availability="partial", context=self._context(request, selected[0], sources),
+            data=EnemyData(stats=tuple(stats)), source_refs=sources,
+            reason="base parameter reference; combat conditions and immunity remain unverified")
+
+    def _equipment_stats(
+        self, entity_id: str, legacy_stats: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        if self.is_public_profile:
+            return legacy_stats
+        reader = getattr(self.search_service.repository, "detail_records_for_entity", None)
+        if not callable(reader):
+            return legacy_stats
+        result: list[dict[str, Any]] = []
+        has_projection = False
+        for record in reader(entity_id):
+            computed = record.get("computed") or {}
+            projection = computed.get("equipment")
+            if projection is None:
+                continue
+            if projection.get("schema_version") != EQUIPMENT_PROJECTION_VERSION:
+                raise ValueError("unsupported equipment projection version")
+            has_projection = True
+            for row in projection["rows"]:
+                value = dict(row)
+                value.update(
+                    game_version=record["game_version"],
+                    context=record["context"],
+                    projection_version=EQUIPMENT_PROJECTION_VERSION,
+                )
+                # Preserve the existing field meanings for old clients.
+                value["damage_types"] = value.get("attack_power")
+                value["scaling"] = value.get("scaling_coefficients")
+                result.append(value)
+        return result if has_projection else legacy_stats
 
     def _acquisition_section(
         self,
@@ -1051,6 +1138,13 @@ class EntryDetailService:
             )
 
         all_entity_ids: list[str] = []
+        mention_reader = getattr(repository, "quest_mentions_for_stage", None)
+        mentions_by_stage = {
+            str(row["stage_id"]): tuple(mention_reader(str(row["stage_id"])))
+            for row in stage_rows
+        } if callable(mention_reader) else {}
+        for mentions in mentions_by_stage.values():
+            all_entity_ids.extend(str(item["entity_id"]) for item in mentions if item.get("entity_id"))
         for quest in normalized_quests:
             all_entity_ids.extend(self._quest_texts(quest, "character_entity_ids"))
         for stage in stage_rows:
@@ -1099,6 +1193,9 @@ class EntryDetailService:
                     dialogues_by_stage.get(self._text(row.get("stage_id")) or "", ()),
                     transitions_by_stage.get(self._text(row.get("stage_id")) or "", ()),
                 )
+                stage = stage.model_copy(update={"mentions": self._quest_mentions(
+                    stage, mentions_by_stage.get(stage.stage_id, ()), entity_rows,
+                )})
                 stages.append(stage)
                 if stage.script_verification_status != "verified":
                     partial = True
@@ -1161,14 +1258,14 @@ class EntryDetailService:
             display_order=self._quest_int(row.get("display_order"), default=0),
             title_zh=self._safe_text(row.get("title_zh")),
             title_en=self._safe_text(row.get("title_en")),
-            recap_zh=self._safe_text(row.get("recap_zh")),
-            recap_en=self._safe_text(row.get("recap_en")),
-            next_zh=self._safe_text(row.get("next_zh")),
-            next_en=self._safe_text(row.get("next_en")),
-            hint_zh=self._safe_text(row.get("hint_zh")),
-            hint_en=self._safe_text(row.get("hint_en")),
-            warning_zh=self._safe_text(row.get("warning_zh")),
-            warning_en=self._safe_text(row.get("warning_en")),
+            recap_zh=self._quest_original_text(row.get("recap_zh")),
+            recap_en=self._quest_original_text(row.get("recap_en")),
+            next_zh=self._quest_original_text(row.get("next_zh")),
+            next_en=self._quest_original_text(row.get("next_en")),
+            hint_zh=self._quest_original_text(row.get("hint_zh")),
+            hint_en=self._quest_original_text(row.get("hint_en")),
+            warning_zh=self._quest_original_text(row.get("warning_zh")),
+            warning_en=self._quest_original_text(row.get("warning_en")),
             script_verification_status=status,  # type: ignore[arg-type]
             conditions=tuple(
                 condition
@@ -1199,6 +1296,50 @@ class EntryDetailService:
             field_evidence=self._quest_evidence(row),
         )
 
+    def _quest_mentions(
+        self,
+        stage: QuestStageData,
+        records: Iterable[Mapping[str, Any]],
+        entity_rows: Mapping[str, Mapping[str, Any]],
+    ) -> tuple[QuestMention, ...]:
+        import hashlib
+        from elden_rag.domain.quest_text import mention_text, stage_evidence
+
+        raw = stage.model_dump(mode="json")
+        evidence = stage_evidence(raw)
+        result: list[QuestMention] = []
+        ends: dict[str, int] = {}
+        candidates: list[tuple[QuestMention, Mapping[str, Any]]] = []
+        for record in records:
+            try:
+                mention = QuestMention.model_validate({key: record[key] for key in QuestMention.model_fields if key in record})
+            except ValueError:
+                continue
+            candidates.append((mention, record))
+        for mention, record in sorted(candidates, key=lambda item: (item[0].field_path, item[0].start)):
+            if any(other is not mention and other.field_path == mention.field_path
+                   and other.start < mention.end and mention.start < other.end for other, _ in candidates):
+                continue
+            text = mention_text(raw, mention.field_path)
+            if (text is None or text[mention.start:mention.end] != mention.label
+                    or hashlib.sha256(text.encode("utf-8")).hexdigest() != record.get("text_sha256")
+                    or record.get("review_status") != "reviewed"
+                    or mention.start < ends.get(mention.field_path, 0)
+                    or not mention.evidence_ids
+                    or any(value not in evidence for value in mention.evidence_ids)):
+                continue
+            ends[mention.field_path] = mention.end
+            if mention.mapping_status == "mapped" and mention.entity_id not in entity_rows:
+                continue
+            result.append(mention)
+        return tuple(result)
+
+    @classmethod
+    def _quest_original_text(cls, value: Any) -> str | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return "[redacted]" if cls._WINDOWS_PATH.search(value) else value
+
     def _quest_condition_data(self, value: Mapping[str, Any]) -> QuestConditionData | None:
         condition_id = self._text(value.get("condition_id"))
         condition_type = self._text(value.get("condition_type"))
@@ -1208,8 +1349,8 @@ class EntryDetailService:
         return QuestConditionData(
             condition_id=condition_id,
             condition_type=condition_type,
-            summary_zh=self._safe_text(value.get("summary_zh")),
-            summary_en=self._safe_text(value.get("summary_en")),
+            summary_zh=self._quest_original_text(value.get("summary_zh")),
+            summary_en=self._quest_original_text(value.get("summary_en")),
             operator=operator,
             expected_value=self._safe_value(value.get("expected_value")),
             field_evidence=self._quest_evidence(value),
@@ -1225,8 +1366,8 @@ class EntryDetailService:
             state_change_id=state_id,
             state_type=state_type,
             operation=operation,
-            summary_zh=self._safe_text(value.get("summary_zh")),
-            summary_en=self._safe_text(value.get("summary_en")),
+            summary_zh=self._quest_original_text(value.get("summary_zh")),
+            summary_en=self._quest_original_text(value.get("summary_en")),
             resulting_value=self._safe_value(value.get("resulting_value")),
             field_evidence=self._quest_evidence(value),
         )
@@ -1370,7 +1511,9 @@ class EntryDetailService:
     ) -> QuestEntityLink | None:
         if not entity_id:
             return None
-        entity = entity_rows.get(entity_id, {})
+        entity = entity_rows.get(entity_id)
+        if entity is None:
+            return None
         name_zh = self._safe_text(entity.get("name_zh")) or fallback_name
         name_en = self._safe_text(entity.get("name_en"))
         if not name_zh and not name_en:
@@ -1524,6 +1667,20 @@ class EntryDetailService:
             status_buildup=cls._mapping_value(row, "status_buildup"),
             upgrade_level=cls._int_value(row, "upgrade_level"),
             affinity=cls._safe_text(row.get("affinity")),
+            projection_version=cls._safe_text(row.get("projection_version")),
+            attack_power=cls._mapping_value(row, "attack_power"),
+            guard_absorption=cls._mapping_value(row, "guard_absorption"),
+            guard_boost=cls._float_value(row, "guard_boost"),
+            defense=cls._mapping_value(row, "defense"),
+            damage_negation=cls._mapping_value(row, "damage_negation"),
+            resistances=cls._mapping_value(row, "resistances"),
+            poise=cls._float_value(row, "poise"),
+            scaling_coefficients=cls._mapping_value(row, "scaling_coefficients"),
+            not_applicable_fields=tuple(row.get("not_applicable_fields") or ()),
+            source_refs=tuple(
+                source for value in row.get("source_refs") or ()
+                if (source := cls._source_ref(value)) is not None
+            ),
         )
 
     def _acquisition(self, row: Mapping[str, Any]) -> AcquisitionRecord:
@@ -1544,6 +1701,8 @@ class EntryDetailService:
             prerequisites=self._sequence_value(row, "prerequisites"),
             earliest_stage=self._safe_text(row.get("earliest_stage")),
             is_repeatable=self._optional_bool(row, "is_repeatable"),
+            game_version=self._safe_text(row.get("game_version")),
+            source_refs=self._sources_for_rows((row,)),
         )
 
     def _region_zh(self, region: str | None) -> str | None:
@@ -1634,16 +1793,20 @@ class EntryDetailService:
                 candidates = finder(name_en, limit=10)
             except (TypeError, ValueError):
                 candidates = ()
+            matches: list[Mapping[str, Any]] = []
             for candidate in candidates:
                 value = self._as_mapping(candidate)
                 if value is None:
                     continue
                 if normalized_types and self._text(value.get("entity_type")) not in normalized_types:
                     continue
-                name_zh = self._safe_text(value.get("name_zh"))
+                matches.append(value)
+            # Same-name locations/forms are not interchangeable, even when
+            # their translated display names happen to be identical.
+            if len(matches) == 1 and len(candidates) < 10:
+                name_zh = self._safe_text(matches[0].get("name_zh"))
                 if name_zh and name_zh.casefold() != name_en.casefold():
                     localized = name_zh
-                    break
         self._name_zh_cache[key] = localized
         return localized
 
@@ -1723,11 +1886,13 @@ class EntryDetailService:
             title += "（简体中文）"
         elif language == "en":
             title += "（英文）"
+        structured_fact = self._safe_mapping(row.get("structured_fact"))
+        upgrade_level = (structured_fact or {}).get("upgrade_level", row.get("upgrade_level"))
         return EvidenceItem(
             evidence_id=evidence_id,
             evidence_type=evidence_type,
             text=text,
-            structured_fact=self._safe_mapping(row.get("structured_fact")),
+            structured_fact=structured_fact,
             source_refs=raw_sources,
             game_version=self._safe_text(row.get("game_version")),
             strength=self._safe_text(row.get("strength")),
@@ -1743,6 +1908,13 @@ class EntryDetailService:
             context_excerpt=(text[:1200] if text else None),
             variant_labels=self._evidence_variant_labels(text, owner),
             complete_text=self._is_dialogue_row(row),
+            owner_entity_id=(
+                owner.entity_id if owner is not None
+                else self._safe_text(row.get("entity_id")) if evidence_type != "chunk"
+                else None
+            ),
+            series_id=self._safe_text(row.get("series_id")),
+            upgrade_level=upgrade_level if type(upgrade_level) is int else None,
         )
 
     def _evidence_related_entities(
@@ -2004,7 +2176,7 @@ class EntryDetailService:
         cls, items: tuple[EvidenceItem, ...]
     ) -> tuple[EvidenceItem, ...]:
         result: list[EvidenceItem] = []
-        indexes: dict[tuple[str, str, str, str], int] = {}
+        indexes: dict[tuple[str, ...], int] = {}
         for item in items:
             key = cls._evidence_dedup_key(item)
             if key is None or key not in indexes:
@@ -2030,7 +2202,7 @@ class EntryDetailService:
     @classmethod
     def _evidence_dedup_key(
         cls, item: EvidenceItem
-    ) -> tuple[str, str, str, str] | None:
+    ) -> tuple[str, ...] | None:
         if item.complete_text or item.evidence_kind not in {"物品说明", "游戏内文本"}:
             return None
         owner = item.related_entities[0] if item.related_entities else None
@@ -2048,6 +2220,12 @@ class EntryDetailService:
             item.language,
             owner.entity_id,
             body_key,
+            # Same words from another source or numeric context remain distinct.
+            json.dumps([source.model_dump(mode="json") for source in item.source_refs], sort_keys=True, ensure_ascii=False),
+            item.evidence_id if not item.source_refs else "",
+            item.game_version or "",
+            str(item.upgrade_level),
+            json.dumps(item.structured_fact, sort_keys=True, ensure_ascii=False),
         )
 
     def _select_stats(
@@ -2097,6 +2275,13 @@ class EntryDetailService:
                 base = shared_by_key.get(key) if row_context == request.context else None
                 merged.append(self._merge_stat_rows(base, row) if base else row)
             selected = merged
+        if any(row.get("projection_version") == EQUIPMENT_PROJECTION_VERSION for row in selected):
+            # A default detail renders one intrinsic variant, while all choices
+            # remain in the section metadata. Explicit selectors stay strict.
+            if request.upgrade_level is None:
+                selected = [row for row in selected if row.get("upgrade_level") in (None, 0)]
+            if request.affinity is None:
+                selected = [row for row in selected if row.get("affinity") in (None, "standard")]
         return selected
 
     @classmethod

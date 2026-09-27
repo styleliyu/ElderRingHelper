@@ -289,6 +289,15 @@ def build_parser() -> argparse.ArgumentParser:
     p22_vector_parser.add_argument(
         "--output-root", type=Path, default=Path("artifacts/rag")
     )
+    player_parser = subparsers.add_parser(
+        "benchmark-player", help="replay local P10 development cases without model calls"
+    )
+    player_parser.add_argument("--cases", type=Path, required=True)
+    player_parser.add_argument("--run-id", required=True)
+    player_parser.add_argument("--report-root", type=Path, default=Path("artifacts/rag/p10/baselines"))
+    player_parser.add_argument("--config", type=Path, default=Path("config/rag/local-full.toml"))
+    player_parser.add_argument("--output-root", type=Path, default=Path("artifacts/rag"))
+    player_parser.add_argument("--project-root", type=Path, default=Path.cwd())
     benchmark_parser = subparsers.add_parser(
         "benchmark-fts", help="benchmark the three P1 FTS5 candidates on the dev set"
     )
@@ -778,6 +787,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+
+    if args.command == "benchmark-player":
+        from elden_rag.evaluation.player_benchmark import run_player_benchmark
+
+        try:
+            report = run_player_benchmark(
+                cases_path=args.cases, report_root=args.report_root, run_id=args.run_id,
+                config_path=args.config, output_root=args.output_root,
+                project_root=args.project_root,
+            )
+        except (ValueError, OSError, RuntimeError):
+            print("player benchmark rejected: check local inputs, versions and unused run ID", file=sys.stderr)
+            return 2
+        print(json.dumps(report["metrics"], ensure_ascii=False))
+        return 0 if all(row["status"] in {"replayed", "feature_request_not_trial", "manual_journey_pending"} for row in report["results"]) else 1
 
     if args.command == "build-detail-v2":
         try:

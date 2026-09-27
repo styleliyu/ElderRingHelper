@@ -5,6 +5,7 @@ import { mountCraftingView } from "./crafting-view";
 import { mountRelationView } from "./relation-view";
 import { renderDetailSection, sourceSummary } from "./registry";
 import { entryHash } from "../router";
+import { revealQuestStage, restoreQuestPosition, type QuestPosition } from "./quest-navigation";
 import {
   parseDetailState,
   serializeDetailState,
@@ -19,6 +20,13 @@ interface EntryDetailPageOptions {
   query: URLSearchParams;
   navigate: (hash: string) => void;
   currentUrl: () => string;
+  returnSearchHash?: string;
+  returnToSearch?: () => void;
+  readQuestPosition?: () => QuestPosition | null;
+  writeQuestPosition?: (position: QuestPosition) => void;
+  openQuestEntry?: (hash: string) => void;
+  returnToQuest?: () => void;
+  updateQuestAnchor?: (anchor: string) => void;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -155,8 +163,15 @@ function createControls(state: DetailPageState): HTMLFormElement {
 function configureControls(form: HTMLFormElement, response: EntryDetailResponse): void {
   const kinds = new Set(response.sections.map((section) => section.kind));
   const hasWeapon = kinds.has("weapon");
-  const hasUpgradable = hasWeapon || kinds.has("armor") || kinds.has("equipment");
+  const weaponData = response.sections.find((section) => section.kind === "weapon")?.data as WeaponDetailData | null | undefined;
+  const levels = weaponData?.available_upgrade_levels;
+  const hasUpgradable = hasWeapon && (levels === undefined || levels.length > 0) || kinds.has("equipment");
   form.querySelector<HTMLElement>("[data-mechanic-control=upgrade]")!.hidden = !hasUpgradable;
+  const upgrade = form.elements.namedItem("upgrade");
+  if (upgrade instanceof HTMLInputElement) {
+    upgrade.max = String(levels?.length ? Math.max(...levels) : 25);
+    upgrade.placeholder = levels?.length ? "+0" : "";
+  }
   const weapon = response.sections.find((section) => section.kind === "weapon");
   const data = weapon?.data as WeaponDetailData | null | undefined;
   const affinities = data?.available_affinities ?? [];
@@ -167,7 +182,7 @@ function configureControls(form: HTMLFormElement, response: EntryDetailResponse)
   if (select) {
     const selected = select.value;
     select.replaceChildren();
-    const all = element("option", undefined, "全部质变");
+    const all = element("option", undefined, data?.stats.some((stat) => stat.projection_version === "p10-equipment-v1") ? "默认普通" : "全部质变");
     all.value = "";
     select.append(all);
     for (const value of affinities) {
@@ -279,6 +294,59 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
   let disposeWidgets: (() => void) | null = null;
   let requestSequence = 0;
   const controls = createControls(state);
+  let renderedResponse: EntryDetailResponse | null = null;
+  let activeStage: string | null = null;
+  let restoringQuest = false;
+  let positionTimer: ReturnType<typeof setTimeout> | null = null;
+  const saveQuestPosition = (): void => {
+    const disclosure = container.querySelector<HTMLDetailsElement>("details[data-section-kind=questline]");
+    if (!renderedResponse || !disclosure || disposed || restoringQuest) return;
+    const focus = document.activeElement instanceof HTMLElement && disclosure.contains(document.activeElement) ? document.activeElement : null;
+    options.writeQuestPosition?.({
+      entityId: options.entityId, buildId: renderedResponse.build_id,
+      dataVersion: renderedResponse.data_version ?? null, profile: renderedResponse.profile,
+      open: disclosure.open, stage: activeStage, focusId: focus?.id || null, scrollY: window.scrollY,
+    });
+  };
+  const scrollPosition = (): void => {
+    if (container.querySelector<HTMLDetailsElement>("details[data-section-kind=questline]")?.open) {
+      const stages = [...container.querySelectorAll<HTMLElement>(".questline-stage")];
+      const closest = stages.filter((stage) => stage.getBoundingClientRect().top <= 120).at(-1) ?? stages[0];
+      if (closest) activeStage = closest.id;
+    }
+    // Smooth scrolling fires every frame. Bound history writes so browser
+    // navigation throttling cannot suppress the next entity jump.
+    if (positionTimer === null) positionTimer = setTimeout(() => {
+      positionTimer = null;
+      saveQuestPosition();
+    }, 200);
+  };
+  const questClick = (event: MouseEvent): void => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.defaultPrevented) return;
+    const target = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a") : null;
+    if (!target || !container.contains(target)) return;
+    if (target.dataset.questAnchor) {
+      event.preventDefault();
+      activeStage = target.dataset.questAnchor;
+      if (revealQuestStage(container, activeStage)) {
+        // Keep a stable link without adding one history item per directory click.
+        pageQuery.set("anchor", activeStage);
+        options.updateQuestAnchor?.(activeStage);
+        saveQuestPosition();
+      }
+    } else if (target.classList.contains("questline-link")) {
+      activeStage = target.closest<HTMLElement>(".questline-stage")?.id ?? activeStage;
+      saveQuestPosition();
+      if (options.openQuestEntry) {
+        event.preventDefault();
+        options.openQuestEntry(target.hash);
+      }
+    }
+  };
+  container.addEventListener("click", questClick);
+  container.addEventListener("toggle", saveQuestPosition, true);
+  container.addEventListener("focusin", saveQuestPosition);
+  window.addEventListener("scroll", scrollPosition, { passive: true });
   const actions = controls.querySelector(".detail-control-actions");
   if (actions) {
     const copy = element("button", "button button--quiet", "复制当前链接");
@@ -349,8 +417,33 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
       state = next;
       const widgetRoots = renderResponse(container, controls, response);
+      renderedResponse = response;
+      if (options.returnToQuest) {
+        const backToQuest = element("button", "text-link quest-return", "← 返回支线步骤");
+        backToQuest.type = "button";
+        backToQuest.addEventListener("click", options.returnToQuest);
+        container.querySelector(".entry-back")?.after(backToQuest);
+      }
+      const back = container.querySelector<HTMLAnchorElement>(".entry-back");
+      if (back) {
+        back.href = options.returnSearchHash ?? "#/search";
+        back.addEventListener("click", (event) => {
+          if (options.returnToSearch && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.button === 0) {
+            event.preventDefault();
+            options.returnToSearch();
+          }
+        });
+      }
       const anchor = pageQuery.get("anchor");
-      if (anchor) document.getElementById(anchor)?.scrollIntoView({ block: "start" });
+      const questPosition = options.readQuestPosition?.();
+      restoringQuest = true;
+      const restored = restoreQuestPosition(container, response, questPosition);
+      if (restored) activeStage = questPosition?.stage ?? null;
+      if (!restored && anchor) {
+        activeStage = anchor;
+        if (!revealQuestStage(container, anchor)) document.getElementById(anchor)?.scrollIntoView({ block: "start" });
+      }
+      restoringQuest = false;
       const widgetDisposers: (() => void)[] = [];
       if (widgetRoots.relations) {
         widgetDisposers.push(mountRelationView(widgetRoots.relations, {
@@ -411,6 +504,11 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
   void run(state);
   return () => {
     disposed = true;
+    if (positionTimer !== null) clearTimeout(positionTimer);
+    container.removeEventListener("click", questClick);
+    container.removeEventListener("toggle", saveQuestPosition, true);
+    container.removeEventListener("focusin", saveQuestPosition);
+    window.removeEventListener("scroll", scrollPosition);
     requestController?.abort();
     disposeWidgets?.();
   };

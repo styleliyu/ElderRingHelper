@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import shutil
 from pathlib import Path
 
 from elden_rag.storage import DetailReadOnlyRepository, DetailSQLiteBuilder
@@ -15,13 +17,25 @@ QUEST_ROOT = REPO_ROOT / "artifacts" / "rag" / "p9-questlines-p3-t3-check"
 
 
 def test_p3_quest_projection_is_stored_and_read_in_order(tmp_path: Path) -> None:
+    quest_root = tmp_path / "quest-input"
+    shutil.copytree(QUEST_ROOT, quest_root)
+    stage = next(json.loads(line) for line in (quest_root / "quest_stages.jsonl").read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["stage_id"] == "er:quest:latenna:stage:s4")
+    text = stage["next_zh"]
+    label = "古龙岩失色锻造石"
+    start = text.index(label)
+    mention = {"stage_id": stage["stage_id"], "field_path": "next_zh", "start": start, "end": start + len(label),
+        "label": label, "entity_id": "er:goods:10168", "mapping_status": "mapped",
+        "evidence_ids": [item["evidence_id"] for item in stage["field_evidence"] if item["field_path"] == "next_zh"],
+        "review_status": "reviewed", "text_sha256": hashlib.sha256(text.encode()).hexdigest()}
+    (quest_root / "quest_mentions.jsonl").write_text(json.dumps(mention, ensure_ascii=False) + "\n", encoding="utf-8")
     result = DetailSQLiteBuilder(
         p0_root=P0_ROOT,
         documents_path=DOCUMENTS,
         schema_path=P0_SCHEMA,
         rag_build_dir=RAG_BUILD,
-        output_root=tmp_path,
-        quest_root=QUEST_ROOT,
+        output_root=tmp_path / "detail",
+        quest_root=quest_root,
     ).build()
 
     assert result.manifest.counts["questlines"] == 41
@@ -31,7 +45,9 @@ def test_p3_quest_projection_is_stored_and_read_in_order(tmp_path: Path) -> None
     assert result.manifest.quest_input_manifest is not None
     assert str(QUEST_ROOT) not in json.dumps(result.manifest.model_dump(mode="json"))
 
-    with DetailReadOnlyRepository.open_current(tmp_path) as repository:
+    with DetailReadOnlyRepository.open_current(tmp_path / "detail") as repository:
+        assert repository.quest_mentions_for_stage(stage["stage_id"]) == (mention,)
+        assert repository.counts()["quest_mentions"] == 1
         assert repository.questline_storage_status() == "available"
         assert repository.questline_status_for_character("er:npc:122000") == "available"
         questlines = repository.questlines_for_character("er:npc:122000")

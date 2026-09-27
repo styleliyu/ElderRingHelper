@@ -140,6 +140,7 @@ export interface SearchEvidence {
 }
 
 export interface SearchResult {
+  preview?: { text: string; evidence_ids: string[]; kind: "description" | "effect" | "context" } | null;
   group_id: string;
   entity_id: string;
   entity_type: string;
@@ -162,6 +163,7 @@ export interface SearchGroup {
 }
 
 export interface SearchResponse {
+  ordered_result_ids?: string[] | null;
   schema_version: string;
   build_id: string;
   status: "ok" | "no_results" | "ambiguous";
@@ -245,6 +247,32 @@ export interface DetailStat {
   status_buildup?: Record<string, unknown> | null;
   upgrade_level?: number | null;
   affinity?: string | null;
+  projection_version?: string | null;
+  attack_power?: Record<string, number | null> | null;
+  guard_absorption?: Record<string, number | null> | null;
+  guard_boost?: number | null;
+  defense?: Record<string, number | null> | null;
+  damage_negation?: Record<string, number | null> | null;
+  resistances?: Record<string, number | null> | null;
+  poise?: number | null;
+  scaling_coefficients?: Record<string, number | null> | null;
+  not_applicable_fields?: string[];
+  source_refs?: DetailSourceReference[];
+}
+
+export interface EnemyStat {
+  variant_id: string;
+  value_scope: "npc_base";
+  phase: string | null;
+  cycle: number | null;
+  multiplayer: string | null;
+  regions: string[];
+  hp: number | null;
+  stance: number | null;
+  damage_negation: Record<string, number | null>;
+  resistances: Record<string, { state: "known" | "immune" | "unknown"; threshold: number | null }>;
+  limitations: string[];
+  source_refs: DetailSourceReference[];
 }
 
 export interface WeaponDetailData {
@@ -253,6 +281,7 @@ export interface WeaponDetailData {
   supports_affinity?: boolean;
   available_affinities?: string[];
   available_contexts?: DetailContextValue[];
+  available_upgrade_levels?: number[];
   stats: DetailStat[];
 }
 
@@ -316,6 +345,9 @@ export interface DropRelationData {
 }
 
 export interface EvidenceItem {
+  owner_entity_id?: string | null;
+  series_id?: string | null;
+  upgrade_level?: number | null;
   evidence_id: string;
   evidence_type: string;
   text?: string | null;
@@ -416,6 +448,16 @@ export interface QuestTransitionData {
   field_evidence: QuestEvidence[];
 }
 
+export interface QuestMention {
+  field_path: string;
+  start: number;
+  end: number;
+  label: string;
+  entity_id?: string | null;
+  mapping_status: "mapped" | "unmapped" | "ambiguous";
+  evidence_ids: string[];
+}
+
 export interface QuestStageData {
   stage_id: string;
   display_order: number;
@@ -437,6 +479,7 @@ export interface QuestStageData {
   rewards: QuestRewardData[];
   transitions: QuestTransitionData[];
   field_evidence: QuestEvidence[];
+  mentions?: QuestMention[];
 }
 
 export interface QuestlineData {

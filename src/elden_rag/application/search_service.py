@@ -8,6 +8,7 @@ import inspect
 from pathlib import Path
 import json
 import time
+import unicodedata
 from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -251,6 +252,12 @@ class EvidenceView(_Model):
     publicly_releasable: bool | None = None
 
 
+class ResultPreview(_Model):
+    text: str
+    evidence_ids: list[str]
+    kind: Literal["description", "effect", "context"]
+
+
 class ResultView(_Model):
     group_id: str
     entity_id: str
@@ -265,6 +272,7 @@ class ResultView(_Model):
     canonical_key: str | None = None
     hit_channels: list[str] = Field(default_factory=list)
     source_refs: list[dict[str, Any]] = Field(default_factory=list)
+    preview: ResultPreview | None = None
 
 
 class ResultGroup(_Model):
@@ -289,6 +297,7 @@ class SearchResponse(_Model):
     backend: str | None = None
     channel_latency_ms: dict[str, float] = Field(default_factory=dict)
     degraded_reason: str | None = None
+    ordered_result_ids: list[str] | None = None
 
 
 class EntityResponse(_Model):
@@ -344,10 +353,12 @@ class SearchService:
         quest_search_enabled: bool | None = None,
         quest_projection_repository: ReadOnlyRepository | None = None,
         owns_quest_projection_repository: bool = False,
+        player_results_enabled: bool = True,
     ) -> None:
         if profile is Profile.PUBLIC_DEMO and not repository.public_only:
             raise ValueError("public-demo requires a public-only repository")
         self.repository = repository
+        self.player_results_enabled = player_results_enabled
         self.quest_projection_repository = quest_projection_repository or repository
         self.profile = profile
         self._owns_repository = owns_repository
@@ -402,6 +413,7 @@ class SearchService:
         reuse_hydrated_evidence: bool = True,
         quest_enabled: bool | None = None,
         quest_search_enabled: bool | None = None,
+        player_results_enabled: bool | None = None,
     ) -> "SearchService":
         quest_projection_repository: ReadOnlyRepository | None = None
         owns_quest_projection_repository = False
@@ -410,6 +422,8 @@ class SearchService:
             profile = Profile.LOCAL_FULL
         else:
             config = load_config(config_path)
+            if player_results_enabled is None:
+                player_results_enabled = config.search.player_results_enabled
             profile = config.profile
             if quest_enabled is None:
                 quest_enabled = config.search.quest_enabled
@@ -473,6 +487,7 @@ class SearchService:
                     vector_retriever = None
             active = cls(
                 repository,
+                player_results_enabled=player_results_enabled is not False,
                 profile=profile,
                 owns_repository=True,
                 hybrid_engine=hybrid_engine,
@@ -488,6 +503,7 @@ class SearchService:
             return active
         return cls(
             repository,
+            player_results_enabled=player_results_enabled is not False,
             profile=profile,
             owns_repository=True,
             detailed_timing=detailed_timing,
@@ -1081,6 +1097,29 @@ class SearchService:
                 candidate.entity_id: self.repository.get_entity(candidate.entity_id)
                 for candidate in all_candidates
             }
+        if self.player_results_enabled:
+            # Reuse verified equality aliases and entity names, never body text.
+            exact_ids = {
+                str(row["entity_id"])
+                for row in self.repository.find_alias_matches(request.normalized_query, limit=10000)
+            }
+            query_key = unicodedata.normalize("NFKC", request.normalized_query).casefold()
+
+            def player_rank(candidate: Any) -> Any:
+                entity = entities.get(candidate.entity_id) or {}
+                names = [
+                    unicodedata.normalize("NFKC", str(entity.get(key) or "")).casefold()
+                    for key in ("name_zh", "name_en")
+                ]
+                tier = 3 if candidate.entity_id in exact_ids or query_key in names else (
+                    2 if query_key and any(query_key in name for name in names) else 1
+                )
+                # Keep the established order within each player-facing tier.
+                return replace(candidate, diagnostics={
+                    **candidate.diagnostics, "player_name_tier": tier,
+                })
+
+            main_candidates = tuple(player_rank(item) for item in main_candidates)
         folded = fold_candidates(
             main_candidates,
             entities,
@@ -1092,6 +1131,8 @@ class SearchService:
             form_anchor_ids=form_boundary_ids,
         )
         grouped: dict[str, tuple[Any, ...]] = folded.by_type()
+        if self.player_results_enabled:
+            grouped = {"__main__": folded.groups}
         if weak_folded.groups:
             grouped["__weak__"] = weak_folded.groups
         page = paginate_groups(
@@ -1099,7 +1140,16 @@ class SearchService:
             limit_per_group=request.limit_per_group,
             cursor=request.cursor,
             build_id=self.build_id,
-            filter_hash_value=filter_hash(request),
+            filter_hash_value=(
+                filter_hash({"request": filter_hash(request), "ranking": "p10-player-v1"})
+                if self.player_results_enabled else filter_hash(request)
+            ),
+            key=(
+                lambda item: (-max(
+                    variant.candidate.diagnostics.get("player_name_tier", 1)
+                    for variant in item.variants
+                ), *item.representative.sort_key, item.group_id)
+            ) if self.player_results_enabled else None,
         )
         timing.end("folding_and_pagination", folding_started)
         result_groups: list[ResultGroup] = []
@@ -1124,11 +1174,18 @@ class SearchService:
         )
         for name, group_page in page.groups.items():
             projected = [
-                self._project_result(item, evidence_map=evidence_map)
+                self._project_result(item, evidence_map=evidence_map, entity=entities.get(item.entity_id))
                 for item in group_page.items
             ]
             if name == "__weak__":
                 weak_results = projected
+            elif name == "__main__":
+                for entity_type, items in folded.by_type().items():
+                    results = [item for item in projected if item.entity_type == entity_type]
+                    if results:
+                        result_groups.append(ResultGroup(
+                            name=entity_type, total=len(items), results=results,
+                        ))
             else:
                 result_groups.append(
                     ResultGroup(name=name, total=group_page.total, results=projected)
@@ -1188,6 +1245,10 @@ class SearchService:
             weak_total=weak_folded.total,
             weak_results=weak_results,
             next_cursor=page.next_cursor,
+            ordered_result_ids=(
+                [item.entity_id for item in page.groups["__main__"].items]
+                if self.player_results_enabled else None
+            ),
             retrieval_profile="hybrid" if active_hybrid else "p1",
             backend=backend,
             channel_latency_ms=channel_latency_ms,
@@ -1642,6 +1703,7 @@ class SearchService:
         group: Any,
         *,
         evidence_map: Mapping[str, Mapping[str, Any]] | None = None,
+        entity: Mapping[str, Any] | None = None,
     ) -> ResultView:
         candidate = group.representative
         evidence = [
@@ -1693,7 +1755,38 @@ class SearchService:
             canonical_key=group.group_id,
             hit_channels=hit_channels,
             source_refs=source_refs,
+            preview=self._result_preview(entity, projected_evidence, evidence_map or {}),
         )
+
+    @staticmethod
+    def _result_preview(
+        entity: Mapping[str, Any] | None,
+        evidence: list[EvidenceView],
+        rows: Mapping[str, Mapping[str, Any]],
+    ) -> ResultPreview | None:
+        """Only an entity's own description, supported by accessible text.
+
+        A linked chunk can mention several entities; that association alone
+        cannot turn another item's skill or dialogue into this one's summary.
+        """
+        if not entity:
+            return None
+        description = str(entity.get("description") or "").strip()
+        if not description:
+            return None
+        entity_id = str(entity.get("entity_id") or "")
+        for item in evidence:
+            row = rows.get(item.evidence_id, {})
+            if (
+                _evidence_supports_entity(row, entity_id)
+                and item.text and description in item.text
+            ):
+                summary = " ".join(description.split("\n\n", 1)[0].split())
+                return ResultPreview(
+                    text=summary[:257] + "…" if len(summary) > 260 else summary,
+                    evidence_ids=[item.evidence_id], kind="description",
+                )
+        return None
 
     def _projection_evidence_map(
         self,

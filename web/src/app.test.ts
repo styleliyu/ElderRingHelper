@@ -4,6 +4,28 @@ import { ApiClient } from "./api/client";
 import { createApp } from "./app";
 
 describe("application shell", () => {
+  it("restores a search from detail with no search request and restores history focus", async () => {
+    window.history.replaceState(null, "", "#/search?type=weapon&q=moon");
+    const api = new ApiClient({ mode: "fixture" });
+    const search = vi.spyOn(api, "search");
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    await vi.waitFor(() => expect(root.querySelector(".result-link")).not.toBeNull());
+    const link = root.querySelector<HTMLAnchorElement>(".result-link")!;
+    link.focus();
+    window.history.pushState(null, "", link.href);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    await vi.waitFor(() => expect(root.querySelector(".entry-back")).not.toBeNull());
+    root.querySelector<HTMLAnchorElement>(".entry-back")!.click();
+    await vi.waitFor(() => expect(root.querySelector(".result-link")).not.toBeNull());
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(document.activeElement?.id).toBe(link.id);
+    expect(root.querySelector<HTMLInputElement>("[name=entity_type][value=weapon]")?.checked).toBe(true);
+    expect(scroll).toHaveBeenCalled();
+    dispose(); scroll.mockRestore();
+  });
   it("renders semantic navigation and all state fixtures", async () => {
     window.location.hash = "#/search?fixture=states";
     const root = document.createElement("div");

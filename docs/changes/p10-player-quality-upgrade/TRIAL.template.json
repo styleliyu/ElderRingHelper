@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "record_id": "",
+  "session_id": "",
+  "problem_group": "",
+  "source_kind": "self_trial",
+  "prompt_mode": "task_guided",
+  "occurred_on": "",
+  "query": "",
+  "task_goal": "",
+  "observed_outcome": "uncertain",
+  "outcome_notes": "",
+  "attempt_order": 1,
+  "code_revision": "",
+  "build_id": "",
+  "profile": "local-full",
+  "config_sha256": {
+    "profile": "",
+    "ranking": "",
+    "lexical": ""
+  },
+  "result_refs": []
+}

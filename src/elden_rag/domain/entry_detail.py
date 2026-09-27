@@ -81,6 +81,7 @@ DetailSectionKind: TypeAlias = Literal[
     "generic",
     "skill",
     "questline",
+    "enemy",
 ]
 
 
@@ -241,6 +242,48 @@ class DetailStat(DetailModel):
     status_buildup: dict[str, Any] | None = None
     upgrade_level: int | None = None
     affinity: str | None = None
+    projection_version: str | None = None
+    attack_power: dict[str, float | None] | None = None
+    guard_absorption: dict[str, float | None] | None = None
+    guard_boost: float | None = None
+    defense: dict[str, float | None] | None = None
+    damage_negation: dict[str, float | None] | None = None
+    resistances: dict[str, float | None] | None = None
+    poise: float | None = None
+    scaling_coefficients: dict[str, float | None] | None = None
+    not_applicable_fields: tuple[str, ...] = ()
+    source_refs: tuple[DetailSourceRef, ...] = ()
+
+
+class EnemyResistance(DetailModel):
+    state: Literal["known", "immune", "unknown"]
+    threshold: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_threshold(self) -> "EnemyResistance":
+        if (self.state == "known") != (self.threshold is not None):
+            raise ValueError("only a known resistance carries a numeric threshold")
+        return self
+
+
+class EnemyStat(DetailModel):
+    variant_id: str = Field(min_length=1)
+    value_scope: Literal["npc_base"] = "npc_base"
+    phase: str | None = None
+    cycle: int | None = Field(default=None, ge=0)
+    multiplayer: str | None = None
+    regions: tuple[str, ...] = ()
+    hp: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    stance: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    damage_negation: dict[str, float | None]
+    resistances: dict[str, EnemyResistance]
+    limitations: tuple[str, ...] = ()
+    source_refs: tuple[DetailSourceRef, ...] = Field(min_length=1)
+
+
+class EnemyData(DetailModel):
+    projection_version: Literal["p10-enemy-v1"] = "p10-enemy-v1"
+    stats: tuple[EnemyStat, ...] = Field(min_length=1)
 
 
 class WeaponData(DetailModel):
@@ -249,6 +292,7 @@ class WeaponData(DetailModel):
     supports_affinity: bool = False
     available_affinities: tuple[str, ...] = ()
     available_contexts: tuple[DetailDataContext, ...] = ()
+    available_upgrade_levels: tuple[int, ...] = ()
     stats: tuple[DetailStat, ...] = ()
 
     @property
@@ -298,10 +342,12 @@ class AcquisitionRecord(DetailModel):
     location_zh: str | None = None
     acquisition_type: str = Field(min_length=1)
     source_entity_id: str | None = None
-    requirements: dict[str, Any] | None = None
+    requirements: dict[str, Any] | tuple[Any, ...] | None = None
     prerequisites: tuple[Any, ...] | None = None
     earliest_stage: str | None = None
     is_repeatable: bool | None = None
+    game_version: str | None = None
+    source_refs: tuple[DetailSourceRef, ...] = ()
 
 
 class AcquisitionData(DetailModel):
@@ -358,6 +404,9 @@ class EvidenceItem(DetailModel):
     merged_evidence_count: int = Field(default=1, ge=1)
     variant_labels: tuple[str, ...] = ()
     complete_text: bool = False
+    owner_entity_id: str | None = None
+    series_id: str | None = None
+    upgrade_level: int | None = None
 
 
 class EvidenceData(DetailModel):
@@ -542,6 +591,29 @@ class QuestTransitionData(DetailModel):
     field_evidence: tuple[QuestEvidence, ...] = ()
 
 
+class QuestMention(DetailModel):
+    """Reviewed, half-open Unicode code point span in an unchanged quest field."""
+
+    field_path: str = Field(pattern=r"^(?:recap|next|hint|warning)_(?:zh|en)$|^(?:conditions|state_changes)\.\d+\.summary_(?:zh|en)$")
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(gt=0)
+    label: str = Field(min_length=1)
+    entity_id: str | None = Field(default=None, pattern=r"^(?:er|demo):[^:]+:.+$")
+    mapping_status: Literal["mapped", "unmapped", "ambiguous"]
+    evidence_ids: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_span(self) -> "QuestMention":
+        if self.end <= self.start or self.end - self.start != len(self.label):
+            raise ValueError("mention span must match label code point length")
+        if self.mapping_status == "mapped":
+            if not self.entity_id or not self.evidence_ids:
+                raise ValueError("mapped mentions require an entity and evidence")
+        elif self.entity_id is not None:
+            raise ValueError("unresolved mentions cannot choose an entity")
+        return self
+
+
 class QuestStageData(DetailModel):
     stage_id: str = Field(min_length=1)
     display_order: int = Field(ge=0)
@@ -563,6 +635,7 @@ class QuestStageData(DetailModel):
     rewards: tuple[QuestRewardData, ...] = ()
     transitions: tuple[QuestTransitionData, ...] = ()
     field_evidence: tuple[QuestEvidence, ...] = ()
+    mentions: tuple[QuestMention, ...] = ()
 
 
 class QuestlineData(DetailModel):
@@ -603,6 +676,11 @@ class DetailSectionBase(DetailModel):
 class QuestlineSection(DetailSectionBase):
     kind: Literal["questline"] = "questline"
     data: QuestlineData | None = None
+
+
+class EnemySection(DetailSectionBase):
+    kind: Literal["enemy"] = "enemy"
+    data: EnemyData | None = None
 
 
 class OverviewSection(DetailSectionBase):
@@ -690,6 +768,7 @@ EntryDetailSection: TypeAlias = Annotated[
     | GenericSection
     | SkillSection
     | DropRelationSection
+    | EnemySection
     | QuestlineSection,
     Field(discriminator="kind"),
 ]
@@ -759,6 +838,10 @@ __all__ = [
     "EntrySource",
     "EquipmentData",
     "EquipmentSection",
+    "EnemyResistance",
+    "EnemyStat",
+    "EnemyData",
+    "EnemySection",
     "EvidenceData",
     "EvidenceItem",
     "EvidenceRelatedEntity",

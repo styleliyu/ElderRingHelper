@@ -265,3 +265,59 @@ def test_rest_and_mcp_share_the_quest_gate(enabled):
     result = asyncio.run(call())
     assert not result.is_error
     assert any(s["kind"] == "questline" for s in result.structured_content["data"]["sections"]) is enabled
+
+
+def _with_mentions():
+    import hashlib
+    service = _quest_repository()
+    stage = service.repository.quest_stages_for_quest("")[0]
+    stage["next_zh"] = "  🐺前往测试地点。  "
+    stage["field_evidence"].append(_evidence("next_zh"))
+    record = dict(field_path="next_zh", start=5, end=9, label="测试地点", entity_id="er:place:1",
+        mapping_status="mapped", evidence_ids=[_evidence("next_zh")["evidence_id"]], review_status="reviewed",
+        text_sha256=hashlib.sha256(stage["next_zh"].encode()).hexdigest())
+    service.repository.quest_mentions_for_stage = lambda stage_id: (record,)
+    return service, stage, record
+
+
+def test_mentions_keep_original_text_and_unicode_offsets_in_rest():
+    from fastapi.testclient import TestClient
+    from elden_rag.interfaces.api import create_app
+    service, stage, _ = _with_mentions()
+    with TestClient(create_app(service, detail_enabled=True, mcp_enabled=False)) as client:
+        response = client.get("/v1/entries/er:npc:1/detail?include=questline")
+    assert response.status_code == 200
+    output = response.json()["sections"][0]["data"]["stages"][0]
+    assert output["next_zh"] == stage["next_zh"]
+    assert output["mentions"][0]["start"] == 5
+    assert output["mentions"][0]["label"] == "测试地点"
+
+
+@pytest.mark.parametrize("case", ["stale", "missing_entity", "bad_evidence", "bad_offset", "unreviewed", "profile_denied"])
+def test_runtime_drops_unsafe_mentions_and_does_not_create_fallback_links(case):
+    service, stage, record = _with_mentions()
+    if case == "stale":
+        stage["next_zh"] += "变更"
+    elif case == "missing_entity":
+        record["entity_id"] = "er:place:404"
+    elif case == "bad_evidence":
+        record["evidence_ids"] = ["missing"]
+    elif case == "bad_offset":
+        record["start"] = "malformed"
+    elif case == "unreviewed":
+        record["review_status"] = "pending"
+    elif case == "profile_denied":
+        service.profile = "public-demo"
+        service.repository.public_only = True
+        service.repository.get_entities_many = lambda ids: {"er:npc:1": {"name_zh": "测试人物"}}
+    output = next(section for section in EntryDetailService(service).get_detail("er:npc:1").sections if section.kind == "questline")
+    assert output.data.stages[0].mentions == ()
+    if case == "profile_denied":
+        assert output.data.stages[0].locations == ()
+
+
+def test_runtime_does_not_pick_first_conflicting_span_target():
+    service, _, record = _with_mentions()
+    service.repository.quest_mentions_for_stage = lambda stage_id: (record, {**record, "entity_id": "er:goods:1"})
+    output = next(section for section in EntryDetailService(service).get_detail("er:npc:1").sections if section.kind == "questline")
+    assert output.data.stages[0].mentions == ()

@@ -29,6 +29,7 @@ from elden_rag.domain.detail_mechanics import (
     ParamSourceRef,
 )
 from elden_rag.domain.p0 import Entity
+from elden_rag.ingest.equipment import project_equipment
 
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -90,6 +91,8 @@ PARAM_IMPORT_WHITELIST: dict[str, frozenset[str]] = {
             "staminaConsumptionRate",
             "isEnhance",
             "isCustom",
+            "gemMountType",
+            "disableGemAttr",
             "isDualBlade",
             "enableMagic",
             "enableMiracle",
@@ -325,6 +328,7 @@ PARAM_IMPORT_WHITELIST: dict[str, frozenset[str]] = {
             "freezeAttackPower",
             "sleepAttackPower",
             "madnessAttackPower",
+            "curseAttackPower",
             "registPoizonChangeRate",
             "registDiseaseChangeRate",
             "registBloodChangeRate",
@@ -512,12 +516,12 @@ def _parse_scalar(raw: str | None, type_name: str | None = None) -> Any:
     return int(number) if number.is_integer() else number
 
 
-def _read_param_table(name: str, path: Path, expected_sha256: str) -> _ParamTable:
+def _read_param_table(name: str, path: Path, expected_sha256: str, *, allowed: frozenset[str] | None = None) -> _ParamTable:
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError) as exc:
         raise DetailParamImportError(f"cannot parse {name}: {exc}") from exc
-    allowed = PARAM_IMPORT_WHITELIST[name]
+    allowed = PARAM_IMPORT_WHITELIST[name] if allowed is None else allowed
     definitions = {
         str(field.attrib.get("name")): field.attrib
         for field in root.findall("./fields/field")
@@ -892,6 +896,8 @@ class DetailParamImporter:
         else:  # pragma: no cover - table names are fixed by the allow-list
             raise DetailParamImportError(f"unsupported detail table: {table_name}")
         refs = self._unique_refs(refs)
+        if kind in {"weapon", "shield", "ammo", "armor"}:
+            computed["equipment"] = project_equipment(row, kind, self._tables, self._source_ref)
         return (
             _safe_projection(base),
             _safe_projection(multipliers),

@@ -23,6 +23,8 @@ from elden_rag.domain.p0 import (
     QuestTransition,
     Questline,
 )
+from elden_rag.domain.quest_text import mention_text, stage_evidence
+from elden_rag.ingest.quest_mentions import QuestMentionRecord, entity_names, name_key
 
 
 RecordT = TypeVar("RecordT", bound=BaseModel)
@@ -64,6 +66,7 @@ class QuestDetailImport:
     quest_stages: tuple[QuestStage, ...] = ()
     quest_transitions: tuple[QuestTransition, ...] = ()
     quest_dialogue_links: tuple[QuestDialogueLink, ...] = ()
+    quest_mentions: tuple[QuestMentionRecord, ...] = ()
     input_manifest: dict[str, Any] = field(default_factory=dict)
     source_artifacts: tuple[dict[str, Any], ...] = ()
     quality_report: dict[str, Any] | None = None
@@ -79,6 +82,7 @@ class QuestDetailImport:
             "quest_stages": len(self.quest_stages),
             "quest_transitions": len(self.quest_transitions),
             "quest_dialogue_links": len(self.quest_dialogue_links),
+            "quest_mentions": len(self.quest_mentions),
         }
 
     @property
@@ -118,6 +122,7 @@ class QuestDetailImporter:
             raise QuestDetailImportError(f"quest projection directory does not exist: {self.root}")
 
         loaded: dict[str, tuple[BaseModel, ...]] = {}
+        entities = tuple(entities)
         file_descriptors: dict[str, dict[str, Any]] = {}
         for role, filename, model in _JSONL_FILES:
             path = self.root / filename
@@ -126,6 +131,11 @@ class QuestDetailImporter:
             records = self._read_jsonl(path, model)
             loaded[role] = records
             file_descriptors[filename] = self._file_descriptor(path, len(records))
+
+        mentions_path = self.root / "quest_mentions.jsonl"
+        mentions = self._read_jsonl(mentions_path, QuestMentionRecord) if mentions_path.is_file() else ()
+        if mentions_path.is_file():
+            file_descriptors[mentions_path.name] = self._file_descriptor(mentions_path, len(mentions))
 
         quality_report = self._read_quality_report(file_descriptors)
         for filename in _OPTIONAL_AUDIT_FILES:
@@ -162,12 +172,14 @@ class QuestDetailImporter:
             entities=tuple(entities),
             document_ids=frozenset(str(value) for value in document_ids),
         )
+        self._validate_mentions(mentions, stages, entities)
 
         counts = {
             "questlines": len(questlines),
             "quest_stages": len(stages),
             "quest_transitions": len(transitions),
             "quest_dialogue_links": len(dialogue_links),
+            "quest_mentions": len(mentions),
         }
         manifest: dict[str, Any] = {
             "enabled": True,
@@ -187,6 +199,7 @@ class QuestDetailImporter:
             quest_stages=stages,  # type: ignore[arg-type]
             quest_transitions=transitions,  # type: ignore[arg-type]
             quest_dialogue_links=dialogue_links,  # type: ignore[arg-type]
+            quest_mentions=tuple(sorted(mentions, key=lambda item: (item.stage_id, item.field_path, item.start))),
             input_manifest=manifest,
             source_artifacts=tuple(
                 {"path": f"quest/{filename}", **descriptor}
@@ -200,6 +213,7 @@ class QuestDetailImporter:
         "quest_stages",
         "quest_transitions",
         "quest_dialogue_links",
+        "quest_mentions",
     )
 
     @staticmethod
@@ -272,6 +286,47 @@ class QuestDetailImporter:
             raise QuestDetailImportError(
                 f"duplicate {role} IDs: {', '.join(sorted(duplicates)[:5])}"
             )
+
+    @staticmethod
+    def _validate_mentions(
+        mentions: tuple[QuestMentionRecord, ...],
+        stages: tuple[QuestStage, ...],
+        entities: tuple[Entity, ...],
+    ) -> None:
+        if not mentions:
+            return
+        stage_by_id = {stage.stage_id: stage.model_dump(mode="json") for stage in stages}
+        entity_by_id = {entity.entity_id: entity for entity in entities}
+        names: dict[str, set[str]] = {}
+        for entity in entities:
+            for name in entity_names(entity.model_dump(mode="json")):
+                names.setdefault(name_key(name), set()).add(entity.entity_id)
+        ends: dict[tuple[str, str], int] = {}
+        for mention in sorted(mentions, key=lambda item: (item.stage_id, item.field_path, item.start)):
+            stage = stage_by_id.get(mention.stage_id)
+            text = mention_text(stage or {}, mention.field_path)
+            if text is None or text[mention.start:mention.end] != mention.label:
+                raise QuestDetailImportError("mention span does not match original field")
+            if hashlib.sha256(text.encode("utf-8")).hexdigest() != mention.text_sha256:
+                raise QuestDetailImportError("mention text fingerprint changed")
+            key = (mention.stage_id, mention.field_path)
+            if mention.start < ends.get(key, 0):
+                raise QuestDetailImportError("overlapping or duplicate quest mentions")
+            ends[key] = mention.end
+            evidence = stage_evidence(stage)
+            if not mention.evidence_ids or any(value not in evidence for value in mention.evidence_ids):
+                raise QuestDetailImportError("mention requires known, sourced stage evidence")
+            parts = mention.field_path.split(".")
+            owner = stage if len(parts) == 1 else stage[parts[0]][int(parts[1])]
+            text_evidence = {item["evidence_id"] for item in owner["field_evidence"] if item["field_path"] == parts[-1]}
+            if not text_evidence.intersection(mention.evidence_ids):
+                raise QuestDetailImportError("mention must cite its original text field")
+            if mention.mapping_status == "mapped":
+                entity = entity_by_id.get(mention.entity_id)
+                if entity is None or entity.entity_type not in {"character", "boss", "creature", "location", "weapon", "armor", "item", "consumable", "material", "talisman", "spirit_ash", "sorcery", "incantation", "ash_of_war", "ammo", "shield"}:
+                    raise QuestDetailImportError("mention target is not an accessible quest entity")
+                if names.get(name_key(mention.label)) != {mention.entity_id}:
+                    raise QuestDetailImportError("mention target name is not unique in the entity catalog")
 
     @classmethod
     def _validate(

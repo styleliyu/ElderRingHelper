@@ -49,6 +49,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                 "field_evidence_json",
             }
         ),
+        "quest_mentions": frozenset({"payload_json"}),
         "quest_transitions": frozenset(
             {"condition_ids_json", "source_refs_json", "field_evidence_json"}
         ),
@@ -245,6 +246,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             "questlines",
             "questline_characters",
             "quest_stages",
+            "quest_mentions",
             "quest_transitions",
             "quest_dialogue_links",
             "quest_search_documents",
@@ -436,6 +438,18 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             (self.build_id, quest_id, limit),
         ).fetchall()
         return tuple(self._decode_row("quest_stages", row) for row in rows)
+
+    def quest_mentions_for_stage(self, stage_id: str) -> tuple[dict[str, Any], ...]:
+        """Old immutable builds have no spans and remain readable."""
+        if not self._table_exists("quest_mentions"):
+            return ()
+        visibility = " AND visibility = 'public_only'" if self.public_only else ""
+        rows = self._connection.execute(
+            "SELECT payload_json FROM quest_mentions WHERE build_id = ? AND stage_id = ?"
+            + visibility + " ORDER BY field_path, start",
+            (self.build_id, self._require_text(stage_id, "stage_id")),
+        ).fetchall()
+        return tuple(json.loads(row[0]) for row in rows)
 
     get_quest_stages = quest_stages_for_quest
 

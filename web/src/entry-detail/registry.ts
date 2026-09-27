@@ -2,6 +2,7 @@ import type {
   DetailSection,
   DetailSourceReference,
   DetailStat,
+  EnemyStat,
   DropRelationData,
   EntryIdentity,
   EvidenceItem,
@@ -10,6 +11,7 @@ import type {
   QuestEntityLink,
   QuestEvidence,
   QuestlineData,
+  QuestMention,
   QuestRewardData,
   QuestStageData,
   QuestStateChangeData,
@@ -18,6 +20,8 @@ import type {
   WeaponSkillSlot,
 } from "../api/types";
 import { entryHash } from "../router";
+import { evidenceOwner, orderedEvidence, sourceGroup } from "./evidence-order";
+import { questStageAnchor, questTextFragment } from "./quest-text";
 
 type SectionRenderer = (section: DetailSection, entry: EntryIdentity) => HTMLElement;
 
@@ -93,6 +97,7 @@ const MECHANIC_LABELS: Record<string, string> = {
   strength: "力气", dexterity: "灵巧", intelligence: "智力", faith: "信仰", arcane: "感应",
   str: "力气", dex: "灵巧", int: "智力", fai: "信仰", arc: "感应",
   bleed: "出血", blood_loss: "出血", frost: "冻伤", poison: "中毒", rot: "腐败", sleep: "催眠", madness: "发狂",
+  scarlet_rot: "猩红腐败", death_blight: "死亡咒死", strike: "打击", slash: "斩击", pierce: "突刺",
 };
 
 const AFFINITY_LABELS: Record<string, string> = {
@@ -132,6 +137,7 @@ function addMechanicGroup(parent: HTMLElement, title: string, value: unknown): n
 
 function statContext(stat: DetailStat): string {
   const parts: string[] = [];
+  if (stat.game_version) parts.push(`版本 ${stat.game_version}`);
   if (stat.upgrade_level !== null && stat.upgrade_level !== undefined) parts.push(`+${stat.upgrade_level}`);
   if (stat.affinity) parts.push(AFFINITY_LABELS[stat.affinity] ?? stat.affinity);
   if (stat.context === "pve") parts.push("PVE");
@@ -139,9 +145,24 @@ function statContext(stat: DetailStat): string {
   return parts.join(" · ") || "基础数值";
 }
 
+function equipmentGroup(parent: HTMLElement, title: string, value: Record<string, number | null> | null | undefined, unit = "", truncate = false): number {
+  if (!value) return 0;
+  const group = element("section", "mechanic-group");
+  const grid = element("dl", "detail-stat-grid");
+  for (const [key, amount] of Object.entries(value)) {
+    const label = MECHANIC_LABELS[key];
+    if (!label) continue;
+    const shown = amount == null ? "尚未核验" : `${truncate ? Math.floor(amount) : Number(amount.toFixed(3))}${unit}`;
+    addDefinition(grid, label, shown);
+  }
+  group.append(element("h4", undefined, title), grid);
+  parent.append(group);
+  return grid.childElementCount;
+}
+
 function renderMechanics(section: DetailSection, title: string): HTMLElement {
   const shell = sectionShell(title, section);
-  if (section.availability !== "available") return shell;
+  if (section.availability !== "available" && section.availability !== "partial") return shell;
   const stats = Array.isArray(section.data?.stats) ? section.data.stats as DetailStat[] : [];
   if (!stats.length) {
     shell.append(element("p", "muted", "当前条件下没有可显示的数值。"));
@@ -157,10 +178,37 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
     addDefinition(grid, "精力消耗", stat.stamina_cost);
     if (grid.childElementCount) card.append(grid);
     let mechanicCount = grid.childElementCount;
-    mechanicCount += addMechanicGroup(card, "攻击力与减伤", stat.damage_types);
-    mechanicCount += addMechanicGroup(card, "能力需求", stat.requirements);
-    mechanicCount += addMechanicGroup(card, "能力补正", stat.scaling);
-    mechanicCount += addMechanicGroup(card, "异常累积", stat.status_buildup);
+    if (stat.projection_version === "p10-equipment-v1") {
+      const armor = section.kind === "armor";
+      if (armor) {
+        mechanicCount += equipmentGroup(card, "防御力", stat.defense);
+        mechanicCount += equipmentGroup(card, "伤害减伤率", stat.damage_negation, "%");
+        mechanicCount += equipmentGroup(card, "异常抗性", stat.resistances, " 点");
+        const poise = element("dl", "detail-stat-grid");
+        addDefinition(poise, "强韧度", stat.poise ?? "尚未核验");
+        card.append(poise);
+        card.append(element("p", "muted", "防具不适用武器强化与质变条件。"));
+      } else {
+        mechanicCount += equipmentGroup(card, "基础攻击力（不含属性加成）", stat.attack_power, "", true);
+        mechanicCount += addMechanicGroup(card, "能力需求", stat.requirements);
+        mechanicCount += equipmentGroup(card, "能力补正系数", stat.scaling_coefficients);
+        mechanicCount += equipmentGroup(card, "防御减伤率", stat.guard_absorption, "%");
+        const guard = element("dl", "detail-stat-grid");
+        addDefinition(guard, "防御强度", stat.guard_boost == null ? "尚未核验" : Math.floor(stat.guard_boost));
+        card.append(guard);
+        const buildup = { ...stat.status_buildup } as Record<string, number | null>;
+        for (const field of stat.not_applicable_fields ?? []) {
+          if (field.startsWith("status_buildup.")) delete buildup[field.slice("status_buildup.".length)];
+        }
+        mechanicCount += equipmentGroup(card, "异常累积（不含属性加成）", buildup, " 点");
+      }
+      card.append(element("p", "muted", "以上为装备自身数值；不包含玩家属性、增益或伤害计算。"));
+    } else {
+      mechanicCount += addMechanicGroup(card, "攻击力与减伤", stat.damage_types);
+      mechanicCount += addMechanicGroup(card, "能力需求", stat.requirements);
+      mechanicCount += addMechanicGroup(card, "能力补正", stat.scaling);
+      mechanicCount += addMechanicGroup(card, "异常累积", stat.status_buildup);
+    }
     if (!mechanicCount) card.append(element("p", "muted", "这一条记录没有适合直接展示的数值。"));
     list.append(card);
   }
@@ -198,9 +246,34 @@ const ACQUISITION_LABELS: Record<string, string> = {
   drop: "敌人掉落", purchase: "购买", reward: "奖励", quest: "任务获得", starting: "初始获得",
 };
 
+function acquisitionConditions(card: HTMLElement, label: string, value: unknown): void {
+  const items = Array.isArray(value) ? value : value == null ? [] : [value];
+  if (!items.length || items.every((item) => record(item) && !Object.keys(record(item)!).length)) {
+    card.append(element("p", "muted", `${label}：尚未核验`));
+    return;
+  }
+  const list = element("ul", "acquisition-conditions");
+  for (const item of items) {
+    const mapping = record(item);
+    const summary = mapping
+      ? text(mapping.summary_zh) ?? text(mapping.summary) ?? text(mapping.description) ?? text(mapping.text)
+      : text(item);
+    const line = element("li");
+    if (summary) line.textContent = summary;
+    else {
+      const disclosure = element("details");
+      disclosure.append(element("summary", undefined, "查看条件原始记录"),
+        element("pre", "acquisition-condition-record", JSON.stringify(item, null, 2)));
+      line.append(disclosure);
+    }
+    list.append(line);
+  }
+  card.append(element("h4", undefined, label), list);
+}
+
 function acquisition(section: DetailSection): HTMLElement {
   const shell = sectionShell("如何获得", section);
-  if (section.availability !== "available") return shell;
+  if (section.availability !== "available" && section.availability !== "partial") return shell;
   const items = records(section.data?.records);
   if (!items.length) {
     shell.append(element("p", "muted", "暂未收录可靠的获取方式。"));
@@ -218,6 +291,7 @@ function acquisition(section: DetailSection): HTMLElement {
       ?? (containsHan(originalLocation) ? originalLocation : null);
     const location = [region, localizedLocation].filter(Boolean).join(" · ");
     if (location) card.append(element("p", undefined, location));
+    if (!originalLocation && !localizedLocation) card.append(element("p", "muted", "具体地点：尚未核验"));
     if (originalLocation && originalLocation !== localizedLocation) {
       const original = element("details", "acquisition-original");
       original.append(
@@ -228,8 +302,24 @@ function acquisition(section: DetailSection): HTMLElement {
     }
     const stage = text(item.earliest_stage);
     if (stage) card.append(element("p", "muted", `最早阶段：${stage}`));
+    acquisitionConditions(card, "前置条件", item.prerequisites);
+    acquisitionConditions(card, "其他要求", item.requirements);
+    const gameVersion = text(item.game_version);
+    if (gameVersion) card.append(element("p", "muted", `适用版本：${gameVersion}`));
     if (item.is_repeatable === true) card.append(element("span", "detail-tag", "可重复获得"));
-    if (item.is_repeatable === false) card.append(element("span", "detail-tag", "每周目一次"));
+    if (item.is_repeatable === false) card.append(element("span", "detail-tag", "不可重复获得"));
+    const sources = records(item.source_refs);
+    if (sources.length) {
+      const disclosure = element("details", "acquisition-sources");
+      disclosure.append(element("summary", undefined, "查看此获取方式的依据"));
+      for (const source of sources) {
+        const labels = sourceSummary([source as unknown as DetailSourceReference]);
+        const version = text(source.game_version);
+        if (version) labels.push(`游戏版本 ${version}`);
+        disclosure.append(element("p", "muted", labels.join(" · ")));
+      }
+      card.append(disclosure);
+    }
     list.append(card);
   }
   shell.append(list);
@@ -256,17 +346,20 @@ function location(section: DetailSection): HTMLElement {
 function evidence(section: DetailSection): HTMLElement {
   const shell = sectionShell("依据与出处", section);
   if (section.availability !== "available") return shell;
-  const items = Array.isArray(section.data?.items) ? section.data.items as EvidenceItem[] : [];
+  const items = orderedEvidence(Array.isArray(section.data?.items) ? section.data.items as EvidenceItem[] : []);
   if (!items.length) {
     shell.append(element("p", "muted", "暂无可展开的证据摘录。"));
     return shell;
   }
   const createDisclosure = (item: EvidenceItem): HTMLDetailsElement => {
     const disclosure = element("details", "detail-evidence");
+    disclosure.dataset.evidenceId = item.evidence_id;
     disclosure.dataset.language = item.language ?? "unknown";
     disclosure.append(element("summary", undefined, item.title ?? (item.text ? "查看证据摘录" : "查看结构化依据")));
     const metadata = element("div", "detail-evidence__meta");
     if (item.source_summary) metadata.append(element("span", "detail-tag", item.source_summary));
+    if (item.game_version) metadata.append(element("span", "detail-tag", `游戏版本 ${item.game_version}`));
+    if (item.upgrade_level !== undefined && item.upgrade_level !== null) metadata.append(element("span", "detail-tag", `强化 +${item.upgrade_level}`));
     const fullDialogue = item.complete_text === true || item.evidence_kind === "对话片段";
     if (fullDialogue) metadata.append(element("span", "detail-tag", "完整对话"));
     if ((item.merged_evidence_count ?? 1) > 1) {
@@ -294,16 +387,22 @@ function evidence(section: DetailSection): HTMLElement {
   };
 
   const list = element("div", "detail-evidence-list");
+  let currentGroup = "";
+  let groupList: HTMLElement = list;
   const grouped = new Set<number>();
   for (const [index, item] of items.entries()) {
     if (grouped.has(index)) continue;
     const canGroupLanguages = item.evidence_kind === "物品说明" || item.evidence_kind === "人物说明";
-    const ownerId = item.related_entities?.[0]?.entity_id;
-    const siblings = canGroupLanguages
+    const ownerId = evidenceOwner(item);
+    const siblings = canGroupLanguages && ownerId
       ? items
         .map((candidate, candidateIndex) => ({ candidate, candidateIndex }))
-        .filter(({ candidate }) => candidate.evidence_kind === item.evidence_kind
-          && candidate.related_entities?.[0]?.entity_id === ownerId)
+        .filter(({ candidate, candidateIndex }) => !grouped.has(candidateIndex)
+          && candidate.evidence_kind === item.evidence_kind
+          && evidenceOwner(candidate) === ownerId
+          && candidate.game_version === item.game_version
+          && candidate.upgrade_level === item.upgrade_level
+          && (candidateIndex === index || candidate.language !== item.language))
       : [{ candidate: item, candidateIndex: index }];
     const primary = siblings.find(({ candidate }) => candidate.language === "zh") ?? siblings[0];
     if (!primary) continue;
@@ -312,17 +411,18 @@ function evidence(section: DetailSection): HTMLElement {
     const alternatives = siblings.filter(({ candidateIndex }) => candidateIndex !== primary.candidateIndex);
     for (const alternative of alternatives) {
       grouped.add(alternative.candidateIndex);
-      const languages = element("details", "detail-evidence__languages");
-      languages.append(element("summary", undefined, alternative.candidate.language === "en" ? "查看英文原文" : "查看其他语言版本"));
-      const fullDialogue = alternative.candidate.complete_text === true
-        || alternative.candidate.evidence_kind === "对话片段";
-      const excerpt = fullDialogue
-        ? alternative.candidate.text
-        : alternative.candidate.context_excerpt ?? alternative.candidate.text;
-      if (excerpt) languages.append(element("p", fullDialogue ? "detail-evidence__dialogue" : undefined, excerpt));
+      const languages = createDisclosure(alternative.candidate);
+      languages.className = "detail-evidence__languages";
+      languages.querySelector("summary")!.textContent = alternative.candidate.language === "en" ? "查看英文原文" : "查看其他语言版本";
       disclosure.append(languages);
     }
-    list.append(disclosure);
+    if (currentGroup !== sourceGroup(item)) {
+      currentGroup = sourceGroup(item);
+      groupList = element("section", "evidence-source-group");
+      groupList.append(element("h3", undefined, currentGroup));
+      list.append(groupList);
+    }
+    groupList.append(disclosure);
   }
   shell.append(list);
   return shell;
@@ -427,10 +527,6 @@ function skill(section: DetailSection): HTMLElement {
   const slot = record(section.data?.active_slot) as WeaponSkillSlot | null;
   if (slot) {
     const active = element("section", "skill-slot");
-    active.append(
-      element("h3", undefined, "当前生效槽位（最多 1 个）"),
-      element("p", "muted", "此处显示游戏资料中的默认生效战技，不代表玩家存档中的当前选择。"),
-    );
     if (slot.active_skill) active.append(renderSkillCard(slot.active_skill, "默认生效"));
     else active.append(element("p", "muted", "当前没有可确认的默认战技。"));
     if (slot.state === "unresolved") {
@@ -516,25 +612,51 @@ function questLink(link: QuestEntityLink): HTMLElement {
 function questEvidenceTags(parent: HTMLElement, values: QuestEvidence[]): void {
   const levels = [...new Set(values.map((item) => item.level))];
   if (!levels.length) return;
+  const disclosure = element("details", "questline-evidence");
+  disclosure.append(element("summary", undefined, "步骤依据与出处"));
   const tags = element("div", "detail-tag-list questline-evidence-tags");
   for (const level of levels) {
     tags.append(element("span", "detail-tag", QUEST_EVIDENCE_LABELS[level] ?? "证据状态待确认"));
   }
-  parent.append(tags);
+  disclosure.append(tags);
+  const seen = new Set<string>();
+  for (const evidence of values) {
+    for (const source of evidence.source_refs ?? []) {
+      const key = JSON.stringify(source);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const row = element("p", "muted", `${source.source_id}${source.revision ? ` · ${source.revision}` : ""}${source.license ? ` · ${source.license}` : ""}`);
+      let url: string | null = null;
+      try {
+        const parsed = new URL(source.url ?? "");
+        if (parsed.protocol === "https:" || parsed.protocol === "http:") url = parsed.href;
+      } catch { /* Missing or non-web sources remain plain text. */ }
+      if (url) {
+        const link = element("a", "text-link", "查看来源");
+        link.href = url;
+        link.rel = "noopener noreferrer";
+        row.append(" · ", link);
+      }
+      disclosure.append(row);
+    }
+  }
+  parent.append(disclosure);
 }
 
 function questText(value: string | null | undefined): string | null {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
+  return typeof value === "string" && value.trim() ? value : null;
 }
 
 function questLocalized(zh: string | null | undefined, en: string | null | undefined): string | null {
   return questText(zh) ?? questText(en);
 }
 
-function questTextBlock(parent: HTMLElement, title: string, value: string | null, className?: string): void {
+function questTextBlock(parent: HTMLElement, title: string, value: string | null, className?: string, path = "", mentions: QuestMention[] = []): void {
   if (!value) return;
   const block = element("div", className ?? "questline-block");
-  block.append(element("h4", undefined, title), element("p", undefined, value));
+  const text = element("p");
+  text.append(questTextFragment(value, path, mentions));
+  block.append(element("h4", undefined, title), text);
   parent.append(block);
 }
 
@@ -558,14 +680,16 @@ function questSimpleList<T>(
   parent.append(block);
 }
 
-function questConditionItem(condition: QuestConditionData): HTMLElement {
-  const item = element("span", undefined, questLocalized(condition.summary_zh, condition.summary_en) ?? "触发条件待确认");
+function questConditionItem(condition: QuestConditionData, path = "", mentions: QuestMention[] = []): HTMLElement {
+  const item = element("span");
+  item.append(questTextFragment(questLocalized(condition.summary_zh, condition.summary_en) ?? "触发条件待确认", path, mentions));
   item.className = "questline-list__text";
   return item;
 }
 
-function questStateItem(change: QuestStateChangeData): HTMLElement {
-  const item = element("span", undefined, questLocalized(change.summary_zh, change.summary_en) ?? "状态变化待确认");
+function questStateItem(change: QuestStateChangeData, path = "", mentions: QuestMention[] = []): HTMLElement {
+  const item = element("span");
+  item.append(questTextFragment(questLocalized(change.summary_zh, change.summary_en) ?? "状态变化待确认", path, mentions));
   item.className = "questline-list__text";
   return item;
 }
@@ -593,32 +717,69 @@ function questDialogueItem(dialogue: QuestDialogueLinkData): HTMLElement {
   return item;
 }
 
-function questTransitionItem(transition: QuestTransitionData): HTMLElement {
+function questTransitionItem(transition: QuestTransitionData, entry: EntryIdentity, stages: Map<string, QuestStageData>): HTMLElement {
   const item = element("span", "questline-list__text");
   item.append(
     element("span", "detail-tag", QUEST_TRANSITION_LABELS[transition.transition_type] ?? "分支"),
     element("span", undefined, ` ${questLocalized(transition.label_zh, transition.label_en) ?? "按条件继续"}`),
   );
+  const target = transition.to_stage_id ? stages.get(transition.to_stage_id) : undefined;
+  if (target) {
+    const link = element("a", "questline-stage-link", ` → ${questLocalized(target.title_zh, target.title_en) ?? "下一阶段"}`);
+    link.dataset.questAnchor = questStageAnchor(target.stage_id);
+    link.href = `${entryHash(entry.entity_id)}?anchor=${encodeURIComponent(link.dataset.questAnchor)}`;
+    item.append(link);
+  }
+  if (transition.condition_ids.length) {
+    const from = stages.get(transition.from_stage_id);
+    for (const id of transition.condition_ids) {
+      const condition = from?.conditions.find((value) => value.condition_id === id);
+      item.append(element("p", "muted", `条件：${condition ? questLocalized(condition.summary_zh, condition.summary_en) ?? "待确认" : "待确认"}`));
+    }
+  }
   return item;
 }
 
-function renderQuestStage(stage: QuestStageData): HTMLElement {
+function renderQuestStage(stage: QuestStageData, entry: EntryIdentity, stages: Map<string, QuestStageData>): HTMLElement {
   const card = element("li", "questline-stage");
+  card.id = questStageAnchor(stage.stage_id);
+  card.tabIndex = -1;
   const heading = element("div", "questline-stage__heading");
   const title = questLocalized(stage.title_zh, stage.title_en) ?? "未命名阶段";
   heading.append(element("h3", undefined, `${stage.display_order}. ${title}`));
   heading.append(element("span", "detail-tag", QUEST_STATUS_LABELS[stage.script_verification_status] ?? "证据状态待确认"));
   card.append(heading);
-  questTextBlock(card, "阶段回顾", questLocalized(stage.recap_zh, stage.recap_en));
-  questTextBlock(card, "下一步", questLocalized(stage.next_zh, stage.next_en));
-  questTextBlock(card, "提示", questLocalized(stage.hint_zh, stage.hint_en));
-  questTextBlock(card, "注意", questLocalized(stage.warning_zh, stage.warning_en), "questline-block questline-block--warning");
-  questSimpleList(card, "触发条件", stage.conditions, questConditionItem);
+  const shown = new Set<string>();
+  const localized = (zh?: string | null, en?: string | null): [string | null, string] => [questLocalized(zh, en), questText(zh) ? "zh" : "en"];
+  const textBlock = (field: "next" | "recap" | "hint" | "warning", title: string): void => {
+    const [text, language] = localized(stage[`${field}_zh`], stage[`${field}_en`]);
+    // Exact duplicates only; warnings always remain in their explicit block.
+    if (text && (field === "warning" || !shown.has(text.trim()))) {
+      questTextBlock(card, title, text, field === "warning" ? "questline-block questline-block--warning" : undefined, `${field}_${language}`, stage.mentions);
+      shown.add(text.trim());
+    }
+  };
+  textBlock("next", "步骤");
+  textBlock("recap", "阶段回顾");
+  textBlock("hint", "提示");
+  textBlock("warning", "注意");
+  questSimpleList(card, "触发条件", stage.conditions, (condition) => {
+    const index = stage.conditions.indexOf(condition);
+    const [text, language] = localized(condition.summary_zh, condition.summary_en);
+    // Guide instructions duplicate the main step; actual predicates are never hidden.
+    if (condition.condition_type === "guide_instruction" && text && shown.has(text.trim())) return null;
+    return questConditionItem(condition, `conditions.${index}.summary_${language}`, stage.mentions);
+  });
   questSimpleList(card, "地点", stage.locations, questLink);
   questSimpleList(card, "相关对话", stage.dialogue_links, questDialogueItem);
-  questSimpleList(card, "状态变化", stage.state_changes, questStateItem);
+  questSimpleList(card, "状态变化", stage.state_changes, (change) => {
+    const index = stage.state_changes.indexOf(change);
+    const [text, language] = localized(change.summary_zh, change.summary_en);
+    if (change.state_type === "guide_outcome" && text && shown.has(text.trim())) return null;
+    return questStateItem(change, `state_changes.${index}.summary_${language}`, stage.mentions);
+  });
   questSimpleList(card, "奖励", stage.rewards, questRewardItem);
-  questSimpleList(card, "后续分支", stage.transitions, questTransitionItem);
+  questSimpleList(card, "后续分支", stage.transitions, (transition) => questTransitionItem(transition, entry, stages));
   const evidence = [
     ...stage.field_evidence,
     ...stage.conditions.flatMap((item) => item.field_evidence),
@@ -628,10 +789,11 @@ function renderQuestStage(stage: QuestStageData): HTMLElement {
     ...stage.transitions.flatMap((item) => item.field_evidence),
   ];
   questEvidenceTags(card, evidence);
+  card.querySelectorAll<HTMLAnchorElement>("a.questline-link").forEach((link, index) => { link.id = `${card.id}-link-${index}`; });
   return card;
 }
 
-function questline(section: DetailSection, _entry: EntryIdentity): HTMLElement {
+function questline(section: DetailSection, entry: EntryIdentity): HTMLElement {
   const shell = sectionShell("角色支线", section);
   if (section.availability !== "available" && section.availability !== "partial") return shell;
   const data = section.data as unknown as QuestlineData | null | undefined;
@@ -662,14 +824,91 @@ function questline(section: DetailSection, _entry: EntryIdentity): HTMLElement {
   }
   const stages = [...data.stages].sort((left, right) => left.display_order - right.display_order || left.stage_id.localeCompare(right.stage_id));
   if (stages.length) {
+    const directory = element("nav", "questline-directory");
+    directory.setAttribute("aria-label", "支线阶段目录");
+    directory.append(element("h4", undefined, "阶段目录"));
+    const links = element("ol");
+    for (const stage of stages) {
+      const link = element("a", "questline-stage-link", `${stage.display_order}. ${questLocalized(stage.title_zh, stage.title_en) ?? "未命名阶段"}`);
+      link.dataset.questAnchor = questStageAnchor(stage.stage_id);
+      link.href = `${entryHash(entry.entity_id)}?anchor=${encodeURIComponent(link.dataset.questAnchor)}`;
+      const item = element("li");
+      item.append(link);
+      links.append(item);
+    }
+    directory.append(links);
+    shell.append(directory);
     const list = element("ol", "questline-stages");
     list.setAttribute("aria-label", "支线阶段顺序");
-    for (const stage of stages) list.append(renderQuestStage(stage));
+    const stagesById = new Map(stages.map((stage) => [stage.stage_id, stage]));
+    for (const stage of stages) list.append(renderQuestStage(stage, entry, stagesById));
     shell.append(list);
   } else {
     shell.append(element("p", "muted", "当前只有流程名称，阶段内容尚未接入。"));
   }
   questEvidenceTags(shell, data.field_evidence);
+  return shell;
+}
+
+function enemy(section: DetailSection): HTMLElement {
+  const shell = sectionShell("Boss 与敌人数值", section);
+  if (section.availability !== "available" && section.availability !== "partial") return shell;
+  if (section.data?.projection_version !== "p10-enemy-v1") {
+    shell.append(element("p", "muted", "当前敌人数值版本暂不能展示。"));
+    return shell;
+  }
+  const stats = Array.isArray(section.data.stats) ? section.data.stats as EnemyStat[] : [];
+  if (!stats.length) return shell;
+  shell.append(element("p", "muted", "基础参考值。区域、周目、联机、战斗中效果与异常重复触发尚未核验，不能作为最终实战数值。"));
+  if (section.context.game_version) shell.append(element("p", "detail-tag", `版本 ${section.context.game_version} · PVE`));
+  const selected = element("div", "mechanic-list");
+  const show = (stat: EnemyStat): void => {
+    const card = element("article", "mechanic-card");
+    const context = element("dl", "detail-stat-grid");
+    const phaseLabels: Record<string, string> = {
+      boss_phase_1: "第一阶段", boss_phase_2: "第二阶段", beast_clergyman: "野兽祭司",
+      black_blade: "黑剑", blade_of_miquella: "米凯拉的锋刃", goddess_of_rot: "腐败女神",
+    };
+    addDefinition(context, "词条形态", stat.phase ? phaseLabels[stat.phase] ?? "当前词条形态" : "尚未核验");
+    addDefinition(context, "周目", stat.cycle === null ? "尚未核验" : String(stat.cycle));
+    addDefinition(context, "联机", stat.multiplayer ?? "尚未核验");
+    addDefinition(context, "区域", "名称与适用条件尚未核验");
+    card.append(context);
+    const grid = element("dl", "detail-stat-grid");
+    addDefinition(grid, "基础血量", stat.hp ?? "尚未核验", stat.hp === null ? "" : " HP");
+    addDefinition(grid, "基础架势", stat.stance ?? "尚未核验", stat.stance === null ? "" : " 点");
+    card.append(grid);
+    equipmentGroup(card, "伤害减伤", stat.damage_negation, "%");
+    const resistance = element("section", "mechanic-group");
+    resistance.append(element("h4", undefined, "基础异常抗性阈值"));
+    const thresholds = element("dl", "detail-stat-grid");
+    for (const [key, value] of Object.entries(stat.resistances)) {
+      if (!MECHANIC_LABELS[key]) continue;
+      const shown = value.state === "immune" ? "免疫" : value.state === "unknown" || value.threshold === null ? "尚未核验" : `${value.threshold} 点`;
+      addDefinition(thresholds, MECHANIC_LABELS[key], shown);
+    }
+    resistance.append(thresholds, element("p", "muted", "数值 999 保留为阈值；免疫状态需要单独依据。"));
+    card.append(resistance);
+    selected.replaceChildren(card);
+  };
+  if (stats.length > 1) {
+    const label = element("label", "detail-condition");
+    label.append(element("span", undefined, "数值变体"));
+    const select = element("select");
+    stats.forEach((_, index) => {
+      const option = element("option", undefined, `变体 ${index + 1} · 区域尚未核验`);
+      option.value = String(index);
+      select.append(option);
+    });
+    select.addEventListener("change", () => {
+      const stat = stats[Number(select.value)];
+      if (stat) show(stat);
+    });
+    label.append(select);
+    shell.append(label);
+  }
+  shell.append(selected);
+  show(stats[0]!);
   return shell;
 }
 
@@ -697,10 +936,20 @@ const SECTION_REGISTRY: Record<string, SectionRenderer> = {
   skill,
   drops,
   questline,
+  enemy,
 };
 
 export function renderDetailSection(section: DetailSection, entry: EntryIdentity): HTMLElement {
-  return (SECTION_REGISTRY[section.kind] ?? unknown)(section, entry);
+  const content = (SECTION_REGISTRY[section.kind] ?? unknown)(section, entry);
+  if (section.kind !== "questline" && section.kind !== "evidence") return content;
+  const disclosure = element("details", "detail-section detail-disclosure");
+  disclosure.dataset.sectionKind = section.kind;
+  disclosure.append(element("summary", undefined, section.kind === "questline" ? "角色支线 · 点击展开" : "依据与出处"));
+  content.querySelector("h2")?.remove();
+  content.removeAttribute("data-section-kind");
+  content.classList.remove("detail-section");
+  disclosure.append(content);
+  return disclosure;
 }
 
 export function sourceSummary(sources: DetailSourceReference[]): string[] {

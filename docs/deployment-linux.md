@@ -1,10 +1,18 @@
 # Linux 服务器部署
 
+## 当前入口策略（2026-09-26）
+
+用户明确要求取消密码验证，已移除线上站点和仓库 Nginx 示例的 `auth_basic` / `auth_basic_user_file`。当前页面、静态资源和 API 无需站点密码；HTTPS、noindex、回环上游与原有应用会话机制继续生效。后续部署不得按下文历史 R0 步骤自动恢复 Basic Auth；重新启用须有新的用户要求。
+
+线上仅修改 `/www/server/panel/vhost/nginx/rag.still-fantasy.com.conf`，原配置备份于 `/root/elder-rag-no-auth-20260926T055409Z/`，同目录有原始 SHA256 和 `verification.json`。实际 Nginx `-t` 与 reload 成功；源站使用有效 TLS、无凭据请求 `/` 返回 307，`/ui/`、health、diagnostics、实际 JS/CSS 均为 200，无 `WWW-Authenticate`。原认证文件保留用于必要时恢复，不读取或输出密码。
+
+Windows 独立外网 HTTPS 检查仍为 TLS 握手失败，不能将源站通过等同于公网可达。首次执行的验证脚本因服务器 Python 3.6 不支持 `capture_output` 而失败，已自动恢复配置；调整脚本兼容性后重新应用并完成上述验证。
+
 ## 部署边界
 
 容器默认使用 `public-demo` profile：仅打包仓库跟踪的公开 SQLite、发布清单和 Web 静态资源，不读取或上传 `data/`、`artifacts/`、本地配置与密钥。默认只把应用映射到宿主机回环地址 `127.0.0.1:18081`，避免绕过现有 Nginx 直接暴露 Uvicorn。经数据所有者明确授权后，也可以通过服务器本地 `.env` 切换到只读挂载的 `local-full` 索引；私有索引仍须位于代码目录之外，且不得进入 Git 或 GitHub Actions 归档。
 
-仓库同时提供 `deploy/compose.local-full.yaml` 和受保护的 Nginx 配置，供已经取得数据所有者授权的私有站点使用。该模式要求 HTTPS、整站 Basic Auth、宿主机回环监听和单 worker；它不提供账户体系，也不自动迁移私有数据。访客的 DeepSeek Key 仅进入服务端进程内存中的独立会话，不写入 `.env`、TOML、文件、数据库、日志或镜像。
+仓库同时提供 `deploy/compose.local-full.yaml` 和 Nginx 配置，供已经取得数据所有者授权的站点使用。当前按用户要求免站点密码访问，保留 HTTPS、宿主机回环监听和单 worker；它不提供账户体系，也不自动迁移私有数据。访客的 DeepSeek Key 仅进入服务端进程内存中的独立会话，不写入 `.env`、TOML、文件、数据库、日志或镜像。
 
 ### 授权后的 local-full 挂载
 
@@ -17,9 +25,9 @@ ELDEN_RAG_DETAIL_HOST_PATH=/opt/elder-rag-private/artifacts/detail-v2
 ELDEN_RAG_DATA_HOST_PATH=/opt/elder-rag-private/data
 ```
 
-索引和数据卷均以只读方式挂载。`local-full` 默认不携带共享 Provider 密钥；认证后的每位访客在问答页设置抽屉中临时填写自己的 DeepSeek Key。会话空闲 30 分钟或创建 8 小时后失效，手动清除和容器重启也会立即清空。
+索引和数据卷均以只读方式挂载。`local-full` 默认不携带共享 Provider 密钥；每位访客在问答页设置抽屉中临时填写自己的 DeepSeek Key。会话空闲 30 分钟或创建 8 小时后失效，手动清除和容器重启也会立即清空。
 
-## 受保护的 local-full 上线流程
+## local-full 上线流程
 
 先在隔离状态下完成预检，不要直接切换 Nginx：
 
@@ -37,6 +45,10 @@ ss -ltnp | grep '127.0.0.1:18081'
 
 `deploy/compose.local-full.yaml` 使用 Linux host network，使 Uvicorn 严格监听 `127.0.0.1:18081`；CLI 不提供 worker 参数，单个容器只启动一个 Uvicorn worker。不得增加副本或使用 `--workers`，除非先另行设计共享会话存储。
 
+### 可选密码保护（当前关闭）
+
+以下凭据创建、认证配置及 401 验收仅用于另行要求恢复密码保护的场景，当前上线跳过本小节。仓库 Nginx 示例已移除认证指令；恢复时需在 HTTPS server 中显式增加 `auth_basic` 和 `auth_basic_user_file`。
+
 创建 Basic Auth 文件并限制权限（用户名仅为示例）：
 
 ```bash
@@ -46,7 +58,7 @@ sudo chown root:www-data /etc/nginx/auth/elden-rag.htpasswd
 sudo chmod 0640 /etc/nginx/auth/elden-rag.htpasswd
 ```
 
-确认 `/etc/letsencrypt/live/rag.still-fantasy.com/` 下证书有效，将 `deploy/nginx/rag.still-fantasy.com.conf` 安装到站点配置后执行 `sudo nginx -t`。切流前备份原配置，再 reload。配置在 HTTPS server 级启用 Basic Auth，因此页面、静态资源和全部 `/v1` 路径均受保护，并统一返回 `X-Robots-Tag: noindex, nofollow, noarchive`。
+恢复保护时，确认 `/etc/letsencrypt/live/rag.still-fantasy.com/` 下证书有效，在适用的 Nginx 示例中补齐上述认证指令后执行 `sudo nginx -t`；面板管理的线上站点仅修改精确指令，不覆盖整份配置。切流前备份原配置，再 reload。启用 HTTPS server 级 Basic Auth 后，页面、静态资源和全部 `/v1` 路径均受保护，并统一返回 `X-Robots-Tag: noindex, nofollow, noarchive`。
 
 上线验收矩阵：
 
@@ -232,9 +244,9 @@ Get-Content "$HOME\.ssh\elder-rag-actions.pub" |
 `quest_search_enabled` 只控制总开关开启后的搜索子功能，不能重新打开总开关。
 启用必须同时完成分支与数据交付验收；当前两个 profile 都默认关闭。
 
-### R0 变更清单（2026-09-26 已授权应用）
+### R0 历史变更清单（2026-09-26 曾应用，密码验证现已取消）
 
-本节变更已在用户授权后应用，服务器侧验收通过；独立外部验收仍受 TLS/网络问题阻塞。目标站点由面板管理，不能直接用仓库中的完整 Nginx 示例覆盖。首次凭据已由服务器生成高强度随机密码，仅存放于 root-only 文件；后续可在服务器交互修改。密码不通过聊天、Git、命令参数或 CI 日志传递。宿主 Nginx worker 为 `www`，不要套用示例的 `www-data` 组。
+以下保留当时的实施与验收记录，不代表当前入口策略；当前以本文开头的取消密码验证记录为准。本节变更曾在用户授权后应用，服务器侧验收通过；独立外部验收仍受 TLS/网络问题阻塞。目标站点由面板管理，不能直接用仓库中的完整 Nginx 示例覆盖。首次凭据已由服务器生成高强度随机密码，仅存放于 root-only 文件；后续可在服务器交互修改。密码不通过聊天、Git、命令参数或 CI 日志传递。宿主 Nginx worker 为 `www`，不要套用示例的 `www-data` 组。
 
 1. 备份下列两个精确文件到站点专属、带时间戳的 root-only 备份目录，并记录原始 SHA256；应用前若内容与备份时不同则停止并重新审查。记录当前有效配置和 Nginx master 使用的二进制/配置路径。
    - `/www/server/panel/vhost/nginx/rag.still-fantasy.com.conf`

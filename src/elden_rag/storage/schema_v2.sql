@@ -293,7 +293,7 @@ CREATE TABLE detail_records (
     build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
     entity_id TEXT NOT NULL REFERENCES entities(entity_id),
     detail_kind TEXT NOT NULL CHECK (
-        detail_kind IN ('weapon', 'ammo', 'shield', 'armor', 'talisman', 'sorcery', 'incantation')
+        detail_kind IN ('weapon', 'ammo', 'shield', 'armor', 'talisman', 'sorcery', 'incantation', 'boss', 'creature')
     ),
     game_version TEXT NOT NULL,
     context TEXT NOT NULL CHECK (context IN ('shared', 'pve', 'pvp')),
@@ -435,6 +435,18 @@ CREATE TABLE quest_transitions (
     field_evidence_json TEXT NOT NULL,
     visibility TEXT NOT NULL CHECK (visibility IN ('local_only', 'public_only')),
     UNIQUE (build_id, transition_id)
+);
+
+-- Optional reviewed spans; original quest text and existing columns stay intact.
+CREATE TABLE quest_mentions (
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    stage_id TEXT NOT NULL REFERENCES quest_stages(stage_id),
+    field_path TEXT NOT NULL,
+    start INTEGER NOT NULL CHECK (start >= 0),
+    end INTEGER NOT NULL CHECK (end > start),
+    payload_json TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility IN ('local_only', 'public_only')),
+    PRIMARY KEY (build_id, stage_id, field_path, start)
 );
 
 CREATE TABLE quest_dialogue_links (

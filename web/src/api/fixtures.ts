@@ -28,6 +28,7 @@ export const fixtureDiagnostics: DiagnosticsResponse = {
   status: "ready",
   retrieval: { status: "ready" },
   answering: { status: "disabled" },
+  detail: { status: "ready", build_id: "fixture-detail-v1" },
   capabilities: {
     rest: true,
     detail: true,

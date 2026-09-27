@@ -91,6 +91,7 @@ class SearchConfig:
 
     quest_enabled: bool = False
     quest_search_enabled: bool | None = None
+    player_results_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +164,7 @@ _ANSWERING_KEYS = {
 }
 _MCP_KEYS = {"enabled", "http_enabled", "stdio_enabled"}
 _DETAIL_KEYS = {"enabled", "output_root"}
-_SEARCH_KEYS = {"quest_enabled", "quest_search_enabled"}
+_SEARCH_KEYS = {"quest_enabled", "quest_search_enabled", "player_results_enabled"}
 _UI_KEYS = {"enabled", "default_entry"}
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 
@@ -429,7 +430,13 @@ def _load_search_config(raw: object, *, config_path: Path) -> SearchConfig:
     enabled = raw.get("quest_enabled", False)
     if type(enabled) is not bool:
         raise _error(config_path, "search.quest_enabled", "must be a boolean")
-    return SearchConfig(quest_enabled=enabled, quest_search_enabled=value)
+    player_results = raw.get("player_results_enabled", True)
+    if type(player_results) is not bool:
+        raise _error(config_path, "search.player_results_enabled", "must be a boolean")
+    return SearchConfig(
+        quest_enabled=enabled, quest_search_enabled=value,
+        player_results_enabled=player_results,
+    )
 
 
 def load_config(path: str | Path) -> RuntimeConfig:

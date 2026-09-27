@@ -24,17 +24,15 @@ def test_private_compose_is_local_full_loopback_single_worker_and_read_only() ->
     assert "api_key" not in compose.casefold()
 
 
-def test_nginx_protects_the_entire_https_site_and_marks_it_noindex() -> None:
+def test_nginx_serves_https_without_basic_auth_and_marks_it_noindex() -> None:
     nginx = _read("deploy/nginx/rag.still-fantasy.com.conf")
 
     assert "listen 443 ssl" in nginx
-    assert 'auth_basic "Elden RAG private";' in nginx
-    assert "auth_basic_user_file /etc/nginx/auth/elden-rag.htpasswd;" in nginx
+    assert "auth_basic" not in nginx
     assert 'add_header X-Robots-Tag "noindex, nofollow, noarchive" always;' in nginx
     assert "proxy_pass http://127.0.0.1:18081;" in nginx
     assert "return 301 https://$host$request_uri;" in nginx
     assert "location /v1" not in nginx
-    assert "auth_basic off" not in nginx
 
 
 def test_image_and_ui_contain_no_private_data_or_shared_key_configuration() -> None:

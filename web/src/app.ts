@@ -6,6 +6,9 @@ import { mountEntryDetailPage } from "./entry-detail/page";
 import { mountIntegrationsPage } from "./integrations/page";
 import { applyRouteRedirect, resolveRoute, type Route } from "./router";
 import { mountSearchPage } from "./search/page";
+import { SearchCache, type SearchPosition } from "./search/cache";
+import { parseSearchState, searchHash } from "./search/state";
+import type { QuestPosition } from "./entry-detail/quest-navigation";
 
 interface AppDependencies {
   api?: ApiClient;
@@ -28,9 +31,9 @@ function routeTitle(route: Route): { eyebrow: string; title: string; lede: strin
   switch (route.kind) {
     case "search":
       return {
-        eyebrow: "EVIDENCE-FIRST SEARCH",
-        title: "在交界地，找到可核查的答案。",
-        lede: "按名称、地点、主题、关系和机械数值检索；每个结果都保留命中理由与安全的证据摘要。",
+        eyebrow: "寻找你的下一步",
+        title: "在交界地，找到线索。",
+        lede: "从名称、地点或你记得的用途开始，探索相关的装备与人物。",
       };
     case "entry":
       return {
@@ -112,8 +115,23 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   const api = dependencies.api ?? createApiClient();
   let disposed = false;
   let disposePage: (() => void) | null = null;
+  const searchCache = new SearchCache();
+  let lastSearchHash = "#/search";
+  let lastSearchPosition: SearchPosition | null = null;
+  let renderedKey = "";
+  let navigationId = typeof history.state?.p10Navigation === "number" ? history.state.p10Navigation : 0;
+  const oldScrollRestoration = history.scrollRestoration;
+  history.scrollRestoration = "manual";
+  const push = (hash: string): void => {
+    history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}${hash}`);
+    renderedKey = `${hash}|${navigationId}`;
+    if (hash.startsWith("#/search")) lastSearchHash = hash;
+  };
 
   const render = (): void => {
+    const key = `${location.hash}|${history.state?.p10Navigation ?? ""}`;
+    if (key === renderedKey) return;
+    renderedKey = key;
     disposePage?.();
     disposePage = null;
     const resolution = resolveRoute(location.hash);
@@ -127,7 +145,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const brand = element("a", "brand");
     brand.href = "#/search";
     brand.setAttribute("aria-label", "Elden RAG 首页");
-    brand.append(element("span", "brand-mark", "ER"), element("span", undefined, "Elden RAG"));
+    brand.append(element("span", "brand-mark", "ER"), element("span", undefined, "交界地手记"));
 
     const nav = element("nav", "site-nav");
     nav.setAttribute("aria-label", "主导航");
@@ -158,20 +176,56 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const content = element("section", "content-panel");
     content.setAttribute("aria-label", "页面内容");
     if (route.kind === "search") {
+      lastSearchHash = location.hash;
       disposePage = mountSearchPage(content, {
         api,
         query: route.query,
-        navigate: (hash) => history.pushState(null, "", `${location.pathname}${location.search}${hash}`),
+        navigate: push,
         currentUrl: () => location.href,
+        cache: searchCache,
+        readPosition: () => history.state?.p10Search ?? null,
+        writePosition: (position: SearchPosition) => {
+          const current = resolveRoute(location.hash).route;
+          if (current.kind === "search" && searchHash(parseSearchState(current.query)) === position.hash) {
+            lastSearchPosition = position;
+            history.replaceState({ ...history.state, p10Search: position }, "", location.href);
+          }
+        },
       });
       if (route.query.get("fixture") === "states") renderStateFixtures(content);
     } else if (route.kind === "entry") {
+      let entryUrl = location.hash;
       disposePage = mountEntryDetailPage(content, {
         api,
         entityId: route.entityId,
         query: route.query,
-        navigate: (hash) => history.pushState(null, "", `${location.pathname}${location.search}${hash}`),
+        navigate: (hash) => { entryUrl = hash; push(hash); },
         currentUrl: () => location.href,
+        returnSearchHash: lastSearchHash,
+        readQuestPosition: () => history.state?.p10Quest ?? null,
+        writeQuestPosition: (position: QuestPosition) => {
+          if (location.hash === entryUrl && JSON.stringify(history.state?.p10Quest) !== JSON.stringify(position)) {
+            history.replaceState({ ...history.state, p10Quest: position }, "", location.href);
+          }
+        },
+        updateQuestAnchor: (anchor) => {
+          const current = resolveRoute(location.hash).route;
+          const query = new URLSearchParams(current.kind === "entry" ? current.query : route.query);
+          query.set("anchor", anchor);
+          entryUrl = `#/entry/${encodeURIComponent(route.entityId)}?${query.toString()}`;
+          history.replaceState(history.state, "", `${location.pathname}${location.search}${entryUrl}`);
+          renderedKey = `${entryUrl}|${history.state?.p10Navigation ?? ""}`;
+        },
+        openQuestEntry: (hash) => {
+          history.pushState({ p10Navigation: ++navigationId, p10QuestOrigin: entryUrl }, "", `${location.pathname}${location.search}${hash}`);
+          render();
+          window.scrollTo({ top: 0, behavior: "instant" });
+        },
+        returnToQuest: history.state?.p10QuestOrigin ? () => history.back() : undefined,
+        returnToSearch: () => {
+          history.pushState({ p10Navigation: ++navigationId, p10Search: lastSearchPosition }, "", `${location.pathname}${location.search}${lastSearchHash}`);
+          render();
+        },
       });
     } else if (route.kind === "integrations") {
       disposePage = mountIntegrationsPage(content, {
@@ -210,11 +264,24 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   };
 
   window.addEventListener("hashchange", render);
+  window.addEventListener("popstate", render);
+  const skip = document.querySelector<HTMLAnchorElement>(".skip-link");
+  const skipToContent = (event: Event): void => {
+    event.preventDefault();
+    const main = root.querySelector<HTMLElement>("#main-content");
+    main?.focus();
+    main?.scrollIntoView({ block: "start" });
+  };
+  skip?.addEventListener("click", skipToContent);
   render();
 
   return () => {
     disposed = true;
     disposePage?.();
     window.removeEventListener("hashchange", render);
+    window.removeEventListener("popstate", render);
+    history.scrollRestoration = oldScrollRestoration;
+    searchCache.clear();
+    skip?.removeEventListener("click", skipToContent);
   };
 }

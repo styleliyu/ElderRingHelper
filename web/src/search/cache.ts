@@ -1,0 +1,119 @@
+import type { ApiClient } from "../api/client";
+import type { DiagnosticsResponse, SearchRequest, SearchResponse } from "../api/types";
+
+type SearchApi = Pick<ApiClient, "search" | "diagnostics">;
+interface Cached { response: SearchResponse; expires: number; bytes: number }
+interface Pending { promise: Promise<SearchResponse>; controller: AbortController; users: number }
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") return Object.fromEntries(
+    Object.entries(value).filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]),
+  );
+  return value;
+}
+
+function versionKey(value: DiagnosticsResponse): string | null {
+  if (value.status !== "ready" || !value.profile || !value.build_id) return null;
+  const detail = value.detail;
+  if (!detail || !["ready", "disabled"].includes(String(detail.status))) return null;
+  if (detail.status === "ready" && typeof detail.build_id !== "string") return null;
+  return JSON.stringify([value.profile, value.build_id, detail.status, detail.build_id ?? null, "p10-ui-v1"]);
+}
+
+/** Page-lifetime only. No text, results or profile state enters browser storage. */
+export class SearchCache {
+  private entries = new Map<string, Cached>();
+  private pending = new Map<string, Pending>();
+  private version: string | null = null;
+  private generation = 0;
+
+  constructor(
+    private readonly maxEntries = 20,
+    private readonly ttlMs = 300_000,
+    private readonly maxBytes = 5 * 1024 * 1024,
+    private readonly now = Date.now,
+  ) {}
+
+  clear(): void {
+    this.generation++;
+    this.entries.clear();
+    for (const request of this.pending.values()) request.controller.abort();
+    this.pending.clear();
+  }
+
+  async search(api: SearchApi, request: SearchRequest, signal: AbortSignal, refresh = false): Promise<SearchResponse> {
+    // A failed or incomplete version check cannot serve old cached content.
+    let version: string | null = null;
+    let diagnostics: DiagnosticsResponse | null = null;
+    try { diagnostics = await api.diagnostics(signal); version = versionKey(diagnostics); } catch { /* search reports connectivity */ }
+    if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
+    if (!version) {
+      this.clear();
+      this.version = null;
+      return api.search<SearchResponse>(request, signal);
+    }
+    if (version !== this.version) { this.clear(); this.version = version; }
+    const key = JSON.stringify([version, canonical({
+      ...request, query: request.query.normalize("NFKC").trim(),
+      entity_types: [...new Set(request.entity_types ?? [])].sort(),
+    })]);
+    for (const [id, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(id);
+    const hit = this.entries.get(key);
+    if (hit && !refresh) {
+      this.entries.delete(key);
+      this.entries.set(key, hit);
+      return hit.response;
+    }
+    let pending = this.pending.get(key);
+    if (!pending) {
+      const controller = new AbortController();
+      const generation = this.generation;
+      const current: Pending = { controller, users: 0, promise: Promise.resolve(null as unknown as SearchResponse) };
+      current.promise = api.search<SearchResponse>(request, controller.signal).then((response) => {
+        if (!controller.signal.aborted && generation === this.generation && response.build_id === diagnostics?.build_id) {
+          const bytes = new TextEncoder().encode(key + JSON.stringify(response)).byteLength;
+          if (bytes <= this.maxBytes) {
+            this.entries.delete(key);
+            this.entries.set(key, { response, expires: this.now() + this.ttlMs, bytes });
+            while (this.entries.size > this.maxEntries || [...this.entries.values()].reduce((sum, item) => sum + item.bytes, 0) > this.maxBytes) {
+              this.entries.delete(this.entries.keys().next().value!);
+            }
+          }
+        }
+        return response;
+      }).finally(() => { if (this.pending.get(key) === current) this.pending.delete(key); });
+      pending = current;
+      this.pending.set(key, current);
+      if (this.pending.size > this.maxEntries) {
+        const oldest = this.pending.keys().next().value!;
+        this.pending.get(oldest)!.controller.abort();
+        this.pending.delete(oldest);
+      }
+    }
+    const shared = pending;
+    shared.users++;
+    return new Promise<SearchResponse>((resolve, reject) => {
+      let finished = false;
+      const release = (): boolean => {
+        if (finished) return false;
+        finished = true;
+        signal.removeEventListener("abort", abort);
+        if (--shared.users === 0 && this.pending.get(key) === shared) {
+          shared.controller.abort();
+          this.pending.delete(key);
+        }
+        return true;
+      };
+      const abort = (): void => { if (release()) reject(new DOMException("Cancelled", "AbortError")); };
+      signal.addEventListener("abort", abort, { once: true });
+      shared.promise.then(
+        (value) => { if (release()) resolve(value); },
+        (error: unknown) => { if (release()) reject(error); },
+      );
+    });
+  }
+}
+
+export interface SearchPosition { hash: string; scrollY: number; focus: string | null }

@@ -292,6 +292,10 @@ describe("entry detail page", () => {
     await rendered(container);
 
     const section = container.querySelector<HTMLElement>('[data-section-kind="questline"]')!;
+    expect(section.tagName).toBe("DETAILS");
+    expect((section as HTMLDetailsElement).open).toBe(false);
+    section.querySelector<HTMLElement>("summary")!.click();
+    expect((section as HTMLDetailsElement).open).toBe(true);
     expect(section.textContent).toContain("角色支线");
     expect(section.textContent).toContain("部分验证");
     expect(section.textContent).toContain("与菈妮相会");
