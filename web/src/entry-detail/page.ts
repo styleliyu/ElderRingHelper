@@ -2,6 +2,9 @@ import { ApiClientError, type ApiClient } from "../api/client";
 import type { DetailSection, EntryDetailResponse, EntryIdentity, WeaponDetailData } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { mountCraftingView } from "./crafting-view";
+import { mountEntryFeedback } from "./feedback";
+import { mountQuestPlayer } from "../quest-player/view";
+import { semanticFingerprint } from "../quest-player/state";
 import { mountRelationView } from "./relation-view";
 import { renderDetailSection, sourceSummary } from "./registry";
 import { entryHash } from "../router";
@@ -55,6 +58,7 @@ const AFFINITY_LABELS: Record<string, string> = {
 };
 
 interface DetailWidgetRoots {
+  players?: { root: HTMLElement; section: DetailSection; fingerprint: string }[];
   relations?: HTMLElement;
   crafting?: HTMLElement;
 }
@@ -212,6 +216,8 @@ function renderResponse(
   container: HTMLElement,
   controls: HTMLFormElement,
   response: EntryDetailResponse,
+  player: boolean | null = false,
+  fingerprints: Map<DetailSection, string> = new Map(),
 ): DetailWidgetRoots {
   container.setAttribute("aria-busy", "false");
   if (response.schema_version !== "entry-detail-v1" || response.status !== "found" || !response.entry) {
@@ -244,8 +250,16 @@ function renderResponse(
   }
 
   const sections = element("div", "detail-sections");
-  for (const section of response.sections) sections.append(renderDetailSection(section, entry));
   const widgets: DetailWidgetRoots = {};
+  for (const section of response.sections) {
+    if (player !== false && section.kind === "evidence") continue;
+    if (player !== false && section.kind === "questline") {
+      const root = element("div"); sections.append(root);
+      if (player === true && fingerprints.has(section)) {
+        (widgets.players ??= []).push({ root, section, fingerprint: fingerprints.get(section)! });
+      } else root.append(element("p", "muted", "支线提示保护暂不可用。请重试，确认设置后再阅读。"));
+    } else sections.append(renderDetailSection(section, entry));
+  }
   const hasRelations = response.sections.some((section) => section.kind === "relationship_summary");
   if (response.links.relations && hasRelations) {
     widgets.relations = element("div", "detail-widget-root");
@@ -258,7 +272,7 @@ function renderResponse(
     sections.append(widgets.crafting);
   }
 
-  const sourceLabels = collectSources(response.sections);
+  const sourceLabels = collectSources(response.sections.filter(section => player === false || !["questline", "evidence"].includes(section.kind)));
   if (sourceLabels.length) {
     const provenance = element("aside", "source-summary");
     provenance.append(element("h2", undefined, "资料来源"));
@@ -416,7 +430,21 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         }
       }
       state = next;
-      const widgetRoots = renderResponse(container, controls, response);
+      let player: boolean | null = false;
+      const fingerprints = new Map<DetailSection, string>();
+      if (response.sections.some(section => section.kind === "questline" && section.data)) {
+        try {
+          const diagnostic = typeof options.api.diagnostics === "function" ? await options.api.diagnostics(controller.signal) : null;
+          player = diagnostic?.capabilities.quest_player_enabled === true;
+          if (player) {
+            for (const section of response.sections.filter(section => section.kind === "questline" && section.data)) {
+              fingerprints.set(section, await semanticFingerprint(section.data as unknown as import("../api/types").QuestlineData));
+            }
+          }
+        } catch { player = null; }
+      }
+      if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+      const widgetRoots = renderResponse(container, controls, response, player, fingerprints);
       renderedResponse = response;
       if (options.returnToQuest) {
         const backToQuest = element("button", "text-link quest-return", "← 返回支线步骤");
@@ -445,6 +473,10 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
       restoringQuest = false;
       const widgetDisposers: (() => void)[] = [];
+      for (const item of widgetRoots.players ?? []) widgetDisposers.push(mountQuestPlayer(item.root, item.section, response, item.fingerprint));
+      const feedbackRoot = element("div");
+      container.querySelector(".detail-sections")?.append(feedbackRoot);
+      widgetDisposers.push(mountEntryFeedback(feedbackRoot, options.api, options.entityId, response.build_id));
       if (widgetRoots.relations) {
         widgetDisposers.push(mountRelationView(widgetRoots.relations, {
           api: options.api,

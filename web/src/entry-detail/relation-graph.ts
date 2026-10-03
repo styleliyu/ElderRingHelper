@@ -1,7 +1,7 @@
 import type cytoscape from "cytoscape";
 import type { Core, ElementDefinition, EventObject } from "cytoscape";
 
-import type { RelationGraphResponse } from "../api/types";
+import type { CharacterDirectoryResponse, RelationGraphResponse } from "../api/types";
 
 export interface GraphSelection {
   kind: "node" | "edge";
@@ -39,15 +39,15 @@ async function loadCytoscape(): Promise<typeof cytoscape> {
   return ("default" in module ? module.default : module) as typeof cytoscape;
 }
 
-function elements(response: RelationGraphResponse): ElementDefinition[] {
+function elements(response: RelationGraphResponse | CharacterDirectoryResponse): ElementDefinition[] {
   return [
     ...response.nodes.map((node) => ({
       group: "nodes" as const,
       data: {
         id: node.entity_id,
         label: node.name_zh ?? node.name_en ?? "未命名人物",
-        distance: node.distance,
-        center: node.is_center ? "yes" : "no",
+        distance: "distance" in node ? node.distance : 0,
+        center: "is_center" in node && node.is_center ? "yes" : "no",
       },
     })),
     ...response.edges.map((edge) => ({
@@ -67,11 +67,12 @@ function elements(response: RelationGraphResponse): ElementDefinition[] {
 
 export async function createRelationGraph(
   container: HTMLElement,
-  response: RelationGraphResponse,
+  response: RelationGraphResponse | CharacterDirectoryResponse,
   onSelect: (selection: GraphSelection) => void,
   loader: CytoscapeLoader = loadCytoscape,
 ): Promise<RelationGraphController> {
   const cytoscapeFactory = await loader();
+  const centerId = "center_entity_id" in response ? response.center_entity_id : null;
   const cy: Core = cytoscapeFactory({
     container,
     elements: elements(response),
@@ -87,8 +88,8 @@ export async function createRelationGraph(
       { selector: ":selected", style: { "overlay-color": "#a8d4de", "overlay-opacity": 0.16, "overlay-padding": 8, "border-color": "#a8d4de", "line-color": "#a8d4de", "target-arrow-color": "#a8d4de" } },
     ],
     layout: {
-      name: "breadthfirst",
-      roots: [response.center_entity_id],
+      name: centerId ? "breadthfirst" : "cose",
+      roots: centerId ? [centerId] : undefined,
       directed: true,
       padding: 24,
       spacingFactor: 1.15,

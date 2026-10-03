@@ -740,7 +740,7 @@ function questTransitionItem(transition: QuestTransitionData, entry: EntryIdenti
   return item;
 }
 
-function renderQuestStage(stage: QuestStageData, entry: EntryIdentity, stages: Map<string, QuestStageData>): HTMLElement {
+export function renderQuestStage(stage: QuestStageData, entry: EntryIdentity, stages: Map<string, QuestStageData>): HTMLElement {
   const card = element("li", "questline-stage");
   card.id = questStageAnchor(stage.stage_id);
   card.tabIndex = -1;

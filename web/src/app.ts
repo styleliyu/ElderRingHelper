@@ -1,14 +1,18 @@
 import { createApiClient, type ApiClient } from "./api/client";
-import type { HealthResponse } from "./api/types";
+import type { AnsweringSettingsResponse, HealthResponse } from "./api/types";
 import { createStatePanel, type ViewState } from "./components/state-panel";
 import { viewStateFixtures } from "./fixtures/view-states";
 import { mountEntryDetailPage } from "./entry-detail/page";
+import { mountCharactersPage } from "./characters/page";
 import { mountIntegrationsPage } from "./integrations/page";
 import { applyRouteRedirect, resolveRoute, type Route } from "./router";
 import { mountSearchPage } from "./search/page";
 import { SearchCache, type SearchPosition } from "./search/cache";
 import { parseSearchState, searchHash } from "./search/state";
 import type { QuestPosition } from "./entry-detail/quest-navigation";
+import { mountRandomEntry } from "./components/random-entry";
+import { BrowserPreferences } from "./settings/preferences";
+import { mountFloatingSettings } from "./settings/floating";
 
 interface AppDependencies {
   api?: ApiClient;
@@ -41,6 +45,12 @@ function routeTitle(route: Route): { eyebrow: string; title: string; lede: strin
         title: "词条资料",
         lede: "查看效果、数值、获取方式与可核查的依据。",
       };
+    case "characters":
+      return {
+        eyebrow: "交界地人物",
+        title: "人物与关系星图。",
+        lede: "浏览本体和 DLC 候选，沿已审核关系探索剧情线索。",
+      };
     case "integrations":
       return {
         eyebrow: "EVIDENCE-FIRST CHAT",
@@ -69,6 +79,12 @@ function placeholderState(route: Route): ViewState {
         kind: "restricted",
         title: "详情渲染器尚未启用",
         message: "当前仅验证入口与实体 ID 路由，详情数据不会在壳层被猜测补齐。",
+      };
+    case "characters":
+      return {
+        kind: "empty",
+        title: "人物目录尚未接入",
+        message: "当前无法显示关系资料。",
       };
     case "integrations":
       return {
@@ -115,6 +131,20 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   const api = dependencies.api ?? createApiClient();
   let disposed = false;
   let disposePage: (() => void) | null = null;
+  let disposeRandom: (() => void) | null = null;
+  const preferences = new BrowserPreferences();
+  const settingsListeners = new Set<(state: AnsweringSettingsResponse) => void>();
+  const settingsHost = element("div", "settings-host");
+  const settings = mountFloatingSettings(settingsHost, {
+    api, preferences,
+    background: () => root.querySelector<HTMLElement>(".app-shell"),
+    onAnsweringChange: (state) => { for (const listener of settingsListeners) listener(state); },
+    returnToChat: () => {
+      if (resolveRoute(location.hash).route.kind === "integrations") return;
+      history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/integrations`);
+      render();
+    },
+  });
   const searchCache = new SearchCache();
   let lastSearchHash = "#/search";
   let lastSearchPosition: SearchPosition | null = null;
@@ -132,7 +162,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const key = `${location.hash}|${history.state?.p10Navigation ?? ""}`;
     if (key === renderedKey) return;
     renderedKey = key;
+    settings.close(false);
     disposePage?.();
+    disposeRandom?.();
+    disposeRandom = null;
     disposePage = null;
     const resolution = resolveRoute(location.hash);
     applyRouteRedirect(resolution, location, history);
@@ -150,9 +183,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const nav = element("nav", "site-nav");
     nav.setAttribute("aria-label", "主导航");
     nav.append(
-      navLink("#/search", "检索", route.kind === "search"),
+      navLink("#/search", "搜索", route.kind === "search"),
+      navLink("#/characters", "人物", route.kind === "characters"),
       navLink("#/integrations", "问答", route.kind === "integrations"),
-      navLink("#/integrations?settings=1", "设置", route.kind === "integrations" && route.query.get("settings") === "1"),
     );
 
     const service = element("span", "service-chip", "检查服务…");
@@ -172,6 +205,24 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       heroTitle,
       element("p", "lede", title.lede),
     );
+
+    if (route.kind === "entry") {
+      const exploration = element("div", "random-exploration");
+      disposeRandom = mountRandomEntry(exploration, api, route.entityId, (id) => {
+        history.pushState({ p10Navigation: ++navigationId }, "",
+          `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
+        render();
+        root.querySelector<HTMLElement>("#main-content")?.focus();
+      });
+      hero.append(exploration);
+      void api.diagnostics().then((diagnostics) => {
+        if (disposed || !exploration.isConnected) return;
+        if (diagnostics.capabilities.random_entry === false) {
+          exploration.hidden = true;
+          disposeRandom?.();
+        }
+      }).catch(() => { /* The button reports API errors when clicked. */ });
+    }
 
     const content = element("section", "content-panel");
     content.setAttribute("aria-label", "页面内容");
@@ -227,10 +278,24 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
           render();
         },
       });
+    } else if (route.kind === "characters") {
+      disposePage = mountCharactersPage(content, {
+        api,
+        query: route.query,
+        navigate: (hash) => {
+          history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}${hash}`);
+          render();
+        },
+      });
     } else if (route.kind === "integrations") {
       disposePage = mountIntegrationsPage(content, {
         api,
-        openSettings: route.query.get("settings") === "1",
+        preferences,
+        openSettings: () => settings.open("api"),
+        subscribeSettings: (listener) => {
+          settingsListeners.add(listener);
+          return () => { settingsListeners.delete(listener); };
+        },
       });
     } else {
       content.append(createStatePanel(placeholderState(route)));
@@ -248,6 +313,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
 
     shell.append(header, main, footer);
     root.append(shell);
+    root.append(settingsHost);
+    if (route.kind === "integrations" && route.query.get("settings") === "1") settings.open("api");
 
     void api.health().then(
       (health) => {
@@ -277,6 +344,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
 
   return () => {
     disposed = true;
+    settings.dispose();
+    preferences.dispose();
+    settingsListeners.clear();
+    disposeRandom?.();
     disposePage?.();
     window.removeEventListener("hashchange", render);
     window.removeEventListener("popstate", render);

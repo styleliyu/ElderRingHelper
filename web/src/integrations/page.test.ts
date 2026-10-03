@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import type { AnswerResponse, DiagnosticsResponse } from "../api/types";
 import { mountIntegrationsPage } from "./page";
+import { BrowserPreferences } from "../settings/preferences";
 
 function response(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
@@ -132,7 +133,7 @@ describe("answer chat page", () => {
     dispose();
   });
 
-  it("opens the embedded settings drawer and restores focus on Escape", async () => {
+  it("requests global API settings without replacing the conversation", async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith("/v1/diagnostics")) return response(diagnostics("disabled"));
@@ -158,17 +159,45 @@ describe("answer chat page", () => {
     });
     const container = document.createElement("section");
     document.body.append(container);
+    const openSettings = vi.fn();
     const dispose = mountIntegrationsPage(container, {
       api: new ApiClient({ fetcher }),
-      openSettings: true,
+      openSettings,
     });
 
-    await vi.waitFor(() => expect(container.querySelector('[role="dialog"]')).not.toBeNull());
-    expect(container.querySelector<HTMLInputElement>('input[type="password"]')).not.toBeNull();
-    container.querySelector('[role="dialog"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await vi.waitFor(() => expect(container.querySelector("textarea")).not.toBeNull());
+    [...container.querySelectorAll("button")].find((button) => button.textContent === "问答设置")?.click();
+    expect(openSettings).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[role="dialog"]')).toBeNull();
-    expect(document.activeElement?.textContent).toBe("问答设置");
+    expect(container.textContent).toContain("聊天界面已经准备好");
     dispose();
     container.remove();
+  });
+
+  it("uses the selected send shortcut live and never submits IME composition", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => (
+      String(input).endsWith("/v1/diagnostics") ? response(diagnostics("ready")) : response(answer())
+    ));
+    const container = document.createElement("section");
+    const preferences = new BrowserPreferences(null);
+    const dispose = mountIntegrationsPage(container, { api: new ApiClient({ fetcher }), preferences });
+    await vi.waitFor(() => expect(container.querySelector("textarea")).not.toBeNull());
+    const input = container.querySelector("textarea")!;
+    input.value = "暗月大剑在哪里获得？";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    preferences.update({ sendShortcut: "ctrl-enter" });
+    expect(container.textContent).toContain("Ctrl / ⌘ + Enter 发送");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(container.textContent).toContain("可在菈妮支线后取得"));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    preferences.update({ sendShortcut: "enter" });
+    input.value = "另一个问题";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+    dispose(); preferences.dispose();
   });
 });

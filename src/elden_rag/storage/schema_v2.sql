@@ -135,6 +135,40 @@ CREATE TABLE relations (
     UNIQUE (build_id, relationship_id)
 );
 
+CREATE TABLE character_directory_reviews (
+    entity_id TEXT PRIMARY KEY REFERENCES entities(entity_id),
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    classification TEXT NOT NULL CHECK (classification IN (
+        'story_actor', 'anonymous_or_type_actor', 'world_object', 'unresolved_placeholder'
+    )),
+    reason TEXT NOT NULL,
+    evidence_ids_json TEXT NOT NULL,
+    relation_review TEXT NOT NULL CHECK (relation_review IN ('pending', 'reviewed')),
+    relation_review_result TEXT CHECK (relation_review_result IN ('evidenced_subset', 'unknown', 'identity_variant', 'ambiguous_identity', 'not_individual', 'not_character', 'placeholder')),
+    relation_review_note TEXT
+);
+
+CREATE TABLE character_relation_reviews (
+    relationship_id TEXT PRIMARY KEY,
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    source_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    target_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    relationship_type TEXT NOT NULL,
+    relationship_category TEXT NOT NULL,
+    directionality TEXT NOT NULL CHECK (directionality IN ('directed', 'symmetric')),
+    confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+    certainty TEXT NOT NULL,
+    assertion_type TEXT NOT NULL CHECK (assertion_type IN ('direct_fact', 'plot_inference')),
+    inference_note TEXT,
+    event_name TEXT,
+    evidence_json TEXT NOT NULL,
+    source_refs_json TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility = 'local_only')
+);
+
+CREATE INDEX idx_character_relation_source ON character_relation_reviews(build_id, source_entity_id);
+CREATE INDEX idx_character_relation_target ON character_relation_reviews(build_id, target_entity_id);
+
 CREATE TABLE chunks (
     chunk_id TEXT PRIMARY KEY,
     build_id TEXT NOT NULL REFERENCES build_manifest(build_id),

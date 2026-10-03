@@ -63,10 +63,16 @@ from elden_rag.domain.entry_detail import (
     EntryDetailResponse,
 )
 from elden_rag.domain.relation_graph import RelationGraph, RelationGraphRequest
+from elden_rag.domain.character_directory import CharacterDirectory, CharacterDirectoryRequest
 from elden_rag.retrieval import SearchRequest as DomainSearchRequest
 from elden_rag.retrieval import StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import RepositoryVersionError
+from elden_rag.application.random_entry_service import (
+    RandomEntryRequest,
+    RandomEntryResponse,
+    RandomEntryService,
+)
 
 
 FACADE_SCHEMA_VERSION = "p4-knowledge-facade-v1"
@@ -705,6 +711,17 @@ class KnowledgeFacade:
     get_typed_entry_detail = get_entry_detail
     get_entry_detail_v1 = get_entry_detail
 
+    def get_random_entry(
+        self, request: RandomEntryRequest | Mapping[str, Any],
+    ) -> RandomEntryResponse:
+        detail = self._require_entry_detail_service()
+        return self._invoke(
+            lambda: RandomEntryService(
+                detail.search_service.repository, public_only=detail.is_public_profile,
+            ).select(RandomEntryRequest.model_validate(request)),
+            expected_build_id=self._projection_build_id(detail),
+        )
+
     def _require_relation_graph_service(self) -> RelationGraphService:
         if self._relation_graph_service is None:
             raise self._error(FacadeErrorCode.INDEX_NOT_READY)
@@ -728,6 +745,23 @@ class KnowledgeFacade:
 
     get_relation_graph = get_entry_graph
     get_graph = get_entry_graph
+
+    def get_character_directory(
+        self,
+        request: CharacterDirectoryRequest | Mapping[str, Any] | None = None,
+    ) -> CharacterDirectory:
+        try:
+            normalized = (
+                request if isinstance(request, CharacterDirectoryRequest)
+                else CharacterDirectoryRequest.model_validate(request or {})
+            )
+        except Exception as exc:
+            raise self._map_exception(exc) from None
+        graph_service = self._require_relation_graph_service()
+        return self._invoke(
+            lambda: graph_service.get_character_directory(normalized),
+            expected_build_id=self._projection_build_id(graph_service),
+        )
 
     def _require_crafting_service(self) -> CraftingService:
         if self._crafting_service is None:

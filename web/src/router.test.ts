@@ -6,6 +6,7 @@ describe("hash router", () => {
   it.each([
     ["#/search", "search"],
     ["#/integrations", "integrations"],
+    ["#/characters", "characters"],
     ["#/settings", "integrations"],
     ["#/entry/er%3Aweapon%3A9060000", "entry"],
     ["#/missing", "not-found"],

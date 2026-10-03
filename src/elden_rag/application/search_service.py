@@ -14,6 +14,16 @@ from typing import Any, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field
 
 from elden_rag import __version__
+from elden_rag.application.search_projection import (
+    evidence_supports_entity as _evidence_supports_entity,
+    projection_evidence_map,
+    public_detail_row,
+    public_relation,
+    public_source_ref,
+    quest_source_refs,
+    structured_fact_for_evidence as _structured_fact_for_evidence,
+)
+from elden_rag.application.search_timing import SearchTiming as _SearchTiming
 from elden_rag.config import Profile, load_config, resolve_data_access
 from elden_rag.retrieval import (
     BM25Retriever,
@@ -47,15 +57,6 @@ from elden_rag.storage import (
 
 API_SCHEMA_VERSION = "p1-search-v1"
 
-_TOP_LEVEL_TIMING_STAGES = (
-    "planning",
-    "p1_retrieval",
-    "vector",
-    "fusion",
-    "evidence_hydration",
-    "folding_and_pagination",
-    "response_projection",
-)
 
 _QUEST_SEARCH_CANDIDATE_CAP = 200
 _QUEST_EVIDENCE_LABELS = {
@@ -64,81 +65,6 @@ _QUEST_EVIDENCE_LABELS = {
     "reviewed_derivation": "人工审核推导",
     "unknown": "尚未验证",
 }
-
-
-class _SearchTiming:
-    """Low-overhead, opt-in timing recorder for the P2.4 protocol."""
-
-    def __init__(self, enabled: bool) -> None:
-        self.enabled = bool(enabled)
-        self._started = time.perf_counter() if self.enabled else None
-        self._top: dict[str, float] = {}
-        self._sub: dict[str, dict[str, float]] = {}
-
-    def begin(self) -> float | None:
-        return time.perf_counter() if self.enabled else None
-
-    def end(self, name: str, started: float | None) -> None:
-        if not self.enabled or started is None:
-            return
-        self._top[name] = max(0.0, (time.perf_counter() - started) * 1000.0)
-
-    def end_sub(
-        self,
-        parent: str,
-        name: str,
-        started: float | None,
-        *,
-        accumulate: bool = False,
-    ) -> None:
-        if not self.enabled or started is None:
-            return
-        value = max(0.0, (time.perf_counter() - started) * 1000.0)
-        values = self._sub.setdefault(parent, {})
-        values[name] = values.get(name, 0.0) + value if accumulate else value
-
-    def set_sub(self, parent: str, name: str, value: float | int | None) -> None:
-        if not self.enabled:
-            return
-        self._sub.setdefault(parent, {})[name] = max(0.0, float(value or 0.0))
-
-    def ensure_sub(self, parent: str, name: str) -> None:
-        if self.enabled:
-            self._sub.setdefault(parent, {}).setdefault(name, 0.0)
-
-    def diagnostics(self) -> dict[str, Any]:
-        if not self.enabled or self._started is None:
-            return {}
-        total = max(0.0, (time.perf_counter() - self._started) * 1000.0)
-        top = {
-            name: max(0.0, float(self._top.get(name, 0.0)))
-            for name in _TOP_LEVEL_TIMING_STAGES
-        }
-        accounted = sum(top.values())
-        unattributed = total - accounted
-        ratio = abs(unattributed) / total if total > 0.0 else 0.0
-        return {
-            "stage_timing_version": "p2_4-stage-timing-v1",
-            "stage_timing_enabled": True,
-            "stage_timings_ms": {
-                **top,
-                "total": total,
-                "unattributed_ms": unattributed,
-            },
-            "substage_timings_ms": {
-                parent: {
-                    name: max(0.0, float(value))
-                    for name, value in sorted(values.items())
-                }
-                for parent, values in sorted(self._sub.items())
-            },
-            "timing_integrity": {
-                "top_level_sum_ms": accounted,
-                "unattributed_ms": unattributed,
-                "unattributed_ratio": ratio,
-                "within_total_5_percent": ratio <= 0.05,
-            },
-        }
 
 
 def _accepts_keyword(callable_obj: Any, name: str) -> bool:
@@ -150,84 +76,6 @@ def _accepts_keyword(callable_obj: Any, name: str) -> bool:
         parameter.kind is inspect.Parameter.VAR_KEYWORD or parameter.name == name
         for parameter in parameters
     )
-
-
-def _evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
-    raw_type = str(row.get("evidence_type") or "")
-    if raw_type == "chunk":
-        return entity_id in {str(value) for value in row.get("entity_ids") or ()}
-    if raw_type in {"relation", "relationship"}:
-        return entity_id in {
-            str(row.get("source_entity_id") or ""),
-            str(row.get("target_entity_id") or ""),
-        }
-    return str(row.get("entity_id") or "") == entity_id
-
-
-def _structured_fact_for_evidence(row: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Project structured rows so answer Bundles cannot lose their facts."""
-
-    payload = row.get("payload")
-    if isinstance(payload, Mapping):
-        return dict(payload)
-    keys_by_type = {
-        "fact": (
-            "fact_id",
-            "fact_type",
-            "theme",
-            "subtype",
-            "relation",
-            "basis",
-            "evidence",
-            "include_in_build",
-        ),
-        "acquisition": (
-            "acquisition_id",
-            "region",
-            "location",
-            "acquisition_type",
-            "source_entity_id",
-            "requirements",
-            "prerequisites",
-            "earliest_stage",
-            "is_repeatable",
-        ),
-        "stat": (
-            "stat_id",
-            "game_version",
-            "context",
-            "damage_types",
-            "requirements",
-            "scaling",
-            "weight",
-            "fp_cost",
-            "stamina_cost",
-            "status_buildup",
-            "upgrade_level",
-            "affinity",
-        ),
-        "relation": (
-            "relationship_id",
-            "source_entity_id",
-            "target_entity_id",
-            "relationship_type",
-            "relationship_category",
-            "directionality",
-            "confidence",
-            "certainty",
-            "assertion_type",
-            "inference_note",
-            "event_name",
-            "evidence",
-        ),
-    }
-    raw_type = str(row.get("evidence_type") or "")
-    value = {
-        key: row[key]
-        for key in keys_by_type.get(raw_type, ())
-        if row.get(key) is not None
-    }
-    return value or None
 
 
 class IndexNotReady(RuntimeError):
@@ -1794,54 +1642,10 @@ class SearchService:
         *,
         hydration: Any | None,
     ) -> tuple[dict[str, Mapping[str, Any]], dict[str, Any]]:
-        """Resolve projection rows, reusing only this request's hydration map."""
-
-        requested = tuple(dict.fromkeys(str(value) for value in evidence_ids if str(value)))
-        evidence_map: dict[str, Mapping[str, Any]] = {}
-        reused_ids: set[str] = set()
-        if hydration is not None and self.reuse_hydrated_evidence:
-            hydrated_rows = getattr(hydration, "evidence_rows_by_id", {})
-            if isinstance(hydrated_rows, Mapping):
-                for evidence_id in requested:
-                    row = hydrated_rows.get(evidence_id)
-                    if isinstance(row, Mapping):
-                        evidence_map[evidence_id] = row
-                        reused_ids.add(evidence_id)
-
-        repository_ids = tuple(value for value in requested if value not in reused_ids)
-        repository_batch_calls = 0
-        repository_single_calls = 0
-        if repository_ids:
-            get_many = getattr(self.repository, "get_evidence_many", None)
-            if callable(get_many):
-                loaded = get_many(repository_ids)
-                repository_batch_calls = 1
-                if isinstance(loaded, Mapping):
-                    evidence_map.update(
-                        {
-                            str(key): value
-                            for key, value in loaded.items()
-                            if isinstance(value, Mapping)
-                        }
-                    )
-            else:
-                get_one = getattr(self.repository, "get_evidence", None)
-                if callable(get_one):
-                    for evidence_id in repository_ids:
-                        value = get_one(evidence_id)
-                        repository_single_calls += 1
-                        if isinstance(value, Mapping):
-                            evidence_map[evidence_id] = value
-
-        return evidence_map, {
-            "requested_count": len(requested),
-            "reused_count": len(reused_ids),
-            "repository_read_count": len(repository_ids),
-            "repository_batch_calls": repository_batch_calls,
-            "repository_single_calls": repository_single_calls,
-            "missing_count": sum(value not in evidence_map for value in requested),
-            "reuse_enabled": bool(hydration is not None and self.reuse_hydrated_evidence),
-        }
+        return projection_evidence_map(
+            self.repository, evidence_ids, hydration=hydration,
+            reuse_hydrated_evidence=self.reuse_hydrated_evidence,
+        )
 
     @staticmethod
     def _attach_timing_payload(
@@ -2036,40 +1840,7 @@ class SearchService:
             diagnostics=candidate.diagnostics,
         )
 
-    @staticmethod
-    def _quest_source_refs(candidate: Any) -> tuple[dict[str, Any], ...]:
-        """Extract only path-free quest source labels from fused diagnostics."""
-
-        values: list[Any] = []
-        diagnostics = getattr(candidate, "diagnostics", {})
-        channel_diagnostics = (
-            diagnostics.get("channel_diagnostics", {})
-            if isinstance(diagnostics, Mapping)
-            else {}
-        )
-        if isinstance(channel_diagnostics, Mapping):
-            structured = channel_diagnostics.get("structured", ())
-            values.extend(structured if isinstance(structured, list) else [structured])
-        if isinstance(diagnostics, Mapping) and diagnostics.get("quest_projection"):
-            values.append(diagnostics)
-        result: dict[str, dict[str, Any]] = {}
-        for item in values:
-            if not isinstance(item, Mapping) or not item.get("quest_projection"):
-                continue
-            for source_ref in item.get("quest_source_refs") or ():
-                if not isinstance(source_ref, Mapping):
-                    continue
-                source_id = str(source_ref.get("source_id") or "")
-                if not source_id:
-                    continue
-                safe_ref = {
-                    "source_id": source_id,
-                    "revision": str(source_ref.get("revision") or ""),
-                    "kind": str(source_ref.get("kind") or "fact"),
-                }
-                key = json.dumps(safe_ref, ensure_ascii=False, sort_keys=True)
-                result[key] = safe_ref
-        return tuple(result[key] for key in sorted(result))
+    _quest_source_refs = staticmethod(quest_source_refs)
 
     def _project_evidence(
         self,
@@ -2122,53 +1893,17 @@ class SearchService:
             ),
         )
 
-    @staticmethod
-    def _public_source_ref(value: Any) -> dict[str, Any]:
-        if hasattr(value, "model_dump"):
-            value = value.model_dump(mode="json")
-        if not isinstance(value, Mapping):
-            return {}
-        allowed = ("source_id", "url", "revision", "record_ids")
-        return {key: value[key] for key in allowed if key in value and value[key] is not None}
+    _public_source_ref = staticmethod(public_source_ref)
 
     @classmethod
     def _public_relation(cls, relation: Mapping[str, Any]) -> dict[str, Any]:
-        value = dict(relation)
-        value["source_refs"] = [
-            cls._public_source_ref(item) for item in relation.get("source_refs", [])
-        ]
-        value["evidence"] = [
-            {
-                key: item[key]
-                for key in ("document_id", "source_record_ids", "source_url")
-                if key in item and item[key] is not None
-            }
-            for item in relation.get("evidence", [])
-            if isinstance(item, Mapping)
-        ]
-        return value
+        return public_relation(relation, source_ref_projector=cls._public_source_ref)
 
     @classmethod
     def _public_detail_row(
-        cls,
-        row: Mapping[str, Any],
-        *,
-        drop: tuple[str, ...] = (),
+        cls, row: Mapping[str, Any], *, drop: tuple[str, ...] = (),
     ) -> dict[str, Any]:
-        """Remove local-only provenance fields from public detail payloads."""
-
-        value = {
-            key: item
-            for key, item in row.items()
-            if key != "build_id" and key not in drop
-        }
-        if "source_refs" in value:
-            value["source_refs"] = [
-                cls._public_source_ref(item)
-                for item in value.get("source_refs", [])
-                if isinstance(item, Mapping)
-            ]
-        return value
+        return public_detail_row(row, drop=drop, source_ref_projector=cls._public_source_ref)
 
     @staticmethod
     def _request_dict(request: SearchRequest) -> dict[str, Any]:

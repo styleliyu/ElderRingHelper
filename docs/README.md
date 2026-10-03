@@ -6,6 +6,8 @@
 
 - [当前项目参数与状态](project/CURRENT-STATE.md)：正式 profile、冻结参数、已完成门禁和待决事项。
 - [P10 玩家体验升级与未完成任务](changes/p10-player-quality-upgrade/EXECUTION.md)：本轮搜索/UI、获取、装备、敌人及 Wiki 的实际完成边界；[原反馈追踪](changes/p10-player-quality-upgrade/FEEDBACK.md)。
+- [P10 受控真实模型评测](changes/p10-player-quality-upgrade/P5-MODEL.md)：默认dry-run、运行计划/许可/预算、请求恢复与完整答案人工审阅；未运行不计通过。
+- [P10 职责整理与总验收](changes/p10-player-quality-upgrade/P6-AUDIT.md)：固定行为对照、22项需求与14项反馈、验证证据和未关闭门禁。
 - [系统总体设计](project/DESIGN.md)：检索、证据、回答和降级边界。
 - [执行台账](project/EXECUTION.md)：各阶段实现与验证记录。
 - [P1 冻结基线](project/P1-BASELINE.md)：正式词法检索基线。

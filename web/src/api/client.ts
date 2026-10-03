@@ -69,6 +69,27 @@ export class ApiClient {
     return this.request<DiagnosticsResponse>("/v1/diagnostics", { signal });
   }
 
+  characterGraph<T>(query = new URLSearchParams(), signal?: AbortSignal): Promise<T> {
+    const suffix = query.size ? `?${query.toString()}` : "";
+    return this.request<T>(`/v1/characters/graph${suffix}`, { signal });
+  }
+
+  randomEntry(excludeEntityId?: string, signal?: AbortSignal): Promise<{
+    status: "found" | "empty"; entity_id: string | null; build_id: string;
+  }> {
+    const query = new URLSearchParams();
+    if (excludeEntityId) query.set("exclude_entity_id", excludeEntityId);
+    return this.request(`/v1/entities/random?${query}`, { signal, cache: "no-store" });
+  }
+
+  entryFeedback(body: { schema_version: 1; entity_id: string; build_id: string;
+    content: string; reference_urls: string[] }, key: string, signal?: AbortSignal): Promise<{
+    receipt_id: string; status: "submitted";
+  }> {
+    return this.request("/v1/entry-feedback", { method: "POST", body: JSON.stringify(body),
+      headers: { "Idempotency-Key": key }, signal, cache: "no-store" });
+  }
+
   answeringSettings(signal?: AbortSignal): Promise<AnsweringSettingsResponse> {
     return this.request<AnsweringSettingsResponse>("/v1/settings/answering", { signal });
   }

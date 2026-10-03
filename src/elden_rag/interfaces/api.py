@@ -38,12 +38,14 @@ from elden_rag.config import (
     McpConfig,
     Profile,
     UiConfig,
+    FeedbackConfig,
     load_config,
 )
 from elden_rag.domain.answer import AnswerRequest, AnswerResponse
 from elden_rag.domain.crafting import CraftingLinks, CraftingRequest
 from elden_rag.domain.entry_detail import EntryDetail, EntryDetailRequest
 from elden_rag.domain.relation_graph import RelationGraph, RelationGraphRequest
+from elden_rag.domain.character_directory import CharacterDirectory, CharacterDirectoryRequest
 from elden_rag.interfaces.mcp import (
     MCP_HTTP_PATH,
     create_mcp_http_app,
@@ -52,6 +54,11 @@ from elden_rag.interfaces.mcp import (
 from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import DetailReadOnlyRepository, RepositoryVersionError
+from elden_rag.application.random_entry_service import RandomEntryRequest, RandomEntryResponse
+from elden_rag.domain.p0 import EntityType
+from elden_rag.domain.entry_feedback import EntryFeedback
+from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
+from .feedback import create_feedback_router
 
 from .answer_sessions import (
     AnswerSessionConfig,
@@ -119,12 +126,15 @@ class IntegrationCapabilities(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     rest: bool
+    quest_player_enabled: bool = False
     detail: bool
     ui_enabled: bool
     ui_available: bool
     mcp_enabled: bool
     mcp_http: bool
     mcp_stdio: bool
+    random_entry: bool = False
+    entry_feedback: bool = False
 
 
 class DiagnosticsResponse(BaseModel):
@@ -300,6 +310,8 @@ def create_app(
     mcp_enabled: bool | None = None,
     mcp_http_enabled: bool | None = None,
     detail_enabled: bool | None = None,
+    random_enabled: bool | None = None,
+    feedback_config: FeedbackConfig | None = None,
     ui_enabled: bool | None = None,
     ui_default_entry: bool | None = None,
     ui_dist: Path | str | None = None,
@@ -432,6 +444,8 @@ def create_app(
         runtime_config.detail if runtime_config is not None else DetailConfig()
     )
     ui_config = runtime_config.ui if runtime_config is not None else UiConfig()
+    feedback_config = feedback_config or (runtime_config.feedback if runtime_config is not None else FeedbackConfig())
+    effective_random_enabled = ui_config.random_entry_enabled if random_enabled is None else random_enabled
     effective_mcp_enabled = mcp_config.enabled if mcp_enabled is None else mcp_enabled
     effective_mcp_http_enabled = (
         mcp_config.http_enabled if mcp_http_enabled is None else mcp_http_enabled
@@ -439,6 +453,7 @@ def create_app(
     effective_detail_enabled = (
         detail_config.enabled if detail_enabled is None else detail_enabled
     )
+    requested_detail_enabled = effective_detail_enabled
     if (
         detail_enabled is None
         and runtime_config is not None
@@ -457,6 +472,8 @@ def create_app(
         raise TypeError("mcp_http_enabled must be a boolean when provided")
     if type(effective_detail_enabled) is not bool:
         raise TypeError("detail_enabled must be a boolean when provided")
+    if type(effective_random_enabled) is not bool:
+        raise TypeError("random_enabled must be a boolean when provided")
     if type(effective_ui_enabled) is not bool:
         raise TypeError("ui_enabled must be a boolean when provided")
     if type(effective_ui_default_entry) is not bool:
@@ -515,6 +532,7 @@ def create_app(
     app.state.mcp_config = mcp_config
     app.state.detail_config = detail_config
     app.state.ui_config = ui_config
+    app.state.feedback_config = feedback_config
     app.state.detail_enabled = effective_detail_enabled
     app.state.ui_enabled = effective_ui_enabled
     app.state.ui_default_entry = effective_ui_default_entry
@@ -557,6 +575,37 @@ def create_app(
                 detail=app.state.startup_error or "search index is not ready",
             )
         return active
+
+    feedback_directory = (Path(project_root) / feedback_config.directory).resolve()
+    if feedback_config.enabled:
+        root = Path(project_root).resolve()
+        protected = [root / name for name in ("web", "src", "data", "config", "schemas", "deploy", "demo", "docs", "tests", ".git")]
+        protected += [Path(output_root).resolve() / "builds", root / detail_config.output_root]
+        protected += [database.parent for database in Path(output_root).resolve().glob("*/knowledge.sqlite3")]
+        for bound_service in (service, detail_projection_service):
+            database = getattr(getattr(bound_service, "repository", None), "database_path", None)
+            if database is not None:
+                protected.append(Path(database).parent)
+        if ui_dist is not None:
+            protected.append(Path(ui_dist).resolve())
+        if (root.is_relative_to(feedback_directory)
+                or any(feedback_directory.is_relative_to(p.resolve()) or p.resolve().is_relative_to(feedback_directory)
+                       for p in protected)):
+            raise ValueError("feedback requires a separate private directory")
+    feedback_repository = FeedbackRepository(feedback_directory)
+
+    def validate_feedback_entry(payload: EntryFeedback) -> str:
+        if not effective_detail_enabled:
+            raise FeedbackError(503, "feedback_detail_unavailable")
+        detail = require_facade().get_entry_detail(EntryDetailRequest(entity_id=payload.entity_id))
+        if detail.build_id != payload.build_id:
+            raise FeedbackError(409, "feedback_build_changed")
+        if detail.status != "found":
+            raise FeedbackError(422, "feedback_entry_unavailable")
+        return detail.profile
+
+    app.include_router(create_feedback_router(feedback_config, feedback_repository, validate_feedback_entry,
+                                              current_profile=lambda: require_facade().profile))
 
     def require_answering_settings_access(
         request: Request,
@@ -813,6 +862,31 @@ def create_app(
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @app.middleware("http")
+    async def random_no_store(request: Request, call_next: Any) -> Response:
+        response = await call_next(request)
+        if request.url.path in {"/v1/entities/random", "/v1/entry-feedback"}:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/v1/entities/random", response_model=RandomEntryResponse,
+             responses={422: error_responses[422], 503: error_responses[503]})
+    def random_entity(
+        response: Response,
+        scope: Literal["all", "base", "dlc"] = "all",
+        entity_type: EntityType | None = Query(default=None, alias="type"),
+        exclude_entity_id: str | None = Query(default=None, min_length=1, max_length=256),
+    ) -> RandomEntryResponse:
+        response.headers["Cache-Control"] = "no-store"
+        if not effective_random_enabled or not requested_detail_enabled:
+            raise HTTPException(status_code=404, detail="random exploration is disabled",
+                                headers={"Cache-Control": "no-store"})
+        if not effective_detail_enabled or detail_diagnostics.get("status") == "schema_unavailable":
+            raise HTTPException(status_code=503, detail="validated detail index is unavailable")
+        return require_facade().get_random_entry(RandomEntryRequest(
+            entity_type=entity_type, scope=scope, exclude_entity_id=exclude_entity_id,
+        ))
+
     @app.get(
         "/v1/entities/{entity_id}",
         response_model=EntityResponse,
@@ -852,6 +926,36 @@ def create_app(
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             return require_facade().get_entry_detail(request)
+
+        @app.get(
+            "/v1/characters/graph",
+            response_model=CharacterDirectory,
+            responses={
+                409: error_responses[409],
+                422: error_responses[422],
+                503: error_responses[503],
+            },
+        )
+        def character_graph(
+            scope: Literal["all", "base", "dlc"] = "all",
+            entity_type: Literal["all", "character", "boss", "creature"] = Query(default="all", alias="type"),
+            name: str | None = None,
+            relation_type: str | None = None,
+            limit: int = Query(default=100, ge=1, le=200),
+            cursor: str | None = None,
+        ) -> CharacterDirectory:
+            try:
+                request = CharacterDirectoryRequest(
+                    scope=scope,
+                    entity_type=entity_type,
+                    name=name,
+                    relation_type=relation_type,
+                    limit=limit,
+                    cursor=cursor,
+                )
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return require_facade().get_character_directory(request)
 
         @app.get(
             "/v1/entries/{entity_id}/relations",
@@ -947,12 +1051,18 @@ def create_app(
                 "detail": app.state.detail_diagnostics,
                 "capabilities": {
                     "rest": True,
+                    "quest_player_enabled": bool(
+                        ui_config.quest_player_enabled and effective_detail_enabled
+                        and getattr(service, "quest_enabled", False)
+                    ),
                     "detail": app.state.detail_enabled,
                     "ui_enabled": app.state.ui_enabled,
                     "ui_available": app.state.ui_available,
                     "mcp_enabled": app.state.mcp_enabled,
                     "mcp_http": app.state.mcp_http_enabled,
                     "mcp_stdio": app.state.mcp_stdio_enabled,
+                    "random_entry": effective_random_enabled and effective_detail_enabled,
+                    "entry_feedback": feedback_config.enabled and effective_detail_enabled,
                 },
             }
         )

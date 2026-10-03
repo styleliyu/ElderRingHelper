@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "purpose": "Manually selected fragments of original actor names, used only to find review leads. Shared names remain ambiguous and never establish identity or relationships.",
+  "terms": [
+    "Asimi", "Phillia", "Rico", "Miriam", "Anastasia", "Adan", "Moongrum",
+    "Inaba", "Henricus", "Arghanthy", "Esgar", "Mary", "Maureen", "Polyanna",
+    "Logur", "Moonrithyll", "Leontiel", "Ordovis", "Siluria", "Niall", "O'Neil",
+    "Elemer", "Loretta", "Tricia", "Hugues", "Margot", "Gilika", "Maggie",
+    "Darriwil", "Miranda", "Agheel", "Greyll", "Ekzykes", "Smarag", "Adula",
+    "Borealis", "Fortissax", "Lansseax", "Placidusax", "Bols", "Astel", "Godefroy",
+    "Makar", "Theodorix", "Gaius", "Romina", "Labirith", "Metyr", "Jori", "Senessax",
+    "Marigga", "Onze", "Rugalea", "Ralva", "Edredd", "Garrew", "Alecto",
+    "阿史米", "菲莉亚", "里可", "米丽安", "安娜塔西亚", "亚当", "穆格拉姆",
+    "稻叶众", "亨利克斯", "亚冈提", "艾斯加", "玛莉", "茉莉", "艾蜜", "波莉安娜",
+    "罗格", "穆利缇尔", "里翁提耶", "奥陶琵斯", "志留亚", "尼奥", "欧尼尔",
+    "艾隆梅尔", "罗蕾塔", "托莉夏", "犹格", "玛格", "姬丽卡", "玛姬",
+    "达瑞威尔", "米兰达", "亚基尔", "桂雷尔", "艾格基斯", "史玛拉格", "亚杜拉",
+    "玻列琉斯", "弗尔桑克斯", "兰斯桑克斯", "普拉顿桑克斯", "波尔斯", "艾丝缇",
+    "葛孚亚", "马卡尔", "席欧朵利克", "盖乌斯", "萝蜜娜", "拉比利士", "梅蒂尔",
+    "约里", "瑟涅桑克斯", "玛丽戈", "翁吉", "鲁格利亚", "拉鲁瓦", "艾瑞德",
+    "迦鲁", "亚勒托"
+  ]
+}

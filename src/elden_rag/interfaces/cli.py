@@ -162,6 +162,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     subparsers = parser.add_subparsers(dest="command")
+    from elden_rag.interfaces.answer_live_cli import add_answer_live_parsers
+    add_answer_live_parsers(subparsers)
+    from elden_rag.interfaces.feedback_cli import add_feedback_parser
+    add_feedback_parser(subparsers)
     config_parser = subparsers.add_parser(
         "config", help="validate one explicit runtime configuration"
     )
@@ -787,6 +791,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+
+    if args.command in {"benchmark-answer-live", "review-answer-run"}:
+        from elden_rag.interfaces.answer_live_cli import run_answer_live_command
+        return run_answer_live_command(args)
+
+    if args.command == "feedback":
+        from elden_rag.interfaces.feedback_cli import run_feedback_command
+        return run_feedback_command(args)
 
     if args.command == "benchmark-player":
         from elden_rag.evaluation.player_benchmark import run_player_benchmark
@@ -1629,7 +1641,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 project_root=args.project_root,
                 mcp_host=args.host,
             )
-            uvicorn.run(app, host=args.host, port=args.port)
+            uvicorn.run(app, host=args.host, port=args.port,
+                        **({"proxy_headers": False} if app.state.feedback_config.enabled else {}))
         except (ConfigurationError, ValueError, OSError) as exc:
             print(f"serve error: {exc}", file=sys.stderr)
             return 2

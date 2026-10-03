@@ -63,11 +63,93 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                 "source_labels_json",
             }
         ),
+        "character_directory_reviews": frozenset({"evidence_ids_json"}),
+        "character_relation_reviews": frozenset({"evidence_json", "source_refs_json"}),
     }
 
     @property
     def database_schema_version(self) -> int:
         return 2
+
+    def _has_character_review_table(self) -> bool:
+        cached = getattr(self, "_character_review_table_available", None)
+        if cached is None:
+            cached = self._connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'character_directory_reviews'"
+            ).fetchone() is not None
+            self._character_review_table_available = cached
+        return cached
+
+    def character_directory_reviews(self) -> dict[str, dict[str, Any]]:
+        """Build-bound classifications; local source locators never enter public responses."""
+
+        if not self._has_character_review_table():
+            return {}
+        rows = self._connection.execute(
+            "SELECT * FROM character_directory_reviews WHERE build_id = ? ORDER BY entity_id",
+            (self.build_id,),
+        ).fetchall()
+        reviews = {
+            row["entity_id"]: self._decode_row("character_directory_reviews", row)
+            for row in rows
+        }
+        if self.public_only:
+            return {
+                entity_id: {"classification": row["classification"], "relation_review": "pending"}
+                for entity_id, row in reviews.items()
+            }
+        return reviews
+
+    def get_relation(self, relationship_id: str) -> dict[str, Any] | None:
+        baseline = super().get_relation(relationship_id)
+        if baseline is not None or self.public_only or not self._has_character_review_table():
+            return baseline
+        row = self._connection.execute(
+            "SELECT * FROM character_relation_reviews WHERE build_id = ? AND relationship_id = ?",
+            (self.build_id, relationship_id),
+        ).fetchone()
+        return self._decode_row("character_relation_reviews", row) if row is not None else None
+
+    def relations_for_entities(
+        self, entity_ids: Iterable[str], *, limit: int = 10000
+    ) -> dict[str, tuple[dict[str, Any], ...]]:
+        ids = self._normalise_id_batch(entity_ids)
+        baseline = super().relations_for_entities(ids, limit=limit)
+        if self.public_only or not self._has_character_review_table():
+            return baseline
+        grouped = {entity_id: list(baseline[entity_id]) for entity_id in ids}
+        for batch in self._batches(ids):
+            placeholders = ",".join("?" for _ in batch)
+            rows = self._connection.execute(
+                f"SELECT * FROM character_relation_reviews WHERE build_id = ? "
+                f"AND (source_entity_id IN ({placeholders}) OR target_entity_id IN ({placeholders})) "
+                "ORDER BY relationship_id",
+                (self.build_id, *batch, *batch),
+            ).fetchall()
+            for row in rows:
+                value = self._decode_row("character_relation_reviews", row)
+                for entity_id in {value["source_entity_id"], value["target_entity_id"]}.intersection(grouped):
+                    if len(grouped[entity_id]) < limit and all(
+                        item["relationship_id"] != value["relationship_id"] for item in grouped[entity_id]
+                    ):
+                        grouped[entity_id].append(value)
+        return {
+            entity_id: tuple(sorted(grouped[entity_id], key=lambda row: row["relationship_id"]))
+            for entity_id in ids
+        }
+
+    def relations_for_entity(self, entity_id: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
+        return self.relations_for_entities((entity_id,), limit=limit)[entity_id]
+
+    adjacent_relations_for_entity = relations_for_entity
+
+    def relation_count(self) -> int:
+        baseline = super().relation_count()
+        if self.public_only or not self._has_character_review_table():
+            return baseline
+        return baseline + int(self._connection.execute(
+            "SELECT COUNT(*) FROM character_relation_reviews WHERE build_id = ?", (self.build_id,)
+        ).fetchone()[0])
 
     def get_detail_record(
         self,

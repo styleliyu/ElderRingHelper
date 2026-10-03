@@ -19,6 +19,7 @@ from pydantic import Field
 from elden_rag.domain.detail_mechanics import DETAIL_DATABASE_SCHEMA_VERSION
 from elden_rag.domain.p0 import SourceRef, StrictModel
 from elden_rag.domain.recipes import Recipe, RecipeEdge
+from elden_rag.ingest.character_reviews import CharacterReviewInputError, load_character_reviews
 from elden_rag.ingest.detail_mechanics import (
     DetailParamImporter,
 )
@@ -161,6 +162,7 @@ class DetailSQLiteBuildManifest(StrictModel):
     recipe_input_manifest: dict[str, Any] | None = None
     quest_input_manifest: dict[str, Any] | None = None
     enemy_input_manifest: dict[str, Any] | None = None
+    character_review_input_manifest: dict[str, Any] | None = None
     source_artifacts: tuple[dict[str, Any], ...]
     counts: dict[str, int]
     table_hashes: dict[str, str] = Field(min_length=1)
@@ -208,6 +210,9 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         verify_recipe_hash: bool = True,
         quest_root: Path | str | None = None,
         enemy_source_manifest_path: Path | str | None = None,
+        character_audit_root: Path | str | None = None,
+        character_classification_path: Path | str | None = None,
+        character_relation_path: Path | str | None = None,
         schema_sql_path: Path | str | None = None,
         lexical_config_path: Path | str | None = None,
     ) -> None:
@@ -238,6 +243,15 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         self.enemy_importer = (
             EnemyParamImporter(enemy_source_manifest_path, project_root=_ROOT)
             if enemy_source_manifest_path is not None else None
+        )
+        review_paths = (character_audit_root, character_classification_path, character_relation_path)
+        if any(path is not None for path in review_paths) and not all(
+            path is not None for path in review_paths
+        ):
+            raise ValueError("all three character review inputs must be supplied together")
+        self.character_review_paths = (
+            tuple(Path(path).resolve() for path in review_paths)
+            if all(path is not None for path in review_paths) else None
         )
         self.recipe_importer = None
         if include_crafting or any(
@@ -292,6 +306,23 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             entities=entities,
             document_ids=(document.id for document in assets.snapshot.documents),
         )
+        character_reviews = None
+        if self.character_review_paths is not None:
+            audit_root, classification_path, relation_path = self.character_review_paths
+            try:
+                character_reviews = load_character_reviews(
+                    audit_root=audit_root,
+                    classification_path=classification_path,
+                    relation_path=relation_path,
+                    entities=entities,
+                    existing_relation_ids=(row.relationship_id for row in assets.snapshot.relationships),
+                    existing_relation_endpoints={
+                        row.relationship_id: (row.source_entity_id, row.target_entity_id)
+                        for row in assets.snapshot.relationships
+                    },
+                )
+            except CharacterReviewInputError as exc:
+                raise BuildInputError(str(exc)) from exc
 
         p0_input_manifest = _content_input_manifest(assets.snapshot.report.input_manifest)
         build_id = self._detail_build_id(
@@ -302,6 +333,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             quest_import,
             p0_input_manifest=p0_input_manifest,
             enemy_input_manifest=self.enemy_importer.input_manifest if self.enemy_importer else None,
+            character_review_input_manifest=(
+                character_reviews.input_manifest if character_reviews is not None else None
+            ),
+            schema_sql_sha256=_file_hash(self.schema_sql_path),
         )
         build_snapshot = replace(assets.snapshot, entities=entities)
         build_assets = replace(assets, snapshot=build_snapshot, build_id=build_id)
@@ -328,6 +363,23 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         rows["structured_issues"] = [
             self._structured_issue_row(build_id, record)
             for record in structured_import.issues
+        ]
+        directory_decisions = {
+            row["entity_id"]: row for row in (character_reviews.directory_decisions if character_reviews else ())
+        }
+        rows["character_directory_reviews"] = [
+            (
+                decision["entity_id"], build_id, decision["classification"],
+                decision["reason"], _json(decision["evidence_ids"]),
+                "reviewed" if decision["entity_id"] in directory_decisions else "pending",
+                directory_decisions.get(decision["entity_id"], {}).get("result"),
+                directory_decisions.get(decision["entity_id"], {}).get("note"),
+            )
+            for decision in (character_reviews.classifications if character_reviews else ())
+        ]
+        rows["character_relation_reviews"] = [
+            self._character_relation_row(build_id, decision)
+            for decision in (character_reviews.relations if character_reviews else ())
         ]
         if recipe_import is not None:
             rows["recipes"] = [
@@ -383,6 +435,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 "quest_enabled": quest_import.enabled,
                 "quest_search_enabled": quest_import.enabled,
                 "quest_search_projection_version": QUEST_SEARCH_PROJECTION_VERSION,
+                "character_reviews_enabled": character_reviews is not None,
             },
             "input_manifest": p0_input_manifest,
             "detail_input_manifest": detail_import.manifest.model_dump(mode="json"),
@@ -398,6 +451,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             semantic_payload["quest_input_manifest"] = quest_import.input_manifest
         if self.enemy_importer is not None:
             semantic_payload["enemy_input_manifest"] = self.enemy_importer.input_manifest
+        if character_reviews is not None:
+            semantic_payload["character_review_input_manifest"] = character_reviews.input_manifest
         manifest_sha256 = hashlib.sha256(_canonical(semantic_payload).encode("utf-8")).hexdigest()
 
         self.output_root.mkdir(parents=True, exist_ok=True)
@@ -454,6 +509,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         *,
         p0_input_manifest: Mapping[str, Any] | None = None,
         enemy_input_manifest: Mapping[str, Any] | None = None,
+        character_review_input_manifest: Mapping[str, Any] | None = None,
+        schema_sql_sha256: str | None = None,
     ) -> str:
         seed = {
             "base_build_id": base_build_id,
@@ -468,6 +525,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             ],
             "structured_issues": [record.issue_key for record in structured_import.issues],
             "p0_input_manifest": p0_input_manifest,
+            "schema_sql_sha256": schema_sql_sha256,
         }
         if recipe_import is not None:
             seed["recipe_input_manifest"] = recipe_import.manifest.model_dump(mode="json")
@@ -475,6 +533,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             seed["recipe_edges"] = [edge.relation_id for edge in recipe_import.edges]
         if enemy_input_manifest is not None:
             seed["enemy_input_manifest"] = enemy_input_manifest
+        if character_review_input_manifest is not None:
+            seed["character_review_input_manifest"] = character_review_input_manifest
         if quest_import is not None:
             seed["quest_input_manifest"] = quest_import.input_manifest
             seed["quest_counts"] = quest_import.counts
@@ -1264,6 +1324,35 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             edge_hash,
         )
 
+    @staticmethod
+    def _character_relation_row(build_id: str, decision: Mapping[str, Any]) -> tuple[Any, ...]:
+        source_ref = {
+            "source_id": f"local-game-text:{Path(decision['source_file']).name}:{decision['source_record_id']}",
+            "kind": "fact",
+            "path": decision["source_file"],
+            "revision": decision["source_text_sha256"],
+            "license": "proprietary game text",
+            "usage_restrictions": "local-only; no redistribution",
+            "record_ids": [decision["source_record_id"]],
+        }
+        evidence = {
+            "document_id": source_ref["source_id"],
+            "quote": decision["source_text"],
+            "source_table": "FMG",
+            "source_record_ids": [decision["source_record_id"]],
+            "source_ref": source_ref,
+        }
+        inferred = decision["assertion_type"] == "plot_inference"
+        return (
+            decision["relationship_id"], build_id,
+            decision["source_entity_id"], decision["target_entity_id"],
+            decision["relationship_type"], decision["relationship_category"],
+            decision["directionality"], 0.95 if inferred else 1.0,
+            decision["certainty"], decision["assertion_type"],
+            decision["review_note"] if inferred else None, decision.get("event_name"),
+            _json([evidence]), _json([source_ref]), "local_only",
+        )
+
     def _build_database(
         self,
         database_path: Path,
@@ -1300,9 +1389,21 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                     "quest_transitions",
                     "quest_dialogue_links",
                     "quest_search_documents",
+                    "character_directory_reviews",
+                    "character_relation_reviews",
                 }
             }
             SQLiteBuilder._insert_rows(connection, base_rows)
+            if rows["character_directory_reviews"]:
+                connection.executemany(
+                    "INSERT INTO character_directory_reviews VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["character_directory_reviews"],
+                )
+            if rows["character_relation_reviews"]:
+                connection.executemany(
+                    "INSERT INTO character_relation_reviews VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows["character_relation_reviews"],
+                )
             if rows["detail_records"]:
                 connection.executemany(
                     "INSERT INTO detail_records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

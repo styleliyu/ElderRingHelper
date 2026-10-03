@@ -152,6 +152,7 @@ def test_missing_ui_build_never_breaks_rest(
     assert diagnostics.status_code == 200
     assert diagnostics.json()["profile"] == "local-full"
     assert diagnostics.json()["capabilities"] == {
+        "quest_player_enabled": False,
         "rest": True,
         "detail": True,
         "ui_enabled": True,
@@ -159,6 +160,8 @@ def test_missing_ui_build_never_breaks_rest(
         "mcp_enabled": False,
         "mcp_http": False,
         "mcp_stdio": False,
+        "random_entry": True,
+        "entry_feedback": False,
     }
     assert str(tmp_path) not in diagnostics.text
 

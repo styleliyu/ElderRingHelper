@@ -1,7 +1,7 @@
 """Strict, transport-neutral contracts for reviewed relationship subgraphs.
 
-The relationship graph is deliberately a small projection of the reviewed P0
-relationship table.  It is not a general knowledge graph: every edge keeps
+The relationship graph is deliberately a small projection of reviewed
+character relationships.  It is not a general knowledge graph: every edge keeps
 the assertion boundary and provenance of its source relationship, while the
 graph request limits traversal to one or two hops.
 """
@@ -16,6 +16,7 @@ from elden_rag.domain.entry_detail import DetailModel, DetailSourceRef
 
 
 RELATION_GRAPH_SCHEMA_VERSION = "relation-graph-v1"
+# Keep the existing wire tag; optional reviewed character tables extend its rows.
 RELATION_GRAPH_SCOPE = "reviewed_p0_relationships"
 RELATION_GRAPH_DEFAULT_DEPTH = 1
 RELATION_GRAPH_MAX_DEPTH = 2

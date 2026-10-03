@@ -4,17 +4,21 @@
 
 ## 作品集速览
 
+下表是原P1–P6的历史阶段结果，不代表后续P10全部完成。最新[P10执行台账](docs/changes/p10-player-quality-upgrade/EXECUTION.md)与[总验收清单](docs/changes/p10-player-quality-upgrade/P6-AUDIT.md)区分工程交付、数据覆盖和真实模型质量：搜索/Wiki/人物目录与随机、反馈、玩家辅助已交付本地能力；获取/敌人数据覆盖、真实模型运行与人工审核仍有明确缺口。正式检索保持P1，未因本轮整理启用Hybrid或部署。
+
 | 能力 | 可核验结果 |
 |---|---|
 | P1 检索 | 名称 Recall@5 `1.0000`，综合 Recall@20 `0.9831`，结果引用覆盖率 `1.0000` |
 | P2 实验 | P2.5 整体测试通过：公开 dev `16/16`、性能门禁和自编补充挑战 `16/16` 均通过；独立 sealed 被所有者豁免，Hybrid 尚未切换为正式路径 |
-| P3 回答 | 64 条冻结验收全部通过；事实 claim 引用覆盖率 `1.0000`，无证据陈述 `0` |
+| P3 回答 | 确定性离线 Provider 的64条冻结验收通过；claim引用结构覆盖率 `1.0000`，不是本轮真实模型语义质量 |
 | P4 接入 | REST、CLI、MCP stdio/HTTP 共用只读门面；6 个工具、2 个资源，可独立关闭 |
 | P5 详情 | schema v2 独立投影提供类型化机械数据、双向制作链和有界关系图；保留 schema v1 回滚 |
 | P6 Web | 检索、详情、关系、制作与接入代表旅程通过；桌面/360px、键盘、发布扫描和旧 Demo 回滚已验证 |
 | 公开演示 | 合成安全数据、只读 SQLite、同源 `/v1` API、启动前发布审计；新旧 UI 可并存 |
 
 [文档导航](docs/README.md) · [系统架构](docs/architecture/OVERVIEW.md) · [P4–P6 执行台账](docs/changes/p4-mcp-entry-detail-ui/EXECUTION.md) · [新 UI 运行与回滚](docs/project/P6-UI.md) · [当前冻结状态](docs/project/CURRENT-STATE.md)
+
+P10 的`benchmark-answer-live`默认只检查本地计划，显式`--execute`仍须可用凭据、供应商/价格/预算与逐Bundle外发许可。`review-answer-run`导入绑定完整答案和证据哈希的人工审阅；[操作与恢复说明](docs/changes/p10-player-quality-upgrade/P5-MODEL.md)。两入口不会代替普通问答或默认联网。
 
 ## 第一阶段数据源
 

@@ -51,6 +51,25 @@ function settings(configured = false): AnsweringSettingsResponse {
 }
 
 describe("answering settings page", () => {
+  it("aborts a pending save and ignores late responses after the panel is closed", async () => {
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "diagnostics").mockResolvedValue(diagnostics("local-full"));
+    vi.spyOn(api, "answeringSettings").mockResolvedValue(settings());
+    let complete!: (state: AnsweringSettingsResponse) => void;
+    const configure = vi.spyOn(api, "configureAnswering").mockImplementation(() => new Promise((resolve) => { complete = resolve; }));
+    const onChange = vi.fn();
+    const container = document.createElement("section");
+    const dispose = mountSettingsPage(container, { api, onChange });
+    await vi.waitFor(() => expect(container.querySelector('input[type="password"]')).not.toBeNull());
+    container.querySelector<HTMLInputElement>('input[type="password"]')!.value = "test-local-value";
+    container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(configure).toHaveBeenCalledOnce();
+    dispose();
+    expect(configure.mock.calls[0]![1]?.aborted).toBe(true);
+    complete(settings(true));
+    await Promise.resolve();
+    expect(onChange).not.toHaveBeenCalled();
+  });
   it("configures the DeepSeek preset without retaining the credential in the input", async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       const url = String(input);

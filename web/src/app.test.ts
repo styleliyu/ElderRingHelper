@@ -2,8 +2,86 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ApiClient } from "./api/client";
 import { createApp } from "./app";
+import type { AnsweringSettingsResponse } from "./api/types";
 
 describe("application shell", () => {
+  it("opens settings without navigating or discarding the search draft", () => {
+    window.history.replaceState(null, "", "#/search");
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
+    const input = root.querySelector<HTMLInputElement>('.search-query input')!;
+    input.value = "还没有提交的搜索";
+    const trigger = root.querySelector<HTMLButtonElement>(".settings-orb")!;
+    trigger.focus(); trigger.click();
+    root.querySelector('[role="dialog"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(window.location.hash).toBe("#/search");
+    expect(input.value).toBe("还没有提交的搜索");
+    expect(document.activeElement).toBe(trigger);
+    dispose();
+  });
+
+  it("updates the chat provider from global settings without clearing the thread", async () => {
+    window.history.replaceState(null, "", "#/integrations");
+    const api = new ApiClient({ mode: "fixture" });
+    const diagnostics = await api.diagnostics();
+    vi.spyOn(api, "diagnostics").mockResolvedValue({ ...diagnostics, profile: "local-full" });
+    const state: AnsweringSettingsResponse = {
+      provider: "deepseek", display_name: "DeepSeek", base_url: "https://api.deepseek.com",
+      models: ["deepseek-flash", "deepseek-v4-pro"], selected_model: "deepseek-flash", configured: false,
+      source: "none", active_provider: null, active_model: null, session_only: true, local_only: true,
+      search_ready: true, recovery_commands: [], session_status: "missing",
+    };
+    vi.spyOn(api, "answeringSettings").mockResolvedValue(state);
+    vi.spyOn(api, "configureAnswering").mockResolvedValue({ ...state, configured: true, source: "session", session_status: "active" });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    await vi.waitFor(() => expect(root.querySelector("textarea")).not.toBeNull());
+    const thread = root.querySelector(".chat-thread")!;
+    [...root.querySelectorAll("button")].find((button) => button.textContent === "问答设置")!.click();
+    await vi.waitFor(() => expect(root.querySelector('input[type="password"]')).not.toBeNull());
+    root.querySelector<HTMLInputElement>('input[type="password"]')!.value = "local-test-value";
+    root.querySelector(".settings-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(false));
+    expect(root.querySelector(".chat-thread")).toBe(thread);
+    expect(thread.textContent).toContain("聊天界面已经准备好");
+    expect(thread.textContent).toContain("DeepSeek 已为当前会话启用");
+    root.querySelector<HTMLAnchorElement>('.settings-actions a')!.click();
+    expect(root.querySelector('[role="dialog"]')).toBeNull();
+    expect(root.querySelector(".chat-thread")).toBe(thread);
+    vi.mocked(api.answeringSettings).mockResolvedValue({ ...state, configured: true, source: "session", session_status: "active" });
+    vi.spyOn(api, "clearAnsweringSettings").mockResolvedValue(state);
+    [...root.querySelectorAll("button")].find((button) => button.textContent === "问答设置")!.click();
+    await vi.waitFor(() => expect(root.querySelector('input[type="password"]')).not.toBeNull());
+    [...root.querySelectorAll("button")].find((button) => button.textContent === "清除本次网页配置")!.click();
+    await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(true));
+    expect(root.querySelector(".chat-thread")).toBe(thread);
+    expect(thread.textContent).toContain("DeepSeek 已为当前会话启用");
+    expect(root.querySelector(".chat-setup")).not.toBeNull();
+    dispose();
+  });
+  it("opens random entries repeatedly and hides the disabled capability", async () => {
+    window.history.replaceState(null, "", "#/entry/er%3Aweapon%3Adark-moon-greatsword");
+    const api = new ApiClient({ mode: "fixture" });
+    const random = vi.spyOn(api, "randomEntry");
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    root.querySelector<HTMLButtonElement>(".random-exploration button")!.click();
+    await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")).not.toBeNull());
+    const firstId = decodeURIComponent(window.location.hash.split("/")[2]!);
+    root.querySelector<HTMLButtonElement>(".random-exploration button")!.click();
+    await vi.waitFor(() => expect(decodeURIComponent(window.location.hash.split("/")[2]!)).not.toBe(firstId));
+    expect(random.mock.calls[1]![0]).toBe(firstId);
+    dispose();
+    const diagnostics = await api.diagnostics();
+    vi.spyOn(api, "diagnostics").mockResolvedValue({ ...diagnostics,
+      capabilities: { ...diagnostics.capabilities, random_entry: false } });
+    const disposeDisabled = createApp(root, { api });
+    await vi.waitFor(() => expect(root.querySelector<HTMLElement>(".random-exploration")!.hidden).toBe(true));
+    disposeDisabled();
+  });
   it("restores a search from detail with no search request and restores history focus", async () => {
     window.history.replaceState(null, "", "#/search?type=weapon&q=moon");
     const api = new ApiClient({ mode: "fixture" });
@@ -33,6 +111,9 @@ describe("application shell", () => {
     const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
 
     expect(root.querySelector("nav")?.getAttribute("aria-label")).toBe("主导航");
+    expect([...root.querySelectorAll("nav a")].map((link) => link.textContent)).toEqual(["搜索", "人物", "问答"]);
+    expect(root.querySelector(".random-exploration")).toBeNull();
+    expect(root.querySelector(".settings-orb")).not.toBeNull();
     expect(root.querySelectorAll("[data-state]")).toHaveLength(5);
     expect(root.querySelectorAll("[aria-current=page]")).toHaveLength(1);
     await Promise.resolve();

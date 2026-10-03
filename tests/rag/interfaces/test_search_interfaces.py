@@ -115,12 +115,14 @@ def test_detail_rollback_switch_removes_only_additive_routes(
 
     assert client.get("/v1/entities/er:weapon:9060000").status_code == 200
     for path in (
+        "/v1/characters/graph",
         "/v1/entries/er:weapon:9060000/detail",
         "/v1/entries/er:weapon:9060000/relations",
         "/v1/entries/er:weapon:9060000/crafting",
     ):
         assert client.get(path).status_code == 404
     openapi_paths = client.get("/v1/openapi.json").json()["paths"]
+    assert "/v1/characters/graph" not in openapi_paths
     assert "/v1/entries/{entity_id}/detail" not in openapi_paths
     assert "/v1/entries/{entity_id}/relations" not in openapi_paths
     assert "/v1/entries/{entity_id}/crafting" not in openapi_paths

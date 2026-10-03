@@ -9,6 +9,7 @@ import { createStatePanel } from "../components/state-panel";
 export interface SettingsPageOptions {
   api: ApiClient;
   onChange?: (state: AnsweringSettingsResponse) => void;
+  onReturnToChat?: () => void;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -35,6 +36,7 @@ function renderSettings(
   api: ApiClient,
   controllers: Set<AbortController>,
   onChange?: (state: AnsweringSettingsResponse) => void,
+  onReturnToChat?: () => void,
 ): void {
   let state = initial;
   const shell = element("div", "settings-page");
@@ -100,6 +102,10 @@ function renderSettings(
   test.type = "button";
   const chat = element("a", "button button--secondary", "返回问答");
   chat.href = "#/integrations";
+  if (onReturnToChat) chat.addEventListener("click", (event) => {
+    event.preventDefault();
+    onReturnToChat();
+  });
   actions.append(save, test, clear, chat);
 
   const updateView = (next: AnsweringSettingsResponse, message = ""): void => {
@@ -152,16 +158,19 @@ function renderSettings(
       allow_local_text: true,
     }, controller.signal).then(
       (response) => {
+        if (controller.signal.aborted) return;
         updateView(response, "DeepSeek 已启用，可以开始聊天或先测试连接。");
         onChange?.(response);
       },
       (error: unknown) => {
+        if (controller.signal.aborted) return;
         feedback.textContent = error instanceof ApiClientError
           ? error.message
           : "保存失败，请确认本地服务仍在运行。";
       },
     ).finally(() => {
       controllers.delete(controller);
+      if (controller.signal.aborted) return;
       save.disabled = false;
       clear.disabled = state.source !== "session";
       test.disabled = state.source !== "session";
@@ -177,16 +186,19 @@ function renderSettings(
     controllers.add(controller);
     void api.clearAnsweringSettings(controller.signal).then(
       (response) => {
+        if (controller.signal.aborted) return;
         updateView(response, "本次网页配置已清除。");
         onChange?.(response);
       },
       (error: unknown) => {
+        if (controller.signal.aborted) return;
         feedback.textContent = error instanceof ApiClientError
           ? error.message
           : "清除失败，请稍后重试。";
       },
     ).finally(() => {
       controllers.delete(controller);
+      if (controller.signal.aborted) return;
       save.disabled = false;
       clear.disabled = state.source !== "session";
       test.disabled = state.source !== "session";
@@ -200,14 +212,16 @@ function renderSettings(
     const controller = new AbortController();
     controllers.add(controller);
     void api.testAnsweringSettings(controller.signal).then(
-      (result) => { feedback.textContent = result.message; },
+      (result) => { if (!controller.signal.aborted) feedback.textContent = result.message; },
       (error: unknown) => {
+        if (controller.signal.aborted) return;
         feedback.textContent = error instanceof ApiClientError
           ? error.message
           : "连接测试失败，请稍后重试。";
       },
     ).finally(() => {
       controllers.delete(controller);
+      if (controller.signal.aborted) return;
       test.disabled = state.source !== "session";
     });
   });
@@ -281,7 +295,7 @@ export function mountSettingsPage(container: HTMLElement, options: SettingsPageO
       ) {
         renderRecovery(loading, settings);
       } else {
-        renderSettings(loading, settings, options.api, controllers, options.onChange);
+        renderSettings(loading, settings, options.api, controllers, options.onChange, options.onReturnToChat);
       }
     } catch (error) {
       if (disposed) return;

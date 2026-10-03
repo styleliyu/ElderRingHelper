@@ -15,6 +15,18 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_ROOT = PROJECT_ROOT / "config" / "rag"
 
 
+@pytest.mark.parametrize("setting", ["true", "false", '"false"'])
+def test_random_entry_switch_requires_boolean(tmp_path: Path, setting: str) -> None:
+    source = (CONFIG_ROOT / "local-full.toml").read_text(encoding="utf-8")
+    config = tmp_path / "random.toml"
+    config.write_text(source.replace("[ui]", f"[ui]\nrandom_entry_enabled = {setting}"), encoding="utf-8")
+    if setting == '"false"':
+        with pytest.raises(ConfigurationError, match="random_entry_enabled"):
+            load_config(config)
+    else:
+        assert load_config(config).ui.random_entry_enabled is (setting == "true")
+
+
 def test_tracked_profiles_are_distinct_and_valid() -> None:
     local = load_config(CONFIG_ROOT / "local-full.toml")
     public = load_config(CONFIG_ROOT / "public-demo.toml")

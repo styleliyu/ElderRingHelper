@@ -1,11 +1,13 @@
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { AnswerEvidence, AnswerResponse, AnsweringSettingsResponse, DiagnosticsResponse } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
-import { mountSettingsPage } from "../settings/page";
+import { DEFAULT_PREFERENCES, type BrowserPreferences } from "../settings/preferences";
 
 interface IntegrationsPageOptions {
   api: ApiClient;
-  openSettings?: boolean;
+  openSettings?: () => void;
+  preferences?: BrowserPreferences;
+  subscribeSettings?: (listener: (state: AnsweringSettingsResponse) => void) => () => void;
 }
 
 interface AnsweringDiagnostics {
@@ -84,7 +86,7 @@ function appendMessage(
     }
   }
   thread.append(row);
-  row.scrollIntoView?.({ block: "end", behavior: options.pending ? "auto" : "smooth" });
+  row.scrollIntoView?.({ block: "end", behavior: options.pending || document.documentElement.dataset.reducedMotion === "true" ? "auto" : "smooth" });
   return row;
 }
 
@@ -106,7 +108,7 @@ function configurationGuide(openSettings: () => void): HTMLElement {
   guide.append(element(
     "p",
     "muted",
-    "在当前问答页打开设置，填写 DeepSeek 密钥后无需重启服务。",
+    "打开侧边设置中的“API 与模型”，填写 DeepSeek 密钥后即可提问。",
   ));
   const action = element("button", "button button--primary", "打开设置");
   action.type = "button";
@@ -124,7 +126,7 @@ function renderChat(
   response: DiagnosticsResponse,
   api: ApiClient,
   controllers: Set<AbortController>,
-  initiallyOpenSettings: boolean,
+  options: IntegrationsPageOptions,
 ): () => void {
   const diagnostics = answeringDiagnostics(response);
   let ready = diagnostics.status === "ready";
@@ -163,88 +165,43 @@ function renderChat(
   textarea.disabled = !ready;
   textarea.setAttribute("aria-label", "输入问题");
   const actions = element("div", "chat-composer__actions");
+  const shortcutHint = element("span", "chat-shortcut-hint");
+  const updateShortcutHint = (): void => {
+    shortcutHint.textContent = (options.preferences?.value ?? DEFAULT_PREFERENCES).sendShortcut === "enter"
+      ? "Enter 发送 · Shift + Enter 换行" : "Ctrl / ⌘ + Enter 发送 · Enter 换行";
+  };
+  updateShortcutHint();
+  const unsubscribePreferences = options.preferences?.subscribe(updateShortcutHint);
   const reset = element("button", "button button--secondary", "清空对话");
   reset.type = "button";
   const submit = element("button", "button", "发送");
   submit.type = "submit";
   submit.disabled = !ready;
-  actions.append(reset, submit);
+  actions.append(shortcutHint, reset, submit);
   form.append(textarea, actions);
 
   let guide: HTMLElement | null = null;
-  let drawer: HTMLElement | null = null;
-  let disposeSettings: (() => void) | null = null;
+  const openSettings = (): void => options.openSettings?.();
 
   const updateReady = (next: AnsweringSettingsResponse): void => {
     ready = next.configured;
     status.textContent = ready ? "模型已就绪" : "等待 API 配置";
     status.dataset.available = String(ready);
-    textarea.disabled = !ready;
-    submit.disabled = !ready;
+    textarea.disabled = !ready || controllers.size > 0;
+    submit.disabled = !ready || controllers.size > 0;
     textarea.placeholder = ready ? "例如：暗月大剑在哪里获得？" : "请先配置第三方 API";
     if (ready) {
       guide?.remove();
       guide = null;
       appendMessage(thread, "assistant", "DeepSeek 已为当前会话启用，现在可以直接提问。");
     } else if (!guide) {
-      guide = configurationGuide(openDrawer);
+      guide = configurationGuide(openSettings);
       shell.insertBefore(guide, shell.lastElementChild);
     }
   };
 
-  const closeDrawer = (): void => {
-    if (!drawer) return;
-    disposeSettings?.();
-    disposeSettings = null;
-    drawer.remove();
-    drawer = null;
-    settingsButton.setAttribute("aria-expanded", "false");
-    settingsButton.focus();
-  };
-
-  function openDrawer(): void {
-    if (drawer) return;
-    const panel = element("aside", "settings-drawer");
-    panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-modal", "true");
-    panel.setAttribute("aria-labelledby", "answer-settings-title");
-    const drawerHeader = element("div", "settings-drawer__header");
-    const drawerTitle = element("h2", undefined, "问答设置");
-    drawerTitle.id = "answer-settings-title";
-    const close = element("button", "button button--quiet", "关闭设置");
-    close.type = "button";
-    close.addEventListener("click", closeDrawer);
-    drawerHeader.append(drawerTitle, close);
-    const content = element("div", "settings-drawer__content");
-    panel.append(drawerHeader, content);
-    panel.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        closeDrawer();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const focusable = [...panel.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      )];
-      const first = focusable[0];
-      const last = focusable.at(-1);
-      if (!first || !last) return;
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    });
-    shell.append(panel);
-    drawer = panel;
-    settingsButton.setAttribute("aria-expanded", "true");
-    disposeSettings = mountSettingsPage(content, { api, onChange: updateReady });
-    close.focus();
-  }
-
-  settingsButton.addEventListener("click", openDrawer);
+  const unsubscribeSettings = options.subscribeSettings?.(updateReady);
+  settingsButton.addEventListener("click", openSettings);
 
   reset.addEventListener("click", () => {
     for (const controller of controllers) controller.abort();
@@ -291,7 +248,10 @@ function renderChat(
     void submitQuestion();
   });
   textarea.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.shiftKey || event.altKey) return;
+    const shortcut = (options.preferences?.value ?? DEFAULT_PREFERENCES).sendShortcut;
+    const send = shortcut === "ctrl-enter" ? event.ctrlKey || event.metaKey : !event.ctrlKey && !event.metaKey;
+    if (send) {
       event.preventDefault();
       void submitQuestion();
     }
@@ -299,7 +259,7 @@ function renderChat(
 
   shell.append(heading, thread, form);
   if (!ready) {
-    guide = configurationGuide(openDrawer);
+    guide = configurationGuide(openSettings);
     shell.append(guide);
   }
   shell.append(element(
@@ -308,12 +268,9 @@ function renderChat(
     "会话只保留在当前页面内存中；刷新页面即清空。每条问题独立检索，历史回答不会被当作新证据。",
   ));
   target.replaceChildren(shell);
-  if (initiallyOpenSettings) openDrawer();
   return () => {
-    disposeSettings?.();
-    disposeSettings = null;
-    drawer?.remove();
-    drawer = null;
+    unsubscribeSettings?.();
+    unsubscribePreferences?.();
   };
 }
 
@@ -331,7 +288,7 @@ export function mountIntegrationsPage(container: HTMLElement, options: Integrati
     (response) => {
       if (disposed) return;
       workspace.setAttribute("aria-busy", "false");
-      disposeChat = renderChat(workspace, response, options.api, answerControllers, Boolean(options.openSettings));
+      disposeChat = renderChat(workspace, response, options.api, answerControllers, options);
     },
     (error: unknown) => {
       if (disposed) return;

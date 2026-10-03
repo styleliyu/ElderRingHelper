@@ -2,6 +2,10 @@
 
 前端使用无框架 Vite + TypeScript。2026-09-27 按用户要求改为深炭色、暗金强调和参考站原图背景，替代此前暖色纸面主题；背景图来源见 [assets/README.md](src/assets/README.md)。搜索结果不再显示预览简介或空简介占位，保留名称、类型和折叠依据。浏览器仅访问 REST `/v1`，不实现 MCP 客户端；旧 `demo/` 在迁移窗口内保持不变。
 
+2026-09-30：主导航仅保留“搜索、人物、问答”，全站右下角的设置悬浮球打开设置面板。常规设置支持深色/浅色/跟随系统、标准/大字、减少动画与平滑滚动、Enter 或 Ctrl/⌘+Enter 发送问答，修改立即生效；Shift+Enter 换行，输入法选字不发送。偏好仅保存到当前浏览器的 `elden-rag:preferences:v1`，存储受限时提示临时生效；恢复常规默认只删除该键。随机词条入口移至详情页。
+
+“API 与模型”继续使用现有本机 DeepSeek 配置、连接测试和清除接口；public-demo 不接收密钥，但仍可调整常规设置。密钥不进入偏好存储。问答内打开/关闭设置或启用/清除 API 配置会保留当前对话；旧 `#/settings` 与 `#/integrations?settings=1` 链接仍可打开 API 设置。面板支持遮罩/Esc 关闭、焦点循环与返回，窄屏面板可滚动。
+
 ## 本地运行
 
 先启动 FastAPI（默认 `127.0.0.1:8000`），再运行：
@@ -33,3 +37,10 @@ npm --prefix web run verify
 该命令运行 TypeScript、单测、生产构建、直接依赖许可证检查、Cytoscape 导入探针和 gzip 体积门禁。`dist/` 与 `node_modules/` 是生成物，不提交。Vite 构建额外生成 `dist/third-party-licenses.json`。
 
 P6 已完成检索、类型化详情、关系图/列表、双向制作链和 REST/MCP 接入页。默认入口、缺 build 回退、旧 Demo 共存及完整回滚步骤见 [`docs/project/P6-UI.md`](../docs/project/P6-UI.md)。
+
+词条修正提交由后端独立`[feedback].enabled`控制，默认关闭，能力缺失时隐藏。启用后详情底部可填写自由意见和参考链接，保存成功给出回执，失败保留页内内容并支持幂等重试；切页后不保存草稿。意见仅进入私有反馈库，离线审核不会自动修改知识事实。配置、限额、管理命令与回滚见[P4-FEEDBACK.md](../docs/changes/p10-player-quality-upgrade/P4-FEEDBACK.md)。
+
+
+### 本地手动进度与提示等级
+
+`ui.quest_player_enabled`默认false，且受detail与`search.quest_enabled`总开关约束；既有diagnostics能力字段可选，旧服务缺字段仍使用原Wiki。启用后按浏览器记录槽/profile/支线/详情版本保存手动进度，初始未知；仅保存ID/选择，不上传、不读取游戏存档。low隐藏原文；stage需主动选择当前阶段并逐阶段揭示；full明确揭示全部。提示只保护本页支线流程及其依据，不覆盖搜索/随机/关系或词条其他区块。刷新可恢复，撤销限本页30次，重置两次确认且只删当前记录。语义冲突/坏数据不覆盖，存储失败会明示临时模式。关闭恢复原Wiki且不读写进度，原记录保留。详细契约、启用前数据核验、验证和回滚见[P4-PLAYER.md](../docs/changes/p10-player-quality-upgrade/P4-PLAYER.md)。

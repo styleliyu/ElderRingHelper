@@ -594,6 +594,45 @@ class ReadOnlyRepository:
             if value is not None:
                 yield value
 
+    def random_entry_candidates(
+        self, *, entity_type: str | None = None, scope: str = "all",
+        exclude_entity_id: str | None = None, public_only: bool = False,
+    ) -> tuple[str, ...]:
+        """Select IDs only, with the same public entity exclusion as get_entity."""
+        clauses = ["build_id = ?"]
+        parameters: list[Any] = [self.build_id]
+        if entity_type is not None:
+            clauses.append("entity_type = ?")
+            parameters.append(entity_type)
+        if scope != "all":
+            clauses.append("is_dlc = ?")
+            parameters.append(int(scope == "dlc"))
+        if exclude_entity_id is not None:
+            clauses.append("entity_id != ?")
+            parameters.append(exclude_entity_id)
+        if self.public_only or public_only:
+            clauses.append("NOT EXISTS (SELECT 1 FROM json_each(entities.source_refs_json) "
+                           "WHERE json_extract(value, '$.source_id') = 'detail_recipe_ammo_candidates')")
+        rows = self._connection.execute(
+            "SELECT DISTINCT entity_id FROM entities WHERE " + " AND ".join(clauses)
+            + " ORDER BY entity_id", parameters,
+        )
+        return tuple(row[0] for row in rows)
+
+    def character_directory_candidates(self) -> tuple[dict[str, Any], ...]:
+        """Return only display metadata for the frozen relation candidate types."""
+
+        rows = self._connection.execute(
+            """
+            SELECT entity_id, entity_type, name_zh, name_en, is_dlc
+            FROM entities
+            WHERE build_id = ? AND entity_type IN ('character', 'boss', 'creature')
+            ORDER BY entity_id
+            """,
+            (self.build_id,),
+        ).fetchall()
+        return tuple(dict(row) for row in rows)
+
     def iter_retrieval_entities(self) -> Iterator[dict[str, Any]]:
         """Yield entity ranking metadata without decoding unused source JSON."""
 

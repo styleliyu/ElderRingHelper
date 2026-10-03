@@ -1,4 +1,5 @@
 import type {
+  CharacterDirectoryResponse,
   DetailSection,
   CraftingResponse,
   DiagnosticsResponse,
@@ -37,6 +38,7 @@ export const fixtureDiagnostics: DiagnosticsResponse = {
     mcp_enabled: true,
     mcp_http: true,
     mcp_stdio: true,
+    random_entry: true,
   },
 };
 
@@ -163,6 +165,57 @@ export function fixtureRelations(entityId: string, query = new URLSearchParams()
       is_complete: nextCursor === null,
       is_truncated: nextCursor !== null,
       note: allEdges.length ? "这里只展示经过审核、且在当前深度内可到达的关系。" : "当前资料中没有可展示的审核关系。",
+    },
+  };
+}
+
+export function fixtureCharacterDirectory(query = new URLSearchParams()): CharacterDirectoryResponse {
+  const nodes = relationNodes.map((node) => ({
+    entity_id: node.entity_id,
+    entity_type: "character" as const,
+    name_zh: node.name_zh,
+    name_en: node.name_en,
+    is_dlc: node.entity_id === "demo:character:darriwil",
+    classification_review: "pending" as const,
+    relation_review: "pending" as const,
+    reviewed_edge_count: relationEdges.filter((edge) =>
+      edge.source_entity_id === node.entity_id || edge.target_entity_id === node.entity_id,
+    ).length,
+  }));
+  const name = (query.get("name") ?? "").toLocaleLowerCase();
+  const scope = query.get("scope") ?? "all";
+  const entityType = query.get("type") ?? "all";
+  const relationType = query.get("relation_type");
+  const filtered = nodes.filter((node) =>
+    (scope === "all" || (scope === "dlc") === node.is_dlc) &&
+    (entityType === "all" || node.entity_type === entityType) &&
+    (!name || `${node.name_zh} ${node.name_en}`.toLocaleLowerCase().includes(name)) &&
+    (!relationType || relationEdges.some((edge) =>
+      edge.relationship_type === relationType &&
+      [edge.source_entity_id, edge.target_entity_id].includes(node.entity_id),
+    )),
+  );
+  const offset = Number(/^fixture-character-page-(\d+)$/.exec(query.get("cursor") ?? "")?.[1] ?? "0");
+  const page = filtered.slice(offset, offset + 2);
+  const pageIds = new Set(page.map((node) => node.entity_id));
+  return {
+    schema_version: "character-directory-v1",
+    build_id: "fixture-public-demo",
+    profile: "public-demo",
+    nodes: page,
+    edges: relationEdges.filter((edge) => pageIds.has(edge.source_entity_id) && pageIds.has(edge.target_entity_id)),
+    total_nodes: filtered.length,
+    limit: 2,
+    next_cursor: offset + 2 < filtered.length ? `fixture-character-page-${offset + 2}` : null,
+    truncated: offset + 2 < filtered.length,
+    coverage: {
+      frozen_candidate_count: 484,
+      available_candidate_count: 5,
+      classification_reviewed_count: 0,
+      relation_reviewed_count: 0,
+      reviewed_relation_count: 4,
+      status: "incomplete",
+      note: "候选分类与逐项关系审核尚未完成。",
     },
   };
 }
@@ -384,6 +437,12 @@ export function fixtureResponse(path: string, init?: RequestInit): unknown {
   if (path === "/v1/health") return fixtureHealth;
   if (path === "/v1/diagnostics") return fixtureDiagnostics;
   if (path === "/v1/search") return fixtureSearchResponse(fixtureRequest(init));
+  if (path.startsWith("/v1/entities/random")) {
+    const excluded = new URLSearchParams(path.split("?", 2)[1] ?? "").get("exclude_entity_id");
+    const ids = Object.keys(DETAIL_FIXTURES).filter((id) => id !== excluded);
+    return { status: ids.length ? "found" : "empty", entity_id: ids[0] ?? null, build_id: "fixture-detail-v1" };
+  }
+  if (path.startsWith("/v1/characters/graph")) return fixtureCharacterDirectory(new URLSearchParams(path.split("?", 2)[1] ?? ""));
   const detailMatch = /^\/v1\/entries\/([^/]+)\/detail(?:\?.*)?$/.exec(path);
   if (detailMatch?.[1]) return fixtureEntryDetail(decodeURIComponent(detailMatch[1]));
   const relationMatch = /^\/v1\/entries\/([^/]+)\/relations(?:\?(.*))?$/.exec(path);

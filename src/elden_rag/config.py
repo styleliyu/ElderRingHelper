@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 import math
+import ipaddress
 from pathlib import Path
 import re
 from typing import Mapping
@@ -100,6 +101,31 @@ class UiConfig:
 
     enabled: bool = False
     default_entry: bool = False
+    random_entry_enabled: bool = True
+    quest_player_enabled: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class FeedbackConfig:
+    enabled: bool = False
+    directory: Path = Path("artifacts/rag/p10/feedback")
+    allowed_origins: tuple[str, ...] = ()
+    trusted_proxies: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool:
+            raise ValueError("feedback.enabled must be a boolean")
+        if self.enabled and not self.allowed_origins:
+            raise ValueError("enabled feedback requires explicit allowed_origins")
+        for origin in self.allowed_origins:
+            parsed = urlsplit(origin)
+            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.path
+                    or parsed.query or parsed.fragment):
+                raise ValueError("feedback origins must be exact HTTP(S) origins")
+            _ = parsed.port
+        for proxy in self.trusted_proxies:
+            ipaddress.ip_network(proxy)
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +142,7 @@ class RuntimeConfig:
     detail: DetailConfig = field(default_factory=DetailConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
     ui: UiConfig = field(default_factory=UiConfig)
+    feedback: FeedbackConfig = field(default_factory=FeedbackConfig)
 
     @property
     def provider_config(self) -> AnsweringConfig:
@@ -142,6 +169,7 @@ _ROOT_KEYS = {
     "detail",
     "search",
     "ui",
+    "feedback",
 }
 _CONTENT_KEYS = {
     "scope",
@@ -165,7 +193,7 @@ _ANSWERING_KEYS = {
 _MCP_KEYS = {"enabled", "http_enabled", "stdio_enabled"}
 _DETAIL_KEYS = {"enabled", "output_root"}
 _SEARCH_KEYS = {"quest_enabled", "quest_search_enabled", "player_results_enabled"}
-_UI_KEYS = {"enabled", "default_entry"}
+_UI_KEYS = {"enabled", "default_entry", "random_entry_enabled", "quest_player_enabled"}
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 
 
@@ -415,7 +443,36 @@ def _load_ui_config(raw: object, *, config_path: Path) -> UiConfig:
             "ui.default_entry",
             "requires ui.enabled = true",
         )
-    return UiConfig(enabled=enabled, default_entry=default_entry)
+    random_entry_enabled = raw.get("random_entry_enabled", True)
+    if type(random_entry_enabled) is not bool:
+        raise _error(config_path, "ui.random_entry_enabled", "must be a boolean")
+    quest_player_enabled = raw.get("quest_player_enabled", False)
+    if type(quest_player_enabled) is not bool:
+        raise _error(config_path, "ui.quest_player_enabled", "must be a boolean")
+    return UiConfig(enabled=enabled, default_entry=default_entry,
+                    random_entry_enabled=random_entry_enabled,
+                    quest_player_enabled=quest_player_enabled)
+
+
+def _load_feedback_config(raw: object, *, config_path: Path) -> FeedbackConfig:
+    if raw is None:
+        return FeedbackConfig()
+    if not isinstance(raw, dict):
+        raise _error(config_path, "feedback", "must be a TOML table")
+    _expect_keys(raw, {"enabled", "directory", "allowed_origins", "trusted_proxies"}, config_path, "feedback")
+    directory = raw.get("directory", "artifacts/rag/p10/feedback")
+    if not isinstance(directory, str) or not directory.strip():
+        raise _error(config_path, "feedback.directory", "must be a path")
+    for key in ("allowed_origins", "trusted_proxies"):
+        values = raw.get(key, [])
+        if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
+            raise _error(config_path, f"feedback.{key}", "must be a string array")
+    try:
+        return FeedbackConfig(enabled=raw.get("enabled", False), directory=Path(directory),
+                              allowed_origins=tuple(raw.get("allowed_origins", [])),
+                              trusted_proxies=tuple(raw.get("trusted_proxies", [])))
+    except ValueError as exc:
+        raise _error(config_path, "feedback", str(exc)) from exc
 
 
 def _load_search_config(raw: object, *, config_path: Path) -> SearchConfig:
@@ -561,6 +618,7 @@ def load_config(path: str | Path) -> RuntimeConfig:
     detail = _load_detail_config(raw.get("detail"), config_path=config_path)
     search = _load_search_config(raw.get("search"), config_path=config_path)
     ui = _load_ui_config(raw.get("ui"), config_path=config_path)
+    feedback = _load_feedback_config(raw.get("feedback"), config_path=config_path)
 
     return RuntimeConfig(
         schema_version=schema_version,
@@ -575,6 +633,7 @@ def load_config(path: str | Path) -> RuntimeConfig:
         detail=detail,
         search=search,
         ui=ui,
+        feedback=feedback,
     )
 
 
