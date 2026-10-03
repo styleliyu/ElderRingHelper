@@ -1,5 +1,11 @@
 # Linux 服务器部署
 
+## 最新应用发布（2026-10-03）
+
+应用`10f74767f9d016a3b3e4cae2c714270f74ded07d`已通过[Actions 37127452659](https://github.com/styleliyu/ElderRingHelper/actions/runs/37127452659)部署。后端217项、Web167项、发布审计和隔离Docker回滚验证通过；实机revision、healthy、local-full、回环端口、搜索/人物目录/随机详情、静态资源及源站有效TLS通过。生产检索`p1-d0902c127b0685ea`与详情`p5-e6a815ba6eb75c10`保持。
+
+反馈提交和玩家进度/提示分级仍默认关闭；前者需要独立持久写卷与同源/代理配置，后者需要生产支线验收和开关启用。本次没有激活本地P10数据候选。Windows公网复测仍HTTPS握手失败、HTTP 403，不能将源站成功等同于公网可达。精确验证与统一待办见[当前状态](project/CURRENT-STATE.md)顶部；下文部署记录按各自日期保留。
+
 ## 当前入口策略（2026-09-26）
 
 用户明确要求取消密码验证，已移除线上站点和仓库 Nginx 示例的 `auth_basic` / `auth_basic_user_file`。当前页面、静态资源和 API 无需站点密码；HTTPS、noindex、回环上游与原有应用会话机制继续生效。后续部署不得按下文历史 R0 步骤自动恢复 Basic Auth；重新启用须有新的用户要求。

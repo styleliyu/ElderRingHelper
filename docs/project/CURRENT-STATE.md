@@ -11,7 +11,16 @@
 - 本轮复验：Web 24文件/167测试、typecheck、build及静态发布审计通过；public数据发布审计9文件、0违规。P6全量803 passed/2 skipped的原始XML及其他证据哈希一致；因一个检索文件晚于全量测试启动时间，另补检索和部署回归42 passed、1已有弃用警告（55.69s）。首次命令含不存在的测试路径、未执行任何测试，修正路径后上述复验通过。
 - 生产数据基线仍为检索`p1-d0902c127b0685ea`、详情`p5-e6a815ba6eb75c10`。候选与生产检索绑定不同且覆盖门禁未齐，本轮发布兼容应用，数据激活单独保留到下表。
 - 反馈写入、玩家进度/提示分级在现有配置中默认关闭；代码部署不等于线上启用。已有支线总开关由部署快照流程继承。
-- 恢复记录：`artifacts/rag/maintenance-20261003/`；服务器沿现有发布流程保存镜像、配置和数据指针组合快照。推送、部署和最终实测尚待完成，不能据此声称上线成功。
+- 恢复记录：`artifacts/rag/maintenance-20261003/`；服务器沿现有发布流程保存镜像、配置和数据指针组合快照。
+
+### 发布结果（2026-10-03 21:56，香港时间）
+
+- 94个源码、测试、配置和文档文件已整理提交为`10f74767f9d016a3b3e4cae2c714270f74ded07d`并推送main。[Actions 37127452659](https://github.com/styleliyu/ElderRingHelper/actions/runs/37127452659)已completed/success，验证和部署两job均通过。
+- CI后端217 passed、1 skipped、3 deselected、1已有警告；前端24文件/167测试、typecheck/build/audit、公开数据审计和隔离Docker组合回滚通过。本地额外42项回归与既有803项全量证据见上文，不将CI子集称为全量。
+- 实机镜像revision等于应用提交，容器healthy、local-full ready，仍只发布`127.0.0.1:18081`。Ranni/Alexander/Moonveil搜索均ok；人物目录、随机词条及其详情、实际JS/CSS均通过；源站使用有效证书HTTPS health通过。
+- 实机检索/详情版本分别保持`p1-d0902c127b0685ea`/`p5-e6a815ba6eb75c10`；随机入口已可用，`quest_player_enabled=false`、`entry_feedback=false`。人物目录接口可用不代表本地新审核边已上线。
+- 独立Windows公网复测仍是HTTPS握手失败（000）、HTTP 403；应用成功部署不代表公网访问障碍已经解决。此项继续列入下表。
+- 16份变更文档相对链接、暂存diff及密钥特征检查通过；未提交原始数据、生成数据库、运行日志或密钥。随后仅追加此发布结果文档，以`[skip ci]`提交同步，服务器应用revision仍以上述功能提交为准。
 
 ### 未完成事项（当前统一清单）
 
