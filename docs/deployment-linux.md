@@ -1,5 +1,11 @@
 # Linux 服务器部署
 
+## 最新发布（2026-10-12）
+
+应用 `3d25d67` 已通过 [Actions 38160877340](https://github.com/styleliyu/ElderRingHelper/actions/runs/38160877340) 部署。私有检索 `p1-db6ca646892d43cc` 与详情 `p5-b88a7d71aeeadff2` 已隔离验证后激活；4553 词条、人物详情、静态资源与源站 HTTPS 通过，混合检索实查无降级。公网仍为备案 HTTP 403 / HTTPS 握手失败。详见 [当前发布记录](project/CURRENT-STATE.md)。
+
+镜像从现有锁文件导出 `onnx` 依赖组；模型不打包进镜像或 Git。服务器 `.env` 将 `ELDEN_RAG_ONNX_MANIFEST` 设为 `/app/artifacts/rag/onnx-runtime/runtime-manifest.json`，资源随只读检索卷挂载，tokenizer 使用相对路径。后续源码部署保留该环境及已选数据目录。公开模式不启用本地向量。
+
 ## 最新应用发布（2026-10-03）
 
 应用`10f74767f9d016a3b3e4cae2c714270f74ded07d`已通过[Actions 37127452659](https://github.com/styleliyu/ElderRingHelper/actions/runs/37127452659)部署。后端217项、Web167项、发布审计和隔离Docker回滚验证通过；实机revision、healthy、local-full、回环端口、搜索/人物目录/随机详情、静态资源及源站有效TLS通过。生产检索`p1-d0902c127b0685ea`与详情`p5-e6a815ba6eb75c10`保持。

@@ -5,7 +5,12 @@
 - 用户已明确授权推送 GitHub 并部署服务器，覆盖下方历史未授权状态。按现有 Actions 发布代码，同时私有传输检索库、详情库和 ONNX 运行资源，不进入 Git。
 - 目标检索 `p1-db6ca646892d43cc`；详情 `p5-b88a7d71aeeadff2` 为最新内容 `p5-d08fe4eeed7728ec` 的等价重绑定，业务行保持。保留旧组合快照，隔离验证后切换。
 - 镜像增加现有锁定 ONNX 依赖组与运行配置；模型路径通过服务器环境显式指定。部署相关回归 30 项通过，既有后端全量及前端结果复用。
-- 发布状态：准备中；最终线上 revision、数据、混合检索和公网结果另行回填。内容覆盖缺口仍见下节。
+- 发布完成：应用 `3d25d6714bd49b4449123e557efd80dfc4e3c735` 已推送， [Actions 38160877340](https://github.com/styleliyu/ElderRingHelper/actions/runs/38160877340) 全部成功。CI 后端 217 passed / 1 skipped / 3 deselected，前端 177 passed，类型检查、构建、公开数据审计与隔离 Docker 组合回滚通过；不是重新运行全量后端。
+- 私有数据已在独立容器验证后激活：检索 `p1-db6ca646892d43cc`，详情 `p5-b88a7d71aeeadff2`，ONNX 与 NumPy 索引已实际加载。清单 4553、武器 406、固有出血 61；Ranni / Moonveil 精确路径正常，“盖利德 教堂”走 hybrid 且 degraded_reason=null。穆尔详情与新版 JS/CSS 通过。
+- 正式容器 healthy、revision 对齐、只监听宿主 `127.0.0.1:18081`；源站有效证书 HTTPS health 为 ready。切换加载期间曾短暂 502，加载完成后恢复。公网独立直连仍 HTTPS 握手失败、HTTP 403（Non-compliance ICP Filing），未解决备案/接入障碍。
+- 新私有数据与模型位于 `/opt/elder-rag-private/content-20261012/`；`.env` 指向该目录，原数据未覆盖。完整旧组合恢复点 `/opt/elder-rag-private/releases/release-csc0d7ft`；切换前新代码/旧数据快照 `release-zoz_xhpb`。激活脚本失败会恢复原环境和组合快照。本轮没有实际触发正式回退，不将 CI 合成数据演练称为生产回退实测。
+- 原私有支线总开关 true 已继承；玩家进度与匿名反馈仍关闭。内容缺口（全人物对白阶段、完整阵营、缺失地点）保持未完成。褪色者包和黑夜君临仍暂缓。
+- 发布证据与可复用操作脚本：本地 `artifacts/rag/release-20261012/`；服务器同目录内容包内 `candidate-verification.json`、`production-verification.json`。仅源码与文档进入 Git，私有数据库、原始文本、模型和日志未提交。
 
 ## 2026-10-12 词条清单与 P2.5 运行接入
 
