@@ -20,6 +20,8 @@ from elden_rag.domain.detail_mechanics import DETAIL_DATABASE_SCHEMA_VERSION
 from elden_rag.domain.p0 import SourceRef, StrictModel
 from elden_rag.domain.recipes import Recipe, RecipeEdge
 from elden_rag.ingest.character_reviews import CharacterReviewInputError, load_character_reviews
+from elden_rag.ingest.entry_enrichment import load_enrichments
+from elden_rag.ingest.original_dialogue import read_original_dialogue, read_original_lore
 from elden_rag.ingest.detail_mechanics import (
     DetailParamImporter,
 )
@@ -163,6 +165,7 @@ class DetailSQLiteBuildManifest(StrictModel):
     quest_input_manifest: dict[str, Any] | None = None
     enemy_input_manifest: dict[str, Any] | None = None
     character_review_input_manifest: dict[str, Any] | None = None
+    enrichment_input_manifest: dict[str, Any] | None = None
     source_artifacts: tuple[dict[str, Any], ...]
     counts: dict[str, int]
     table_hashes: dict[str, str] = Field(min_length=1)
@@ -213,6 +216,9 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         character_audit_root: Path | str | None = None,
         character_classification_path: Path | str | None = None,
         character_relation_path: Path | str | None = None,
+        enrichment_path: Path | str | None = None,
+        original_dialogue_root: Path | str | None = None,
+        original_lore_root: Path | str | None = None,
         schema_sql_path: Path | str | None = None,
         lexical_config_path: Path | str | None = None,
     ) -> None:
@@ -227,6 +233,9 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             lexical_config_path=lexical_config_path,
         )
         self.output_root = Path(output_root).resolve() if output_root else _DEFAULT_OUTPUT_ROOT.resolve()
+        self.enrichment_path = Path(enrichment_path).resolve() if enrichment_path else None
+        self.original_dialogue_root = Path(original_dialogue_root).resolve() if original_dialogue_root else None
+        self.original_lore_root = Path(original_lore_root).resolve() if original_lore_root else None
         self.schema_sql_path = Path(schema_sql_path or _DEFAULT_SCHEMA_PATH).resolve()
         self.detail_importer = DetailParamImporter(
             param_root=param_root,
@@ -325,6 +334,28 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 raise BuildInputError(str(exc)) from exc
 
         p0_input_manifest = _content_input_manifest(assets.snapshot.report.input_manifest)
+        enrichment_rows, enrichment_manifest = ([], None)
+        if self.enrichment_path:
+            quest_owners = {quest.quest_id: set(quest.character_entity_ids) for quest in quest_import.questlines}
+            bound_documents = {document.id: document.text for document in assets.snapshot.documents}
+            original_manifest = None
+            lore_manifest = None
+            if self.original_dialogue_root:
+                original, _, _, original_manifest = read_original_dialogue(self.original_dialogue_root)
+                bound_documents.update(original)
+            if self.original_lore_root:
+                lore, _, lore_manifest = read_original_lore(self.original_lore_root)
+                bound_documents.update(lore)
+            enrichment_rows, enrichment_manifest = load_enrichments(
+                self.enrichment_path, {entity.entity_id for entity in entities},
+                stages={stage.stage_id for stage in quest_import.quest_stages},
+                documents=bound_documents,
+                stage_owners={stage.stage_id: quest_owners.get(stage.quest_id, set()) for stage in quest_import.quest_stages},
+            )
+            if original_manifest is not None:
+                enrichment_manifest["original_dialogue_inputs"] = original_manifest
+            if lore_manifest is not None:
+                enrichment_manifest["original_lore_inputs"] = lore_manifest
         build_id = self._detail_build_id(
             assets.build_id,
             detail_import,
@@ -337,11 +368,16 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 character_reviews.input_manifest if character_reviews is not None else None
             ),
             schema_sql_sha256=_file_hash(self.schema_sql_path),
+            enrichment_input_manifest=enrichment_manifest,
         )
         build_snapshot = replace(assets.snapshot, entities=entities)
         build_assets = replace(assets, snapshot=build_snapshot, build_id=build_id)
         source_catalog = _SourceCatalog(build_id)
         rows = self._prepare_rows(build_assets, source_catalog)
+        rows["entry_enrichments"] = [
+            (entity_id, build_id, kind, payload, "local_only")
+            for entity_id, kind, payload in enrichment_rows
+        ]
         source_catalog.add_ref(self._local_source_ref())
         self._register_quest_sources(quest_import, source_catalog)
         if self.recipe_importer is not None:
@@ -447,6 +483,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         }
         if recipe_import is not None:
             semantic_payload["recipe_input_manifest"] = recipe_import.manifest.model_dump(mode="json")
+        if enrichment_manifest is not None:
+            semantic_payload["enrichment_input_manifest"] = enrichment_manifest
         if quest_import.enabled:
             semantic_payload["quest_input_manifest"] = quest_import.input_manifest
         if self.enemy_importer is not None:
@@ -511,6 +549,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         enemy_input_manifest: Mapping[str, Any] | None = None,
         character_review_input_manifest: Mapping[str, Any] | None = None,
         schema_sql_sha256: str | None = None,
+        enrichment_input_manifest: Mapping[str, Any] | None = None,
     ) -> str:
         seed = {
             "base_build_id": base_build_id,
@@ -535,6 +574,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             seed["enemy_input_manifest"] = enemy_input_manifest
         if character_review_input_manifest is not None:
             seed["character_review_input_manifest"] = character_review_input_manifest
+        if enrichment_input_manifest is not None:
+            seed["enrichment_input_manifest"] = enrichment_input_manifest
         if quest_import is not None:
             seed["quest_input_manifest"] = quest_import.input_manifest
             seed["quest_counts"] = quest_import.counts
@@ -863,6 +904,12 @@ class DetailSQLiteBuilder(SQLiteBuilder):
 
     def _source_artifacts(self, assets: _LoadedAssets) -> tuple[dict[str, Any], ...]:
         paths = [self.detail_importer.source_manifest_path]
+        if self.enrichment_path:
+            paths.append(self.enrichment_path)
+        if self.original_dialogue_root:
+            paths.extend(self.original_dialogue_root / name for name in read_original_dialogue(self.original_dialogue_root)[3])
+        if self.original_lore_root:
+            paths.extend(self.original_lore_root / name for name in read_original_lore(self.original_lore_root)[2])
         paths.extend(self.detail_importer.table_paths)
         paths.extend(self.structured_importer.table_paths)
         if self.enemy_importer is not None:
@@ -1389,11 +1436,14 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                     "quest_transitions",
                     "quest_dialogue_links",
                     "quest_search_documents",
+                    "entry_enrichments",
                     "character_directory_reviews",
                     "character_relation_reviews",
                 }
             }
             SQLiteBuilder._insert_rows(connection, base_rows)
+            if rows.get("entry_enrichments"):
+                connection.executemany("INSERT INTO entry_enrichments VALUES (?, ?, ?, ?, ?)", rows["entry_enrichments"])
             if rows["character_directory_reviews"]:
                 connection.executemany(
                     "INSERT INTO character_directory_reviews VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

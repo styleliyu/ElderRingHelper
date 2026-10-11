@@ -69,6 +69,10 @@ export class ApiClient {
     return this.request<DiagnosticsResponse>("/v1/diagnostics", { signal });
   }
 
+  catalog<T>(body: unknown, signal?: AbortSignal): Promise<T> {
+    return this.request<T>("/v1/catalog", { method: "POST", body: JSON.stringify(body), signal });
+  }
+
   characterGraph<T>(query = new URLSearchParams(), signal?: AbortSignal): Promise<T> {
     const suffix = query.size ? `?${query.toString()}` : "";
     return this.request<T>(`/v1/characters/graph${suffix}`, { signal });

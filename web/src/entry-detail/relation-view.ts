@@ -103,7 +103,6 @@ function renderEdgeCard(edge: RelationGraphEdge, nodes: Map<string, RelationGrap
   heading.append(title, badge);
   card.append(heading, element("p", "relation-direction", relationDirection(edge, nodes)));
   if (edge.depth === 2) card.append(element("span", "detail-tag", "二跳关系"));
-  if (edge.inference_note) card.append(element("p", "relation-inference", edge.inference_note));
   card.append(renderEvidence(edge));
   return card;
 }
@@ -138,9 +137,9 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     shell.dataset.sectionKind = "relations";
     const heading = element("div", "explorer-heading");
     const headingCopy = element("div");
-    headingCopy.append(element("h2", undefined, "人物关系"), element("p", "muted", "关系仅来自审核记录；推断会单独标明。"));
+    headingCopy.append(element("h2", undefined, "人物关系"));
     const controls = element("div", "explorer-controls");
-    const listButton = element("button", `button button--quiet${mode === "list" ? " is-active" : ""}`, "证据列表");
+    const listButton = element("button", `button button--quiet${mode === "list" ? " is-active" : ""}`, "关系列表");
     const graphButton = element("button", `button button--quiet${mode === "graph" ? " is-active" : ""}`, "关系图");
     listButton.type = graphButton.type = "button";
     listButton.setAttribute("aria-pressed", String(mode === "list"));
@@ -165,26 +164,14 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     }
 
     const summary = element("div", "coverage-note");
-    const directFacts = response.edges.filter((edge) => edge.assertion_type === "direct_fact").length;
-    const inferences = response.edges.filter((edge) => edge.assertion_type === "plot_inference").length;
-    summary.append(
-      element("strong", undefined, response.status === "empty" ? "暂无审核关系" : `共找到 ${response.total_edges} 条可达关系`),
-      element("p", undefined, response.coverage.note),
-      element(
-        "p",
-        "muted",
-        response.status === "empty"
-          ? `审核库现有 ${response.coverage.reviewed_relation_count} 条关系，但当前人物尚未进入可达审核集；这不代表人物之间没有剧情联系。`
-          : `本页：${directFacts} 条直接事实，${inferences} 条剧情推断；审核库共 ${response.coverage.reviewed_relation_count} 条。`,
-      ),
-    );
+    summary.append(element("strong", undefined, response.status === "empty" ? "暂无人物关系" : `${response.total_edges} 条人物关系`));
     if (response.coverage.is_truncated) summary.append(element("span", "detail-tag", "当前页未显示全部关系"));
 
     const listPanel = element("div", "relation-list-view");
     listPanel.dataset.view = "list";
     const nodes = new Map(response.nodes.map((node) => [node.entity_id, node]));
     if (!response.edges.length) {
-      listPanel.append(element("p", "muted", "尚无可展示的审核关系。可尝试二跳范围；未经人工审核的文本共现不会自动生成关系边。"));
+      listPanel.append(element("p", "muted", "暂无人物关系。"));
     } else {
       const nodeList = element("nav", "relation-node-list");
       nodeList.setAttribute("aria-label", "相关人物");
@@ -251,7 +238,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     graphPanel.append(graphStatus, graphCanvas, legend, graphKeys, inspector);
 
     const pagination = element("div", "pagination relation-pagination");
-    pagination.append(element("p", "muted", response.next_cursor ? "本页已按服务端边界截取。" : "已到当前范围末页。"));
+    pagination.append(element("p", "muted", response.next_cursor ? "还有更多关系。" : "已显示全部。"));
     if (response.next_cursor) {
       const next = element("button", "button button--secondary", "查看下一页");
       next.type = "button";
@@ -280,7 +267,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     const startGraph = async (): Promise<void> => {
       if (graphController || graphPanel.hidden) return;
       if (graphLoader === null) {
-        graphStatus.textContent = "当前环境无法显示图形，完整关系仍可在证据列表中操作。";
+        graphStatus.textContent = "当前环境无法显示图形，完整关系仍可在关系列表中操作。";
         const fallback = element("p", "search-notice", graphStatus.textContent);
         fallback.setAttribute("role", "status");
         listPanel.prepend(fallback);
@@ -301,7 +288,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
         graphController = created;
         graphStatus.textContent = "关系图已就绪。也可使用下方按钮以键盘选择图中元素。";
       } catch {
-        graphStatus.textContent = "关系图加载失败，已保留完整证据列表。";
+        graphStatus.textContent = "关系图加载失败，已保留完整关系列表。";
         activateMode("list");
       }
     };
@@ -320,7 +307,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     const current = new AbortController();
     controller = current;
     const currentSequence = ++sequence;
-    container.replaceChildren(createStatePanel({ kind: "loading", title: "正在整理人物关系", message: "读取经过审核的有界关系记录。" }));
+    container.replaceChildren(createStatePanel({ kind: "loading", title: "正在整理人物关系", message: "正在读取人物关系。" }));
     const query = new URLSearchParams({ depth: String(depth), limit: "3" });
     if (cursor) query.set("cursor", cursor);
     try {

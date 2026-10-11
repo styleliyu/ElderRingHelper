@@ -216,6 +216,12 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
   return shell;
 }
 
+export function hasItemDescription(section: DetailSection, entry: EntryIdentity): boolean {
+  return ITEM_DESCRIPTION_KINDS.has(entry.detail_kind)
+    && section.availability === "available"
+    && Boolean((text(section.data?.description) ?? entry.description)?.trim());
+}
+
 function overview(section: DetailSection, entry: EntryIdentity): HTMLElement {
   const isItemDescription = ITEM_DESCRIPTION_KINDS.has(entry.detail_kind);
   const shell = sectionShell(isItemDescription ? "物品说明" : "概览", section);
@@ -579,21 +585,6 @@ function drops(section: DetailSection): HTMLElement {
   return shell;
 }
 
-const QUEST_EVIDENCE_LABELS: Record<string, string> = {
-  guide: "攻略提示",
-  game_script: "游戏脚本已验证",
-  reviewed_derivation: "人工审核推导",
-  unknown: "尚未验证",
-};
-
-const QUEST_STATUS_LABELS: Record<string, string> = {
-  available: "已收录",
-  partial: "部分验证",
-  unverified: "攻略骨架 · 尚未验证",
-  verified: "游戏脚本已验证",
-  conflicted: "证据冲突",
-};
-
 const QUEST_TRANSITION_LABELS: Record<string, string> = {
   normal: "后续步骤",
   optional: "可选分支",
@@ -610,35 +601,21 @@ function questLink(link: QuestEntityLink): HTMLElement {
 }
 
 function questEvidenceTags(parent: HTMLElement, values: QuestEvidence[]): void {
-  const levels = [...new Set(values.map((item) => item.level))];
-  if (!levels.length) return;
-  const disclosure = element("details", "questline-evidence");
-  disclosure.append(element("summary", undefined, "步骤依据与出处"));
-  const tags = element("div", "detail-tag-list questline-evidence-tags");
-  for (const level of levels) {
-    tags.append(element("span", "detail-tag", QUEST_EVIDENCE_LABELS[level] ?? "证据状态待确认"));
+  const urls = new Set<string>();
+  for (const evidence of values) for (const source of evidence.source_refs ?? []) {
+    try {
+      const url = new URL(source.url ?? "");
+      if (url.protocol === "https:") urls.add(url.href);
+    } catch { /* Only readable web sources belong in the page. */ }
   }
-  disclosure.append(tags);
-  const seen = new Set<string>();
-  for (const evidence of values) {
-    for (const source of evidence.source_refs ?? []) {
-      const key = JSON.stringify(source);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const row = element("p", "muted", `${source.source_id}${source.revision ? ` · ${source.revision}` : ""}${source.license ? ` · ${source.license}` : ""}`);
-      let url: string | null = null;
-      try {
-        const parsed = new URL(source.url ?? "");
-        if (parsed.protocol === "https:" || parsed.protocol === "http:") url = parsed.href;
-      } catch { /* Missing or non-web sources remain plain text. */ }
-      if (url) {
-        const link = element("a", "text-link", "查看来源");
-        link.href = url;
-        link.rel = "noopener noreferrer";
-        row.append(" · ", link);
-      }
-      disclosure.append(row);
-    }
+  if (!urls.size) return;
+  const disclosure = element("details", "questline-evidence");
+  disclosure.append(element("summary", undefined, "参考来源"));
+  for (const url of urls) {
+    const link = element("a", "text-link", new URL(url).hostname);
+    link.href = url;
+    link.rel = "noopener noreferrer";
+    disclosure.append(link);
   }
   parent.append(disclosure);
 }
@@ -700,20 +677,33 @@ function questRewardItem(reward: QuestRewardData): HTMLElement {
   item.append(name);
   if (reward.amount !== null && reward.amount !== undefined) item.append(element("span", "muted", ` × ${reward.amount}`));
   if (reward.mapping_status !== "mapped") {
-    item.append(element("span", "detail-tag", reward.mapping_status === "ambiguous" ? "映射有歧义" : "实体待映射"));
+    item.append(element("span", "detail-tag", "详情暂缺"));
   }
   return item;
 }
 
 function questDialogueItem(dialogue: QuestDialogueLinkData): HTMLElement {
   const item = element("span", "questline-list__text");
-  item.append(element("span", undefined, "相关对话已关联"));
+
   if (dialogue.speaker) {
     item.append(element("span", "muted", " · 说话者："), questLink(dialogue.speaker));
-  } else {
-    item.append(element("span", "muted", " · 说话者待确认"));
   }
-  item.append(element("span", "detail-tag", dialogue.speaker_attribution === "script" ? "脚本绑定" : dialogue.speaker_attribution === "manual_review" ? "人工审核" : "归属未知"));
+  if (dialogue.listener_label) item.append(element("span", "muted", ` · 对话对象：${dialogue.listener_label}`));
+  if (dialogue.lines?.length || dialogue.choices?.length) {
+    const body = element("details", "dialogue-text");
+    body.append(element("summary", undefined, dialogue.scene_title ?? "查看对白与回复选项"));
+    if (dialogue.scene_context) body.append(element("p", "muted", dialogue.scene_context));
+    for (const line of dialogue.lines ?? []) body.append(element("p", undefined, line.text));
+    for (const choice of dialogue.choices ?? []) {
+      const branch = element("section", "dialogue-choice");
+      branch.append(element("h5", undefined, `玩家回复：${choice.label}`));
+      if (choice.condition) branch.append(element("p", "muted", `出现条件：${choice.condition}`));
+      for (const line of choice.response) branch.append(element("p", undefined, line.text));
+      branch.append(element("p", "muted", `后续影响：${choice.effect}`));
+      body.append(branch);
+    }
+    item.append(body);
+  }
   return item;
 }
 
@@ -747,7 +737,6 @@ export function renderQuestStage(stage: QuestStageData, entry: EntryIdentity, st
   const heading = element("div", "questline-stage__heading");
   const title = questLocalized(stage.title_zh, stage.title_en) ?? "未命名阶段";
   heading.append(element("h3", undefined, `${stage.display_order}. ${title}`));
-  heading.append(element("span", "detail-tag", QUEST_STATUS_LABELS[stage.script_verification_status] ?? "证据状态待确认"));
   card.append(heading);
   const shown = new Set<string>();
   const localized = (zh?: string | null, en?: string | null): [string | null, string] => [questLocalized(zh, en), questText(zh) ? "zh" : "en"];
@@ -801,16 +790,6 @@ function questline(section: DetailSection, entry: EntryIdentity): HTMLElement {
     shell.append(element("p", "muted", "当前没有可展示的支线阶段。"));
     return shell;
   }
-  const status = element("div", "questline-status");
-  status.setAttribute("role", "status");
-  status.setAttribute("aria-live", "polite");
-  status.append(
-    element("strong", undefined, section.availability === "partial" ? "支线骨架已接入，脚本证据仍不完整" : "支线流程已接入"),
-    element("span", "detail-tag", section.availability === "partial" ? "部分验证" : "已收录"),
-  );
-  if (section.reason) status.append(element("p", undefined, section.reason));
-  shell.append(status);
-
   const heading = element("div", "questline-heading");
   heading.append(element("h3", undefined, questLocalized(data.name_zh, data.name_en) ?? "未命名支线"));
   heading.append(element("span", "detail-tag", data.scope === "dlc" ? "黄金树幽影" : "基础游戏"));
@@ -920,7 +899,113 @@ function unknown(section: DetailSection): HTMLElement {
   return shell;
 }
 
+function enrichmentSources(shell: HTMLElement, section: DetailSection): void {
+  for (const source of section.source_refs) {
+    if (!source.url) continue;
+    try {
+      const url = new URL(source.url);
+      if (url.protocol !== "https:") continue;
+      const link = element("a", "detail-source-link", "查看整理来源");
+      link.href = url.href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      shell.append(link);
+    } catch { /* Invalid source URLs are not links. */ }
+  }
+}
+
+function dialogueArchive(section: DetailSection): HTMLElement {
+  const shell = sectionShell("人物对白", section);
+  const conversations = records(section.data?.conversations) as unknown as QuestDialogueLinkData[];
+  const list = element("div", "dialogue-archive-list");
+  const scenes = new Map<string, HTMLDetailsElement>();
+  for (const dialogue of conversations) {
+    if (!dialogue.scene_title || dialogue.guide_stage_id) continue;
+    let details = scenes.get(dialogue.scene_title);
+    if (!details) {
+      details = element("details", "dialogue-archive-scene");
+      details.append(element("summary", undefined, dialogue.scene_title));
+      scenes.set(dialogue.scene_title, details);
+      list.append(details);
+    }
+    if (dialogue.scene_context) details.append(element("p", "muted", dialogue.scene_context));
+    details.append(element("p", "muted", `${dialogue.speaker?.name_zh ?? dialogue.speaker?.name_en ?? "说话者待确认"} → ${dialogue.listener_label ?? "交谈对象待确认"}`));
+    for (const line of dialogue.lines ?? []) details.append(element("p", "dialogue-line", line.text));
+  }
+  shell.append(list);
+  return shell;
+}
+
+function biography(section: DetailSection): HTMLElement {
+  const shell = sectionShell("人物介绍", section);
+  for (const paragraph of Array.isArray(section.data?.paragraphs) ? section.data.paragraphs : []) {
+    if (typeof paragraph === "string") shell.append(element("p", "detail-description", paragraph));
+  }
+  const excerpts = records(section.data?.excerpts);
+  if (excerpts.length) {
+    const details = element("details", "biography-excerpts");
+    details.open = !Array.isArray(section.data?.paragraphs) || !section.data.paragraphs.length;
+    details.append(element("summary", undefined, "游戏原文中的人物记述"));
+    for (const excerpt of excerpts) {
+      const quote = element("blockquote");
+      quote.append(element("p", undefined, text(excerpt.text) ?? ""), element("cite", "muted", text(excerpt.title) ?? "游戏文本"));
+      details.append(quote);
+    }
+    shell.append(details);
+  }
+  enrichmentSources(shell, section);
+  return shell;
+}
+
+function geography(section: DetailSection): HTMLElement {
+  const shell = sectionShell("地点与获取位置", section);
+  const mapImages = records(section.data?.map_images);
+  const legacyImage = record(section.data?.map_image);
+  if (legacyImage) mapImages.push(legacyImage);
+  for (const mapImage of mapImages) {
+    const imageUri = text(mapImage.data_uri);
+    if (!imageUri || imageUri.length > 2_000_000 || !/^data:image\/(?:png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageUri)) continue;
+    const figure = element("figure", "location-map");
+    const frame = element("div", "location-map__frame");
+    const image = element("img");
+    image.src = imageUri;
+    image.alt = text(mapImage?.alt) ?? "原版游戏地图位置参考";
+    image.loading = "lazy";
+    const pin = element("span", "location-map__pin");
+    pin.setAttribute("aria-hidden", "true");
+    frame.append(image, pin);
+    figure.append(frame, element("figcaption", "muted", (text(mapImage?.caption)?.split(" · ")[0] ?? "地点位置") + " · 红圈标记位置"));
+    shell.append(figure);
+  }
+  const labels: Record<string, string> = { region: "所属地区", contains: "区域内地点", item: "这里的物品", location: "获取地点", quest: "相关人物支线" };
+  const links = records(section.data?.links);
+  for (const [relation, heading] of Object.entries(labels)) {
+    const group = links.filter(link => link.relation === relation);
+    if (!group.length) continue;
+    const details = element("details", "geography-group");
+    details.open = relation === "region" || relation === "location";
+    details.append(element("summary", undefined, `${heading}（${group.length}）`));
+    const list = element("ul");
+    for (const item of group) {
+      const id = text(item.entity_id), name = text(item.name);
+      if (!id || !name) continue;
+      const row = element("li");
+      const link = element("a", "questline-link", name);
+      link.href = entryHash(id);
+      row.append(link);
+      list.append(row);
+    }
+    details.append(list);
+    shell.append(details);
+  }
+  enrichmentSources(shell, section);
+  return shell;
+}
+
 const SECTION_REGISTRY: Record<string, SectionRenderer> = {
+  dialogue_archive: dialogueArchive,
+  biography,
+  geography,
   overview,
   acquisition,
   weapon: (section) => renderMechanics(section, "武器数值"),
@@ -941,10 +1026,10 @@ const SECTION_REGISTRY: Record<string, SectionRenderer> = {
 
 export function renderDetailSection(section: DetailSection, entry: EntryIdentity): HTMLElement {
   const content = (SECTION_REGISTRY[section.kind] ?? unknown)(section, entry);
-  if (section.kind !== "questline" && section.kind !== "evidence") return content;
+  if (!["questline", "evidence", "dialogue_archive"].includes(section.kind)) return content;
   const disclosure = element("details", "detail-section detail-disclosure");
   disclosure.dataset.sectionKind = section.kind;
-  disclosure.append(element("summary", undefined, section.kind === "questline" ? "角色支线 · 点击展开" : "依据与出处"));
+  disclosure.append(element("summary", undefined, section.kind === "questline" ? "支线流程" : section.kind === "dialogue_archive" ? "人物对白" : "资料来源"));
   content.querySelector("h2")?.remove();
   content.removeAttribute("data-section-kind");
   content.classList.remove("detail-section");

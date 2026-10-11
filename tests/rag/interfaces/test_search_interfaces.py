@@ -43,6 +43,21 @@ def _entity_order(payload: dict) -> list[str]:
     ]
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_serving_hybrid_bad_manifest_or_explicit_disable_preserves_name_search(tmp_path, monkeypatch, enabled):
+    monkeypatch.setenv("ELDEN_RAG_DATA_ROOT", str(ROOT / "data"))
+    manifest = tmp_path / "invalid-vector.json"
+    manifest.write_text("{}", encoding="utf-8")
+    with SearchService.open(output_root=ARTIFACTS, project_root=ROOT,
+                            config_path=ROOT / "config/rag/local-full.toml",
+                            vector_manifest_path=manifest, hybrid_enabled=enabled) as active:
+        response = active.search(SearchRequest("月隐"))
+        assert response.status == "ok"
+        assert response.retrieval_profile == "p1"
+        assert active.vector_retriever is None
+        assert response.ordered_result_ids[0] == "er:weapon:9060000"
+
+
 def test_partial_names_outrank_text_mentions_and_single_cjk_is_searchable(
     service: SearchService,
 ) -> None:

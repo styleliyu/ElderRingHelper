@@ -93,6 +93,7 @@ class SearchConfig:
     quest_enabled: bool = False
     quest_search_enabled: bool | None = None
     player_results_enabled: bool = True
+    hybrid_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,7 +193,7 @@ _ANSWERING_KEYS = {
 }
 _MCP_KEYS = {"enabled", "http_enabled", "stdio_enabled"}
 _DETAIL_KEYS = {"enabled", "output_root"}
-_SEARCH_KEYS = {"quest_enabled", "quest_search_enabled", "player_results_enabled"}
+_SEARCH_KEYS = {"quest_enabled", "quest_search_enabled", "player_results_enabled", "hybrid_enabled"}
 _UI_KEYS = {"enabled", "default_entry", "random_entry_enabled", "quest_player_enabled"}
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 
@@ -490,9 +491,13 @@ def _load_search_config(raw: object, *, config_path: Path) -> SearchConfig:
     player_results = raw.get("player_results_enabled", True)
     if type(player_results) is not bool:
         raise _error(config_path, "search.player_results_enabled", "must be a boolean")
+    hybrid_enabled = raw.get("hybrid_enabled", False)
+    if type(hybrid_enabled) is not bool:
+        raise _error(config_path, "search.hybrid_enabled", "must be a boolean")
     return SearchConfig(
         quest_enabled=enabled, quest_search_enabled=value,
         player_results_enabled=player_results,
+        hybrid_enabled=hybrid_enabled,
     )
 
 

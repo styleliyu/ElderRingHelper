@@ -432,10 +432,16 @@ export interface QuestRewardData {
 }
 
 export interface QuestDialogueLinkData {
+  scene_title?: string | null;
+  scene_context?: string | null;
+  guide_stage_id?: string | null;
   dialogue_link_id: string;
   document_id: string;
   speaker_attribution: "script" | "manual_review" | "unknown";
   speaker?: QuestEntityLink | null;
+  listener_label?: string | null;
+  lines?: { document_id: string; text: string }[];
+  choices?: { label: string; condition?: string | null; response: { document_id: string; text: string }[]; effect: string; evidence_status: "guide" | "game_script" | "unknown" }[];
   field_evidence: QuestEvidence[];
 }
 

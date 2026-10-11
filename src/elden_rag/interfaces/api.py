@@ -53,8 +53,9 @@ from elden_rag.interfaces.mcp import (
 )
 from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
-from elden_rag.storage import DetailReadOnlyRepository, RepositoryVersionError
+from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository, RepositoryVersionError
 from elden_rag.application.random_entry_service import RandomEntryRequest, RandomEntryResponse
+from elden_rag.application.catalog import CatalogQuery, CatalogService
 from elden_rag.domain.p0 import EntityType
 from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
@@ -493,6 +494,11 @@ def create_app(
                 host=mcp_host.strip(),
             )
 
+    catalog_service = None
+    catalog_repository_service = detail_projection_service or service
+    if catalog_repository_service is not None and isinstance(getattr(catalog_repository_service, "repository", None), ReadOnlyRepository):
+        catalog_service = CatalogService(catalog_repository_service.repository)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
@@ -505,6 +511,8 @@ def create_app(
             else:
                 yield
         finally:
+            if catalog_service is not None:
+                catalog_service.close()
             app.state.answer_sessions.clear()
             active = app.state.search_service
             if owns_service and active is not None:
@@ -814,6 +822,12 @@ def create_app(
         422: {"model": ErrorResponse, "description": "Invalid request"},
         503: {"model": ErrorResponse, "description": "Index not ready"},
     }
+
+    @app.post("/v1/catalog")
+    def catalog(body: CatalogQuery) -> dict[str, Any]:
+        if catalog_service is None:
+            raise HTTPException(status_code=503, detail="词条目录暂不可用")
+        return catalog_service.browse(body)
 
     @app.post("/v1/search", response_model=SearchResponse, responses=error_responses)
     def search(body: SearchBody) -> SearchResponse:

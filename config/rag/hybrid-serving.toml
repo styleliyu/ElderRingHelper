@@ -1,0 +1,42 @@
+schema_version = 3
+config_version = "p2_5-hybrid-repair-v1"
+
+# Serving profile authorized on 2026-10-12. Historical experiment files stay frozen.
+enabled = true
+mode = "rrf"
+rrf_k = 60
+fetch_k = 20
+vector_search_k = 200
+output_k = 20
+protected_channels = ["exact", "structured", "bm25"]
+backend = "numpy_mmap_sidecar"
+admission_mode = "hard_anchor_competitive"
+evidence_hydration = true
+
+# Keep stage attribution available for the new P2.5 performance gate.
+stage_timing = true
+
+# The type predicate is applied to the returned semantic Top200 payloads for
+# location intent, rather than shrinking the vector search space beforehand.
+location_entity_type_post_filter = true
+
+# A relation intent that has both endpoint entities in P1 results receives the
+# corresponding confirmed relation row before Hybrid fusion.
+relation_endpoint_supplement = true
+
+[channels]
+structured = 1.0
+bm25 = 1.0
+vector = 1.0
+
+[guards]
+vector_intents = [
+  "entity_detail",
+  "multi_keyword",
+  "structured_filter",
+  "acquisition",
+  "theme",
+  "location",
+]
+skip_empty = true
+skip_ambiguous = true

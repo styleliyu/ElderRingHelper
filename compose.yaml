@@ -34,6 +34,7 @@ services:
       # local-full requires an explicit data root even though retrieval opens
       # the immutable SQLite build from /app/artifacts/rag.
       ELDEN_RAG_DATA_ROOT: /app/data
+      ELDEN_RAG_ONNX_MANIFEST: "${ELDEN_RAG_ONNX_MANIFEST:-}"
     volumes:
       # Runtime configuration remains part of the tracked source deployment;
       # private data and generated indexes live outside the checkout in prod.

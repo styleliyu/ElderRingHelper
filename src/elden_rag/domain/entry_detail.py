@@ -67,6 +67,9 @@ DetailKind: TypeAlias = Literal[
 ]
 
 DetailSectionKind: TypeAlias = Literal[
+    "geography",
+    "biography",
+    "dialogue_archive",
     "overview",
     "acquisition",
     "weapon",
@@ -571,11 +574,33 @@ class QuestRewardData(DetailModel):
     field_evidence: tuple[QuestEvidence, ...] = ()
 
 
+class DialogueLine(DetailModel):
+    document_id: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
+class DialogueChoice(DetailModel):
+    label: str = Field(min_length=1)
+    label_document_id: str | None = None
+    guide_stage_id: str | None = None
+    field_evidence: tuple[QuestEvidence, ...] = ()
+    condition: str | None = None
+    response: tuple[DialogueLine, ...] = ()
+    effect: str = Field(min_length=1)
+    evidence_status: Literal["guide", "game_script", "unknown"] = "guide"
+
+
 class QuestDialogueLinkData(DetailModel):
     dialogue_link_id: str = Field(min_length=1)
     document_id: str = Field(min_length=1)
     speaker_attribution: Literal["script", "manual_review", "unknown"]
     speaker: QuestEntityLink | None = None
+    listener_label: str | None = None
+    scene_title: str | None = None
+    scene_context: str | None = None
+    guide_stage_id: str | None = None
+    lines: tuple[DialogueLine, ...] = ()
+    choices: tuple[DialogueChoice, ...] = ()
     field_evidence: tuple[QuestEvidence, ...] = ()
 
 
@@ -673,6 +698,87 @@ class DetailSectionBase(DetailModel):
         return self
 
 
+class PlaceLink(DetailModel):
+    entity_id: str = Field(pattern=r"^er:[^:]+:.+$|^demo:[^:]+:.+$")
+    name: str = Field(min_length=1)
+    relation: Literal["region", "contains", "item", "location", "quest"]
+    note: str | None = None
+
+
+class MapPosition(DetailModel):
+    label: str = Field(min_length=1)
+    map_id: str = Field(pattern=r"^m\d{2}_\d{2}_\d{2}_\d{2}$")
+    x: float = Field(allow_inf_nan=False)
+    y: float = Field(allow_inf_nan=False)
+    z: float = Field(allow_inf_nan=False)
+    role: Literal["entrance", "pickup", "grace", "reference"]
+    map_layer: Literal["lands_between", "underground", "realm_of_shadow"] | None = None
+    note: str = Field(min_length=1)
+
+
+class MapImageData(DetailModel):
+    data_uri: str = Field(pattern=r"^data:image/(?:png|webp);base64,[A-Za-z0-9+/=]+$", max_length=2_000_000)
+    caption: str = Field(min_length=1)
+    alt: str = Field(min_length=1)
+
+
+class GeographyData(DetailModel):
+    links: tuple[PlaceLink, ...] = ()
+    positions: tuple[MapPosition, ...] = ()
+    map_image: MapImageData | None = None
+    map_images: tuple[MapImageData, ...] = ()
+    coverage_note: str = Field(min_length=1)
+
+
+class BiographyExcerpt(DetailModel):
+    document_id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
+class BiographyData(DetailModel):
+    paragraphs: tuple[str, ...] = ()
+    excerpts: tuple[BiographyExcerpt, ...] = ()
+    attribution: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_content(self):
+        if not self.paragraphs and not self.excerpts:
+            raise ValueError("biography needs an introduction or an original excerpt")
+        return self
+
+
+class GeographySection(DetailSectionBase):
+    kind: Literal["geography"] = "geography"
+    data: GeographyData | None = None
+
+
+class BiographySection(DetailSectionBase):
+    kind: Literal["biography"] = "biography"
+    data: BiographyData | None = None
+
+
+class DialogueArchiveData(DetailModel):
+    conversations: tuple[QuestDialogueLinkData, ...] = Field(min_length=1)
+    menu_options: tuple[DialogueChoice, ...] = ()
+    coverage_note: str = Field(min_length=1)
+
+
+class DialogueArchiveSection(DetailSectionBase):
+    kind: Literal["dialogue_archive"] = "dialogue_archive"
+    data: DialogueArchiveData | None = None
+
+
+class ReviewedStageDialogue(DetailModel):
+    stage_id: str = Field(min_length=1)
+    dialogue: QuestDialogueLinkData
+
+
+class ReviewedDialogueSection(DetailModel):
+    kind: Literal["reviewed_dialogue"] = "reviewed_dialogue"
+    stages: tuple[ReviewedStageDialogue, ...] = Field(min_length=1)
+
+
 class QuestlineSection(DetailSectionBase):
     kind: Literal["questline"] = "questline"
     data: QuestlineData | None = None
@@ -755,6 +861,9 @@ class DropRelationSection(DetailSectionBase):
 
 EntryDetailSection: TypeAlias = Annotated[
     OverviewSection
+    | GeographySection
+    | BiographySection
+    | DialogueArchiveSection
     | AcquisitionSection
     | WeaponSection
     | ArmorSection

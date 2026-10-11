@@ -68,15 +68,36 @@ def main() -> int:
         native_instances = {}
         for instance in lines(inputs["instances"]):
             native_instances.setdefault((instance["map_id"], instance["entity_id"]), []).append(instance)
+            # Independent check of the explicit original-tile marker in an LOD
+            # MSB part; never use the importer to certify its own binding.
+            storage = instance["map_id"].split("_")
+            origin, separator, part = instance.get("part", "").partition("-")
+            tile = origin.split("_")
+            if (separator and len(storage) == len(tile) == 4
+                    and storage[0] in {"m60", "m61"} and tile[0] == storage[0]
+                    and storage[3] in {"01", "02"} and tile[3] == "00"
+                    and all(value.isdigit() for value in (*storage[1:], *tile[1:]))
+                    and part.startswith("c") and len(part[1:].split("_")) == 2
+                    and all(value.isdigit() for value in part[1:].split("_"))):
+                divisor = {"01": 2, "02": 4}[storage[3]]
+                if (int(tile[1]) // divisor, int(tile[2]) // divisor) == (int(storage[1]), int(storage[2])):
+                    native_instances.setdefault((origin, instance["entity_id"]), []).append(instance)
         bars = lines(inputs["healthbars"])
         bar_names = {}
         for bar in bars:
             bar_names.setdefault((bar["map_id"], bar["entity_id"]), set()).add(bar["name_id"])
+        instance_names = {}
+        for key, names in bar_names.items():
+            candidates = native_instances.get(key, [])
+            if len(candidates) == 1:
+                item = candidates[0]
+                instance_names.setdefault((item["map_id"], item["entity_id"]), set()).update(names)
         proofs = {}
         for bar in bars:
             key = (bar["map_id"], bar["entity_id"])
             candidates = native_instances.get(key, [])
-            if len(bar_names[key]) == 1 and len(candidates) == 1:
+            if (len(bar_names[key]) == 1 and len(candidates) == 1
+                    and len(instance_names[(candidates[0]["map_id"], candidates[0]["entity_id"])]) == 1):
                 proofs.setdefault((bar["name_id"], str(candidates[0]["npc_param_id"])), []).append((bar, candidates[0]))
         binding_checks = 0
         raw_checks = 0
@@ -142,6 +163,9 @@ def main() -> int:
                 ("er:npc:905220000", "", "partial"), ("er:npc:905220001", "", "partial"),
                 ("er:npc:902120000", "", "no_data"), ("er:npc:902120001", "", "no_data"),
                 ("er:npc:10104137", "", "no_data"),
+                ("er:npc:903150608", "", "partial"), ("er:npc:903150609", "", "partial"),
+                ("er:npc:904503600", "", "partial"), ("er:npc:904730000", "", "partial"),
+                ("er:npc:904760000", "", "partial"),
                 ("er:npc:905130000", "?game_version=unknown", "unsupported_version"),
                 ("er:npc:905130000", "?context=pvp", "no_data"),
                 ("er:npc:905130000", "?upgrade_level=1", "no_data"),

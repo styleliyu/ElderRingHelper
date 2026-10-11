@@ -22,16 +22,26 @@ def main() -> int:
         "--audit-root", type=Path,
         default=ROOT / "artifacts/rag/p10/p3/character-directory-v6",
     )
+    parser.add_argument(
+        "--enemy-source-manifest", type=Path,
+        default=ROOT / "artifacts/rag/p10/p3/enemies-v1/source-manifest.json",
+    )
+    parser.add_argument("--enrichment-path", type=Path)
+    parser.add_argument("--original-dialogue-root", type=Path)
+    parser.add_argument("--original-lore-root", type=Path)
     args = parser.parse_args()
     result = DetailSQLiteBuilder(
         p0_root=ROOT / "artifacts/rag/p10/p3/priority-expansion-v1/package-v6/p0",
         quest_root=ROOT / "artifacts/rag/p10/p3/wiki-v1/quest",
-        enemy_source_manifest_path=ROOT / "artifacts/rag/p10/p3/enemies-v1/source-manifest.json",
+        enemy_source_manifest_path=args.enemy_source_manifest,
         output_root=args.output_root,
         include_crafting=True,
         character_audit_root=args.audit_root,
         character_classification_path=ROOT / "config/p10_character_classification_reviews.jsonl",
         character_relation_path=ROOT / "config/p10_character_relationship_reviews.json",
+        enrichment_path=args.enrichment_path,
+        original_dialogue_root=args.original_dialogue_root,
+        original_lore_root=args.original_lore_root,
     ).build()
     print(json.dumps({
         "build_id": result.build_id,

@@ -135,6 +135,15 @@ CREATE TABLE relations (
     UNIQUE (build_id, relationship_id)
 );
 
+CREATE TABLE entry_enrichments (
+    entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    build_id TEXT NOT NULL REFERENCES build_manifest(build_id),
+    kind TEXT NOT NULL CHECK (kind IN ('geography', 'biography', 'reviewed_dialogue', 'dialogue_archive')),
+    section_json TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility = 'local_only'),
+    PRIMARY KEY (build_id, entity_id, kind)
+);
+
 CREATE TABLE character_directory_reviews (
     entity_id TEXT PRIMARY KEY REFERENCES entities(entity_id),
     build_id TEXT NOT NULL REFERENCES build_manifest(build_id),

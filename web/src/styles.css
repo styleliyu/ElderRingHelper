@@ -1,22 +1,22 @@
 :root {
   color-scheme: dark;
-  --color-canvas: #10120f;
-  --color-canvas-deep: #2b2b21;
-  --color-surface: #191c17;
-  --color-surface-raised: #22261f;
-  --color-ink: #eee9dc;
-  --color-muted: #b7b5a6;
-  --color-line: #575443;
-  --color-accent: #c6ab6b;
-  --color-accent-strong: #e5cd8f;
+  --color-canvas: #2a2621;
+  --color-canvas-deep: #41392f;
+  --color-surface: #332e27;
+  --color-surface-raised: #40382f;
+  --color-ink: #f5eddf;
+  --color-muted: #cec0ac;
+  --color-line: #81715a;
+  --color-accent: #d3b77d;
+  --color-accent-strong: #edd4a2;
   --color-focus: #a8d4de;
   --color-positive: #a8c7a0;
   --color-error: #f0aaa0;
   --color-restricted: #c6b5df;
-  --canvas-overlay: linear-gradient(rgb(7 10 8 / 0.12), rgb(7 10 8 / 0.42));
-  --shell-background: linear-gradient(rgb(12 15 12 / 0.78), rgb(12 15 12 / 0.94));
-  --shell-mobile-background: rgb(12 15 12 / 0.88);
-  --nav-background: rgb(16 18 15 / 0.85);
+  --canvas-overlay: linear-gradient(rgb(67 49 30 / 0.16), rgb(42 34 25 / 0.36));
+  --shell-background: linear-gradient(rgb(46 40 32 / 0.90), rgb(42 37 31 / 0.96));
+  --shell-mobile-background: rgb(46 40 32 / 0.96);
+  --nav-background: rgb(57 49 40 / 0.94);
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
@@ -27,7 +27,7 @@
   --radius-sm: 0.3rem;
   --radius-md: 0.5rem;
   --radius-lg: 0.75rem;
-  --shadow-soft: 0 1.2rem 3.5rem rgb(0 0 0 / 0.3);
+  --shadow-soft: 0 1.2rem 3.5rem rgb(24 16 8 / 0.22);
   --font-body: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   --font-display: Georgia, "Noto Serif SC", "Songti SC", serif;
   font-family: var(--font-body);
@@ -39,12 +39,12 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --color-canvas: #f5f0e5;
-  --color-canvas-deep: #e8dfcc;
-  --color-surface: #fbf8ef;
-  --color-surface-raised: #f0e9d9;
-  --color-ink: #2c3027;
-  --color-muted: #616153;
+  --color-canvas: #f7f0e3;
+  --color-canvas-deep: #eadcc6;
+  --color-surface: #fffaf0;
+  --color-surface-raised: #f2e7d5;
+  --color-ink: #352d24;
+  --color-muted: #695a48;
   --color-line: #aaa18b;
   --color-accent: #7b5e2b;
   --color-accent-strong: #70521d;
@@ -619,3 +619,45 @@ button:disabled { cursor: not-allowed; opacity: .6; }
 .quest-player button { max-width: 100%; white-space: normal; }
 .quest-player-candidate { padding: .75rem; border: 1px solid var(--border, #766348); margin-block: .75rem; }
 .quest-player .questline-directory { display: flex; flex-wrap: wrap; gap: .5rem; }
+.geography-group, .dialogue-text { margin-block: 0.8rem; }
+.geography-group summary, .dialogue-text summary { cursor: pointer; }
+.geography-group li { margin-block: 0.5rem; overflow-wrap: anywhere; }
+.geography-group small { display: block; }
+.dialogue-choice { margin-block: 1rem; padding-inline-start: 1rem; border-inline-start: 2px solid var(--color-line); }
+.location-map { margin: 0 0 1.5rem; max-width: 42rem; }
+.location-map__frame { position: relative; overflow: hidden; border: 1px solid var(--color-line); border-radius: var(--radius-md); background: #cbb78a; }
+.location-map img { display: block; width: 100%; height: auto; aspect-ratio: 1; }
+.location-map__pin { position: absolute; left: 50%; top: 50%; width: 2.3rem; height: 2.3rem; border: 4px solid #d82416; border-radius: 50%; background: transparent; box-shadow: 0 0 0 2px #fff4de, inset 0 0 0 1px #fff4de; transform: translate(-50%, -50%); }
+.location-map figcaption { margin-top: .5rem; font-size: .85rem; }
+.dialogue-archive-scene, .dialogue-menu-options { margin-block: .75rem; padding: .75rem 1rem; border: 1px solid var(--color-line); border-radius: var(--radius-sm); }
+.dialogue-line, .biography-excerpts blockquote p { white-space: pre-line; }
+.dialogue-archive-scene summary, .dialogue-menu-options summary { cursor: pointer; }
+.biography-excerpts blockquote { margin-inline: 0; padding-inline-start: 1rem; border-inline-start: 2px solid var(--color-accent); }
+.dialogue-text p { white-space: pre-line; }
+
+/* Character pages read as a profile, followed by optional deeper sections. */
+.character-detail .detail-sections { grid-template-columns: minmax(0, 1fr); }
+.hero.hero--entry { padding-block: 0; margin-bottom: 1rem; display: flex; justify-content: flex-end; }
+.character-detail .entry-heading h1 { font-size: clamp(2rem, 4vw, 3.4rem); }
+.character-detail [data-section-kind="biography"] { border: 0; padding-inline: 0; background: transparent; }
+.character-detail [data-section-kind="biography"] .detail-description { max-width: 75ch; font-size: 1.08rem; line-height: 1.9; }
+.character-detail .detail-disclosure > summary { font-size: 1.25rem; }
+.dialogue-archive-scene + .dialogue-archive-scene { margin-top: .75rem; }
+.dialogue-archive-scene > summary { cursor: pointer; line-height: 1.65; }
+/* Complete catalog browsing shares stable detail links with ranked search. */
+.catalog-layout { display: grid; grid-template-columns: minmax(210px, 270px) minmax(0, 1fr); gap: 1.5rem; margin-top: 1.5rem; }
+.catalog-filters { padding: 1rem; border: 1px solid var(--border, #79694d); border-radius: 12px; }
+.catalog-filters details { margin: 1rem 0; }
+.catalog-options { max-height: 240px; overflow-y: auto; }
+.catalog-selected { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
+.catalog-layout > details { align-self: start; }
+.catalog-filters summary { cursor: pointer; font-weight: 700; margin-bottom: .6rem; }
+.catalog-filters label { display: flex; align-items: center; gap: .5rem; padding: .3rem 0; }
+.catalog-filters input[type=checkbox] { width: auto; min-height: auto; }
+.catalog-query { display: flex; gap: .5rem; }
+.catalog-query input { min-width: 0; flex: 1; }
+.catalog-results { list-style: none; padding: 0; }
+.catalog-results li { display: flex; justify-content: space-between; gap: 1rem; padding: 1rem; border-bottom: 1px solid var(--border, #79694d); }
+.catalog-results span { color: var(--muted, #cec0ac); font-size: .85rem; }
+.catalog-pagination { display: flex; gap: 1rem; }
+@media (max-width: 700px) { .catalog-layout { grid-template-columns: 1fr; } }

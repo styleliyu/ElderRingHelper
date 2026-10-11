@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { DetailSection, EntryIdentity } from "../api/types";
-import { renderDetailSection } from "./registry";
+import { renderDetailSection, renderQuestStage } from "./registry";
+import type { QuestStageData } from "../api/types";
 
 const entry = {
   entity_id: "er:npc:10",
@@ -13,6 +14,65 @@ const entry = {
   is_dlc: false,
   availability: "available",
 } satisfies EntryIdentity;
+
+describe("entry enrichments", () => {
+  it("does not show orphaned choices without their quest stage", () => {
+    const root = renderDetailSection(section({ conversations: [], coverage_note: "内部采集状态", menu_options: [
+      { label: "忘记就行了", effect: "之后加入蕾妲阵营。", evidence_status: "guide" },
+      { label: "和穆尔交谈", effect: "具体分支影响尚未核对", evidence_status: "unknown" },
+      { label: "和穆尔交谈", effect: "具体分支影响尚未核对", evidence_status: "unknown" },
+    ] }, "dialogue_archive"), entry);
+    expect(root.querySelectorAll(".dialogue-choice")).toHaveLength(0);
+    expect(root.textContent).not.toContain("之后加入蕾妲阵营");
+    expect(root.textContent).not.toContain("尚未核对");
+    expect(root.textContent).not.toContain("内部采集状态");
+    expect(root.querySelector("input")).toBeNull();
+  });
+
+  it("renders a local PNG map with its landmark marker and rejects other image sources", () => {
+    const map = { data_uri: "data:image/png;base64,aGVsbG8=", alt: "地点地图", caption: "大地图地标" };
+    const root = renderDetailSection(section({ map_image: map }, "geography"), entry);
+    expect(root.querySelector("img")?.alt).toBe("地点地图");
+    expect(root.querySelector(".location-map__pin")).not.toBeNull();
+    for (const source of ["https://example.com/map.png", "data:image/svg+xml;base64,aGVsbG8=", "javascript:alert(1)"]) {
+      const invalid = renderDetailSection(section({ map_image: { ...map, data_uri: source } }, "geography"), entry);
+      expect(invalid.querySelector("img")).toBeNull();
+    }
+  });
+  it("links regions and item locations without rendering injected HTML", () => {
+    const root = renderDetailSection(section({ links: [
+      { entity_id: "er:place:1", name: "盖利德", relation: "region" },
+      { entity_id: "er:goods:1", name: "<img src=x>", relation: "item", note: "宝箱" },
+    ], coverage_note: "部分收录" }, "geography"), entry);
+    expect(root.textContent).toContain("所属地区");
+    expect(root.querySelector("a")?.getAttribute("href")).toBe("#/entry/er%3Aplace%3A1");
+    expect(root.querySelector("img")).toBeNull();
+    expect(root.textContent).not.toContain("部分收录");
+  });
+
+  it("shows attributed biography and ignores unsafe source links", () => {
+    const data = section({ paragraphs: ["人物介绍"], attribution: "有来源的整理" }, "biography");
+    data.source_refs = [{ source_id: "wiki", url: "javascript:alert(1)" }];
+    const root = renderDetailSection(data, entry);
+    expect(root.textContent).toContain("人物介绍");
+    expect(root.querySelector("a")).toBeNull();
+  });
+
+  it("keeps dialogue partners and choice effects inside a collapsed stage dialogue", () => {
+    const stage = { stage_id: "stage:1", display_order: 1, title_zh: "开始", script_verification_status: "partial",
+      conditions: [], state_changes: [], locations: [], rewards: [], transitions: [], field_evidence: [], mentions: [],
+      dialogue_links: [{ dialogue_link_id: "r1", document_id: "d1", speaker_attribution: "manual_review",
+        speaker: { entity_id: "er:npc:1", role: "character", name_zh: "菈妮" }, listener_label: "褪色者（玩家）",
+        lines: [{ document_id: "d1", text: "你好。" }], choices: [{ label: "我想帮忙", response: [{ document_id: "d2", text: "<script>bad</script>" }], effect: "接受委托", evidence_status: "guide" }], field_evidence: [] }],
+    } satisfies QuestStageData;
+    const root = renderQuestStage(stage, entry, new Map([[stage.stage_id, stage]]));
+    expect(root.textContent).toContain("对话对象：褪色者（玩家）");
+    expect(root.textContent).toContain("后续影响：接受委托");
+    expect(root.textContent).not.toContain("攻略记载");
+    expect(root.querySelector<HTMLDetailsElement>(".dialogue-text")?.open).toBe(false);
+    expect(root.querySelector("script")).toBeNull();
+  });
+});
 
 function section(data: Record<string, unknown>, kind = "drops"): DetailSection {
   return {

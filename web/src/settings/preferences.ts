@@ -93,6 +93,6 @@ export class BrowserPreferences {
       ? (this.darkMedia?.matches ? "dark" : "light") : this.current.theme;
     root.dataset.textSize = this.current.textSize;
     root.dataset.reducedMotion = String(this.current.reduceMotion || Boolean(this.motionMedia?.matches));
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", root.dataset.theme === "light" ? "#f5f0e5" : "#10120f");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", root.dataset.theme === "light" ? "#f7f0e3" : "#2a2621");
   }
 }

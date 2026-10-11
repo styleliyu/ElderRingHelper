@@ -68,7 +68,7 @@ describe("Wiki quest reading", () => {
     expect(first.textContent).toContain("选择帮助");
     expect(first.querySelectorAll(".questline-block > h4")).toHaveLength(5);
     expect(first.textContent?.split("回顾")).toHaveLength(3); // heading + one recap, no guide outcome copy
-    expect(first.querySelector(".questline-evidence")?.tagName).toBe("DETAILS");
+    expect(first.querySelector(".questline-evidence")).toBeNull();
     expect(first.querySelector("a[href^='javascript']")).toBeNull();
     expect(first.querySelector(".questline-stage-link")?.getAttribute("href")).toContain("anchor=");
   });
@@ -137,7 +137,7 @@ describe("Wiki quest reading", () => {
     dispose(); vi.useRealTimers();
   });
 
-  it("directory navigation preserves the current detail conditions after an update", async () => {
+  it("directory navigation keeps its anchor without the removed conditions panel", async () => {
     const data = response();
     window.history.replaceState(null, "", "#/entry/" + encodeURIComponent(data.entry.entity_id));
     const api = new ApiClient({ mode: "fixture" });
@@ -147,12 +147,11 @@ describe("Wiki quest reading", () => {
     const root = document.createElement("div"); document.body.append(root);
     const dispose = createApp(root, { api });
     await vi.waitFor(() => expect(root.querySelector(".questline-directory")).not.toBeNull());
-    root.querySelector<HTMLInputElement>("input[name=version]")!.value = "1.17.1";
-    root.querySelector<HTMLFormElement>(".detail-controls")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await vi.waitFor(() => expect(detail).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(root.querySelector(".questline-directory")).not.toBeNull());
+    expect(root.querySelector(".detail-controls")).toBeNull();
+    expect(detail).toHaveBeenCalledTimes(1);
     root.querySelector<HTMLAnchorElement>(".questline-directory a")!.click();
-    expect(window.location.hash).toContain("version=1.17.1");
+    expect(window.location.hash).not.toContain("context=");
+    expect(window.location.hash).not.toContain("version=");
     expect(window.location.hash).toContain("anchor=");
     expect(window.history.state.p10Quest.open).toBe(true);
     dispose();

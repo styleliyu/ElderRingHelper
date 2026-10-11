@@ -17,7 +17,7 @@ ENV PIP_INDEX_URL=${PIP_INDEX_URL}
 WORKDIR /build
 RUN python -m venv /build/.venv
 # Generated from uv.lock with:
-# uv export --frozen --no-dev --no-default-groups --no-emit-project \
+# uv export --frozen --no-dev --no-default-groups --group onnx --no-emit-project \
 #   --format requirements.txt --output-file requirements-runtime.txt
 COPY requirements-runtime.txt ./
 RUN /build/.venv/bin/python -m pip install --no-cache-dir --require-hashes \
@@ -47,6 +47,7 @@ COPY --chown=app:app config/rag/ranking.toml /app/config/rag/ranking.toml
 COPY --chown=app:app config/rag/fuzzy.toml /app/config/rag/fuzzy.toml
 COPY --chown=app:app config/rag/public-demo.toml /app/config/rag/public-demo.toml
 COPY --chown=app:app config/rag/local-full.toml /app/config/rag/local-full.toml
+COPY --chown=app:app config/rag/hybrid-serving.toml /app/config/rag/hybrid-serving.toml
 COPY --chown=app:app demo/public_data/ /app/demo/public_data/
 
 USER app

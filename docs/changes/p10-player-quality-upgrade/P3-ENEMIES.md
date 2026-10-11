@@ -1,5 +1,48 @@
 # P3-T3 Boss 与敌人数值实施及验收
 
+## 2026-10-05 后续补全
+
+本轮按“尽量补全一下后续内容”继续已有缺口，**基础映射由309/357提升为314/357，剩余43项**。下方2026-09-27数字保留为历史；完整实战门禁仍为incomplete。
+
+修复合并地图实例漏匹配：原版MSB的部分NPC实例存于m60/m61的LOD容器，part中明确保留原始`mXX_XX_XX_00-c...`标记。导入器同时核对同一世界、父子瓦片坐标、完整标记、精确实体ID和唯一实例。原文件路径/hash、MSB实例、血条指令及调用链均保留。不同世界/父瓦片、缺标记、重复实例和共用血条（含两种地图名间的阶段冲突）拒绝绑定；未引入仅按全局数字ID或名称猜测的回退。
+
+| 新增基础映射 | 实体ID | 原版NpcParam |
+|---|---|---|
+| 黑夜骑兵（剑刃戟） | er:npc:903150608 | 31500052 |
+| 黑夜骑兵（连枷） | er:npc:903150609 | 31501052 |
+| “冻结冰雾”玻列琉斯 | er:npc:904503600 | 45030050 |
+| “碎星”拉塔恩 | er:npc:904730000 | 47300040 |
+| 火焰巨人 | er:npc:904760000 | 47601050 |
+
+这五项仍是明确实例的基础参数，不表示已验证全部阶段、周目、区域、联机或动态效果。419个参数变体的7123次原XML字段/API对照、419次绑定出处核验及21项HTTP检查通过；独立验收脚本同步检查原始part标记，未调用生产映射函数来证明其自身正确。6069个冻结实战字段仍没有完整实战验收结论。剩余43项分为35项无明确参数绑定、6项共用血条阶段冲突、2项血条实例未解决（坠星兽物与DLC大树守卫）；不删减原357分母。
+
+恢复目录：`artifacts/rag/p10/followup-20261005/`。
+
+- 新来源清单：`enemies/source-manifest.json`，继续使用已固定的`local-game-enemies-v1`快照，没有重新采集或改写原始输入。
+- 本地详情：`detail/p5-564deb77e0928c9d`，通过通用`audit-detail-v2`六类审计；与上一最终库逐表对照，仅新增5条敌人机械记录，既有业务行零删除、零修改。
+- 获取11331条、制作187条、人物484项审核/76条本地关系、Wiki393片段与404阶段均保留。`enemies/acceptance/report.json`为engineering passed/player-data incomplete，按约定退出1；不是测试失败。
+- 缺口恢复：`enemies/missing-review.jsonl`（43项）与`enemies/resolved-review.json`（本轮5项）。原48项历史清单不覆盖。
+- `focused.xml`记录35项映射/兼容拒绝回归通过；全量`full-suite.xml`为821 passed、2 skipped、1已有弃用警告，764.41s，退出0。完整状态见[当前状态](../../project/CURRENT-STATE.md)本轮记录。
+
+### 生产检索兼容候选
+
+新增`scripts/rebind_detail_candidate.py`，仅在chunks、chunk_entities完全一致、生产实体名称/类型及来源仍可用、支线引用有效、输入哈希和SQLite完整性通过时，生成新的不可变详情候选。重新计算build ID、内嵌manifest、表哈希和质量报告；拒绝覆盖，不写current指针。不会通过改版本号掩盖实际内容差异，也不会把工程兼容标为数据覆盖验收。
+
+生产兼容候选为`production-candidate/p5-b1892130b36eda85`，绑定生产检索`p1-d0902c127b0685ea`。27张业务表在绑定前后逐行相同，484项人物分页/76条local关系/22条public关系及本地资料隔离通过。用生产RAG分别配对新候选和旧生产详情，两组搜索、43角色的404阶段、10次随机详情、5项敌人状态和支线关闭检查通过；这是本地双库/API回退核验，不是服务器真实切换演练。24个冻结/原始/当前指针保护文件哈希不变。
+
+生产派生RAG只保存SQLite及manifest，没有普通Builder中间件；本地源库采用通用详情审计，重绑定候选采用`reports/compatibility.json`、`production-characters.json`和`candidate-validation.json`的明确契约与接口检查。现有`quest_release.py`是仅增加支线表的旧发布流程，不能拿它发布包含P10多表变化的候选；实际数据激活仍需适用的数据门禁及专用切换/恢复验收。
+
+```powershell
+uv run python scripts/build_p10_enemy_sources.py --snapshot data/sources/p10-acquisition/local-game-enemies-v1 --destination artifacts/rag/p10/followup-20261005/enemies/source-manifest.json
+uv run python scripts/build_p10_character_reviews.py --enemy-source-manifest artifacts/rag/p10/followup-20261005/enemies/source-manifest.json --output-root artifacts/rag/p10/followup-20261005/detail
+uv run python scripts/accept_p10_enemies.py --detail-root artifacts/rag/p10/followup-20261005/detail --destination artifacts/rag/p10/followup-20261005/enemies/acceptance --protected artifacts/rag/p10/p3/enemies-v1/protected.json
+uv run python scripts/rebind_detail_candidate.py --rag-dir artifacts/rag/p1-d0902c127b0685ea --detail-dir artifacts/rag/p10/followup-20261005/detail/p5-564deb77e0928c9d --output artifacts/rag/p10/followup-20261005/production-candidate
+```
+
+上述已存在产物不覆写；复跑选择新的忽略目录。首轮重绑定在临时目录的reader校验处失败，未生成候选或改变指针；已把临时层级修正为`临时目录/build_id/`，最终构建和全部接口复验通过。首次服务器稳定性探针使用错误用户运行目录，随后通过实际UID重查；未据失败探针下结论。
+
+## 历史：2026-09-27交付
+
 2026-09-27；授权为“完成P3-T3”。本单不启动T4/T5，不激活当前数据或部署。
 
 ## 实施计划与恢复点

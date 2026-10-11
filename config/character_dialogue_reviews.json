@@ -1,0 +1,121 @@
+{
+  "shared_script": "t310006000.esd",
+  "review_note": "Shared Irina/Hyetta script split by individually read TalkParam conversations: self-introduction, father's letter, grapes, maiden and Three Fingers topics. Shared generic combat lines remain unresolved.",
+  "speakers": {
+    "er:npc:131000": [
+      31000100,
+      31000200,
+      31000300,
+      31000400,
+      31000450,
+      31000500,
+      31000600,
+      31080400
+    ],
+    "er:npc:131010": [
+      31001000,
+      31001100,
+      31001200,
+      31001300,
+      31001400,
+      31001500,
+      31001600,
+      31001700,
+      31001900,
+      31002000,
+      31002100,
+      31002200,
+      31002300,
+      31003000,
+      31003100,
+      31003300,
+      31003400,
+      31004000,
+      31004100,
+      31005000,
+      31005100,
+      31005200,
+      31005300,
+      31005400,
+      31005450,
+      31080500
+    ]
+  },
+  "choice_effects": [
+    {
+      "id": 22230006,
+      "stage": "er:quest:boc:stage:s6",
+      "effect": "柏克会前往蕾娜菈处重生为人类，并在重新加载区域后死亡。若希望他活下去，应改用“你真好看”唤声泥颅回应他的自卑。"
+    },
+    {
+      "id": 23341000,
+      "stage": "er:quest:nepheli:stage:s7",
+      "effect": "让涅斐丽服用赛尔维斯的药水会终止她的正常支线路线，并与傀儡分支相连。应在选择前确认自己想要的路线。"
+    },
+    {
+      "id": 23341001,
+      "stage": "er:quest:nepheli:stage:s7",
+      "effect": "把风暴鹰古王交给涅斐丽，继续她的正常支线；这之后不能再对她使用赛尔维斯的药水。"
+    },
+    {
+      "id": 24130000,
+      "stage": "er:quest:queelign:stage:s4",
+      "effect": "昆兰留下“火焰骑士昆兰”骨灰；与黑暗覆眼膜路线互斥，不能同时获得昆兰的大剑。"
+    },
+    {
+      "id": 24130001,
+      "stage": "er:quest:queelign:stage:s5",
+      "effect": "昆兰死亡并留下“昆兰的大剑”；与赐福覆眼膜路线互斥，不能同时获得他的骨灰。"
+    },
+    {
+      "id": 23131009,
+      "stage": "er:quest:rya:stage:s14",
+      "effect": "泽菈雅丝会陷入沉睡，之后的去向进入遗忘秘药分支；这一选择与不使用秘药、让她自行离开的路线不同。"
+    },
+    {
+      "id": 24060002,
+      "stage": "er:quest:dragon-communion-priestess:stage:s4",
+      "effect": "在她夜间祈祷且贝勒尚未死亡时使用秘药，使她陷入沉睡并改变后续奖励路线。"
+    },
+    {
+      "id": 24060004,
+      "stage": "er:quest:dragon-communion-priestess:stage:s9",
+      "effect": "坦白自己让她陷入沉睡，继续可带领她同行的后续谈话。"
+    },
+    {
+      "id": 24060006,
+      "stage": "er:quest:dragon-communion-priestess:stage:s9",
+      "effect": "在秘药分支坦白后带领她同行，可取得古龙芙柔桑克斯的骨灰；这一奖励路线与女祭司心脏、花岩槌路线互斥。"
+    },
+    {
+      "id": 24150000,
+      "stage": "er:quest:moore:stage:s7",
+      "effect": "穆尔会离开营地，之后加入艾尼尔·伊利姆的蕾妲阵营，与玩家为敌。作答前应先处理黑色糖浆与集物虫群制作笔记。"
+    },
+    {
+      "id": 24150001,
+      "stage": "er:quest:moore:stage:s7",
+      "effect": "穆尔离开营地，走向圣战教堂附近的死亡结局；尚未取得的相关物品可能因此错过。"
+    },
+    {
+      "id": 24150002,
+      "stage": "er:quest:moore:stage:s7",
+      "effect": "暂不决定他的去向；穆尔留在原地，之后仍可再次回答这个问题。"
+    },
+    {
+      "id": 24090002,
+      "stage": "er:quest:ymir-jolan:stage:s9",
+      "effect": "获得黑夜剑士约兰的骨灰，后续可在安娜的傀儡处合为“约兰与安娜”；与取得夜之刀的路线互斥。"
+    },
+    {
+      "id": 24090003,
+      "stage": "er:quest:ymir-jolan:stage:s10",
+      "effect": "约兰死亡并留下夜之刀；与取得约兰骨灰的路线互斥。"
+    },
+    {
+      "id": 23070012,
+      "stage": "er:quest:seluvis:stage:s9",
+      "effect": "把琥珀星光交给赛尔维斯，推进其调配琥珀药水的计划，并可取得魔力对蝎；携带后续药水不等于必须对菈妮使用。"
+    }
+  ]
+}

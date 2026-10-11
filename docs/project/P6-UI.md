@@ -42,9 +42,9 @@ uv run elden-rag serve --config config/rag/local-full.toml --host 127.0.0.1 --po
 
 ## 词条详情 URL 与展示边界
 
-`#/entry/{encoded_entity_id}` 使用 `version`、`context`、`upgrade` 和 `affinity` 保存玩家选择的资料条件，并分别映射为详情 REST 请求的 `game_version`、`context`、`upgrade_level` 和 `affinity`。清除条件、分享链接及浏览器前进/后退均以 URL 为准；内部 schema、build、profile、来源 ID 和诊断信息不写入页面业务内容或分享参数。
+`#/entry/{encoded_entity_id}` 使用 `context`、`upgrade` 和 `affinity` 保存玩家选择的资料条件，并分别映射为详情 REST 请求的 `context`、`upgrade_level` 和 `affinity`。2026-10-11起取消版本选择，旧链接的 `version` 被忽略，详情及制作请求不发送版本过滤，使用当前服务数据；复制和后续导航不再携带旧版本。后端版本接口与来源版本标注保留。清除条件、分享链接及浏览器前进/后退均以 URL 为准；内部 schema、build、profile、来源 ID 和诊断信息不写入页面业务内容或分享参数。
 
-详情页只按服务端 section kind 展示：武器、防具、法术、材料、消耗品和一般物品的首个区块是“物品说明”，只显示后端 `description` 说明文本，不混入事实摘要；人物/生物保留概览与关联摘要，地点和其他类别使用各自语义区块。未知 section 只显示安全占位，不回显原始 payload；`no_data`、`not_applicable`、`restricted_by_profile` 和 `unsupported_version` 保持独立状态，缺失值不会显示为 0。证据摘录默认折叠且可由键盘展开，来源只显示面向用户的类别与许可摘要。
+详情页按服务端 section kind 展示：武器、防具、法术、材料、消耗品和一般物品有可用说明文本时展示“物品说明”，不混入事实摘要；不展示空说明、非物品概览或“相关记录”计数摘要，真实关系视图继续保留，地点和其他类别使用各自语义区块。未知 section 只显示安全占位，不回显原始 payload；其余区块的 `no_data`、`not_applicable`、`restricted_by_profile` 和 `unsupported_version` 保持独立状态，缺失值不会显示为 0。证据摘录默认折叠且可由键盘展开，来源只显示面向用户的类别与许可摘要。
 
 离线详情 fixture 覆盖武器、防具、法术、人物、生物、地点、材料、消耗品和一般物品，并提供经过审核边界约束的关系与制作代表数据。
 
@@ -74,3 +74,8 @@ Provider 未启用时，页面引导到 `#/settings`。设置页首期只提供 
 4. 使用 `uv run python -m demo.server --profile public-demo` 验证旧 Demo；不要删除 `demo/`、schema v1/v2 build 或 current manifest。
 
 关闭这些开关不会修改数据库或 RAG manifest。若 `web/dist/index.html` 缺失，根路径不会跳转到新 UI，旧 Demo 与旧 REST 仍可工作。
+
+
+## 2026-10-12 阅读界面调整
+
+详情页删除“资料条件”面板，使用当前默认数据。人物页单列顺序为简介、支线流程、人物对白、人物关系、来源；完整支线及对白默认折叠。无对白搜索框，脚本/审核状态与原始坐标保留在数据侧，不显示在普通阅读界面。地图裁切图使用空心红圈标地标，默认色调为暖棕奶油色。

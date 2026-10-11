@@ -54,6 +54,47 @@ def test_base_values_separate_zero_unknown_immunity_and_stance() -> None:
     assert value["cycle"] is None and value["multiplayer"] is None
 
 
+def test_merged_map_part_binds_exact_origin_and_keeps_storage_provenance() -> None:
+    instance = dict(map_id="m60_13_09_02", part="m60_52_38_00-c4730_9002", entity_id=1052380800, npc_param_id=20)
+    bar = dict(map_id="m60_52_38_00", entity_id=1052380800, name_id=90)
+    bound, missing = enemy_bindings([dict(entity_id="er:npc:90", entity_type="boss")],
+        {"20": {"nameId": 0}}, [instance], [bar])
+    assert not missing
+    assert bound["er:npc:90"]["20"]["regions"] == ["m60_52_38_00"]
+    assert bound["er:npc:90"]["20"]["evidence"] == [{**bar, "instance": instance}]
+
+
+@pytest.mark.parametrize("change", [
+    {"map_id": "m61_13_09_02"}, {"map_id": "m60_14_09_02"},
+    {"map_id": "m60_13_09_00"}, {"part": "c4730_9002"},
+    {"part": "m60_52_38_00-c4730_9002-extra"}, {"entity_id": 1052380801},
+])
+def test_merged_map_does_not_guess_world_tile_part_or_entity(change: dict) -> None:
+    instance = dict(map_id="m60_13_09_02", part="m60_52_38_00-c4730_9002", entity_id=1052380800, npc_param_id=20)
+    instance.update(change)
+    _, missing = enemy_bindings([dict(entity_id="er:npc:90", entity_type="boss")],
+        {"20": {"nameId": 0}}, [instance], [dict(map_id="m60_52_38_00", entity_id=1052380800, name_id=90)])
+    assert missing["er:npc:90"] == "healthbar_instance_unresolved"
+
+
+def test_shared_phase_across_storage_and_original_map_remains_unresolved() -> None:
+    instance = dict(map_id="m60_13_09_02", part="m60_52_38_00-c4730_9002", entity_id=1052380800, npc_param_id=20)
+    bars = [dict(map_id=map_id, entity_id=1052380800, name_id=name)
+            for map_id, name in [("m60_52_38_00", 90), ("m60_13_09_02", 91)]]
+    bound, missing = enemy_bindings([dict(entity_id=f"er:npc:{name}", entity_type="boss") for name in (90, 91)],
+        {"20": {"nameId": 0}}, [instance], bars)
+    assert all(not rows for rows in bound.values())
+    assert set(missing.values()) == {"shared_healthbar_phase_unresolved"}
+
+
+def test_duplicate_original_and_merged_instances_remain_unresolved() -> None:
+    instance = dict(map_id="m60_13_09_02", part="m60_52_38_00-c4730_9002", entity_id=1052380800, npc_param_id=20)
+    _, missing = enemy_bindings([dict(entity_id="er:npc:90", entity_type="boss")],
+        {"20": {"nameId": 0}}, [instance, {**instance, "map_id": "m60_52_38_00"}],
+        [dict(map_id="m60_52_38_00", entity_id=1052380800, name_id=90)])
+    assert missing["er:npc:90"] == "healthbar_instance_unresolved"
+
+
 @pytest.mark.parametrize("state,threshold", [("immune", 0), ("unknown", 999), ("known", None), ("known", -1)])
 def test_resistance_rejects_contradictory_states(state: str, threshold: float | None) -> None:
     with pytest.raises(ValidationError):

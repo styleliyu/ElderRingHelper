@@ -1,0 +1,165 @@
+"""Complete entity browsing, independent of ranked retrieval and its Top-K budget.
+
+The immutable repository is projected once into indexed, read-only SQLite tables.
+No proprietary source is opened beyond the repository selected by the caller.
+"""
+from __future__ import annotations
+
+import sqlite3
+from threading import RLock
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+REGION_ALIASES = {
+    'Liurnia of the Lakes': 'Liurnia', '湖之利耶尼亚': 'Liurnia',
+    'Altus Plateau': 'Altus', 'Weeping Peninsula': 'Weeping',
+    'Gravesite Plain': 'Gravesite', '王城罗德尔': 'Leyndell',
+    'Crumbling Farum Azula': 'Farum Azula', '逐渐崩毁的法姆·亚兹拉': 'Farum Azula',
+    '逐渐崩毁的法姆亚兹拉': 'Farum Azula',
+}
+
+
+class CatalogQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(default="", max_length=200)
+    types: list[str] = Field(default_factory=list, max_length=20)
+    weapon_types: list[str] = Field(default_factory=list, max_length=50)
+    effects: list[str] = Field(default_factory=list, max_length=8)
+    effect_match: Literal["any", "all"] = "any"
+    regions: list[str] = Field(default_factory=list, max_length=100)
+    acquisition_types: list[str] = Field(default_factory=list, max_length=20)
+    scope: Literal["all", "base", "dlc"] = "all"
+    offset: int = Field(default=0, ge=0, le=1000000)
+    limit: int = Field(default=30, ge=1, le=100)
+
+
+class CatalogService:
+    def __init__(self, repository: Any) -> None:
+        self.build_id = repository.build_id
+        self.lock = RLock()
+        self.db = sqlite3.connect(":memory:", check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE entity(id TEXT PRIMARY KEY, name TEXT, type TEXT, dlc INTEGER, names TEXT);
+            CREATE INDEX entity_type ON entity(type,dlc,name,id);
+            CREATE TABLE facet(entity_id TEXT, kind TEXT, value TEXT, PRIMARY KEY(entity_id,kind,value));
+            CREATE INDEX facet_lookup ON facet(kind,value,entity_id);
+            CREATE TABLE acquisition(entity_id TEXT, region TEXT, method TEXT);
+            CREATE INDEX acquisition_lookup ON acquisition(entity_id,region,method);
+        """)
+        entities = list(repository.iter_entities())
+        ids = {e['entity_id'] for e in entities}
+        for e in entities:
+            aliases = repository.aliases_for_entity(e['entity_id']) if hasattr(repository, 'aliases_for_entity') else ()
+            names = [e.get('name_zh') or '', e.get('name_en') or '']
+            names.extend(str(a.get('alias') or a.get('alias_text') or '') for a in aliases)
+            self.db.execute('INSERT INTO entity VALUES(?,?,?,?,?)', (
+                e['entity_id'], e.get('name_zh') or e.get('name_en') or e['entity_id'],
+                'ammo' if e.get('subcategory') in {'arrow', 'bolt'} else e['entity_type'],
+                e.get('is_dlc'), '\n'.join(names).casefold(),
+            ))
+        public_only = bool(getattr(repository, 'public_only', False))
+        for row in (() if public_only else repository.iter_acquisitions()):
+            if row['entity_id'] in ids:
+                self.db.execute('INSERT INTO acquisition VALUES(?,?,?)', (
+                    row['entity_id'], REGION_ALIASES.get(row.get('region'), row.get('region')) or '', row.get('acquisition_type') or '',
+                ))
+        # Native geography already carries explicit place->region and item->place
+        # edges. Follow only those edges, never infer a cave from coordinate proximity.
+        enrichments = getattr(repository, 'enrichments_for_entity', None)
+        if enrichments and not getattr(repository, 'public_only', False):
+            geography = {}
+            by_id = {e['entity_id']: e for e in entities}
+            for eid in ids:
+                for section in enrichments(eid):
+                    if section.get('kind') == 'geography':
+                        geography[eid] = (section.get('data') or {}).get('links', [])
+            def regions_for(eid: str, visited: frozenset[str] = frozenset()) -> set[str]:
+                if eid in visited:
+                    return set()
+                result = set()
+                for link in geography.get(eid, []):
+                    if link.get('relation') != 'region':
+                        continue
+                    parent = link['entity_id']
+                    name = by_id.get(parent, {}).get('name_en')
+                    if name:
+                        result.add(REGION_ALIASES.get(name, name))
+                    result.update(regions_for(parent, visited | {eid}))
+                return result
+            for eid, links in geography.items():
+                for link in links:
+                    if link.get('relation') != 'location':
+                        continue
+                    note = link.get('note') or ''
+                    method = 'chest' if note.startswith('宝箱；') else 'pickup' if note.startswith('场景宝物；') else ''
+                    for region in regions_for(link['entity_id']):
+                        self.db.execute('INSERT INTO acquisition VALUES(?,?,?)', (eid, region, method))
+        reader = getattr(repository, 'iter_detail_records', None)
+        if reader and not public_only:
+            for row in reader():
+                eid = row['entity_id']
+                if eid not in ids or row['detail_kind'] != 'weapon':
+                    continue
+                category = (row.get('base') or {}).get('categories', {}).get('weapon_type')
+                if category is not None:
+                    self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (eid, 'weapon_type', str(category)))
+                for variant in (row.get('computed') or {}).get('equipment', {}).get('rows', []):
+                    if variant.get('affinity') != 'standard' or variant.get('upgrade_level') != 0:
+                        continue
+                    for effect, amount in variant.get('status_buildup', {}).items():
+                        if isinstance(amount, (int, float)) and amount > 0:
+                            self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (eid, 'effect', effect))
+        self.db.commit()
+        self.db.execute('PRAGMA query_only=ON')
+
+    def close(self) -> None:
+        self.db.close()
+
+    def browse(self, request: CatalogQuery) -> dict[str, Any]:
+        clauses, args = [], []
+
+        def selected(column: str, values: list[str]) -> str:
+            args.extend(values)
+            return column + ' IN (' + ','.join('?' for _ in values) + ')'
+
+        types = request.types or (['weapon'] if request.weapon_types or request.effects else [])
+        if types:
+            clauses.append(selected('e.type', types))
+        if request.scope != 'all':
+            clauses.append('e.dlc=?')
+            args.append(int(request.scope == 'dlc'))
+        if request.query.strip():
+            clauses.append('instr(e.names,?)>0')
+            args.append(request.query.strip().casefold())
+        for kind, values in [('weapon_type', request.weapon_types), ('effect', request.effects)]:
+            groups = [[v] for v in values] if kind == 'effect' and request.effect_match == 'all' else [values]
+            for group in groups:
+                if group:
+                    predicate = selected('f.value', group)
+                    # Weapon-specific facets apply to the weapon branch of a cross-category union.
+                    clauses.append("(e.type<>'weapon' OR EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='" + kind + "' AND " + predicate + '))')
+        acquisition = []
+        if request.regions:
+            acquisition.append(selected('a.region', request.regions))
+        if request.acquisition_types:
+            acquisition.append(selected('a.method', request.acquisition_types))
+        if acquisition:
+            clauses.append('EXISTS(SELECT 1 FROM acquisition a WHERE a.entity_id=e.id AND ' + ' AND '.join(acquisition) + ')')
+        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        with self.lock:
+            total = self.db.execute('SELECT count(*) FROM entity e' + where, args).fetchone()[0]
+            rows = self.db.execute('SELECT id,name,type,dlc FROM entity e' + where + ' ORDER BY name,id LIMIT ? OFFSET ?', [*args, request.limit, request.offset]).fetchall()
+            facets = {
+                'types': self._options('SELECT type,count(*) FROM entity GROUP BY type'),
+                'weapon_types': self._options("SELECT value,count(*) FROM facet WHERE kind='weapon_type' GROUP BY value"),
+                'effects': self._options("SELECT value,count(*) FROM facet WHERE kind='effect' GROUP BY value"),
+                'regions': self._options("SELECT region,count(DISTINCT entity_id) FROM acquisition WHERE region<>'' GROUP BY region"),
+                'acquisition_types': self._options("SELECT method,count(DISTINCT entity_id) FROM acquisition WHERE method NOT IN ('','unknown') GROUP BY method"),
+            }
+        return {'build_id': self.build_id, 'total': total, 'offset': request.offset, 'limit': request.limit,
+                'items': [dict(r) for r in rows], 'facets': facets}
+
+    def _options(self, sql: str) -> list[dict[str, Any]]:
+        return [{'value': r[0], 'count': r[1]} for r in self.db.execute(sql)]

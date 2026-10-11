@@ -18,7 +18,7 @@ function mount(
     entityId,
     query,
     navigate,
-    currentUrl: () => "http://localhost/ui/#/entry/example",
+    currentUrl: () => `http://localhost/ui/#/entry/example${query.size ? `?${query.toString()}` : ""}`,
   });
   return { container, navigate, dispose };
 }
@@ -28,6 +28,27 @@ async function rendered(container: HTMLElement): Promise<void> {
 }
 
 describe("entry detail page", () => {
+  it("orders a character profile before quests, dialogue and relationships", async () => {
+    const detail = fixtureEntryDetail("er:character:ranni")!;
+    const base = { availability: "partial" as const, context: {}, source_refs: [{ source_id: "game" }] };
+    detail.sections.unshift(
+      { ...base, kind: "dialogue_archive", data: { conversations: [], menu_options: [], coverage_note: "内部说明" } },
+      { ...base, kind: "biography", data: { paragraphs: ["人物简介正文"], attribution: "内部说明" } },
+    );
+    const { container, dispose } = mount({ entryDetail: vi.fn().mockResolvedValue(detail) } as unknown as ApiClient, "er:character:ranni");
+    await rendered(container);
+    const kinds = [...container.querySelectorAll(".detail-sections > [data-section-kind]")].map(node => node.getAttribute("data-section-kind"));
+    expect(kinds[0]).toBe("biography");
+    expect(kinds.indexOf("questline")).toBeLessThan(kinds.indexOf("dialogue_archive"));
+    expect(container.querySelector<HTMLDetailsElement>("[data-section-kind=dialogue_archive]")?.open).toBe(false);
+    expect(container.querySelector("[data-section-kind=dialogue_archive] input")).toBeNull();
+    expect(container.textContent).not.toContain("内部说明");
+    const relationDisclosure = container.querySelector('[data-widget="relations"]')?.parentElement;
+    expect(relationDisclosure?.tagName).toBe("DETAILS");
+    expect((relationDisclosure as HTMLDetailsElement).open).toBe(false);
+    dispose();
+  });
+
   it("omits quest titles and placeholders when the API omits the section", async () => {
     const detail = fixtureEntryDetail("er:character:ranni")!;
     detail.sections = detail.sections.filter((section) => section.kind !== "questline");
@@ -44,8 +65,8 @@ describe("entry detail page", () => {
     ["er:weapon:dark-moon-greatsword", "暗月大剑", "武器数值"],
     ["demo:armor:carian-knight", "卡利亚骑士铠甲", "防具数值"],
     ["er:sorcery:rannis-dark-moon", "菈妮的暗月", "法术消耗与需求"],
-    ["er:character:ranni", "菈妮", "相关记录"],
-    ["demo:creature:black-knife-assassin", "黑刀刺客", "相关记录"],
+    ["er:character:ranni", "菈妮", "人物关系"],
+    ["demo:creature:black-knife-assassin", "黑刀刺客", "人物关系"],
     ["er:location:moonlight-altar", "月光祭坛", "地点说明"],
     ["demo:material:smithing-stone", "锻造石", "物品用途"],
     ["demo:consumable:flask", "红露滴圣杯瓶", "基本资料"],
@@ -60,56 +81,16 @@ describe("entry detail page", () => {
     dispose();
   });
 
-  it("restores shareable controls and sends the matching REST query", async () => {
+  it("uses current defaults and removes the entire conditions panel", async () => {
     const entryDetail = vi.fn().mockResolvedValue(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
-    const api = { entryDetail } as unknown as ApiClient;
-    const query = new URLSearchParams("version=1.16&context=pve&upgrade=10&affinity=keen");
-    const { container, navigate, dispose } = mount(api, undefined, query);
+    const { container, dispose } = mount({ entryDetail } as unknown as ApiClient, undefined,
+      new URLSearchParams("version=old&context=pve&upgrade=10&affinity=keen"));
     await rendered(container);
-    expect(entryDetail).toHaveBeenCalledWith(
-      "er:weapon:dark-moon-greatsword",
-      expect.objectContaining({}),
-      expect.any(AbortSignal),
-    );
-    expect((entryDetail.mock.calls[0]?.[1] as URLSearchParams).toString()).toBe(
-      "game_version=1.16&context=pve&upgrade_level=10&affinity=keen",
-    );
-    const form = container.querySelector("form") as HTMLFormElement;
-    (form.elements.namedItem("upgrade") as HTMLInputElement).value = "0";
-    form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
-    expect(navigate).toHaveBeenCalledWith(expect.stringContaining("upgrade=0"));
-    await vi.waitFor(() => expect(entryDetail).toHaveBeenCalledTimes(2));
-    dispose();
-  });
-
-  it("shows only player-facing contexts and only data-backed affinities", async () => {
-    const response = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
-    const weapon = response.sections.find((section) => section.kind === "weapon")!;
-    weapon.data!.supports_affinity = true;
-    weapon.data!.available_affinities = ["standard", "keen"];
-    const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
-    const { container, dispose } = mount(api);
-    await rendered(container);
-
-    const contexts = container.querySelector<HTMLSelectElement>("[name=context]")!;
-    expect([...contexts.options].map((option) => [option.value, option.textContent])).toEqual([
-      ["", "全部"], ["pve", "PVE"], ["pvp", "PVP"],
-    ]);
-    const affinity = container.querySelector<HTMLSelectElement>("[name=affinity]")!;
-    expect(affinity.closest<HTMLElement>("[data-mechanic-control=affinity]")?.hidden).toBe(false);
-    expect([...affinity.options].map((option) => option.textContent)).toEqual(["全部质变", "普通", "锋利"]);
-    dispose();
-  });
-
-  it("hides affinity for weapons without affinity data", async () => {
-    const response = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
-    const weapon = response.sections.find((section) => section.kind === "weapon")!;
-    weapon.data!.supports_affinity = false;
-    weapon.data!.available_affinities = [];
-    const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
-    const { container, dispose } = mount(api);
-    await rendered(container);
-    expect(container.querySelector<HTMLElement>("[data-mechanic-control=affinity]")?.hidden).toBe(true);
+    expect((entryDetail.mock.calls[0]?.[1] as URLSearchParams).toString()).toBe("");
+    expect(container.querySelector(".detail-controls")).toBeNull();
+    for (const label of ["资料条件", "玩法环境", "更新资料", "清除条件", "复制当前链接"]) {
+      expect(container.textContent).not.toContain(label);
+    }
     dispose();
   });
 
@@ -138,6 +119,27 @@ describe("entry detail page", () => {
     expect(container.querySelector("[data-section-kind=overview] h2")?.textContent).toBe("物品说明");
     expect(container.textContent).toContain("侍奉卡利亚女王的月之大剑");
     expect(container.textContent).not.toContain("不应混入物品说明的事实摘要");
+    dispose();
+  });
+
+  it("removes character overview and redundant relation counts while keeping the relation view", async () => {
+    const { container, dispose } = mount(new ApiClient({ mode: "fixture" }), "er:character:ranni");
+    await rendered(container);
+    expect(container.querySelector('[data-section-kind="overview"]')).toBeNull();
+    expect(container.querySelector('[data-section-kind="relationship_summary"]')).toBeNull();
+    expect(container.querySelector('[data-widget="relations"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("相关记录");
+    dispose();
+  });
+
+  it("does not show an empty item description placeholder", async () => {
+    const response = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
+    response.entry.description = "";
+    response.sections.find(section => section.kind === "overview")!.data = { description: "" };
+    const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
+    const { container, dispose } = mount(api);
+    await rendered(container);
+    expect(container.querySelector('[data-section-kind="overview"]')).toBeNull();
     dispose();
   });
 
@@ -236,15 +238,15 @@ describe("entry detail page", () => {
     dispose();
   });
 
-  it("keeps overview facts for characters", async () => {
+  it("does not turn character facts into a generic overview", async () => {
     const response = structuredClone(fixtureEntryDetail("er:character:ranni"));
     const overview = response.sections.find((section) => section.kind === "overview")!;
     overview.data!.facts = [{ evidence: "人物事实摘要" }];
     const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
     const { container, dispose } = mount(api, "er:character:ranni");
     await rendered(container);
-    expect(container.querySelector("[data-section-kind=overview] h2")?.textContent).toBe("概览");
-    expect(container.textContent).toContain("人物事实摘要");
+    expect(container.querySelector("[data-section-kind=overview]")).toBeNull();
+    expect(container.textContent).not.toContain("人物事实摘要");
     dispose();
   });
 
@@ -296,10 +298,10 @@ describe("entry detail page", () => {
     expect((section as HTMLDetailsElement).open).toBe(false);
     section.querySelector<HTMLElement>("summary")!.click();
     expect((section as HTMLDetailsElement).open).toBe(true);
-    expect(section.textContent).toContain("角色支线");
-    expect(section.textContent).toContain("部分验证");
+    expect(section.textContent).toContain("支线流程");
+    expect(section.textContent).not.toContain("部分验证");
     expect(section.textContent).toContain("与菈妮相会");
-    expect(section.textContent).toContain("攻略提示");
+    expect(section.textContent).not.toContain("攻略提示");
     expect(section.textContent).toContain("触发条件");
     expect(section.textContent).toContain("月光祭坛");
     expect(section.querySelector<HTMLAnchorElement>("a.questline-link[href='#/entry/er%3Alocation%3Amoonlight-altar']")?.getAttribute("href"))
@@ -307,7 +309,7 @@ describe("entry detail page", () => {
     expect(section.textContent).not.toContain("talk-internal-001");
     expect(section.textContent).not.toContain("er:quest:ranni:stage:s1");
     expect(section.querySelector("ol[aria-label='支线阶段顺序']")).not.toBeNull();
-    expect(section.querySelector("[role=status]")?.getAttribute("aria-live")).toBe("polite");
+    expect(section.querySelector(".questline-status")).toBeNull();
     dispose();
   });
 
@@ -335,8 +337,9 @@ describe("entry detail page", () => {
 
   it("survives restricted and unknown sections without exposing raw payloads", async () => {
     const response = structuredClone(fixtureEntryDetail("demo:item:map"));
-    response.sections[0] = {
-      ...response.sections[0]!,
+    const acquisitionIndex = response.sections.findIndex(section => section.kind === "acquisition");
+    response.sections[acquisitionIndex] = {
+      ...response.sections[acquisitionIndex]!,
       availability: "restricted_by_profile",
       source_refs: [],
       data: null,

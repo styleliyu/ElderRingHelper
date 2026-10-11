@@ -7,6 +7,8 @@ from dataclasses import replace
 import inspect
 from pathlib import Path
 import json
+import os
+import logging
 import time
 import unicodedata
 from typing import Any, Literal, Mapping
@@ -45,6 +47,7 @@ from elden_rag.retrieval.embedding import (
     EmbeddingError,
     EmbeddingProtocol,
     SentenceTransformerEmbeddingAdapter,
+    OnnxEmbeddingAdapter,
 )
 from elden_rag.retrieval.pagination import filter_hash
 from elden_rag.retrieval.query import normalize_user_query
@@ -257,6 +260,7 @@ class SearchService:
         embedding_adapter: Any | None = None,
         model_cache_dir: Path | str | None = None,
         hybrid_enabled: bool | None = None,
+        runtime_manifest_path: Path | str | None = None,
         detailed_timing: bool | None = None,
         reuse_hydrated_evidence: bool = True,
         quest_enabled: bool | None = None,
@@ -305,6 +309,10 @@ class SearchService:
                     owns_quest_projection_repository = False
         hybrid_engine: HybridEngine | None = None
         vector_retriever: VectorRetriever | None = None
+        if config_path is not None and profile is Profile.LOCAL_FULL and config.search.hybrid_enabled and hybrid_config_path is None and hybrid_enabled is not False:
+            hybrid_config_path = Path(project_root) / "config/rag/hybrid-serving.toml"
+            vector_manifest_path = vector_manifest_path or os.environ.get("ELDEN_RAG_VECTOR_MANIFEST") or repository.database_path.parent / "hybrid/vector-manifest.json"
+            runtime_manifest_path = runtime_manifest_path or os.environ.get("ELDEN_RAG_ONNX_MANIFEST")
         if hybrid_config_path is not None:
             if profile is Profile.PUBLIC_DEMO and vector_manifest_path is not None:
                 raise ValueError("public-demo cannot attach a local vector manifest")
@@ -318,21 +326,26 @@ class SearchService:
                     if adapter is None:
                         manifest_path = Path(vector_manifest_path).resolve()
                         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                        adapter = SentenceTransformerEmbeddingAdapter(
-                            EmbeddingCandidate.from_mapping(manifest["candidate"]),
-                            EmbeddingProtocol.from_mapping(manifest["protocol"]),
-                            model_cache_dir=model_cache_dir,
-                        )
+                        if not isinstance(manifest, dict) or not isinstance(manifest.get("selection", {}), dict):
+                            raise ValueError("invalid vector manifest metadata")
+                        runtime_manifest_path = runtime_manifest_path or manifest.get("selection", {}).get("runtime_manifest_path")
+                        candidate = EmbeddingCandidate.from_mapping(manifest["candidate"])
+                        protocol = EmbeddingProtocol.from_mapping(manifest["protocol"])
+                        if runtime_manifest_path is not None:
+                            adapter = OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=runtime_manifest_path)
+                        else:
+                            adapter = SentenceTransformerEmbeddingAdapter(candidate, protocol, model_cache_dir=model_cache_dir)
                     vector_retriever = VectorRetriever.open(
                         repository,
                         manifest_path=str(vector_manifest_path),
                         adapter=adapter,
                     )
-                except (EmbeddingError, ValueError, OSError, RuntimeError):
+                except (EmbeddingError, ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
                     # Optional vector initialization is an atomic boundary:
                     # an absent model, bad sidecar or binding mismatch leaves
                     # the service alive on the validated P1 path.
                     vector_retriever = None
+                    logging.getLogger(__name__).warning("Hybrid unavailable; using lexical/structured retrieval: %s", exc)
             active = cls(
                 repository,
                 player_results_enabled=player_results_enabled is not False,

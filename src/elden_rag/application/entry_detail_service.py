@@ -17,6 +17,10 @@ from typing import Any, ClassVar
 from urllib.parse import quote
 
 from elden_rag.domain.entry_detail import (
+    BiographySection,
+    DialogueArchiveSection,
+    GeographySection,
+    ReviewedDialogueSection,
     AcquisitionData,
     AcquisitionRecord,
     AcquisitionSection,
@@ -94,6 +98,9 @@ class EntryDetailService:
 
     _VALID_SECTION_KINDS: ClassVar[frozenset[str]] = frozenset(
         {
+            "biography",
+            "dialogue_archive",
+            "geography",
             "overview",
             "acquisition",
             "weapon",
@@ -449,6 +456,64 @@ class EntryDetailService:
         )
 
         default_kinds = list(self.section_kinds_for_entity(entity_type, subcategory))
+        enrichment_reader = getattr(self.search_service.repository, "enrichments_for_entity", None)
+        if not self.is_public_profile and callable(enrichment_reader):
+            for raw in enrichment_reader(request.entity_id):
+                if raw.get("kind") == "reviewed_dialogue":
+                    quest = sections_by_kind.get("questline")
+                    if isinstance(quest, QuestlineSection) and quest.data:
+                        review = ReviewedDialogueSection.model_validate(raw)
+                        additions: dict[str, list[QuestDialogueLinkData]] = {}
+                        for item in review.stages:
+                            additions.setdefault(item.stage_id, []).append(item.dialogue)
+                        def merge_dialogues(stage: QuestStageData) -> QuestStageData:
+                            added = additions.get(stage.stage_id, ())
+                            covered = {line.document_id for dialogue in added for line in (
+                                *dialogue.lines, *(line for choice in dialogue.choices for line in choice.response),
+                            )}
+                            return stage.model_copy(update={"dialogue_links": (
+                                *(dialogue for dialogue in stage.dialogue_links if dialogue.document_id not in covered), *added,
+                            )})
+                        stages = tuple(merge_dialogues(stage) for stage in quest.data.stages)
+                        sections_by_kind["questline"] = quest.model_copy(update={
+                            "data": quest.data.model_copy(update={"stages": stages}),
+                        })
+                    continue
+                model = {"biography": BiographySection, "geography": GeographySection, "dialogue_archive": DialogueArchiveSection}.get(raw.get("kind"))
+                if model is not None:
+                    section = model.model_validate(raw)
+                    sections_by_kind[section.kind] = section
+                    default_kinds.insert(1, section.kind)
+        archive = sections_by_kind.get("dialogue_archive")
+        quest = sections_by_kind.get("questline")
+        if isinstance(archive, DialogueArchiveSection) and archive.data:
+            stage_additions: dict[str, list[QuestDialogueLinkData]] = {}
+            for dialogue in archive.data.conversations:
+                if dialogue.guide_stage_id:
+                    stage_additions.setdefault(dialogue.guide_stage_id, []).append(dialogue)
+            # Guide-reviewed options belong to their actual stage, never a global menu.
+            # A missing response remains absent, rather than inventing NPC speech.
+            for choice in archive.data.menu_options:
+                if choice.guide_stage_id and choice.evidence_status != "unknown" and choice.field_evidence:
+                    stage_additions.setdefault(choice.guide_stage_id, []).append(QuestDialogueLinkData(
+                        dialogue_link_id=f"choice:{choice.label_document_id}:{choice.guide_stage_id}",
+                        document_id=choice.label_document_id or choice.guide_stage_id,
+                        speaker_attribution="manual_review", choices=(choice.model_copy(update={"condition": None}) if choice.condition == "选项是否出现取决于当时进度" else choice,),
+                        scene_title="交谈选择", field_evidence=choice.field_evidence,
+                    ))
+            if isinstance(quest, QuestlineSection) and quest.data:
+                stages = []
+                for stage in quest.data.stages:
+                    existing_labels = {c.label for d in stage.dialogue_links for c in d.choices}
+                    additions = [d for d in stage_additions.get(stage.stage_id, ()) if not d.choices or any(c.label not in existing_labels for c in d.choices)]
+                    stages.append(stage.model_copy(update={"dialogue_links": (*stage.dialogue_links, *additions)}))
+                sections_by_kind["questline"] = quest.model_copy(update={"data": quest.data.model_copy(update={"stages": tuple(stages)})})
+            contextual = tuple(d for d in archive.data.conversations if d.scene_title and not d.guide_stage_id)
+            if contextual:
+                sections_by_kind["dialogue_archive"] = archive.model_copy(update={"data": archive.data.model_copy(update={"conversations": contextual, "menu_options": ()})})
+            else:
+                sections_by_kind.pop("dialogue_archive", None)
+                default_kinds = [k for k in default_kinds if k != "dialogue_archive"]
         if "skill" in sections_by_kind and "skill" not in default_kinds:
             insert_at = default_kinds.index("evidence") if "evidence" in default_kinds else len(default_kinds)
             default_kinds.insert(insert_at, "skill")
@@ -1616,6 +1681,9 @@ class EntryDetailService:
         context: DetailContext,
     ) -> EntryDetailSection:
         section_types = {
+            "biography": BiographySection,
+            "dialogue_archive": DialogueArchiveSection,
+            "geography": GeographySection,
             "overview": OverviewSection,
             "acquisition": AcquisitionSection,
             "weapon": WeaponSection,

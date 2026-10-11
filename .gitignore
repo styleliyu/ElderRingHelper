@@ -11,6 +11,9 @@ htmlcov/
 
 # Frontend dependencies and generated output
 web/node_modules/
+node_modules/
+scripts/*_asset_extractor/bin/
+scripts/*_asset_extractor/obj/
 web/dist/
 web/.vite/
 web/coverage/

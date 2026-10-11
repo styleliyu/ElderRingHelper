@@ -71,6 +71,19 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
     def database_schema_version(self) -> int:
         return 2
 
+    def enrichments_for_entity(self, entity_id: str) -> tuple[dict[str, Any], ...]:
+        if self.public_only:
+            return ()
+        if not self._connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_enrichments'"
+        ).fetchone():
+            return ()
+        rows = self._connection.execute(
+            "SELECT section_json FROM entry_enrichments WHERE entity_id=? AND build_id=? "
+            "AND visibility='local_only' ORDER BY kind", (entity_id, self.build_id),
+        ).fetchall()
+        return tuple(json.loads(row[0]) for row in rows)
+
     def _has_character_review_table(self) -> bool:
         cached = getattr(self, "_character_review_table_available", None)
         if cached is None:
@@ -304,7 +317,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                     (self.build_id,),
                 ).fetchone()[0]
             )
-        for table in ("structured_entities", "structured_facts"):
+        for table in ("structured_entities", "structured_facts", "entry_enrichments"):
             if self._table_exists(table):
                 counts[table] = int(
                     self._connection.execute(

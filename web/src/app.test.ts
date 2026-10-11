@@ -5,8 +5,22 @@ import { createApp } from "./app";
 import type { AnsweringSettingsResponse } from "./api/types";
 
 describe("application shell", () => {
+  it("refreshes the catalog when a category changes without a hashchange event", async () => {
+    window.history.replaceState(null, "", "#/search?view=catalog");
+    const root = document.createElement("div");document.body.append(root);
+    const api = new ApiClient({ mode: "fixture" });
+    const base = { offset: 0, limit: 30, items: [], facets: { types: [{ value: "weapon", count: 406 }] } };
+    api.catalog = vi.fn().mockResolvedValueOnce({ ...base, total: 4553 }).mockResolvedValue({ ...base, total: 406 });
+    const dispose = createApp(root, { api });
+    await vi.waitFor(() => expect(root.querySelector(".catalog-layout h2")?.textContent).toBe("共 4553 个词条"));
+    const input = root.querySelector<HTMLInputElement>('.catalog-filters input[type="checkbox"]')!;
+    input.checked = true;input.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(root.querySelector(".catalog-layout h2")?.textContent).toBe("共 406 个词条"));
+    expect(window.location.hash).toContain("types=weapon");
+    dispose();
+  });
   it("opens settings without navigating or discarding the search draft", () => {
-    window.history.replaceState(null, "", "#/search");
+    window.history.replaceState(null, "", "#/search?view=search");
     const root = document.createElement("div");
     document.body.append(root);
     const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
@@ -15,7 +29,7 @@ describe("application shell", () => {
     const trigger = root.querySelector<HTMLButtonElement>(".settings-orb")!;
     trigger.focus(); trigger.click();
     root.querySelector('[role="dialog"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    expect(window.location.hash).toBe("#/search");
+    expect(window.location.hash).toBe("#/search?view=search");
     expect(input.value).toBe("还没有提交的搜索");
     expect(document.activeElement).toBe(trigger);
     dispose();
@@ -105,17 +119,17 @@ describe("application shell", () => {
     dispose(); scroll.mockRestore();
   });
   it("renders semantic navigation and all state fixtures", async () => {
-    window.location.hash = "#/search?fixture=states";
+    window.location.hash = "#/search?view=search&fixture=states";
     const root = document.createElement("div");
     document.body.append(root);
     const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
 
     expect(root.querySelector("nav")?.getAttribute("aria-label")).toBe("主导航");
-    expect([...root.querySelectorAll("nav a")].map((link) => link.textContent)).toEqual(["搜索", "人物", "问答"]);
+    expect([...root.querySelectorAll(".site-nav a")].map((link) => link.textContent)).toEqual(["搜索", "人物", "问答"]);
     expect(root.querySelector(".random-exploration")).toBeNull();
     expect(root.querySelector(".settings-orb")).not.toBeNull();
     expect(root.querySelectorAll("[data-state]")).toHaveLength(5);
-    expect(root.querySelectorAll("[aria-current=page]")).toHaveLength(1);
+    expect(root.querySelectorAll(".site-nav [aria-current=page]")).toHaveLength(1);
     await Promise.resolve();
     expect(root.querySelector("[data-status=ready]")?.textContent).toBe("资料库已就绪");
     dispose();

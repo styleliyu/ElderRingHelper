@@ -38,7 +38,7 @@ describe("relation view", () => {
     await vi.waitFor(() => expect(view.container.textContent).toContain("扩展到二跳"));
     const twoHop = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "扩展到二跳")!;
     twoHop.click();
-    await vi.waitFor(() => expect(view.container.textContent).toContain("共找到 4 条可达关系"));
+    await vi.waitFor(() => expect(view.container.textContent).toContain("4 条人物关系"));
     expect(view.updateQuery).toHaveBeenCalledWith({ relation_depth: "2", relation_cursor: null });
     const next = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "查看下一页")!;
     next.click();

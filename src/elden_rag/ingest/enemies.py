@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from elden_rag.domain.detail_mechanics import (
@@ -32,6 +33,23 @@ RESIST_FIELDS = {
 NPC_FIELDS = frozenset({"nameId", "hp", "superArmorDurability", *DAMAGE_FIELDS.values(), *RESIST_FIELDS.values()})
 
 
+def _instance_maps(instance: Mapping[str, Any]) -> tuple[str, ...]:
+    """Keep the storage map and an explicit original-map prefix on a merged part.
+
+    Only overworld LOD containers are eligible. The prefix must name a base
+    tile in that same world; entity IDs are still matched exactly afterwards.
+    No global-ID, coordinate or NPC-name fallback is used.
+    """
+    storage = str(instance["map_id"])
+    container = re.fullmatch(r"m(60|61)_(\d{2})_(\d{2})_0([12])", storage)
+    origin = re.match(r"(m(60|61)_(\d{2})_(\d{2})_00)-c\d+_\d+$", str(instance.get("part", "")))
+    if container and origin and container[1] == origin[2]:
+        scale = 2 ** int(container[4])
+        if int(origin[3]) // scale == int(container[2]) and int(origin[4]) // scale == int(container[3]):
+            return storage, origin[1]
+    return (storage,)
+
+
 def enemy_bindings(
     entities: Iterable[Mapping[str, Any]], npc_rows: Mapping[str, Any],
     instances: Iterable[Mapping[str, Any]], healthbars: Iterable[Mapping[str, Any]],
@@ -50,7 +68,16 @@ def enemy_bindings(
         row_id = str(instance["npc_param_id"])
         regions[row_id].add(str(instance["map_id"]))
         if int(instance["entity_id"]) > 0:
-            native[(str(instance["map_id"]), int(instance["entity_id"]))].append(instance)
+            for map_id in _instance_maps(instance):
+                native[(map_id, int(instance["entity_id"]))].append(instance)
+    # Both map names address the same physical instance. A second phase using
+    # the storage map must still invalidate an origin-map binding (and vice versa).
+    physical_names: dict[tuple[str, int], set[int]] = defaultdict(set)
+    for key, name_ids in names.items():
+        matches = native.get(key, [])
+        if len(matches) == 1:
+            instance = matches[0]
+            physical_names[(str(instance["map_id"]), int(instance["entity_id"]))].update(name_ids)
     for row_id, raw in npc_rows.items():
         values = raw.values if hasattr(raw, "record_id") else raw
         name_id = values.get("nameId")
@@ -63,10 +90,11 @@ def enemy_bindings(
         if entity_id is None:
             continue
         key = (str(bar["map_id"]), int(bar["entity_id"]))
-        if len(names[key]) != 1:
+        matches = native.get(key, [])
+        physical_key = (str(matches[0]["map_id"]), int(matches[0]["entity_id"])) if len(matches) == 1 else None
+        if len(names[key]) != 1 or (physical_key is not None and len(physical_names[physical_key]) != 1):
             reasons[entity_id] = "shared_healthbar_phase_unresolved"
             continue
-        matches = native.get(key, [])
         if len(matches) != 1 or str(matches[0]["npc_param_id"]) not in npc_rows:
             reasons.setdefault(entity_id, "healthbar_instance_unresolved")
             continue

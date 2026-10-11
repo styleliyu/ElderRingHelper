@@ -24,6 +24,42 @@ from elden_rag.domain.entry_detail import (
 )
 
 
+@pytest.mark.parametrize("public", [False, True])
+def test_optional_enrichment_is_local_only_and_legacy_safe(public):
+    service = _response("character", profile="public-demo" if public else "local-full", public_only=public)
+    calls = []
+    def reader(entity_id):
+        calls.append(entity_id)
+        return [{"kind": "biography", "availability": "available", "context": {},
+                 "source_refs": [{"source_id": "review"}],
+                 "data": {"paragraphs": ["有来源的人物介绍"], "attribution": "社区资料核对"}}]
+    service.repository.enrichments_for_entity = reader
+    result = EntryDetailService(service).get_detail("er:fixture:1")
+    assert any(section.kind == "biography" for section in result.sections) is (not public)
+    assert bool(calls) is (not public)
+
+
+def test_dialogue_choices_belong_to_guide_stage_and_orphan_archive_is_hidden(monkeypatch):
+    from elden_rag.domain.entry_detail import QuestlineSection
+    service = _response("character")
+    service.quest_enabled = True
+    evidence = {"evidence_id": "guide:1", "field_path": "dialogue", "level": "guide", "source_refs": [{"source_id": "guide"}]}
+    section = {"kind": "dialogue_archive", "availability": "partial", "context": {}, "source_refs": [{"source_id": "game"}],
+               "data": {"coverage_note": "internal", "conversations": [{"dialogue_link_id": "speech:1", "document_id": "text:1", "speaker_attribution": "script", "lines": [{"document_id": "text:1", "text": "无场景原文"}]}],
+                        "menu_options": [{"label": "接受", "label_document_id": "menu:1", "guide_stage_id": "stage:1", "effect": "进入后续阶段", "evidence_status": "guide", "field_evidence": [evidence]},
+                                         {"label": "未知选项", "effect": "未核对", "evidence_status": "unknown"}]}}
+    service.repository.enrichments_for_entity = lambda _: [section]
+    monkeypatch.setattr(EntryDetailService, "_questline_section", lambda *args: QuestlineSection.model_validate({
+        "availability": "partial", "context": {}, "source_refs": [{"source_id": "guide"}], "data": {"quest_id": "quest:1", "scope": "base_game", "stages": [
+            {"stage_id": "stage:1", "display_order": 1, "script_verification_status": "unverified"},
+            {"stage_id": "stage:2", "display_order": 2, "script_verification_status": "unverified"}]}}))
+    result = EntryDetailService(service).get_detail("er:fixture:1")
+    assert not any(s.kind == 'dialogue_archive' for s in result.sections)
+    quest = next(s for s in result.sections if s.kind == 'questline')
+    assert quest.data.stages[0].dialogue_links[0].choices[0].label == '接受'
+    assert not quest.data.stages[1].dialogue_links
+
+
 def test_evidence_dedup_preserves_cross_source_and_numeric_contexts() -> None:
     from elden_rag.domain.entry_detail import DetailSourceRef
 
