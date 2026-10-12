@@ -2,11 +2,11 @@ import type { ApiClient } from "../api/client";
 import { entryHash } from "../router";
 import { ENTITY_TYPES } from "./state";
 
-interface Option { value: string; count: number }
+interface Option { value: string; count: number; label?:string }
 const positions = new Map<string, { top: number; entity: string }>();
 interface CatalogResponse {
   total: number; offset: number; limit: number;
-  items: { id: string; name: string; type: string; dlc: number | null }[];
+  items: { id: string; name: string; type: string; types?:string[]; dlc: number | null }[];
   facets: Record<string, Option[]>;
 }
 const WEAPONS: Record<string, string> = {
@@ -40,7 +40,7 @@ export function mountCatalog(container:HTMLElement, options:{api:Pick<ApiClient,
   let disposed=false;
   container.replaceChildren(node("p","正在读取词条清单…"));
   const body:Record<string,unknown>={query:query.get("q")??"",scope:query.get("scope")??"all",offset:Number(query.get("offset")??0),limit:30,effect_match:query.get("effect_match")??"any"};
-  for(const key of ["types","weapon_types","effects","regions","acquisition_types"])body[key]=query.getAll(key);
+  for(const key of ["types","weapon_types","effects","regions","acquisition_types","factions"])body[key]=query.getAll(key);
   const go=(updates:Record<string,string|string[]>)=>{
     query.delete("offset");
     for(const [key,value] of Object.entries(updates)){query.delete(key);for(const v of Array.isArray(value)?value:[value])if(v)query.append(key,v);}
@@ -53,9 +53,10 @@ export function mountCatalog(container:HTMLElement, options:{api:Pick<ApiClient,
     const scope=node("select");scope.setAttribute("aria-label","内容范围");
     for(const [value,label] of [["all","本体＋DLC"],["base","本体"],["dlc","DLC"]]){const opt=node("option",label);opt.value=value!;opt.selected=value===body.scope;scope.append(opt);}
     scope.onchange=()=>go({scope:scope.value});filters.append(scope);
-    for(const [key,title] of [["types","词条分类"],["weapon_types","武器类型"],["effects","武器固有效果"],["regions","获得区域"],["acquisition_types","获取方式"]]){
+    for(const [key,title] of [["types","词条分类"],["factions","人物阵营"],["weapon_types","武器类型"],["effects","武器固有效果"],["regions","获得区域"],["acquisition_types","获取方式"]]){
       if(!(data.facets[key!]??[]).length)continue;
       if((key==="weapon_types"||key==="effects")&&query.getAll("types").length&&!query.getAll("types").includes("weapon"))continue;
+      if(key==="factions"&&query.getAll("types").length&&!query.getAll("types").some(type=>["character","boss","creature"].includes(type)))continue;
       const group=node("details");group.open=key==="types"||query.has(key!);group.append(node("summary",title));
       const choices=node("div");choices.className="catalog-options";
       const available=[...(data.facets[key!]??[])];
@@ -66,7 +67,7 @@ export function mountCatalog(container:HTMLElement, options:{api:Pick<ApiClient,
       for(const option of available){
         const label=node("label");const check=node("input");check.type="checkbox";check.checked=query.getAll(key!).includes(option.value);
         check.onchange=()=>{const set=new Set(query.getAll(key!));check.checked?set.add(option.value):set.delete(option.value);const update:Record<string,string[]>={[key!]:[...set]};if((key==="weapon_types"||key==="effects")&&!query.has("types"))update.types=["weapon"];go(update);};
-        label.append(check,node("span",`${(key==="weapon_types"?WEAPONS[option.value]:LABELS[option.value])??option.value} (${option.count})`));choices.append(label);
+        label.append(check,node("span",`${option.label??(key==="weapon_types"?WEAPONS[option.value]:LABELS[option.value])??option.value} (${option.count})`));choices.append(label);
       }
       group.append(choices);
       filters.append(group);
@@ -75,12 +76,12 @@ export function mountCatalog(container:HTMLElement, options:{api:Pick<ApiClient,
     const clear=node("button","清除筛选");clear.className="button button--quiet";clear.onclick=()=>options.navigate("#/search?view=catalog");filters.append(clear);
     const main=node("div");const form=node("form");form.className="catalog-query";const input=node("input");input.type="search";input.value=String(body.query);input.placeholder="按名称筛选（可留空）";input.setAttribute("aria-label","词条名称");const submit=node("button","查找");submit.className="button button--primary";form.append(input,submit);form.onsubmit=e=>{e.preventDefault();go({q:input.value});};main.append(form);
     const selected=node("div");selected.className="catalog-selected";
-    for(const key of ["types","weapon_types","effects","regions","acquisition_types"]){for(const value of query.getAll(key)){const b=node("button",`${(key==="weapon_types"?WEAPONS[value]:LABELS[value])??value} ×`);b.className="button button--quiet";b.setAttribute("aria-label",`移除 ${b.textContent?.replace(" ×","")}`);b.onclick=()=>go({[key]:query.getAll(key).filter(v=>v!==value)});selected.append(b);}}
+    for(const key of ["types","weapon_types","effects","regions","acquisition_types","factions"]){for(const value of query.getAll(key)){const title=data.facets[key]?.find(option=>option.value===value)?.label??(key==="weapon_types"?WEAPONS[value]:LABELS[value])??value;const b=node("button",`${title} ×`);b.className="button button--quiet";b.setAttribute("aria-label",`移除 ${title}`);b.onclick=()=>go({[key]:query.getAll(key).filter(v=>v!==value)});selected.append(b);}}
     main.append(selected,node("h2",`共 ${data.total} 个词条`));
     const list=node("ul");list.className="catalog-results";
     for(const item of data.items){const li=node("li");const link=node("a",item.name);link.href=entryHash(item.id);link.dataset.entityId=item.id;
       link.addEventListener("click",()=>{if(positions.size>=20)positions.delete(positions.keys().next().value!);positions.set(options.query.toString(),{top:window.scrollY,entity:item.id});});
-      li.append(link,node("span",LABELS[item.type]??item.type));list.append(li);}
+      li.append(link,node("span",(item.types??[item.type]).map(type=>LABELS[type]??type).join("／")));list.append(li);}
     main.append(list);if(!data.items.length)main.append(node("p","没有符合条件的词条。"));
     const nav=node("nav");nav.className="catalog-pagination";nav.setAttribute("aria-label","词条分页");
     for(const [label,offset,disabled] of [["上一页",data.offset-data.limit,data.offset===0],["下一页",data.offset+data.limit,data.offset+data.limit>=data.total]] as const){const b=node("button",label);b.className="button button--quiet";b.disabled=disabled;b.onclick=()=>go({offset:String(offset)});nav.append(b);}

@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "profiles": [
+    {
+      "ids": ["er:npc:122400", "er:npc:122401"],
+      "basis": "Original NPC names Smithing Master Iji and War Counselor Iji describe Iji's two roles; the original attributed dialogue and Carian quest context identify the same giant. Keep both original IDs and texts."
+    }
+  ]
+}

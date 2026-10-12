@@ -235,6 +235,17 @@ class ReadOnlyRepository:
             predicate += " AND publicly_releasable = 1"
         return self._one("chunks", predicate, (chunk_id,))
 
+    def article_member_ids(self, entity_id: str) -> tuple[str, ...]:
+        """Expand only a new canonical article; concrete old links stay concrete."""
+        entity = self.get_entity(entity_id)
+        identity = str((entity or {}).get('identity_id') or '')
+        if self.public_only or not identity.startswith('er:identity:entry:') or not entity.get('identity_primary'):
+            return (entity_id,)
+        return tuple(row[0] for row in self._connection.execute(
+            'SELECT entity_id FROM entities WHERE build_id=? AND identity_id=? AND entity_type=? ORDER BY entity_id',
+            (self.build_id, identity, entity['entity_type']),
+        ))
+
     def get_evidence(self, evidence_id: str) -> dict[str, Any] | None:
         """Resolve a stable evidence or structured-row ID for response projection."""
 
@@ -754,6 +765,8 @@ class ReadOnlyRepository:
             if self._column_exists("weapon_skill_relations", "slot_role")
             else ""
         )
+        members = self.article_member_ids(entity_id)
+        member_predicate = ','.join('?' for _ in members)
         rows = self._connection.execute(
             f"""
             SELECT r.*, e.game_id, e.entity_type, e.subcategory,
@@ -762,11 +775,11 @@ class ReadOnlyRepository:
             FROM weapon_skill_relations AS r
             JOIN entities AS e
               ON e.build_id = r.build_id AND e.entity_id = r.weapon_entity_id
-            WHERE r.build_id = ? AND r.skill_entity_id = ?
+            WHERE r.build_id = ? AND r.skill_entity_id IN ({member_predicate})
               {active_filter}
             ORDER BY e.name_zh_normalized, e.entity_id
             """,
-            (self.build_id, entity_id),
+            (self.build_id, *members),
         ).fetchall()
         return tuple(self._decode_skill_relation_row(row) for row in rows)
 

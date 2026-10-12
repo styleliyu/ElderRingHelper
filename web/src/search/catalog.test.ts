@@ -21,4 +21,15 @@ describe("catalog",()=>{
     const dispose=mountCatalog(root,{api:{catalog:vi.fn().mockReturnValue(new Promise(r=>resolve=r))},query:new URLSearchParams(),navigate:vi.fn()});
     dispose();resolve(response);await Promise.resolve();expect(root.querySelector(".catalog-results")).toBeNull();
   });
+  it("uses reviewed faction labels and preserves multiple selections",async()=>{
+    const root=document.createElement("div");const navigate=vi.fn();
+    const data={...response,facets:{...response.facets,factions:[{value:"carian",label:"卡利亚王室",count:12},{value:"ranni",label:"菈妮一方",count:5}]}};
+    const api={catalog:vi.fn().mockResolvedValue(data)};
+    const dispose=mountCatalog(root,{api,query:new URLSearchParams("factions=carian&offset=30"),navigate});await Promise.resolve();
+    expect(api.catalog.mock.calls[0]![0].factions).toEqual(["carian"]);
+    expect(root.textContent).toContain("卡利亚王室 ×");
+    const input=[...root.querySelectorAll("label")].find(label=>label.textContent?.includes("菈妮一方"))!.querySelector("input")!;
+    input.checked=true;input.dispatchEvent(new Event("change"));
+    const hash=navigate.mock.calls[0]![0];expect(hash).toContain("factions=carian");expect(hash).toContain("factions=ranni");expect(hash).not.toContain("offset=");dispose();
+  });
 });

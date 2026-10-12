@@ -985,11 +985,13 @@ class SearchService:
             main_candidates,
             entities,
             form_anchor_ids=form_boundary_ids,
+            cross_type_identities=self.player_results_enabled,
         )
         weak_folded = fold_candidates(
             weak_candidates,
             entities,
             form_anchor_ids=form_boundary_ids,
+            cross_type_identities=self.player_results_enabled,
         )
         grouped: dict[str, tuple[Any, ...]] = folded.by_type()
         if self.player_results_enabled:
@@ -1483,9 +1485,10 @@ class SearchService:
         aliases = list(self.repository.aliases_for_entity(entity_id))
         facts = list(self.repository.facts_for_entities((entity_id,)).get(entity_id, ()))
         stats = list(self.repository.stats_for_entities((entity_id,)).get(entity_id, ()))
-        acquisitions = list(
-            self.repository.acquisitions_for_entities((entity_id,)).get(entity_id, ())
-        )
+        member_reader = getattr(self.repository, 'article_member_ids', None)
+        members = member_reader(entity_id) if callable(member_reader) else (entity_id,)
+        acquisition_rows = self.repository.acquisitions_for_entities(members)
+        acquisitions = [row for member in members for row in acquisition_rows.get(member, ())]
         chunks = self.repository.chunks_for_entity(entity_id, limit=100)
         evidence = [
             self._project_evidence(str(chunk["evidence_id"]), entity_id=entity_id)
@@ -1876,6 +1879,13 @@ class SearchService:
         source_refs = row.get("source_refs") or row.get("sources") or []
         if not isinstance(source_refs, list):
             source_refs = list(source_refs) if isinstance(source_refs, tuple) else []
+        source_refs = [
+            {**source, 'kind': 'opinion'}
+            if isinstance(source, Mapping) and source.get('dataset') in {
+                'project_reviewed_biography', 'project_reviewed_dialogue_choices',
+            } else source
+            for source in source_refs
+        ]
         if self.profile is Profile.PUBLIC_DEMO:
             source_refs = [self._public_source_ref(value) for value in source_refs]
         resolved_id = str(

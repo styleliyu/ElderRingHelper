@@ -29,6 +29,7 @@ class CatalogQuery(BaseModel):
     effect_match: Literal["any", "all"] = "any"
     regions: list[str] = Field(default_factory=list, max_length=100)
     acquisition_types: list[str] = Field(default_factory=list, max_length=20)
+    factions: list[str] = Field(default_factory=list, max_length=50)
     scope: Literal["all", "base", "dlc"] = "all"
     offset: int = Field(default=0, ge=0, le=1000000)
     limit: int = Field(default=30, ge=1, le=100)
@@ -38,10 +39,11 @@ class CatalogService:
     def __init__(self, repository: Any) -> None:
         self.build_id = repository.build_id
         self.lock = RLock()
+        self.faction_labels: dict[str, str] = {}
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
-            CREATE TABLE entity(id TEXT PRIMARY KEY, name TEXT, type TEXT, dlc INTEGER, names TEXT);
+            CREATE TABLE entity(id TEXT PRIMARY KEY, name TEXT, type TEXT, dlc INTEGER, names TEXT, scope_flags INTEGER);
             CREATE INDEX entity_type ON entity(type,dlc,name,id);
             CREATE TABLE facet(entity_id TEXT, kind TEXT, value TEXT, PRIMARY KEY(entity_id,kind,value));
             CREATE INDEX facet_lookup ON facet(kind,value,entity_id);
@@ -50,20 +52,35 @@ class CatalogService:
         """)
         entities = list(repository.iter_entities())
         ids = {e['entity_id'] for e in entities}
+        groups: dict[str, list[dict]] = {}
         for e in entities:
-            aliases = repository.aliases_for_entity(e['entity_id']) if hasattr(repository, 'aliases_for_entity') else ()
-            names = [e.get('name_zh') or '', e.get('name_en') or '']
-            names.extend(str(a.get('alias') or a.get('alias_text') or '') for a in aliases)
-            self.db.execute('INSERT INTO entity VALUES(?,?,?,?,?)', (
+            groups.setdefault(e.get('identity_id') or e['entity_id'], []).append(e)
+        canonical_ids = {}
+        self.article_types = {}
+        for members in groups.values():
+            e = min(members, key=lambda row: (row['entity_type'] != 'character', not row.get('identity_primary'), row['entity_id']))
+            categories = sorted({'ammo' if row.get('subcategory') in {'arrow', 'bolt'} else row['entity_type'] for row in members})
+            category = 'ammo' if e.get('subcategory') in {'arrow', 'bolt'} else e['entity_type']
+            self.article_types[e['entity_id']] = categories
+            names = []
+            flags = 0
+            for member in members:
+                canonical_ids[member['entity_id']] = e['entity_id']
+                aliases = repository.aliases_for_entity(member['entity_id']) if hasattr(repository, 'aliases_for_entity') else ()
+                names.extend([member.get('name_zh') or '', member.get('name_en') or ''])
+                names.extend(str(a.get('alias') or a.get('alias_text') or '') for a in aliases)
+                flags |= 2 if member.get('is_dlc') else 1
+            self.db.execute('INSERT INTO entity VALUES(?,?,?,?,?,?)', (
                 e['entity_id'], e.get('name_zh') or e.get('name_en') or e['entity_id'],
-                'ammo' if e.get('subcategory') in {'arrow', 'bolt'} else e['entity_type'],
-                e.get('is_dlc'), '\n'.join(names).casefold(),
+                category, e.get('is_dlc'), '\n'.join(names).casefold(), flags,
             ))
+            for value in categories:
+                self.db.execute('INSERT INTO facet VALUES(?,?,?)', (e['entity_id'], 'type', value))
         public_only = bool(getattr(repository, 'public_only', False))
         for row in (() if public_only else repository.iter_acquisitions()):
             if row['entity_id'] in ids:
                 self.db.execute('INSERT INTO acquisition VALUES(?,?,?)', (
-                    row['entity_id'], REGION_ALIASES.get(row.get('region'), row.get('region')) or '', row.get('acquisition_type') or '',
+                    canonical_ids[row['entity_id']], REGION_ALIASES.get(row.get('region'), row.get('region')) or '', row.get('acquisition_type') or '',
                 ))
         # Native geography already carries explicit place->region and item->place
         # edges. Follow only those edges, never infer a cave from coordinate proximity.
@@ -95,13 +112,14 @@ class CatalogService:
                     note = link.get('note') or ''
                     method = 'chest' if note.startswith('宝箱；') else 'pickup' if note.startswith('场景宝物；') else ''
                     for region in regions_for(link['entity_id']):
-                        self.db.execute('INSERT INTO acquisition VALUES(?,?,?)', (eid, region, method))
+                        self.db.execute('INSERT INTO acquisition VALUES(?,?,?)', (canonical_ids[eid], region, method))
         reader = getattr(repository, 'iter_detail_records', None)
         if reader and not public_only:
             for row in reader():
-                eid = row['entity_id']
-                if eid not in ids or row['detail_kind'] != 'weapon':
+                source_id = row['entity_id']
+                if source_id not in ids or row['detail_kind'] != 'weapon':
                     continue
+                eid = canonical_ids[source_id]
                 category = (row.get('base') or {}).get('categories', {}).get('weapon_type')
                 if category is not None:
                     self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (eid, 'weapon_type', str(category)))
@@ -111,6 +129,13 @@ class CatalogService:
                     for effect, amount in variant.get('status_buildup', {}).items():
                         if isinstance(amount, (int, float)) and amount > 0:
                             self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (eid, 'effect', effect))
+        faction_reader = getattr(repository, 'iter_character_factions', None)
+        if faction_reader and not public_only:
+            for row in faction_reader():
+                if row['entity_id'] in ids:
+                    self.faction_labels[row['faction_id']] = row['label']
+                    self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)',
+                                    (canonical_ids[row['entity_id']], 'faction', row['faction_id']))
         self.db.commit()
         self.db.execute('PRAGMA query_only=ON')
 
@@ -124,12 +149,14 @@ class CatalogService:
             args.extend(values)
             return column + ' IN (' + ','.join('?' for _ in values) + ')'
 
-        types = request.types or (['weapon'] if request.weapon_types or request.effects else [])
+        types = request.types or (['weapon'] if request.weapon_types or request.effects else
+                                 ['character', 'boss', 'creature'] if request.factions else [])
         if types:
-            clauses.append(selected('e.type', types))
+            predicate = selected('f.value', types)
+            clauses.append("EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='type' AND " + predicate + ')')
         if request.scope != 'all':
-            clauses.append('e.dlc=?')
-            args.append(int(request.scope == 'dlc'))
+            clauses.append('(e.scope_flags & ?)<>0')
+            args.append(2 if request.scope == 'dlc' else 1)
         if request.query.strip():
             clauses.append('instr(e.names,?)>0')
             args.append(request.query.strip().casefold())
@@ -140,6 +167,9 @@ class CatalogService:
                     predicate = selected('f.value', group)
                     # Weapon-specific facets apply to the weapon branch of a cross-category union.
                     clauses.append("(e.type<>'weapon' OR EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='" + kind + "' AND " + predicate + '))')
+        if request.factions:
+            predicate = selected('f.value', request.factions)
+            clauses.append("(e.type NOT IN ('character','boss','creature') OR EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='faction' AND " + predicate + '))')
         acquisition = []
         if request.regions:
             acquisition.append(selected('a.region', request.regions))
@@ -152,14 +182,17 @@ class CatalogService:
             total = self.db.execute('SELECT count(*) FROM entity e' + where, args).fetchone()[0]
             rows = self.db.execute('SELECT id,name,type,dlc FROM entity e' + where + ' ORDER BY name,id LIMIT ? OFFSET ?', [*args, request.limit, request.offset]).fetchall()
             facets = {
-                'types': self._options('SELECT type,count(*) FROM entity GROUP BY type'),
+                'types': self._options("SELECT value,count(*) FROM facet WHERE kind='type' GROUP BY value"),
                 'weapon_types': self._options("SELECT value,count(*) FROM facet WHERE kind='weapon_type' GROUP BY value"),
                 'effects': self._options("SELECT value,count(*) FROM facet WHERE kind='effect' GROUP BY value"),
                 'regions': self._options("SELECT region,count(DISTINCT entity_id) FROM acquisition WHERE region<>'' GROUP BY region"),
                 'acquisition_types': self._options("SELECT method,count(DISTINCT entity_id) FROM acquisition WHERE method NOT IN ('','unknown') GROUP BY method"),
+                'factions': self._options("SELECT value,count(*) FROM facet WHERE kind='faction' GROUP BY value"),
             }
+            for option in facets['factions']:
+                option['label'] = self.faction_labels.get(option['value'], option['value'])
         return {'build_id': self.build_id, 'total': total, 'offset': request.offset, 'limit': request.limit,
-                'items': [dict(r) for r in rows], 'facets': facets}
+                'items': [{**dict(r), 'types': self.article_types[r['id']]} for r in rows], 'facets': facets}
 
     def _options(self, sql: str) -> list[dict[str, Any]]:
         return [{'value': r[0], 'count': r[1]} for r in self.db.execute(sql)]

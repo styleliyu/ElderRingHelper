@@ -66,6 +66,7 @@ def _fold_key(
     *,
     allow_name_only: bool,
     form_anchor_ids: frozenset[str] = frozenset(),
+    cross_type_identities: bool = False,
 ) -> tuple[str, ...]:
     entity_type = str(metadata.get("entity_type") or "unknown")
     if candidate.entity_id in form_anchor_ids:
@@ -77,6 +78,8 @@ def _fold_key(
         return ("explicit", entity_type, str(explicit))
     identity_id = metadata.get("identity_id")
     if identity_id:
+        if cross_type_identities:
+            return ("identity", str(identity_id))
         return ("identity", entity_type, str(identity_id))
     # A form record can be safely grouped with an identity-primary record when
     # both expose the same stable game ID.  A differing game ID is a hard
@@ -226,6 +229,7 @@ def fold_candidates(
     *,
     allow_name_only: bool = False,
     form_anchor_ids: Iterable[str] = (),
+    cross_type_identities: bool = False,
 ) -> FoldingResult:
     """Fold safe identity/variant rows for display.
 
@@ -258,6 +262,7 @@ def fold_candidates(
                 metadata[candidate.entity_id],
                 allow_name_only=allow_name_only,
                 form_anchor_ids=requested_forms,
+                cross_type_identities=cross_type_identities,
             )
         ].append(candidate)
 

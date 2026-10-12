@@ -67,6 +67,26 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         "character_relation_reviews": frozenset({"evidence_json", "source_refs_json"}),
     }
 
+    def iter_character_factions(self):
+        if self.public_only or not self._table_exists('character_factions'):
+            return iter(())
+        return iter(dict(row) for row in self._connection.execute(
+            'SELECT entity_id,faction_id,label,affiliation,note,evidence_json FROM character_factions WHERE build_id=?',
+            (self.build_id,),
+        ).fetchall())
+
+    def article_member_ids(self, entity_id: str) -> tuple[str, ...]:
+        entity = self.get_entity(entity_id)
+        options = self._current_manifest.get('options') or {}
+        if (not self.public_only and options.get('entry_content') and entity
+                and entity.get('identity_id') and entity.get('identity_primary')
+                and entity['entity_type'] in {'character', 'boss', 'creature'}):
+            return tuple(row[0] for row in self._connection.execute(
+                "SELECT entity_id FROM entities WHERE build_id=? AND identity_id=? AND entity_type IN ('character','boss','creature') ORDER BY entity_id",
+                (self.build_id, entity['identity_id']),
+            ))
+        return super().article_member_ids(entity_id)
+
     @property
     def database_schema_version(self) -> int:
         return 2
@@ -217,8 +237,9 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         game_version: str | None = None,
         context: str | None = None,
     ) -> tuple[dict[str, Any], ...]:
-        clauses = ["build_id = ?", "entity_id = ?"]
-        parameters: list[Any] = [self.build_id, entity_id]
+        members = self.article_member_ids(entity_id)
+        clauses = ["build_id = ?", "entity_id IN (" + ','.join('?' for _ in members) + ')']
+        parameters: list[Any] = [self.build_id, *members]
         if self.public_only:
             clauses.append("visibility = 'public_only'")
         if game_version is not None:

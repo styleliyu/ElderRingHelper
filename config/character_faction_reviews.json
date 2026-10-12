@@ -1,0 +1,4312 @@
+{
+  "schema_version": 1,
+  "basis": "Character introductions, original lore excerpts and reviewed quest context; membership includes explicitly described historical affiliation. Unspecified is not neutral.",
+  "factions": {
+    "roundtable": "圆桌厅堂",
+    "carian": "卡利亚王室",
+    "ranni": "菈妮一方",
+    "academy": "雷亚卢卡利亚学院",
+    "primeval": "起源魔法师",
+    "golden_order": "黄金律法",
+    "volcano": "火山官邸",
+    "mohg": "蒙格温王朝",
+    "redmane": "红狮子军",
+    "miquella": "米凯拉追随者",
+    "haligtree": "米凯拉圣树",
+    "trina": "圣女托莉娜一方",
+    "messmer": "梅瑟莫军",
+    "hornsent": "角人势力",
+    "frenzy": "癫火",
+    "rot": "猩红腐败",
+    "death": "死眠者一方",
+    "godrick": "史东薇尔势力",
+    "ancient_dragon": "古龙",
+    "dragon_communion": "龙飨",
+    "finger": "双指与指头信仰",
+    "black_knife": "黑刀",
+    "albinauric": "白金之子聚落",
+    "nomadic": "流浪商人",
+    "jarburg": "壶村",
+    "fire_monks": "火焰信仰",
+    "unaffiliated": "未明确归属",
+    "limgrave_successors": "宁姆格福继承者"
+  },
+  "characters": [
+    {
+      "entity_id": "er:identity:godwyn",
+      "name_en": "Godwyn the Golden",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        },
+        {
+          "faction_id": "death",
+          "affiliation": "historical_or_current",
+          "note": "死眠少女、死王子及其守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:identity:godwyn",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:identity:miquella",
+      "name_en": "Miquella",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        },
+        {
+          "faction_id": "haligtree",
+          "affiliation": "historical_or_current",
+          "note": "米凯拉、玛莲妮亚及圣树相关守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:identity:miquella",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:110000",
+      "name_en": "Melina",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:110000",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:110200",
+      "name_en": "Finger Reader Enia",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:110200",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:110400",
+      "name_en": "The Two Fingers",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:110400",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:110600",
+      "name_en": "Ranni the Witch",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        },
+        {
+          "faction_id": "ranni",
+          "affiliation": "historical_or_current",
+          "note": "效力菈妮或属于她的同行团队"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:110600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:110610",
+      "name_en": "Renna the Witch",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        },
+        {
+          "faction_id": "ranni",
+          "affiliation": "historical_or_current",
+          "note": "效力菈妮或属于她的同行团队"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:110610",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:111000",
+      "name_en": "Primeval Sorcerer Lusat",
+      "memberships": [
+        {
+          "faction_id": "academy",
+          "affiliation": "historical_or_current",
+          "note": "学院成员或曾在学院学习、活动"
+        },
+        {
+          "faction_id": "primeval",
+          "affiliation": "historical_or_current",
+          "note": "研究起源魔法"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:111000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:111100",
+      "name_en": "Primeval Sorcerer Azur",
+      "memberships": [
+        {
+          "faction_id": "academy",
+          "affiliation": "historical_or_current",
+          "note": "学院成员或曾在学院学习、活动"
+        },
+        {
+          "faction_id": "primeval",
+          "affiliation": "historical_or_current",
+          "note": "研究起源魔法"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:111100",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:111200",
+      "name_en": "The Noble Goldmask",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:111200",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:120000",
+      "name_en": "Rennala, Queen of the Full Moon",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        },
+        {
+          "faction_id": "academy",
+          "affiliation": "historical_or_current",
+          "note": "学院成员或曾在学院学习、活动"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:120000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:120200",
+      "name_en": "Gurranq, Beast Clergyman",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:120200",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:121300",
+      "name_en": "Smithing Master Hewg",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:121300",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:121600",
+      "name_en": "Blaidd the Half-Wolf",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        },
+        {
+          "faction_id": "ranni",
+          "affiliation": "historical_or_current",
+          "note": "效力菈妮或属于她的同行团队"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:121600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:121700",
+      "name_en": "Pidia, Carian Servant",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:121700",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:121800",
+      "name_en": "Asimi, Silver Tear",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:121800",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:121810",
+      "name_en": "Asimi, Eternal King",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:121810",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:121900",
+      "name_en": "Old Albus",
+      "memberships": [
+        {
+          "faction_id": "albinauric",
+          "affiliation": "historical_or_current",
+          "note": "白金之子聚落相关人物"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:121900",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:122000",
+      "name_en": "Alexander, Warrior Jar",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:122000",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:122300",
+      "name_en": "Demi-Human Boc",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:122300",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:122310",
+      "name_en": "Boc the Seamster",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:122310",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:122400",
+      "name_en": "Smithing Master Iji",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        },
+        {
+          "faction_id": "ranni",
+          "affiliation": "historical_or_current",
+          "note": "效力菈妮或属于她的同行团队"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:122400",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:122401",
+      "name_en": "War Counselor Iji",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        },
+        {
+          "faction_id": "ranni",
+          "affiliation": "historical_or_current",
+          "note": "效力菈妮或属于她的同行团队"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:122401",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:122600",
+      "name_en": "Jar-Bairn",
+      "memberships": [
+        {
+          "faction_id": "jarburg",
+          "affiliation": "historical_or_current",
+          "note": "壶村成员或维壶师"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:122600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:122800",
+      "name_en": "Latenna the Albinauric",
+      "memberships": [
+        {
+          "faction_id": "albinauric",
+          "affiliation": "historical_or_current",
+          "note": "白金之子聚落相关人物"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:122800",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:123300",
+      "name_en": "Phillia, Towering Little Sister",
+      "memberships": [
+        {
+          "faction_id": "albinauric",
+          "affiliation": "historical_or_current",
+          "note": "白金之子聚落相关人物"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:123300",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:130000",
+      "name_en": "Tanith, Volcano Manor Proprietress",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:130000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:130100",
+      "name_en": "White Mask Varré",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:130100",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:130200",
+      "name_en": "Gatekeeper Gostoc",
+      "memberships": [
+        {
+          "faction_id": "godrick",
+          "affiliation": "historical_or_current",
+          "note": "史东薇尔和宁姆格福领主关联；人物立场随剧情变化"
+        },
+        {
+          "faction_id": "limgrave_successors",
+          "affiliation": "quest_dependent",
+          "note": "肯尼斯认可涅斐丽继承宁姆格福；葛托克在对应支线结局中留在史东薇尔。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:130200",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:130400",
+      "name_en": "Festering Fingerprint Vyke",
+      "memberships": [
+        {
+          "faction_id": "frenzy",
+          "affiliation": "historical_or_current",
+          "note": "与癫火道路明确相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:130400",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:130401",
+      "name_en": "Roundtable Knight Vyke",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:130401",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:130700",
+      "name_en": "Preceptor Seluvis",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        },
+        {
+          "faction_id": "ranni",
+          "affiliation": "historical_or_current",
+          "note": "效力菈妮或属于她的同行团队"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:130700",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:130900",
+      "name_en": "Patches",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:130900",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:130901",
+      "name_en": "Patches",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:130901",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131000",
+      "name_en": "Irina of Morne",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131000",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:131010",
+      "name_en": "Lightseeker Hyetta",
+      "memberships": [
+        {
+          "faction_id": "frenzy",
+          "affiliation": "historical_or_current",
+          "note": "与癫火道路明确相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131010",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131011",
+      "name_en": "Finger Maiden Hyetta",
+      "memberships": [
+        {
+          "faction_id": "frenzy",
+          "affiliation": "historical_or_current",
+          "note": "与癫火道路明确相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131011",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131100",
+      "name_en": "Castellan Edgar",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131100",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:131101",
+      "name_en": "Edgar the Revenger",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131101",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:131200",
+      "name_en": "Castellan Jerren",
+      "memberships": [
+        {
+          "faction_id": "redmane",
+          "affiliation": "historical_or_current",
+          "note": "拉塔恩的红狮子军及祭典组织者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131200",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131201",
+      "name_en": "Witch-Hunter Jerren",
+      "memberships": [
+        {
+          "faction_id": "redmane",
+          "affiliation": "historical_or_current",
+          "note": "拉塔恩的红狮子军及祭典组织者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131201",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131300",
+      "name_en": "Rya the Scout",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131300",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131310",
+      "name_en": "Zorayas the Scout",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131310",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131400",
+      "name_en": "Knight Diallos",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131400",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131401",
+      "name_en": "Potentate Diallos",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        },
+        {
+          "faction_id": "jarburg",
+          "affiliation": "historical_or_current",
+          "note": "壶村成员或维壶师"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131401",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131600",
+      "name_en": "Sorceress Sellen",
+      "memberships": [
+        {
+          "faction_id": "academy",
+          "affiliation": "historical_or_current",
+          "note": "学院成员或曾在学院学习、活动"
+        },
+        {
+          "faction_id": "primeval",
+          "affiliation": "historical_or_current",
+          "note": "研究起源魔法"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131601",
+      "name_en": "Sorceress Sellen",
+      "memberships": [
+        {
+          "faction_id": "academy",
+          "affiliation": "historical_or_current",
+          "note": "学院成员或曾在学院学习、活动"
+        },
+        {
+          "faction_id": "primeval",
+          "affiliation": "historical_or_current",
+          "note": "研究起源魔法"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131601",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131800",
+      "name_en": "Yura, Hunter of Bloody Fingers",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131800",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:131801",
+      "name_en": "Shabriri",
+      "memberships": [
+        {
+          "faction_id": "frenzy",
+          "affiliation": "historical_or_current",
+          "note": "与癫火道路明确相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131801",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131802",
+      "name_en": "Shabriri",
+      "memberships": [
+        {
+          "faction_id": "frenzy",
+          "affiliation": "historical_or_current",
+          "note": "与癫火道路明确相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131802",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131900",
+      "name_en": "D, Hunter of the Dead",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131900",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131901",
+      "name_en": "D, Hunter of the Dead",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131901",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131910",
+      "name_en": "D, Beholder of Death",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131910",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:131911",
+      "name_en": "D, Beholder of Death",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:131911",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132000",
+      "name_en": "Heartbroken Maiden",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132001",
+      "name_en": "Roderika",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132001",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132002",
+      "name_en": "Roderika, Spirit Tuner",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132002",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132100",
+      "name_en": "Kenneth Haight, Limgrave Heir",
+      "memberships": [
+        {
+          "faction_id": "limgrave_successors",
+          "affiliation": "quest_dependent",
+          "note": "肯尼斯认可涅斐丽继承宁姆格福；葛托克在对应支线结局中留在史东薇尔。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132100",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132200",
+      "name_en": "Fia, Deathbed Companion",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "death",
+          "affiliation": "historical_or_current",
+          "note": "死眠少女、死王子及其守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132200",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132300",
+      "name_en": "Dung Eater",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132300",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132301",
+      "name_en": "Dung Eater",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132301",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132302",
+      "name_en": "Dung Eater",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132302",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132400",
+      "name_en": "Sir Gideon Ofnir, the All-Knowing",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132400",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132500",
+      "name_en": "Sorcerer Rogier",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132500",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132501",
+      "name_en": "Sorcerer Rogier",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132501",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132600",
+      "name_en": "Knight Bernahl",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132601",
+      "name_en": "Recusant Bernahl",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132601",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132602",
+      "name_en": "Recusant Bernahl",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132602",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132700",
+      "name_en": "Eleonora, Violet Bloody Finger",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132700",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:132900",
+      "name_en": "Lionel the Lionhearted",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "death",
+          "affiliation": "historical_or_current",
+          "note": "死眠少女、死王子及其守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:132900",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:133000",
+      "name_en": "Miriel, Pastor of Vows",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:133000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:133100",
+      "name_en": "Blackguard",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:133100",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:133101",
+      "name_en": "Blackguard",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:133101",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:133300",
+      "name_en": "Sorcerer Thops",
+      "memberships": [
+        {
+          "faction_id": "academy",
+          "affiliation": "historical_or_current",
+          "note": "学院成员或曾在学院学习、活动"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:133300",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:133400",
+      "name_en": "Nepheli Loux, Warrior",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "limgrave_successors",
+          "affiliation": "quest_dependent",
+          "note": "肯尼斯认可涅斐丽继承宁姆格福；葛托克在对应支线结局中留在史东薇尔。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:133400",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:133401",
+      "name_en": "Nepheli Loux, Warrior",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "limgrave_successors",
+          "affiliation": "quest_dependent",
+          "note": "肯尼斯认可涅斐丽继承宁姆格福；葛托克在对应支线结局中留在史东薇尔。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:133401",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:133402",
+      "name_en": "Nepheli Loux, Warrior",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "limgrave_successors",
+          "affiliation": "quest_dependent",
+          "note": "肯尼斯认可涅斐丽继承宁姆格福；葛托克在对应支线结局中留在史东薇尔。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:133402",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:133500",
+      "name_en": "Reeling Rico",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:133500",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:133900",
+      "name_en": "Ensha of the Royal Remains",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:133900",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:134300",
+      "name_en": "Bloody Finger Nerijus",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:134300",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:134400",
+      "name_en": "Great Horned Tragoth",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:134400",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:134401",
+      "name_en": "Great Horned Tragoth",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:134401",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:134500",
+      "name_en": "Old Knight Istvan",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:134500",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:134501",
+      "name_en": "Old Knight Istvan",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:134501",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:134600",
+      "name_en": "Rileigh the Idle",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:134600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:134700",
+      "name_en": "Juno Hoslow, Knight of Blood",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:134700",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:134800",
+      "name_en": "Millicent",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:134800",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:134900",
+      "name_en": "Sage Gowry",
+      "memberships": [
+        {
+          "faction_id": "rot",
+          "affiliation": "historical_or_current",
+          "note": "与腐败教派、腐败女神及其继承直接相关；不是按受腐败影响推定"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:134900",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:135100",
+      "name_en": "Brother Corhyn",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:135100",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:135101",
+      "name_en": "Scribe Corhyn",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        },
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:135101",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:135200",
+      "name_en": "Preceptor Miriam",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:135200",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:135300",
+      "name_en": "Anastasia, Tarnished-Eater",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:135300",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:135500",
+      "name_en": "Okina",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:135500",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:135501",
+      "name_en": "Bloody Finger Okina",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:135501",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:135600",
+      "name_en": "Adan, Thief of Fire",
+      "memberships": [
+        {
+          "faction_id": "fire_monks",
+          "affiliation": "historical_or_current",
+          "note": "火焰信仰及曾从火焰监视者窃取禁术者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:135600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:135900",
+      "name_en": "Moongrum, Carian Knight",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:135900",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:136000",
+      "name_en": "Vargram the Raging Wolf",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:136000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:136300",
+      "name_en": "Finger Maiden Therolina",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:136300",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:136400",
+      "name_en": "Dolores the Sleeping Arrow",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:136400",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:136700",
+      "name_en": "Inaba, Disciple of Okina",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:136700",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:136900",
+      "name_en": "Recusant Henricus",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:136900",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:137200",
+      "name_en": "Maleigh Marais, Shaded Castle Castellan",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:137200",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:137600",
+      "name_en": "Necromancer Garris",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:137600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:138000",
+      "name_en": "Errant Sorcerer Wilhelm",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:138000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:138200",
+      "name_en": "Chief Guardian Arghanthy",
+      "memberships": [
+        {
+          "faction_id": "fire_monks",
+          "affiliation": "historical_or_current",
+          "note": "火焰信仰及曾从火焰监视者窃取禁术者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:138200",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:138400",
+      "name_en": "Inquisitor Ghiza",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:138400",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:138500",
+      "name_en": "Mad Tongue Alberich",
+      "memberships": [
+        {
+          "faction_id": "roundtable",
+          "affiliation": "historical_or_current",
+          "note": "成员或曾在圆桌活动；不代表所有时期保持同一立场"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:138500",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:138600",
+      "name_en": "Esgar, Priest of Blood",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:138600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:138700",
+      "name_en": "Mary, Eldest Sister",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:138700",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:138800",
+      "name_en": "Maureen, Second Sister",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:138800",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:138900",
+      "name_en": "Amy, Third Sister",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:138900",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:139000",
+      "name_en": "Polyanna, Youngest Sister",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:139000",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:139001",
+      "name_en": "Polyanna, Adopted Daughter",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:139001",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:139100",
+      "name_en": "Magnus the Beast Claw",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:139100",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140200",
+      "name_en": "Hornsent Grandam",
+      "memberships": [
+        {
+          "faction_id": "hornsent",
+          "affiliation": "historical_or_current",
+          "note": "角人社会及其宗教守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140200",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140300",
+      "name_en": "Igon",
+      "memberships": [
+        {
+          "faction_id": "dragon_communion",
+          "affiliation": "historical_or_current",
+          "note": "龙飨女巫及讨伐贝勒的龙战士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140300",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140301",
+      "name_en": "Drake Warrior Igon",
+      "memberships": [
+        {
+          "faction_id": "dragon_communion",
+          "affiliation": "historical_or_current",
+          "note": "龙飨女巫及讨伐贝勒的龙战士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140301",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140500",
+      "name_en": "St. Trina",
+      "memberships": [
+        {
+          "faction_id": "trina",
+          "affiliation": "historical_or_current",
+          "note": "与圣女托莉娜及其追随直接相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140500",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140600",
+      "name_en": "Dragon Communion Priestess",
+      "memberships": [
+        {
+          "faction_id": "ancient_dragon",
+          "affiliation": "historical_or_current",
+          "note": "古龙势力，包含明确古龙身份；不等于普通飞龙"
+        },
+        {
+          "faction_id": "dragon_communion",
+          "affiliation": "historical_or_current",
+          "note": "龙飨女巫及讨伐贝勒的龙战士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140601",
+      "name_en": "Ancient Dragon Florissax",
+      "memberships": [
+        {
+          "faction_id": "ancient_dragon",
+          "affiliation": "historical_or_current",
+          "note": "古龙势力，包含明确古龙身份；不等于普通飞龙"
+        },
+        {
+          "faction_id": "dragon_communion",
+          "affiliation": "historical_or_current",
+          "note": "龙飨女巫及讨伐贝勒的龙战士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140601",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140900",
+      "name_en": "Swordhand of Night Jolán",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140900",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140901",
+      "name_en": "Swordhand of Night Jolán",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140901",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140902",
+      "name_en": "Swordhand of Night Jolán",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140902",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140903",
+      "name_en": "Swordhand of Night Jolán",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140903",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140904",
+      "name_en": "Swordhand of Night Anna",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140904",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140905",
+      "name_en": "Swordhand of Night Jolán",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140905",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:140906",
+      "name_en": "Jolán and Anna",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:140906",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141300",
+      "name_en": "Fire Knight Queelign",
+      "memberships": [
+        {
+          "faction_id": "messmer",
+          "affiliation": "historical_or_current",
+          "note": "梅瑟莫及其军队、火焰骑士、黑骑士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141300",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141301",
+      "name_en": "Fire Knight Queelign",
+      "memberships": [
+        {
+          "faction_id": "messmer",
+          "affiliation": "historical_or_current",
+          "note": "梅瑟莫及其军队、火焰骑士、黑骑士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141301",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141302",
+      "name_en": "Fire Knight Queelign",
+      "memberships": [
+        {
+          "faction_id": "messmer",
+          "affiliation": "historical_or_current",
+          "note": "梅瑟莫及其军队、火焰骑士、黑骑士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141302",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141400",
+      "name_en": "Hornsent",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        },
+        {
+          "faction_id": "hornsent",
+          "affiliation": "historical_or_current",
+          "note": "角人社会及其宗教守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141400",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141401",
+      "name_en": "Hornsent",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        },
+        {
+          "faction_id": "hornsent",
+          "affiliation": "historical_or_current",
+          "note": "角人社会及其宗教守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141401",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141402",
+      "name_en": "Hornsent",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        },
+        {
+          "faction_id": "hornsent",
+          "affiliation": "historical_or_current",
+          "note": "角人社会及其宗教守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141402",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141403",
+      "name_en": "Hornsent",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        },
+        {
+          "faction_id": "hornsent",
+          "affiliation": "historical_or_current",
+          "note": "角人社会及其宗教守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141403",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141500",
+      "name_en": "Moore",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141500",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141501",
+      "name_en": "Moore",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141501",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141502",
+      "name_en": "Moore",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141502",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141600",
+      "name_en": "Sir Ansbach",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        },
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141601",
+      "name_en": "Sir Ansbach",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        },
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141601",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141602",
+      "name_en": "Sir Ansbach",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        },
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141602",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141603",
+      "name_en": "Pureblood Knight Ansbach",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        },
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141603",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141700",
+      "name_en": "Redmane Freyja",
+      "memberships": [
+        {
+          "faction_id": "redmane",
+          "affiliation": "historical_or_current",
+          "note": "拉塔恩的红狮子军及祭典组织者"
+        },
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141700",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141701",
+      "name_en": "Redmane Freyja",
+      "memberships": [
+        {
+          "faction_id": "redmane",
+          "affiliation": "historical_or_current",
+          "note": "拉塔恩的红狮子军及祭典组织者"
+        },
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141701",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141702",
+      "name_en": "Redmane Freyja",
+      "memberships": [
+        {
+          "faction_id": "redmane",
+          "affiliation": "historical_or_current",
+          "note": "拉塔恩的红狮子军及祭典组织者"
+        },
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141702",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141800",
+      "name_en": "Needle Knight Leda",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141800",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141801",
+      "name_en": "Needle Knight Leda",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141801",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141802",
+      "name_en": "Needle Knight Leda",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141802",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141803",
+      "name_en": "Needle Knight Leda",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141803",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141900",
+      "name_en": "Thiollier",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        },
+        {
+          "faction_id": "trina",
+          "affiliation": "historical_or_current",
+          "note": "与圣女托莉娜及其追随直接相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141900",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141901",
+      "name_en": "Thiollier",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        },
+        {
+          "faction_id": "trina",
+          "affiliation": "historical_or_current",
+          "note": "与圣女托莉娜及其追随直接相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141901",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141902",
+      "name_en": "Thiollier",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        },
+        {
+          "faction_id": "trina",
+          "affiliation": "historical_or_current",
+          "note": "与圣女托莉娜及其追随直接相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141902",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:141903",
+      "name_en": "Thiollier",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        },
+        {
+          "faction_id": "trina",
+          "affiliation": "historical_or_current",
+          "note": "与圣女托莉娜及其追随直接相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:141903",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:142000",
+      "name_en": "Count Ymir, High Priest",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:142000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:142001",
+      "name_en": "Count Ymir, Mother of Fingers",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:142001",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:142100",
+      "name_en": "Red Bear",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:142100",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:142200",
+      "name_en": "Dancer of Ranah",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:142200",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:142300",
+      "name_en": "Rakshasa",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:142300",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:142500",
+      "name_en": "Dryleaf Dane",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:142500",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:142501",
+      "name_en": "Dryleaf Dane",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:142501",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:142502",
+      "name_en": "Dryleaf Dane",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:142502",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:142600",
+      "name_en": "Sanguine Noble Nataan",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:142600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:143100",
+      "name_en": "Logur, the Beast Claw",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:143100",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:143200",
+      "name_en": "Moonrithyll, Carian Knight",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:143200",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:147000",
+      "name_en": "Knight Leontiel",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:147000",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:147001",
+      "name_en": "Knight Leontiel",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:147001",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:147100",
+      "name_en": "The Noble Broken Mask",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:147100",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:160700",
+      "name_en": "Fractured Marika",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:160700",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:175008",
+      "name_en": "Godwyn's Wet Nurse",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:175008",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:180000",
+      "name_en": "Merchant Kalé",
+      "memberships": [
+        {
+          "faction_id": "nomadic",
+          "affiliation": "historical_or_current",
+          "note": "流浪商人群体"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:180000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:900000520",
+      "name_en": "Adan, Thief of Fire",
+      "memberships": [
+        {
+          "faction_id": "fire_monks",
+          "affiliation": "historical_or_current",
+          "note": "火焰信仰及曾从火焰监视者窃取禁术者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:900000520",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:900000521",
+      "name_en": "Vyke the Dragonspear",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:900000521",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:900000560",
+      "name_en": "Red Bear",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:900000560",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:900000561",
+      "name_en": "Dancer of Ranah",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:900000561",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:900000562",
+      "name_en": "Rakshasa",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:900000562",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:900000601",
+      "name_en": "Okina",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:900000601",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:900000605",
+      "name_en": "Swordhand of Night Jolán",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:900000605",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:900000606",
+      "name_en": "Count Ymir, Mother of Fingers",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:900000606",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902030000",
+      "name_en": "Rennala, Queen of the Full Moon",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        },
+        {
+          "faction_id": "academy",
+          "affiliation": "historical_or_current",
+          "note": "学院成员或曾在学院学习、活动"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902030000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902030001",
+      "name_en": "Rennala, Queen of the Full Moon",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        },
+        {
+          "faction_id": "academy",
+          "affiliation": "historical_or_current",
+          "note": "学院成员或曾在学院学习、活动"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902030001",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902100521",
+      "name_en": "Alecto, Black Knife Ringleader",
+      "memberships": [
+        {
+          "faction_id": "black_knife",
+          "affiliation": "historical_or_current",
+          "note": "黑刀组织"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902100521",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902110000",
+      "name_en": "Beast Clergyman",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902110000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902110001",
+      "name_en": "Maliketh, the Black Blade",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902110001",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902120000",
+      "name_en": "Malenia, Blade of Miquella",
+      "memberships": [
+        {
+          "faction_id": "haligtree",
+          "affiliation": "historical_or_current",
+          "note": "米凯拉、玛莲妮亚及圣树相关守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902120000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902120001",
+      "name_en": "Malenia, Goddess of Rot",
+      "memberships": [
+        {
+          "faction_id": "haligtree",
+          "affiliation": "historical_or_current",
+          "note": "米凯拉、玛莲妮亚及圣树相关守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902120001",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902130000",
+      "name_en": "Margit, the Fell Omen",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902130000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902130002",
+      "name_en": "Morgott, the Omen King",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902130002",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902130003",
+      "name_en": "Morgott, the Omen King",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902130003",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902190000",
+      "name_en": "Radagon of the Golden Order",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902190000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:902200000",
+      "name_en": "Elden Beast",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902200000",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:902500300",
+      "name_en": "Crucible Knight Ordovis",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902500300",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:902500600",
+      "name_en": "Crucible Knight Siluria",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:902500600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:903050500",
+      "name_en": "Commander Niall",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:903050500",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:903050600",
+      "name_en": "Commander O'Neil",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:903050600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:903100500",
+      "name_en": "Elemer of the Briar",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:903100500",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:903252000",
+      "name_en": "Loretta, Knight of the Haligtree",
+      "memberships": [
+        {
+          "faction_id": "haligtree",
+          "affiliation": "historical_or_current",
+          "note": "米凯拉、玛莲妮亚及圣树相关守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:903252000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:903253500",
+      "name_en": "Royal Knight Loretta",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚城寨中的罗蕾塔形态；圣树骑士形态另有归属记录。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:903253500",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:903700300",
+      "name_en": "Perfumer Tricia",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:903700300",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:903704520",
+      "name_en": "Battlemage Hugues",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:903704520",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904130310",
+      "name_en": "Demi-Human Queen Margot",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904130310",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904130540",
+      "name_en": "Demi-Human Queen Gilika",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904130540",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904130600",
+      "name_en": "Demi-Human Queen Maggie",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904130600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904290520",
+      "name_en": "Bloodhound Knight Darriwil",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904290520",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904480310",
+      "name_en": "Miranda the Blighted Bloom",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904480310",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904500600",
+      "name_en": "Flying Dragon Agheel",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904500600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904500601",
+      "name_en": "Flying Dragon Greyll",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904500601",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904501600",
+      "name_en": "Decaying Ekzykes",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904501600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904502600",
+      "name_en": "Glintstone Dragon Smarag",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904502600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904502601",
+      "name_en": "Glintstone Dragon Adula",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904502601",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904502602",
+      "name_en": "Glintstone Dragon Adula",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904502602",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904503600",
+      "name_en": "Borealis the Freezing Fog",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904503600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904510000",
+      "name_en": "Lichdragon Fortissax",
+      "memberships": [
+        {
+          "faction_id": "death",
+          "affiliation": "historical_or_current",
+          "note": "死眠少女、死王子及其守护者"
+        },
+        {
+          "faction_id": "ancient_dragon",
+          "affiliation": "historical_or_current",
+          "note": "古龙势力，包含明确古龙身份；不等于普通飞龙"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904510000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904510600",
+      "name_en": "Ancient Dragon Lansseax",
+      "memberships": [
+        {
+          "faction_id": "ancient_dragon",
+          "affiliation": "historical_or_current",
+          "note": "古龙势力，包含明确古龙身份；不等于普通飞龙"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904510600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904520000",
+      "name_en": "Dragonlord Placidusax",
+      "memberships": [
+        {
+          "faction_id": "ancient_dragon",
+          "affiliation": "historical_or_current",
+          "note": "古龙势力，包含明确古龙身份；不等于普通飞龙"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904520000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904600520",
+      "name_en": "Bols, Carian Knight",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904600520",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904620001",
+      "name_en": "Astel, Naturalborn of the Void",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904620001",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904620320",
+      "name_en": "Astel, Stars of Darkness",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904620320",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904710000",
+      "name_en": "God-Devouring Serpent",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904710000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904710001",
+      "name_en": "Rykard, Lord of Blasphemy",
+      "memberships": [
+        {
+          "faction_id": "volcano",
+          "affiliation": "historical_or_current",
+          "note": "官邸成员、叛律者或曾参与官邸；归属随支线进展变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904710001",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904720000",
+      "name_en": "Godfrey, First Elden Lord",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904720000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904720001",
+      "name_en": "Hoarah Loux, Warrior",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904720001",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904720002",
+      "name_en": "Godfrey, First Elden Lord",
+      "memberships": [
+        {
+          "faction_id": "golden_order",
+          "affiliation": "historical_or_current",
+          "note": "黄金律法信仰、王权或与其明确相关的职责"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904720002",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904730000",
+      "name_en": "Starscourge Radahn",
+      "memberships": [
+        {
+          "faction_id": "redmane",
+          "affiliation": "historical_or_current",
+          "note": "拉塔恩的红狮子军及祭典组织者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904730000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904750000",
+      "name_en": "Godrick the Grafted",
+      "memberships": [
+        {
+          "faction_id": "godrick",
+          "affiliation": "historical_or_current",
+          "note": "史东薇尔和宁姆格福领主关联；人物立场随剧情变化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904750000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904750520",
+      "name_en": "Godefroy the Grafted",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904750520",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904760000",
+      "name_en": "Fire Giant",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904760000",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904800000",
+      "name_en": "Mohg, Lord of Blood",
+      "memberships": [
+        {
+          "faction_id": "mohg",
+          "affiliation": "historical_or_current",
+          "note": "鲜血君王及其血指、贵族或原追随者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904800000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:904800002",
+      "name_en": "Mohg, the Omen",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904800002",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904910000",
+      "name_en": "Magma Wyrm Makar",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904910000",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:904911600",
+      "name_en": "Great Wyrm Theodorix",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:904911600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:905000000",
+      "name_en": "Commander Gaius",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        },
+        {
+          "faction_id": "messmer",
+          "affiliation": "historical_or_current",
+          "note": "梅瑟莫及其军队、火焰骑士、黑骑士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905000000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905020000",
+      "name_en": "Putrescent Knight",
+      "memberships": [
+        {
+          "faction_id": "trina",
+          "affiliation": "historical_or_current",
+          "note": "与圣女托莉娜及其追随直接相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905020000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905030000",
+      "name_en": "Romina, Saint of the Bud",
+      "memberships": [
+        {
+          "faction_id": "rot",
+          "affiliation": "historical_or_current",
+          "note": "与腐败教派、腐败女神及其继承直接相关；不是按受腐败影响推定"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905030000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905040400",
+      "name_en": "Curseblade Labirith",
+      "memberships": [
+        {
+          "faction_id": "hornsent",
+          "affiliation": "historical_or_current",
+          "note": "角人社会及其宗教守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905040400",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905051000",
+      "name_en": "Midra, Lord of Frenzied Flame",
+      "memberships": [
+        {
+          "faction_id": "frenzy",
+          "affiliation": "historical_or_current",
+          "note": "与癫火道路明确相关"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905051000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905120000",
+      "name_en": "Bayle the Dread",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905120000",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:905130000",
+      "name_en": "Messmer the Impaler",
+      "memberships": [
+        {
+          "faction_id": "messmer",
+          "affiliation": "historical_or_current",
+          "note": "梅瑟莫及其军队、火焰骑士、黑骑士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905130000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905130001",
+      "name_en": "Base Serpent Messmer",
+      "memberships": [
+        {
+          "faction_id": "messmer",
+          "affiliation": "historical_or_current",
+          "note": "梅瑟莫及其军队、火焰骑士、黑骑士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905130001",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905200000",
+      "name_en": "Metyr, Mother of Fingers",
+      "memberships": [
+        {
+          "faction_id": "finger",
+          "affiliation": "historical_or_current",
+          "note": "指头信仰及其祭司、侍从；不把所有指头势力等同双指"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905200000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905210000",
+      "name_en": "Divine Beast Dancing Lion",
+      "memberships": [
+        {
+          "faction_id": "hornsent",
+          "affiliation": "historical_or_current",
+          "note": "角人社会及其宗教守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905210000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905210600",
+      "name_en": "Divine Beast Dancing Lion",
+      "memberships": [
+        {
+          "faction_id": "hornsent",
+          "affiliation": "historical_or_current",
+          "note": "角人社会及其宗教守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905210600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905220000",
+      "name_en": "Promised Consort Radahn",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905220000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905220001",
+      "name_en": "Radahn, Consort of Miquella",
+      "memberships": [
+        {
+          "faction_id": "miquella",
+          "affiliation": "historical_or_current",
+          "note": "曾追随米凯拉；魅惑解除后的立场可能分化"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905220001",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905300000",
+      "name_en": "Rellana, Twin Moon Knight",
+      "memberships": [
+        {
+          "faction_id": "carian",
+          "affiliation": "historical_or_current",
+          "note": "卡利亚王室及其侍从、骑士或王室成员"
+        },
+        {
+          "faction_id": "messmer",
+          "affiliation": "historical_or_current",
+          "note": "梅瑟莫及其军队、火焰骑士、黑骑士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905300000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905320000",
+      "name_en": "Jori, Elder Inquisitor",
+      "memberships": [
+        {
+          "faction_id": "hornsent",
+          "affiliation": "historical_or_current",
+          "note": "角人社会及其宗教守护者"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905320000",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905370600",
+      "name_en": "Ancient Dragon Senessax",
+      "memberships": [
+        {
+          "faction_id": "ancient_dragon",
+          "affiliation": "historical_or_current",
+          "note": "古龙势力，包含明确古龙身份；不等于普通飞龙"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905370600",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905730600",
+      "name_en": "Demi-Human Queen Marigga",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905730600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:905810410",
+      "name_en": "Demi-Human Swordmaster Onze",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905810410",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:905820600",
+      "name_en": "Rugalea the Great Red Bear",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905820600",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:905820601",
+      "name_en": "Ralva the Great Red Bear",
+      "memberships": [
+        {
+          "faction_id": "unaffiliated",
+          "affiliation": "unspecified",
+          "note": "当前原文与已核对支线未明确该人物的组织归属；不作中立判断。"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905820601",
+        "kind": "biography"
+      },
+      "review_status": "unspecified"
+    },
+    {
+      "entity_id": "er:npc:905840500",
+      "name_en": "Black Knight Edredd",
+      "memberships": [
+        {
+          "faction_id": "messmer",
+          "affiliation": "historical_or_current",
+          "note": "梅瑟莫及其军队、火焰骑士、黑骑士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905840500",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    },
+    {
+      "entity_id": "er:npc:905840501",
+      "name_en": "Black Knight Garrew",
+      "memberships": [
+        {
+          "faction_id": "messmer",
+          "affiliation": "historical_or_current",
+          "note": "梅瑟莫及其军队、火焰骑士、黑骑士"
+        }
+      ],
+      "evidence_ref": {
+        "entity_id": "er:npc:905840501",
+        "kind": "biography"
+      },
+      "review_status": "reviewed"
+    }
+  ]
+}

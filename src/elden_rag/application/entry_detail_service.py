@@ -456,6 +456,11 @@ class EntryDetailService:
         )
 
         default_kinds = list(self.section_kinds_for_entity(entity_type, subcategory))
+        if entity_type == 'character' and entity.get('identity_primary') and entity.get('identity_id'):
+            enemy = self._enemy_section(request)
+            if enemy.availability in {'available', 'partial'}:
+                sections_by_kind['enemy'] = enemy
+                default_kinds.append('enemy')
         enrichment_reader = getattr(self.search_service.repository, "enrichments_for_entity", None)
         if not self.is_public_profile and callable(enrichment_reader):
             for raw in enrichment_reader(request.entity_id):

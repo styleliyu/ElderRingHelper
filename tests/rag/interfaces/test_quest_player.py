@@ -40,6 +40,9 @@ def test_player_switch_is_strict_boolean(tmp_path, value):
         load_config(config)
 
 
-def test_old_profile_defaults_player_off():
+def test_player_is_enabled_only_in_authorized_local_profile(tmp_path):
     assert load_config(ROOT / "config/rag/public-demo.toml").ui.quest_player_enabled is False
-    assert load_config(ROOT / "config/rag/local-full.toml").ui.quest_player_enabled is False
+    assert load_config(ROOT / "config/rag/local-full.toml").ui.quest_player_enabled is True
+    legacy = tmp_path / 'legacy.toml'
+    legacy.write_text((ROOT / 'config/rag/local-full.toml').read_text(encoding='utf-8').replace('quest_player_enabled = true', ''), encoding='utf-8')
+    assert load_config(legacy).ui.quest_player_enabled is False

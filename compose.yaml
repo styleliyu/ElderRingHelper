@@ -42,6 +42,8 @@ services:
       - "${ELDEN_RAG_ARTIFACTS_HOST_PATH:-./demo/public_data}:/app/artifacts/rag:ro"
       - "${ELDEN_RAG_DETAIL_HOST_PATH:-./demo/public_data}:/app/artifacts/detail-v2:ro"
       - "${ELDEN_RAG_DATA_HOST_PATH:-./demo/public_data}:/app/data:ro"
+      # Anonymous reports use an independent private store, never the RAG DB.
+      - "${ELDEN_RAG_FEEDBACK_HOST_PATH:-./artifacts/feedback}:/app/artifacts/feedback:rw"
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777
