@@ -839,24 +839,26 @@ function enemy(section: DetailSection): HTMLElement {
   const stats = Array.isArray(section.data.stats) ? section.data.stats as EnemyStat[] : [];
   if (!stats.length) return shell;
   shell.append(element("p", "muted", "基础参考值。区域、周目、联机、战斗中效果与异常重复触发尚未核验，不能作为最终实战数值。"));
-  if (section.context.game_version) shell.append(element("p", "detail-tag", `版本 ${section.context.game_version} · PVE`));
+  const phaseLabels: Record<string, string> = {
+    boss_phase_1: "第一阶段", boss_phase_2: "第二阶段", beast_clergyman: "野兽祭司",
+    black_blade: "黑剑", blade_of_miquella: "第一阶段 · 米凯拉的锋刃", goddess_of_rot: "第二阶段 · 腐败女神",
+    first_elden_lord_phase_1: "第一阶段 · 葛孚雷", hoarah_loux: "第二阶段 · 荷莱·露",
+    first_elden_lord_phase_2: "黄金幻影 · 葛孚雷",
+  };
   const selected = element("div", "mechanic-list");
   const show = (stat: EnemyStat): void => {
     const card = element("article", "mechanic-card");
     const context = element("dl", "detail-stat-grid");
-    const phaseLabels: Record<string, string> = {
-      boss_phase_1: "第一阶段", boss_phase_2: "第二阶段", beast_clergyman: "野兽祭司",
-      black_blade: "黑剑", blade_of_miquella: "米凯拉的锋刃", goddess_of_rot: "腐败女神",
-    };
     addDefinition(context, "词条形态", stat.phase ? phaseLabels[stat.phase] ?? "当前词条形态" : "尚未核验");
     addDefinition(context, "周目", stat.cycle === null ? "尚未核验" : String(stat.cycle));
     addDefinition(context, "联机", stat.multiplayer ?? "尚未核验");
     addDefinition(context, "区域", "名称与适用条件尚未核验");
     card.append(context);
     const grid = element("dl", "detail-stat-grid");
-    addDefinition(grid, "基础血量", stat.hp ?? "尚未核验", stat.hp === null ? "" : " HP");
+    addDefinition(grid, stat.hp_shared ? "共用血量基础值" : "基础血量", stat.hp ?? "尚未核验", stat.hp === null ? "" : " HP");
     addDefinition(grid, "基础架势", stat.stance ?? "尚未核验", stat.stance === null ? "" : " 点");
     card.append(grid);
+    if (stat.hp_shared) card.append(element("p", "muted", "两个阶段共用血条，此值不是进入该阶段时的剩余血量。"));
     equipmentGroup(card, "伤害减伤", stat.damage_negation, "%");
     const resistance = element("section", "mechanic-group");
     resistance.append(element("h4", undefined, "基础异常抗性阈值"));
@@ -872,10 +874,10 @@ function enemy(section: DetailSection): HTMLElement {
   };
   if (stats.length > 1) {
     const label = element("label", "detail-condition");
-    label.append(element("span", undefined, "数值变体"));
+    label.append(element("span", undefined, "阶段与形态"));
     const select = element("select");
-    stats.forEach((_, index) => {
-      const option = element("option", undefined, `变体 ${index + 1} · 区域尚未核验`);
+    stats.forEach((stat, index) => {
+      const option = element("option", undefined, stat.phase && phaseLabels[stat.phase] ? phaseLabels[stat.phase] : `形态 ${index + 1}`);
       option.value = String(index);
       select.append(option);
     });
@@ -977,7 +979,7 @@ function geography(section: DetailSection): HTMLElement {
     figure.append(frame, element("figcaption", "muted", (text(mapImage?.caption)?.split(" · ")[0] ?? "地点位置") + " · 红圈标记位置"));
     shell.append(figure);
   }
-  const labels: Record<string, string> = { region: "所属地区", contains: "区域内地点", item: "这里的物品", location: "获取地点", quest: "相关人物支线" };
+  const labels: Record<string, string> = { region: "所属地区", contains: "区域内地点", item: "这里的物品", location: "相关地点", quest: "相关人物支线", enemy: "这里的敌人" };
   const links = records(section.data?.links);
   for (const [relation, heading] of Object.entries(labels)) {
     const group = links.filter(link => link.relation === relation);

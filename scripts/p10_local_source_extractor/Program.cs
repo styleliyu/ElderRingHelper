@@ -19,6 +19,11 @@ if (args[0] == "extract") {
     Extract(library, libraryRoot, Path.GetFullPath(args[2]), Path.GetFullPath(args[3]), Path.GetFullPath(args[4]));
     return;
 }
+if (args[0] == "inspect") {
+    if (args.Length != 6) throw new ArgumentException("inspect <library-root> <game-root> <destination> <warp-parameter> <comma-separated-maps>");
+    Extract(library, libraryRoot, Path.GetFullPath(args[2]), Path.GetFullPath(args[3]), Path.GetFullPath(args[4]), args[5].Split(',').ToHashSet());
+    return;
+}
 if (args[0] == "param") {
     if (args.Length != 5) throw new ArgumentException("param <library-root> <parameter> <definition> <destination>");
     if (File.Exists(args[4])) throw new IOException("destination exists");
@@ -80,7 +85,7 @@ static object Position(object part) {
     return new { x = Convert.ToSingle(Get(value, "X")), y = Convert.ToSingle(Get(value, "Y")), z = Convert.ToSingle(Get(value, "Z")) };
 }
 static void Emit(StreamWriter stream, object value) => stream.WriteLine(JsonSerializer.Serialize(value));
-static void Extract(Assembly library, string libraryRoot, string gameRoot, string destination, string warpParameter) {
+static void Extract(Assembly library, string libraryRoot, string gameRoot, string destination, string warpParameter, HashSet<string>? inspectMaps = null) {
     if (Directory.Exists(destination)) throw new IOException("destination exists");
     Directory.CreateDirectory(destination);
     // The separate sd archives contain sound; these archives carry maps/scripts.
@@ -128,6 +133,7 @@ static void Extract(Assembly library, string libraryRoot, string gameRoot, strin
     using var assets = new StreamWriter(Path.Combine(destination, "asset-manifest.jsonl"), false, new System.Text.UTF8Encoding(false));
     using var errors = new StreamWriter(Path.Combine(destination, "parse-errors.jsonl"), false, new System.Text.UTF8Encoding(false));
     using var healthbars = new StreamWriter(Path.Combine(destination, "boss-healthbars.jsonl"), false, new System.Text.UTF8Encoding(false));
+    using var inspection = inspectMaps == null ? null : new StreamWriter(Path.Combine(destination, "raw-instructions.jsonl"), false, new System.Text.UTF8Encoding(false));
     var streams = archives.ToDictionary(name => name, name => new FileStream(ArchivePath(name, ".bdt"), FileMode.Open, FileAccess.Read, FileShare.Read));
     var eventSources = new Dictionary<string, (object emevd, string path, string hash)>();
     string[] LinkedMaps(object emevd) {
@@ -156,6 +162,7 @@ static void Extract(Assembly library, string libraryRoot, string gameRoot, strin
     try {
         int count = 0;
         foreach (var item in names.OrderBy(p => p.Value)) {
+            if (inspectMaps != null && !inspectMaps.Contains(Path.GetFileName(item.Value).Split('.')[0])) continue;
             if (!files.TryGetValue(item.Key, out var value)) continue;
             byte[] data = (byte[])value.entry.GetType().GetMethod("ReadFile")!.Invoke(value.entry, new object[] { streams[value.archive] })!;
             string assetHash = Hash(data);
@@ -175,6 +182,8 @@ static void Extract(Assembly library, string libraryRoot, string gameRoot, strin
                     foreach (object enemy in Items(Get(parts, "Enemies"))) Emit(enemies, new {
                         map_id = mapId, part = Get(enemy, "Name"), npc_param_id = Get(enemy, "NPCParamID"),
                         entity_id = Get(enemy, "EntityID"), talk_id = Get(enemy, "TalkID"),
+                        entity_groups = enemy.GetType().GetProperty("EntityGroupIDs")?.GetValue(enemy),
+                        chara_init_id = enemy.GetType().GetProperty("CharaInitID")?.GetValue(enemy),
                         position = Position(enemy), asset_path = item.Value, asset_sha256 = assetHash
                     });
                     var partPositions = Items(Get(parts, "Assets")).Concat(Items(Get(parts, "Enemies")))
@@ -222,6 +231,12 @@ static void Extract(Assembly library, string libraryRoot, string gameRoot, strin
                         for (int index = 0; index < instructions.Length; index++) {
                             object instruction = instructions[index];
                             int bank = Convert.ToInt32(Get(instruction, "Bank")), id = Convert.ToInt32(Get(instruction, "ID"));
+                            if (inspection != null) Emit(inspection, new {
+                                map_id = mapId, event_id = Get(ev, "ID"), instruction_index = index, bank, instruction_id = id,
+                                arguments = Convert.ToBase64String((byte[])Get(instruction, "ArgData")),
+                                parameters = Items(Get(ev, "Parameters")).Where(p => Convert.ToInt32(Get(p, "InstructionIndex")) == index)
+                                    .Select(p => new { target = Get(p, "TargetStartByte"), source = Get(p, "SourceStartByte"), length = Get(p, "ByteCount") }).ToArray(),
+                                asset_path = item.Value, asset_sha256 = assetHash });
                             if (bank == 2000 && (id == 0 || id == 6)) Emit(initializers, new {
                                 map_id = mapId, event_id = Get(ev, "ID"), instruction_index = index, bank, instruction_id = id,
                                 arguments = Convert.ToBase64String((byte[])Get(instruction, "ArgData")),

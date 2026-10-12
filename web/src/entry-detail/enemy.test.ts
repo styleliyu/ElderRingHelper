@@ -29,12 +29,24 @@ describe("enemy details", () => {
     const node = render([stat, { ...stat, variant_id: "npc:124", hp: 321 }]);
     expect(node.querySelectorAll(".mechanic-card")).toHaveLength(1);
     const select = node.querySelector("select")!;
-    expect(select.closest("label")?.textContent).toContain("数值变体");
+    expect(select.closest("label")?.textContent).toContain("阶段与形态");
     select.value = "1";
     select.dispatchEvent(new Event("change"));
     expect(node.textContent).toContain("321 HP");
     expect(node.textContent).not.toContain("0 HP");
     expect(node.querySelectorAll(".mechanic-card")).toHaveLength(1);
+  });
+  it("keeps Godfrey and Hoarah Loux as phases of one boss with a shared health bar", () => {
+    const node = render([{ ...stat, phase: "first_elden_lord_phase_1", hp_shared: true, hp: 3186 },
+      { ...stat, phase: "hoarah_loux", hp_shared: true, hp: 3186 }]);
+    const select = node.querySelector("select")!;
+    expect([...select.options].map(option => option.textContent)).toEqual(["第一阶段 · 葛孚雷", "第二阶段 · 荷莱·露"]);
+    expect(node.textContent).toContain("共用血量基础值");
+    expect(node.textContent).toContain("不是进入该阶段时的剩余血量");
+    select.value = "1";
+    select.dispatchEvent(new Event("change"));
+    expect(node.querySelector(".mechanic-card")?.textContent).toContain("第二阶段 · 荷莱·露");
+    expect(node.textContent).not.toContain("版本 1.17.1");
   });
   it("renders sources as text and rejects unknown projections", () => {
     const node = render([{ ...stat, multiplayer: "<img src=x onerror=alert(1)>" }]);

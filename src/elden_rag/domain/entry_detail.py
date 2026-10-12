@@ -277,6 +277,7 @@ class EnemyStat(DetailModel):
     multiplayer: str | None = None
     regions: tuple[str, ...] = ()
     hp: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    hp_shared: bool = False
     stance: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     damage_negation: dict[str, float | None]
     resistances: dict[str, EnemyResistance]
@@ -701,7 +702,7 @@ class DetailSectionBase(DetailModel):
 class PlaceLink(DetailModel):
     entity_id: str = Field(pattern=r"^er:[^:]+:.+$|^demo:[^:]+:.+$")
     name: str = Field(min_length=1)
-    relation: Literal["region", "contains", "item", "location", "quest"]
+    relation: Literal["region", "contains", "item", "location", "quest", "enemy"]
     note: str | None = None
 
 

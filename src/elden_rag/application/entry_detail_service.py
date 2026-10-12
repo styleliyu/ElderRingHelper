@@ -988,6 +988,9 @@ class EntryDetailService:
                 stats.append(EnemyStat.model_validate({**row, "source_refs": self._source_refs(row)}))
         if not stats:
             return EnemySection(availability="no_data", context=context, reason="enemy projection contains no variants")
+        phase_order = {'first_elden_lord_phase_1': 0, 'hoarah_loux': 1,
+                       'blade_of_miquella': 0, 'goddess_of_rot': 1, 'boss_phase_1': 0, 'boss_phase_2': 1}
+        stats.sort(key=lambda row: phase_order.get(row.phase, 2))
         sources = self._sources_for_rows(selected)
         return EnemySection(availability="partial", context=self._context(request, selected[0], sources),
             data=EnemyData(stats=tuple(stats)), source_refs=sources,

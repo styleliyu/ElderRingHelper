@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "reviews": [
+    {
+      "entity_id": "er:npc:902120000",
+      "map_id": "m15_00_00_00",
+      "event_id": 15002810,
+      "bar_index": 72,
+      "body": 15000800,
+      "health_owner": 15000800,
+      "phase": "blade_of_miquella",
+      "review_scope": "Original phase-to-instance base reference only; dynamic effects and phase remaining HP are not calculated."
+    },
+    {
+      "entity_id": "er:npc:902120001",
+      "map_id": "m15_00_00_00",
+      "event_id": 15002811,
+      "bar_index": 16,
+      "body": 15000800,
+      "health_owner": 15000800,
+      "phase": "goddess_of_rot",
+      "review_scope": "Original phase-to-instance base reference only; dynamic effects and phase remaining HP are not calculated."
+    },
+    {
+      "entity_id": "er:npc:902130002",
+      "map_id": "m11_00_00_00",
+      "event_id": 11002810,
+      "bar_index": 48,
+      "body": 11000800,
+      "health_owner": 11000800,
+      "phase": "boss_phase_1",
+      "review_scope": "Original phase-to-instance base reference only; dynamic effects and phase remaining HP are not calculated."
+    },
+    {
+      "entity_id": "er:npc:902130003",
+      "map_id": "m11_00_00_00",
+      "event_id": 11002811,
+      "bar_index": 8,
+      "body": 11000800,
+      "health_owner": 11000800,
+      "phase": "boss_phase_2",
+      "review_scope": "Original phase-to-instance base reference only; dynamic effects and phase remaining HP are not calculated."
+    },
+    {
+      "entity_id": "er:npc:904720000",
+      "map_id": "m11_05_00_00",
+      "event_id": 11052810,
+      "bar_index": 54,
+      "body": 11050801,
+      "health_owner": 11050800,
+      "phase": "first_elden_lord_phase_1",
+      "review_scope": "Original phase-to-instance base reference only; dynamic effects and phase remaining HP are not calculated.",
+      "proof": [
+        {
+          "index": 38,
+          "bank": 2004,
+          "id": 5,
+          "arguments": [
+            11050801,
+            1
+          ]
+        },
+        {
+          "index": 52,
+          "bank": 2004,
+          "id": 33,
+          "arguments": [
+            11050801,
+            11050800
+          ]
+        }
+      ],
+      "shared_hp": true
+    },
+    {
+      "entity_id": "er:npc:904720001",
+      "map_id": "m11_05_00_00",
+      "event_id": 11052811,
+      "bar_index": 21,
+      "body": 11050800,
+      "health_owner": 11050800,
+      "phase": "hoarah_loux",
+      "review_scope": "Original phase-to-instance base reference only; dynamic effects and phase remaining HP are not calculated.",
+      "proof": [
+        {
+          "index": 10,
+          "bank": 2004,
+          "id": 5,
+          "arguments": [
+            11050801,
+            0
+          ]
+        },
+        {
+          "index": 13,
+          "bank": 2004,
+          "id": 5,
+          "arguments": [
+            11050800,
+            1
+          ]
+        }
+      ],
+      "shared_hp": true
+    }
+  ]
+}

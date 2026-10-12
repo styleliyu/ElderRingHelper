@@ -271,6 +271,7 @@ export interface EnemyStat {
   multiplayer: string | null;
   regions: string[];
   hp: number | null;
+  hp_shared?: boolean;
   stance: number | null;
   damage_negation: Record<string, number | null>;
   resistances: Record<string, { state: "known" | "immune" | "unknown"; threshold: number | null }>;
