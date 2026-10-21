@@ -3,6 +3,7 @@ import type { AnsweringSettingsResponse, HealthResponse } from "./api/types";
 import { createStatePanel, type ViewState } from "./components/state-panel";
 import { viewStateFixtures } from "./fixtures/view-states";
 import { mountEntryDetailPage } from "./entry-detail/page";
+import { mountCharactersPage } from "./characters/page";
 import { mountIntegrationsPage } from "./integrations/page";
 import { applyRouteRedirect, resolveRoute, type Route } from "./router";
 import { mountSearchPage } from "./search/page";
@@ -45,6 +46,12 @@ function routeTitle(route: Route): { eyebrow: string; title: string; lede: strin
         title: "词条资料",
         lede: "查看效果、数值、获取方式与可核查的依据。",
       };
+    case "characters":
+      return {
+        eyebrow: "交界地人物",
+        title: "人物与关系星图。",
+        lede: "浏览本体和 DLC 候选，沿已审核关系探索剧情线索。",
+      };
     case "integrations":
       return {
         eyebrow: "EVIDENCE-FIRST CHAT",
@@ -73,6 +80,12 @@ function placeholderState(route: Route): ViewState {
         kind: "restricted",
         title: "详情渲染器尚未启用",
         message: "当前仅验证入口与实体 ID 路由，详情数据不会在壳层被猜测补齐。",
+      };
+    case "characters":
+      return {
+        kind: "empty",
+        title: "人物目录尚未接入",
+        message: "当前无法显示关系资料。",
       };
     case "integrations":
       return {
@@ -172,6 +185,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     nav.setAttribute("aria-label", "主导航");
     nav.append(
       navLink("#/search", "搜索", route.kind === "search"),
+      navLink("#/characters", "人物", route.kind === "characters"),
       navLink("#/integrations", "问答", route.kind === "integrations"),
     );
 
@@ -272,6 +286,15 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         returnToQuest: history.state?.p10QuestOrigin ? () => history.back() : undefined,
         returnToSearch: () => {
           history.pushState({ p10Navigation: ++navigationId, p10Search: lastSearchPosition }, "", `${location.pathname}${location.search}${lastSearchHash}`);
+          render();
+        },
+      });
+    } else if (route.kind === "characters") {
+      disposePage = mountCharactersPage(content, {
+        api,
+        query: route.query,
+        navigate: (hash) => {
+          history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}${hash}`);
           render();
         },
       });

@@ -5,7 +5,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 import re
 from typing import Any
+import unicodedata
 
+from elden_rag.domain.character_directory import (
+    CharacterDirectory,
+    CharacterDirectoryCoverage,
+    CharacterDirectoryNode,
+    CharacterDirectoryRequest,
+)
 from elden_rag.domain.entry_detail import DetailSourceRef
 from elden_rag.domain.relation_graph import (
     RELATION_GRAPH_SCHEMA_VERSION,
@@ -42,6 +49,7 @@ class RelationGraphService:
     DEFAULT_LIMIT = 50
     MAX_LIMIT = 200
     _WINDOWS_PATH = re.compile(r"(?i)(?<![\w])(?:[a-z]:[\\/]|\\\\)[^\s\"']+")
+    FROZEN_CANDIDATE_COUNT = 484
     RELATION_TYPES = frozenset({
         "same_identity", "child_of", "sibling_of", "spouse_of", "serves",
         "mentor_of", "hostile_to", "quest_associated_with",
@@ -188,7 +196,157 @@ class RelationGraphService:
             coverage=coverage,
         )
 
+    def get_character_directory(
+        self,
+        request: CharacterDirectoryRequest | Mapping[str, Any] | None = None,
+    ) -> CharacterDirectory:
+        """Page the current build's candidates without inventing review results."""
 
+        if request is None:
+            normalized = CharacterDirectoryRequest()
+        elif isinstance(request, CharacterDirectoryRequest):
+            normalized = request
+        else:
+            normalized = CharacterDirectoryRequest.model_validate(request)
+        if normalized.relation_type is not None and normalized.relation_type not in self.RELATION_TYPES:
+            raise ValueError("unknown relation type")
+
+        candidate_query = getattr(self.repository, "character_directory_candidates", None)
+        if callable(candidate_query):
+            rows = tuple(candidate_query())
+        else:
+            rows = tuple(
+                row for row in self.repository.iter_entities()
+                if row.get("entity_type") in {"character", "boss", "creature"}
+            )
+        candidates = {
+            str(row["entity_id"]): row
+            for row in rows
+            if row.get("entity_id") and (row.get("name_zh") or row.get("name_en"))
+        }
+        review_query = getattr(self.repository, "character_directory_reviews", None)
+        reviews = review_query() if callable(review_query) else {}
+        if not isinstance(reviews, Mapping):
+            reviews = {}
+        adjacency = self._adjacency(tuple(sorted(candidates))) if candidates else {}
+        relations: dict[str, dict[str, Any]] = {}
+        incident: dict[str, set[str]] = {entity_id: set() for entity_id in candidates}
+        for entity_id, relation_rows in adjacency.items():
+            if entity_id not in candidates:
+                continue
+            for row in relation_rows:
+                relation_id = self._safe_text(row.get("relationship_id"))
+                source = self._safe_text(row.get("source_entity_id"))
+                target = self._safe_text(row.get("target_entity_id"))
+                if not relation_id or source not in candidates or target not in candidates:
+                    continue
+                relations[relation_id] = row
+                incident[source].add(relation_id)
+                incident[target].add(relation_id)
+
+        name_filter = self._normalise_name(normalized.name)
+        selected: list[CharacterDirectoryNode] = []
+        for entity_id, row in candidates.items():
+            entity_type = str(row["entity_type"])
+            is_dlc = bool(row.get("is_dlc"))
+            if normalized.scope == "base" and is_dlc:
+                continue
+            if normalized.scope == "dlc" and not is_dlc:
+                continue
+            if normalized.entity_type != "all" and entity_type != normalized.entity_type:
+                continue
+            names = f"{row.get('name_zh') or ''} {row.get('name_en') or ''}"
+            if name_filter and name_filter not in self._normalise_name(names):
+                continue
+            relation_ids = incident[entity_id]
+            if normalized.relation_type and not any(
+                relations[relation_id].get("relationship_type") == normalized.relation_type
+                for relation_id in relation_ids
+            ):
+                continue
+            selected.append(CharacterDirectoryNode(
+                entity_id=entity_id,
+                entity_type=entity_type,
+                name_zh=self._safe_text(row.get("name_zh")),
+                name_en=self._safe_text(row.get("name_en")),
+                is_dlc=is_dlc,
+                classification=(reviews.get(entity_id) or {}).get("classification"),
+                classification_review="reviewed" if (reviews.get(entity_id) or {}).get("classification") else "pending",
+                relation_review=(reviews.get(entity_id) or {}).get("relation_review", "pending"),
+                relation_review_result=(reviews.get(entity_id) or {}).get("relation_review_result"),
+                relation_review_note=self._safe_text((reviews.get(entity_id) or {}).get("relation_review_note")),
+                reviewed_edge_count=len(relation_ids),
+            ))
+
+        binding = filter_hash({
+            "schema_version": "character-directory-v1",
+            "scope": normalized.scope,
+            "entity_type": normalized.entity_type,
+            "name": name_filter,
+            "relation_type": normalized.relation_type,
+            "profile": self.profile,
+        })
+        page = paginate(
+            selected,
+            limit=normalized.limit,
+            cursor=normalized.cursor,
+            build_id=self.build_id,
+            filter_hash_value=binding,
+            group="character_directory",
+            key=lambda node: (node.entity_id,),
+        )
+        page_ids = {node.entity_id for node in page.items}
+        edges: list[RelationGraphEdge] = []
+        for relation_id, row in sorted(relations.items()):
+            source = str(row["source_entity_id"])
+            target = str(row["target_entity_id"])
+            if (
+                source in page_ids
+                and target in page_ids
+                and (
+                    normalized.relation_type is None
+                    or row.get("relationship_type") == normalized.relation_type
+                )
+            ):
+                try:
+                    edges.append(self._edge(row, depth=1, path=(source, target)))
+                except (TypeError, ValueError) as exc:
+                    raise RelationGraphDataError(
+                        f"reviewed relationship cannot be projected: {relation_id}"
+                    ) from exc
+
+        coverage = CharacterDirectoryCoverage(
+            frozen_candidate_count=self.FROZEN_CANDIDATE_COUNT,
+            available_candidate_count=len(candidates),
+            classification_reviewed_count=sum(
+                bool((reviews.get(entity_id) or {}).get("classification")) for entity_id in candidates
+            ),
+            relation_reviewed_count=sum(
+                (reviews.get(entity_id) or {}).get("relation_review") == "reviewed"
+                for entity_id in candidates
+            ),
+            reviewed_relation_count=self._reviewed_relation_count(default=len(relations)),
+            note=(
+                "冻结清单有484个候选；分类和逐项审阅结论分别计数。"
+                "当前仅显示已有证据的审核关系，无边或未知不代表没有剧情关联。"
+                "审阅结论有记录不代表全部剧情关系已穷尽。"
+            ),
+        )
+        return CharacterDirectory(
+            build_id=self.build_id,
+            profile=self.profile,
+            nodes=tuple(page.items),
+            edges=tuple(edges),
+            total_nodes=page.total,
+            limit=normalized.limit,
+            next_cursor=page.next_cursor,
+            truncated=page.next_cursor is not None,
+            coverage=coverage,
+        )
+
+    @staticmethod
+    def _normalise_name(value: str | None) -> str:
+        return " ".join(unicodedata.normalize("NFKC", value or "").casefold().split())
 
     get_entry_graph = get_graph
     get_relation_graph = get_graph

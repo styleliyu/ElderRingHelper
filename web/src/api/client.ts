@@ -73,6 +73,10 @@ export class ApiClient {
     return this.request<T>("/v1/catalog", { method: "POST", body: JSON.stringify(body), signal });
   }
 
+  characterGraph<T>(query = new URLSearchParams(), signal?: AbortSignal): Promise<T> {
+    const suffix = query.size ? `?${query.toString()}` : "";
+    return this.request<T>(`/v1/characters/graph${suffix}`, { signal });
+  }
 
   randomEntry(excludeEntityId?: string, signal?: AbortSignal): Promise<{
     status: "found" | "empty"; entity_id: string | null; build_id: string;

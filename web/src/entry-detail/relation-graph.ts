@@ -1,7 +1,7 @@
 import type cytoscape from "cytoscape";
 import type { Core, ElementDefinition, EventObject } from "cytoscape";
 
-import type { RelationGraphResponse } from "../api/types";
+import type { CharacterDirectoryResponse, RelationGraphResponse } from "../api/types";
 
 export interface GraphSelection {
   kind: "node" | "edge";
@@ -39,7 +39,7 @@ async function loadCytoscape(): Promise<typeof cytoscape> {
   return ("default" in module ? module.default : module) as typeof cytoscape;
 }
 
-function elements(response: RelationGraphResponse): ElementDefinition[] {
+function elements(response: RelationGraphResponse | CharacterDirectoryResponse): ElementDefinition[] {
   return [
     ...response.nodes.map((node) => ({
       group: "nodes" as const,
@@ -67,7 +67,7 @@ function elements(response: RelationGraphResponse): ElementDefinition[] {
 
 export async function createRelationGraph(
   container: HTMLElement,
-  response: RelationGraphResponse,
+  response: RelationGraphResponse | CharacterDirectoryResponse,
   onSelect: (selection: GraphSelection) => void,
   loader: CytoscapeLoader = loadCytoscape,
 ): Promise<RelationGraphController> {

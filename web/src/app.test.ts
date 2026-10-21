@@ -125,7 +125,7 @@ describe("application shell", () => {
     const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
 
     expect(root.querySelector("nav")?.getAttribute("aria-label")).toBe("主导航");
-    expect([...root.querySelectorAll(".site-nav a")].map((link) => link.textContent)).toEqual(["搜索", "问答"]);
+    expect([...root.querySelectorAll(".site-nav a")].map((link) => link.textContent)).toEqual(["搜索", "人物", "问答"]);
     expect(root.querySelector(".random-exploration")).toBeNull();
     expect(root.querySelector(".settings-orb")).not.toBeNull();
     expect(root.querySelectorAll("[data-state]")).toHaveLength(5);

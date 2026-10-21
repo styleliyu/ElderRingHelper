@@ -306,6 +306,16 @@ h2 { margin-bottom: var(--space-2); font: 600 1.2rem/1.25 var(--font-display); }
 .relation-graph-canvas { width: 100%; height: clamp(22rem, 55vw, 32rem); overflow: hidden; border: 1px solid var(--color-line); border-radius: var(--radius-sm); background: var(--color-canvas); }
 .graph-legend { margin: 0; color: var(--color-muted); font-size: 0.8rem; }
 .relation-graph-keys { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.character-filters { display: grid; grid-template-columns: minmax(12rem, 2fr) repeat(3, minmax(8rem, 1fr)) auto; gap: var(--space-2); margin-block: var(--space-4); }
+.character-filters input, .character-filters select { min-width: 0; min-height: 2.7rem; padding: 0.55rem 0.7rem; border: 1px solid var(--color-line); border-radius: var(--radius-sm); background: var(--color-canvas); color: var(--color-text); }
+.character-results { display: grid; gap: var(--space-4); }
+.character-directory-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: var(--space-3); }
+.character-directory-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 1px solid var(--color-line); border-radius: var(--radius-sm); background: var(--color-canvas); }
+.character-directory-card .muted { margin: 0; overflow-wrap: anywhere; }
+.character-directory-graph { display: grid; gap: var(--space-2); }
+.character-directory-graph[hidden], .character-directory-list[hidden] { display: none; }
+@media (max-width: 780px) { .character-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } .character-filters input { grid-column: 1 / -1; } }
+@media (max-width: 420px) { .character-filters { grid-template-columns: minmax(0, 1fr); } .character-filters input { grid-column: auto; } }
 .graph-key { min-height: 2.3rem; padding: 0.4rem 0.7rem; border: 1px solid var(--color-line); border-radius: 999px; background: var(--color-surface-raised); color: var(--color-ink); cursor: pointer; }
 .graph-key--plot_inference { border-style: dashed; border-color: var(--color-restricted); }
 .graph-selection { min-height: 3rem; padding: var(--space-3); border-left: 0.25rem solid var(--color-focus); background: var(--color-canvas); overflow-wrap: anywhere; }

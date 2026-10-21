@@ -63,6 +63,7 @@ from elden_rag.domain.entry_detail import (
     EntryDetailResponse,
 )
 from elden_rag.domain.relation_graph import RelationGraph, RelationGraphRequest
+from elden_rag.domain.character_directory import CharacterDirectory, CharacterDirectoryRequest
 from elden_rag.retrieval import SearchRequest as DomainSearchRequest
 from elden_rag.retrieval import StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
@@ -745,6 +746,22 @@ class KnowledgeFacade:
     get_relation_graph = get_entry_graph
     get_graph = get_entry_graph
 
+    def get_character_directory(
+        self,
+        request: CharacterDirectoryRequest | Mapping[str, Any] | None = None,
+    ) -> CharacterDirectory:
+        try:
+            normalized = (
+                request if isinstance(request, CharacterDirectoryRequest)
+                else CharacterDirectoryRequest.model_validate(request or {})
+            )
+        except Exception as exc:
+            raise self._map_exception(exc) from None
+        graph_service = self._require_relation_graph_service()
+        return self._invoke(
+            lambda: graph_service.get_character_directory(normalized),
+            expected_build_id=self._projection_build_id(graph_service),
+        )
 
     def _require_crafting_service(self) -> CraftingService:
         if self._crafting_service is None:

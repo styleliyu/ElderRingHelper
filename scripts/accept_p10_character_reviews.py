@@ -1,4 +1,4 @@
-"""Historical data review checks; standalone directory checks live on the graph branch."""
+"""Check the isolated P10 character review build and its public/legacy boundaries."""
 
 from __future__ import annotations
 
@@ -16,6 +16,20 @@ from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _all_nodes(service: RelationGraphService) -> tuple[str, ...]:
+    ids: list[str] = []
+    cursor = None
+    while True:
+        page = service.get_character_directory({"limit": 100, "cursor": cursor})
+        ids.extend(node.entity_id for node in page.nodes)
+        if page.next_cursor is None:
+            break
+        cursor = page.next_cursor
+    if len(ids) != 484 or len(set(ids)) != 484:
+        raise AssertionError("directory pagination does not preserve 484 unique candidates")
+    return tuple(ids)
 
 
 def main() -> int:
@@ -37,8 +51,19 @@ def main() -> int:
         parser.error(f"report already exists: {args.report}")
     with DetailReadOnlyRepository.open_manifest(args.manifest) as repository:
         service = RelationGraphService(repository)
+        nodes = _all_nodes(service)
+        page = service.get_character_directory({"limit": 200})
+        coverage = page.coverage
+        if (
+            coverage.available_candidate_count != 484
+            or coverage.classification_reviewed_count != 484
+            or coverage.relation_reviewed_count != 484
+            or coverage.reviewed_relation_count != 76
+            or coverage.status != "incomplete"
+        ):
+            raise AssertionError("character review counts or incomplete status differ")
         reviews = repository.character_directory_reviews()
-        if len(reviews) != 484 or repository.relation_count() != 76 or any(
+        if set(reviews) != set(nodes) or any(
             row["relation_review"] != "reviewed" or not row["relation_review_result"]
             or not row["relation_review_note"] for row in reviews.values()
         ):
@@ -56,8 +81,13 @@ def main() -> int:
             graph = service.get_graph(row["source_entity_id"])
             if row["relationship_id"] not in {item.relationship_id for item in graph.edges}:
                 raise AssertionError(f"relationship not navigable: {row['relationship_id']}")
+        if service.get_character_directory({"relation_type": "consort_of"}).total_nodes == 0:
+            raise AssertionError("new relationship type filter is unavailable")
         facade = KnowledgeFacade(SearchService(repository, profile=Profile.LOCAL_FULL))
         with TestClient(create_app(facade=facade, mcp_enabled=False)) as client:
+            rest = client.get("/v1/characters/graph", params={"limit": 200})
+            if rest.status_code != 200 or rest.json()["coverage"]["classification_reviewed_count"] != 484:
+                raise AssertionError("reviewed classifications unavailable from REST")
             graph = client.get(f"/v1/entries/{relation_rows[0]['source_entity_id']}/relations")
             if graph.status_code != 200 or relation_rows[0]["relationship_id"] not in {
                 edge["relationship_id"] for edge in graph.json()["edges"]
@@ -72,16 +102,26 @@ def main() -> int:
 
     with DetailReadOnlyRepository.open_manifest(args.manifest, public_only=True) as repository:
         service = RelationGraphService(repository)
-        if repository.character_directory_reviews() or repository.relation_count() != 22:
-            raise AssertionError("private reviews leaked or public relation count differs")
+        public_ids = _all_nodes(service)
+        page = service.get_character_directory({"limit": 200})
+        if set(public_ids) != set(nodes) or page.coverage.reviewed_relation_count != 22:
+            raise AssertionError("public candidate set or relation boundary differs")
         if repository.get_relation(relation_rows[0]["relationship_id"]) is not None:
             raise AssertionError("local-only relationship can be read in public profile")
         for row in relation_rows:
             graph = service.get_graph(row["source_entity_id"])
             if row["relationship_id"] in {edge.relationship_id for edge in graph.edges}:
                 raise AssertionError("local-only relationship leaked into public graph")
+        public_json = page.model_dump_json()
+        if page.coverage.relation_reviewed_count != 0 or any(node.relation_review_note for node in page.nodes):
+            raise AssertionError("local review conclusions leaked into public directory")
+        if "data/sources/" in public_json or "local-game-text:" in public_json:
+            raise AssertionError("local source locator leaked into public directory")
         facade = KnowledgeFacade(SearchService(repository, profile=Profile.LOCAL_FULL))
         with TestClient(create_app(facade=facade, mcp_enabled=False)) as client:
+            rest = client.get("/v1/characters/graph", params={"limit": 200})
+            if rest.status_code != 200 or rest.json()["coverage"]["reviewed_relation_count"] != 22:
+                raise AssertionError("public REST relationship boundary differs")
             graph = client.get(f"/v1/entries/{relation_rows[0]['source_entity_id']}/relations")
             if graph.status_code != 200 or relation_rows[0]["relationship_id"] in {
                 edge["relationship_id"] for edge in graph.json()["edges"]
@@ -89,7 +129,12 @@ def main() -> int:
                 raise AssertionError("local-only relationship leaked through public REST")
 
     with DetailReadOnlyRepository.open_manifest(args.legacy_manifest) as repository:
-        if repository.relation_count() != 22 or repository.character_directory_reviews():
+        legacy_page = RelationGraphService(repository).get_character_directory()
+        if (
+            legacy_page.coverage.classification_reviewed_count != 0
+            or legacy_page.coverage.reviewed_relation_count != 22
+            or repository.character_directory_reviews()
+        ):
             raise AssertionError("legacy detail build lost compatibility")
 
     report = {
