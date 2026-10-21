@@ -37,7 +37,7 @@ class FakeRepository:
             {"entity_id": "er:item:flame", "alias": "火焰啊，赐予我力量！", "alias_type": "name_zh"},
         ]
 
-    def find_alias_matches(self, alias: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
+    def find_alias_matches(self, alias: str, *, limit: int = 100, entity_types=(), content_scope="all") -> tuple[dict[str, Any], ...]:
         normalized = " ".join(alias.casefold().split())
         rows = []
         for item in self.aliases:
@@ -45,7 +45,7 @@ class FakeRepository:
                 rows.append({**item, "entity": self.entities[item["entity_id"]]})
         return tuple(rows[:limit])
 
-    def find_name_contains(self, query: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
+    def find_name_contains(self, query: str, *, limit: int = 100, entity_types=(), content_scope="all") -> tuple[dict[str, Any], ...]:
         normalized = "".join(query.casefold().split())
         rows = []
         for entity in self.entities.values():
@@ -79,7 +79,10 @@ class FakeRepository:
         yield from values[:limit] if limit else values
 
     def iter_alias_records(self, *, limit: int | None = None):
-        values = tuple({"alias_id": str(index), **item} for index, item in enumerate(self.aliases))
+        values = tuple({"alias_id": str(index), **item,
+                        "entity_type": self.entities[item["entity_id"]]["entity_type"],
+                        "is_dlc": self.entities[item["entity_id"]]["is_dlc"]}
+                       for index, item in enumerate(self.aliases))
         yield from values[:limit] if limit else values
 
     def get_entity(self, entity_id: str):
@@ -149,7 +152,8 @@ class FakeRepository:
         )
         yield from rows[:limit] if limit else rows
 
-    def search_chunks_fts(self, match_query: str, *, limit: int = 200):
+    def search_chunks_fts(self, match_query: str, *, limit: int = 200,
+                          entity_types=(), content_scope="all", entity_ids=()):
         return (
             {
                 "chunk_id": "chunk:black-knife",
@@ -191,6 +195,18 @@ def test_exact_retriever_uses_bounded_fuzzy_alias_fallback_without_changing_iden
 
     assert [item.entity_id for item in result] == ["er:weapon:black-knife"]
     assert result[0].channel == "exact"
+    assert result[0].diagnostics["hit_channel"] == "fuzzy"
+    assert result[0].diagnostics["edit_distance"] == 1
+    assert result[0].diagnostics["fuzzy_candidate_count"] <= 256
+    assert result[0].diagnostics["admission_class"] == "competitive"
+
+
+def test_out_of_scope_exact_name_does_not_disable_in_scope_typo_recall() -> None:
+    repository = FakeRepository()
+    repository.entities["noise"] = {"entity_id": "noise", "entity_type": "armor", "is_dlc": 1}
+    repository.aliases.append({"entity_id": "noise", "alias": "Black Kife", "alias_type": "name_en"})
+    result = ExactRetriever(repository).retrieve(SearchRequest("Black Kife", entity_types=("weapon",), content_scope="base"))
+    assert [r.entity_id for r in result] == ["er:weapon:black-knife"]
     assert result[0].diagnostics["hit_channel"] == "fuzzy"
     assert result[0].diagnostics["edit_distance"] == 1
     assert result[0].diagnostics["fuzzy_candidate_count"] <= 256

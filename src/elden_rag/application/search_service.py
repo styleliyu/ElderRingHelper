@@ -776,6 +776,7 @@ class SearchService:
                     location_post_filter = bool(
                         self.hybrid_engine.config.location_entity_type_post_filter
                         and plan.intent.value == "location"
+                        and not plan.diagnostics.get("explicit_entity_types", False)
                     )
                     vector_retrieve_kwargs: dict[str, Any] = {}
                     retrieve_callable = getattr(self.vector_retriever, "retrieve", None)
@@ -1067,6 +1068,7 @@ class SearchService:
                         self.hybrid_engine is not None
                         and self.hybrid_engine.config.location_entity_type_post_filter
                         and plan.intent.value == "location"
+                        and not plan.diagnostics.get("explicit_entity_types", False)
                     )
                     else "pre_filter"
                 ),

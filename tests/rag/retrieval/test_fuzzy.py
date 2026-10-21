@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import pytest
 
 from elden_rag.retrieval import SearchRequest
 from elden_rag.retrieval.fuzzy import (
@@ -76,7 +77,9 @@ class _Repository:
         )
 
     def iter_alias_records(self):
-        yield from self.aliases
+        for row in self.aliases:
+            entity = self.entities[row["entity_id"]]
+            yield {**row, "entity_type": entity["entity_type"], "is_dlc": entity["is_dlc"]}
 
     def get_entities_many(self, entity_ids):
         return {
@@ -132,3 +135,19 @@ def test_fuzzy_index_reports_candidate_truncation_at_configured_bound() -> None:
     assert results
     assert results[0]["fuzzy_candidate_count"] == 2
     assert results[0]["fuzzy_candidate_truncated"] is True
+
+
+@pytest.mark.parametrize("boundary", ["type", "scope"])
+def test_scoped_fuzzy_budget_is_not_consumed_by_out_of_scope_aliases(boundary) -> None:
+    repository = _Repository()
+    repository.entities["noise"] = {
+        "entity_type": "armor" if boundary == "type" else "weapon", "is_dlc": 1,
+    }
+    repository.aliases = (
+        {"alias_id": "noise", "entity_id": "noise", "alias": "Black Kniff", "alias_type": "name_en"},
+        *repository.aliases,
+    )
+    index = FuzzyAliasIndex(repository, _config(max_candidates=1, max_bucket_size=1))
+    request = SearchRequest("Black Kniff", entity_types=("weapon",),
+                            content_scope="all" if boundary == "type" else "base")
+    assert [r["entity_id"] for r in index.find(request)] == ["weapon:black-knife"]

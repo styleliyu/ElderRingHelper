@@ -340,24 +340,29 @@ class ReadOnlyRepository:
                 result.append(value)
         return tuple(result)
 
-    def find_alias_matches(self, alias: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
+    def find_alias_matches(
+        self, alias: str, *, limit: int = 100,
+        entity_types: tuple[str, ...] = (), content_scope: str = "all",
+    ) -> tuple[dict[str, Any], ...]:
         """Return exact alias hits with their alias type and matched spelling."""
 
         self._validate_limit(limit)
         normalized = " ".join(unicodedata.normalize("NFKC", alias).casefold().split())
+        scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope)
         rows = self._connection.execute(
-            """
+            f"""
             SELECT a.entity_id AS matched_entity_id,
                    a.alias AS matched_alias,
                    a.alias_type AS matched_alias_type,
                    e.*
             FROM aliases AS a
-            JOIN entities AS e ON e.entity_id = a.entity_id
+            JOIN entities AS e ON e.entity_id = a.entity_id AND e.build_id = a.build_id
             WHERE a.build_id = ? AND a.normalized_alias = ?
+              {scope_sql}
             ORDER BY a.alias_type, a.entity_id, a.alias_id
             LIMIT ?
             """,
-            (self.build_id, normalized, limit),
+            (self.build_id, normalized, *scope_parameters, limit),
         ).fetchall()
         result: list[dict[str, Any]] = []
         for row in rows:
@@ -376,7 +381,8 @@ class ReadOnlyRepository:
         return tuple(result)
 
     def find_name_contains(
-        self, query: str, *, limit: int = 100
+        self, query: str, *, limit: int = 100,
+        entity_types: tuple[str, ...] = (), content_scope: str = "all",
     ) -> tuple[dict[str, Any], ...]:
         """Return bounded formal-name matches for a partial user query.
 
@@ -391,8 +397,9 @@ class ReadOnlyRepository:
         )
         if not normalized:
             return ()
+        scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope)
         rows = self._connection.execute(
-            """
+            f"""
             SELECT e.*,
                    CASE
                      WHEN replace(e.name_zh_normalized, ' ', '') = ? THEN 'name_zh'
@@ -414,6 +421,7 @@ class ReadOnlyRepository:
                 OR instr(replace(e.name_en_normalized, ' ', ''), ?) > 0
               )
               AND (? = 0 OR e.subcategory NOT IN ('arrow', 'bolt'))
+              {scope_sql}
             ORDER BY
               CASE name_match_kind WHEN 'exact' THEN 0 WHEN 'prefix' THEN 1 ELSE 2 END,
               CASE matched_name_type WHEN 'name_zh' THEN 0 ELSE 1 END,
@@ -438,6 +446,7 @@ class ReadOnlyRepository:
                 normalized,
                 normalized,
                 int(self.public_only),
+                *scope_parameters,
                 normalized,
                 normalized,
                 limit,
@@ -581,7 +590,8 @@ class ReadOnlyRepository:
         """Yield alias identity rows for deterministic structured anchoring."""
 
         sql = """
-            SELECT a.alias_id, a.entity_id, a.alias, a.normalized_alias, a.alias_type
+            SELECT a.alias_id, a.entity_id, a.alias, a.normalized_alias, a.alias_type,
+                   e.entity_type, e.is_dlc
             FROM aliases AS a
             JOIN entities AS e
               ON e.build_id = a.build_id AND e.entity_id = a.entity_id
@@ -902,7 +912,11 @@ class ReadOnlyRepository:
     def iter_acquisitions(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
         yield from self._iter_table("acquisitions", limit=limit)
 
-    def search_chunks_fts(self, match_query: str, *, limit: int = 200) -> tuple[dict[str, Any], ...]:
+    def search_chunks_fts(
+        self, match_query: str, *, limit: int = 200,
+        entity_types: tuple[str, ...] = (), content_scope: str = "all",
+        entity_ids: tuple[str, ...] = (),
+    ) -> tuple[dict[str, Any], ...]:
         """Read FTS candidates with their linked entity and BM25 diagnostic.
 
         FTS is an external-content projection, so the returned chunk is always
@@ -912,11 +926,23 @@ class ReadOnlyRepository:
         """
 
         self._validate_limit(limit)
+        scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope)
         if not isinstance(match_query, str) or not match_query.strip():
             return ()
+        # Filter linked result entities before the candidate budget, while
+        # retaining chunks whose own source type differs (e.g. dialogue).
+        clauses = ["chunks_fts MATCH ?", "(? = 0 OR c.publicly_releasable = 1)"]
+        parameters: list[Any] = [self.build_id, match_query, int(self.public_only)]
+        if scope_sql:
+            clauses.append(scope_sql.removeprefix("AND "))
+            parameters.extend(scope_parameters)
+        if entity_ids:
+            clauses.append(f"e.entity_id IN ({','.join('?' for _ in entity_ids)})")
+            parameters.extend(entity_ids)
+        parameters.append(limit)
         try:
             rows = self._connection.execute(
-                """
+                f"""
                 SELECT c.*,
                        e.entity_id AS matched_entity_id,
                        e.entity_type AS matched_entity_type,
@@ -931,12 +957,11 @@ class ReadOnlyRepository:
                        ON ce.build_id = c.build_id AND ce.chunk_id = c.chunk_id
                 LEFT JOIN entities AS e
                        ON e.build_id = ce.build_id AND e.entity_id = ce.entity_id
-                WHERE chunks_fts MATCH ?
-                  AND (? = 0 OR c.publicly_releasable = 1)
+                WHERE {' AND '.join(clauses)}
                 ORDER BY bm25(chunks_fts), c.chunk_id, COALESCE(e.entity_id, '')
                 LIMIT ?
                 """,
-                (self.build_id, match_query, int(self.public_only), limit),
+                parameters,
             ).fetchall()
         except sqlite3.Error as exc:
             raise ValueError(f"invalid FTS query: {exc}") from exc
@@ -951,6 +976,21 @@ class ReadOnlyRepository:
             values["bm25_score"] = float(row["bm25_score"])
             result.append(values)
         return tuple(result)
+
+    @staticmethod
+    def _entity_scope_sql(entity_types: tuple[str, ...], content_scope: str) -> tuple[str, tuple[Any, ...]]:
+        """Internal SQL predicates for the linked result entity alias ``e``."""
+        if content_scope not in {"all", "base", "dlc"}:
+            raise ValueError("content_scope must be all, base, or dlc")
+        clauses: list[str] = []
+        parameters: list[Any] = []
+        if entity_types:
+            clauses.append(f"e.entity_type IN ({','.join('?' for _ in entity_types)})")
+            parameters.extend(entity_types)
+        if content_scope != "all":
+            clauses.append("e.is_dlc = ?")
+            parameters.append(int(content_scope == "dlc"))
+        return ("AND " + " AND ".join(clauses) if clauses else "", tuple(parameters))
 
     def chunks_for_entity(self, entity_id: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
         self._validate_limit(limit)

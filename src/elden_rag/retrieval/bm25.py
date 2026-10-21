@@ -68,10 +68,19 @@ class BM25Retriever:
         # text chunk mentioning that name must not leak other linked forms.
         exact_anchor_ids = {
             str(match["entity_id"])
-            for match in self.repository.find_alias_matches(request.normalized_query, limit=10000)
+            for match in self.repository.find_alias_matches(
+                request.normalized_query, limit=10000,
+                entity_types=request.entity_types, content_scope=request.content_scope,
+            )
+            if (not request.entity_types or match["entity"].get("entity_type") in request.entity_types)
+            and content_scope_allows(match["entity"].get("is_dlc"), request.content_scope)
         }
         match_query = self._match_query(terms, require_all=request.require_all_terms)
-        rows = self.repository.search_chunks_fts(match_query, limit=self.max_scan_rows)
+        rows = self.repository.search_chunks_fts(
+            match_query, limit=self.max_scan_rows,
+            entity_types=request.entity_types, content_scope=request.content_scope,
+            entity_ids=tuple(sorted(exact_anchor_ids)),
+        )
         surface_terms = tuple(
             self._normalize_for_match(term)
             for term in request.normalized_query.split()

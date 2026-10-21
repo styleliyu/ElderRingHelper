@@ -49,8 +49,8 @@ def test_exact_alias_precedes_name_contains_across_categories(service, monkeypat
     target = service.repository.find_name_contains("大剑", limit=10000)[-1]
     # Verified alias fixture: an exact alternate name must win over a partial
     # official name regardless of the older fusion priority.
-    def matches(query, *, limit=100):
-        return (*original(query, limit=limit), {
+    def matches(query, *, limit=100, entity_types=(), content_scope="all"):
+        return (*original(query, limit=limit, entity_types=entity_types, content_scope=content_scope), {
             **target, "alias": query, "alias_type": "alias",
         })
     monkeypatch.setattr(service.repository, "find_alias_matches", matches)

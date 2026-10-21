@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+import pytest
 
 from elden_rag.application import SearchService
 from elden_rag.retrieval import (
@@ -213,7 +214,8 @@ class _VectorStub:
         return self.candidates
 
 
-def test_p25_location_uses_post_filter_and_keeps_semantic_candidate() -> None:
+@pytest.mark.parametrize("explicit", [False, True])
+def test_p25_location_respects_explicit_scope_and_preserves_inferred_recall(explicit) -> None:
     repository = ReadOnlyRepository.open_manifest(BUILD_ROOT / "build-manifest.json")
     config = HybridConfig.from_toml(ROOT / "config" / "rag" / "hybrid-p2_5.toml")
     evidence_id = str(repository.chunks_for_entity("er:place:640016", limit=1)[0]["evidence_id"])
@@ -237,7 +239,7 @@ def test_p25_location_uses_post_filter_and_keeps_semantic_candidate() -> None:
         response = service.search(
             SearchRequest(
                 "盖利德腐败湖沼南侧的水边地点记录是哪处",
-                entity_types=("location",),
+                entity_types=("location",) if explicit else (),
                 limit=20,
                 limit_per_group=20,
             )
@@ -248,8 +250,8 @@ def test_p25_location_uses_post_filter_and_keeps_semantic_candidate() -> None:
     ids = [item.entity_id for group in response.groups for item in group.results]
     assert "er:place:640016" in ids[:20]
     assert vector.limits == [200]
-    assert vector.calls == [{"post_filter_entity_types": True}]
-    assert response.query_plan["diagnostics"]["vector_entity_type_filter"] == "post_filter"
+    assert vector.calls == ([{}] if explicit else [{"post_filter_entity_types": True}])
+    assert response.query_plan["diagnostics"]["vector_entity_type_filter"] == ("pre_filter" if explicit else "post_filter")
 
 
 def test_p25_multi_keyword_association_route_uses_metadata_index() -> None:

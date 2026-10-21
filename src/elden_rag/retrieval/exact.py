@@ -84,11 +84,22 @@ class ExactRetriever:
         request = coerce_request(request, **kwargs)
         self._fuzzy_diagnostics = self._empty_fuzzy_diagnostics()
         aliases = list(
-            self.repository.find_alias_matches(request.normalized_query, limit=10000)
+            self.repository.find_alias_matches(
+                request.normalized_query, limit=10000,
+                entity_types=request.entity_types, content_scope=request.content_scope,
+            )
         )
         name_finder = getattr(self.repository, "find_name_contains", None)
         if callable(name_finder):
-            aliases.extend(name_finder(request.normalized_query, limit=10000))
+            aliases.extend(name_finder(
+                request.normalized_query, limit=10000,
+                entity_types=request.entity_types, content_scope=request.content_scope,
+            ))
+        aliases = [
+            match for match in aliases
+            if (not request.entity_types or match["entity"].get("entity_type") in request.entity_types)
+            and content_scope_allows(match["entity"].get("is_dlc"), request.content_scope)
+        ]
         has_exact_match = any(str(match.get("match_kind", "exact")) == "exact" for match in aliases)
         if not anchor_entity_ids and not has_exact_match and self.fuzzy_config.enabled:
             if self._fuzzy_index is None:

@@ -53,12 +53,14 @@ jobs:
             tests/rag/ingest/test_chunking.py \
             tests/rag/ingest/test_entity_linking.py \
             tests/rag/retrieval/test_embedding.py \
+            tests/rag/retrieval/test_fuzzy.py \
             tests/rag/retrieval/test_hybrid.py \
             tests/rag/retrieval/test_query_planner.py \
             tests/rag/retrieval/test_ranking.py \
             tests/rag/retrieval/test_retrievers.py \
             tests/rag/retrieval/test_vector.py \
             tests/rag/storage/test_fts.py \
+            tests/rag/storage/test_scoped_fts.py \
             tests/rag/evaluation/test_metrics.py \
             tests/rag/evaluation/test_hybrid_benchmark.py \
             tests/rag/evaluation/test_p2_evidence.py \
