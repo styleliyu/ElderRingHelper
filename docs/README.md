@@ -5,7 +5,7 @@
 ## 先读这些
 
 1. [当前项目状态](project/CURRENT-STATE.md)：当前代码/配置、最后发布记录、未完成项和按任务入口。
-2. [本轮 TASKS](changes/dataset-and-character-graph/TASKS.md)：public-demo 清理、人物图分离、可泛化检索质量升级的设计与三个轻量任务；代码未实施。[讨论归档](changes/dataset-and-character-graph/DISCUSSION.md)只保留决策来源。
+2. [本轮 TASKS](changes/dataset-and-character-graph/TASKS.md)：public-demo 清理、人物图分离、范围内检索改进的设计、实施与验收；其它质量缺口仍保留。[讨论归档](changes/dataset-and-character-graph/DISCUSSION.md)只保留决策来源。
 3. [原版与 Mod 对照方案](changes/dataset-and-character-graph/DATASETS.md)：基线、继承、身份匹配、字段变化与双向链接；尚未实现。
 4. [系统架构](architecture/OVERVIEW.md)：实际模块与数据流。
 5. [待办与未完成事项](project/BACKLOG.md)：已确认未实施、已有缺口、暂缓和待核实内容；本轮任务统一链接 TASKS，不重复拆分或排期。

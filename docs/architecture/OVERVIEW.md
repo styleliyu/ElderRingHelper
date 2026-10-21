@@ -1,6 +1,6 @@
 # 系统架构与数据流
 
-更新：2026-10-21，依据当前工作区实现整理。最新授权与缺口见 [当前状态](../project/CURRENT-STATE.md)；多数据集、Mod 对照和人物图拆分仍是 [讨论方案](../changes/dataset-and-character-graph/DISCUSSION.md)。
+更新：2026-10-22，依据当前工作区实现整理。最新授权与缺口见 [当前状态](../project/CURRENT-STATE.md)；人物图已分离，现有范围内召回已改进，见 [本轮任务](../changes/dataset-and-character-graph/TASKS.md)。多数据集和 Mod 对照仍是未来方案。
 
 ## 离线构建
 
@@ -18,7 +18,8 @@ flowchart TD
     U[Web / REST / CLI / MCP] --> I[interfaces 协议适配]
     I --> A[application 应用服务]
     A --> S[SearchService 查询规划与检索编排]
-    S --> R[精确 / 结构化 / BM25 / 可选向量]
+    S --> F[用户明确类型与本体范围]
+    F --> R[范围内精确 / 结构化 / BM25 / 可选向量]
     R --> P[融合 / 去重 / 分页 / 证据投影]
     A --> C[CatalogService 完整目录过滤与分页]
     A --> D[词条详情 / 制作 / 关系邻域]
@@ -39,15 +40,17 @@ flowchart TD
 
 当前 `local-full.toml` 开启 Hybrid，实际能否加载与资源及参数有关；不能将早期实验 `enabled=false` 写成当前系统必然只有 P1。Provider 启动配置仍默认关闭，已有临时会话入口。
 
+显式范围在有上限的候选预算前生效，最终投影仍复核；planner 推断的地点类型保留向量后置过滤保护。共享证据按关联结果实体筛选。FTS 仍使用全库统计与虚表匹配，没有创建物理类别分库。
+
 ## 模块边界
 
 `domain` 定义契约；`ingest` 处理来源；`storage` 构建和读取投影；`retrieval` 实现查询与召回；`application` 编排业务；`answering` 组织生成与审计；`interfaces` 适配协议；`evaluation` 进行离线评测与发布边界验证。
 
-前端 `web/src/` 按搜索/目录、词条详情、人物图、问答/设置和玩家进度划分。人物图页面当前仍存在；计划撤下该独立页面不等同删除所有人物资料或共享关系组件。
+前端 `web/src/` 按搜索/目录、词条详情、问答/设置和玩家进度划分。独立人物图与专用 API 已撤出 main，保留在 `codex/character-graph`；人物资料、词条关系组件和分类审核构建继续保留。
 
 ## 数据与写入边界
 
-- 本地完整与合成演示模式当前仍分离，缺失时不互相回退；后续取消 public-demo 尚未实施。
+- 产品仅支持 local-full，输入和索引路径显式提供；合成资产留在 tests/fixtures，不作为缺数据时的运行回退。public_only 资料边界和远程模型权限独立保留。
 - 反馈通过独立入口写私有 SQLite，审核不会自动改写知识库。
 - 玩家手动进度存浏览器，不回写游戏或事实库。
 - 多数据集与 Mod 必须有各自基线、身份映射和证据范围；当前没有用户切换机制，不能把未来方案写成已有能力。

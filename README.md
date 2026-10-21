@@ -4,15 +4,16 @@
 
 [当前状态](docs/project/CURRENT-STATE.md) · [文档导航](docs/README.md) · [系统架构](docs/architecture/OVERVIEW.md) · [数据集与人物图讨论](docs/changes/dataset-and-character-graph/DISCUSSION.md)
 
-本轮设计与三个轻量任务见 [TASKS.md](docs/changes/dataset-and-character-graph/TASKS.md)，待办与旧缺口见 [待办汇总](docs/project/BACKLOG.md)。当前仅编写 task 文档，代码尚未实施。
+本轮设计、实施与验收见 [TASKS.md](docs/changes/dataset-and-character-graph/TASKS.md)，其它待办与旧缺口见 [待办汇总](docs/project/BACKLOG.md)。
 
 ## 当前边界
 
 - 本地完整配置已开启 Hybrid；实际是否加载向量以启动资源及诊断为准。P2 各实验的历史通过/失败记录不代表当前 serving 配置。
 - 问答以 Evidence Bundle 为输入并执行引用审计，失败时保留结构化检索降级。启动配置默认关闭 Provider，可使用已有会话设置临时启用。
 - 人物资料、获取信息、敌人数值和真实模型质量仍有明确缺口，见当前状态；工程测试通过不等于内容全覆盖。
-- 2026-10-21 已将 public-demo 清理、人物图分离及可泛化检索质量升级转为 task 设计；2026-10-22 已开始实施，public-demo 已从运行路径撤除，人物图分离与检索改进继续进行。多数据集与 Mod 对照仍为后续方案。
-- 本轮整理仅修改文档，不创建分支、提交、推送或部署。
+- 2026-10-22 已移除 public-demo 产品模式；独立人物图撤出 main，未完成代码保留在 `codex/character-graph`，普通词条关系区块保留。
+- 检索已把已有类型/本体范围约束前置到候选预算之前，范围内召回对照改善；未知查询拒绝、内容缺口和首次模糊索引成本仍有待办。多数据集与 Mod 对照尚未实现。
+- 当前仅完成本地代码、分支和验证，不推送、不部署、不切换数据库。
 
 ## 目录
 

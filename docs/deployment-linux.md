@@ -1,6 +1,6 @@
 # Linux 服务器部署
 
-> 2026-10-21 文档整理：最近发布章节是 2026-10-12 的历史验收，本轮未重新检查服务器。2026-10-22 已开始移除 public-demo；当前部署仅支持 local-full，数据路径须显式配置。先核对 [当前状态](project/CURRENT-STATE.md) 和 [讨论边界](changes/dataset-and-character-graph/DISCUSSION.md)；本轮没有部署授权。
+> 2026-10-21 文档整理：最近发布章节是 2026-10-12 的历史验收，本轮未重新检查服务器。2026-10-22 已开始移除 public-demo；本地代码的部署配置仅支持 local-full，数据路径须显式配置。先核对 [当前状态](project/CURRENT-STATE.md) 和 [讨论边界](changes/dataset-and-character-graph/DISCUSSION.md)；本轮没有部署授权。
 
 ## 最新发布（2026-10-12）
 
@@ -245,7 +245,7 @@ Get-Content "$HOME\.ssh\elder-rag-actions.pub" |
 `[search].quest_enabled` 是支线总开关，省略或设为 `false` 都关闭支线。
 关闭时角色详情不包含 `questline`（包括显式 include 请求），搜索不读取支线投影，问答检索不产生新增支线证据，UI 不渲染支线标题或占位。已有 SQLite 数据保留。
 `quest_search_enabled` 只控制总开关开启后的搜索子功能，不能重新打开总开关。
-启用必须同时完成分支与数据交付验收；当前两个 profile 都默认关闭。
+启用必须同时完成分支与数据交付验收；当时两个 profile 都默认关闭。此为 2026-09-26 的记录，当前开关以 local-full.toml 为准。
 
 ### R0 历史变更清单（2026-09-26 曾应用，密码验证现已取消）
 
