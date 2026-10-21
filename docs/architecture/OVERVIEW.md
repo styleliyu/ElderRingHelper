@@ -1,55 +1,56 @@
-# 系统架构
+# 系统架构与数据流
 
-本项目把“可验证检索”作为稳定核心，把生成式回答放在可关闭、可替换的最外层。正式运行路径始终能在无向量模型、无网络 Provider 时独立返回结构化检索结果。
+更新：2026-10-21，依据当前工作区实现整理。最新授权与缺口见 [当前状态](../project/CURRENT-STATE.md)；多数据集、Mod 对照和人物图拆分仍是 [讨论方案](../changes/dataset-and-character-graph/DISCUSSION.md)。
+
+## 离线构建
+
+原始游戏文本、参数和审核过的补充来源，经 `scripts/` 与 `ingest/` 标准化、实体关联、证据保留和校验后，构建运行期投影。
+
+- 检索 SQLite：实体、别名、结构化事实与 FTS5 文本索引。
+- 详情 SQLite：类型化机械数据、获取、地图、人物、支线、配方与关系；独立 schema v2，不原位覆盖检索库。
+- 可选向量 sidecar：按匹配构建与模型生成；和原文证据关联，不作为另一套独立事实源。
+- current manifest 指向已验证构建；继续开发或发布前必须检查索引、详情和模型资源的绑定。
+
+## 在线请求
 
 ```mermaid
-flowchart LR
-    Q[CLI / HTTP / Demo UI] --> S[SearchService]
-    S --> P[Query Planner]
-    P --> E[Exact]
-    P --> F[Structured]
-    P --> B[BM25 / FTS5]
-    E --> R[Rank + Fold + Evidence]
-    F --> R
-    B --> R
-    V[Optional P2.4 Vector] -. disabled in formal profile .-> R
-    R --> SR[SearchResponse]
-    SR --> BB[EvidenceBundle Builder]
-    BB --> G[Provider-neutral Generator]
-    G --> C[Citation + Conflict Audit]
-    C --> AR[AnswerResponse]
-    C -->|provider or citation failure| FB[Structured Search Fallback]
-
-    J[Versioned JSONL + Schemas] --> DB[(Read-only SQLite)]
-    DB --> E
-    DB --> F
-    DB --> B
-    M[public release manifest] --> PD[(Synthetic public SQLite)]
-    PD --> S
+flowchart TD
+    U[Web / REST / CLI / MCP] --> I[interfaces 协议适配]
+    I --> A[application 应用服务]
+    A --> S[SearchService 查询规划与检索编排]
+    S --> R[精确 / 结构化 / BM25 / 可选向量]
+    R --> P[融合 / 去重 / 分页 / 证据投影]
+    A --> C[CatalogService 完整目录过滤与分页]
+    A --> D[词条详情 / 制作 / 关系邻域]
+    DB[(检索与详情只读投影)] --> R
+    DB --> C
+    DB --> D
+    P --> E[Evidence Bundle 与预算]
+    E --> G[Provider 生成]
+    G --> V[引用审计 / 结构化降级]
 ```
 
-## 稳定边界
+`KnowledgeFacade` 为主要 REST / CLI / MCP 用例统一请求和业务错误语义。完整目录等加法接口也有直接应用服务入口；并非所有请求都必须经过同一个搜索函数。
 
-- 数据层：JSONL、审核配置和 JSON Schema 是可审查事实源；SQLite、FTS 和向量 sidecar 都是可重建投影。
-- 检索层：正式 profile 为 P1 的 Exact、Structured、BM25 三通道；P2.4 只保留为通过公开开发/性能门禁、等待独立 sealed F5 的候选。
-- 答案层：Provider 只接收已选择的 Evidence Bundle，不能检索或写回事实库；引用失败时不展示事实答案。
-- 发布层：`local-full` 与 `public-demo` 共用接口但不共用数据入口；公开演示只有合成短记录，并在启动前 fail-closed 审计。
-- 恢复层：关闭 Provider 或 Hybrid 后，SearchResponse 和 P1 排序仍可独立工作。
+- 搜索回答“哪些内容与输入相关”，受候选召回和排序约束。
+- 目录回答“当前数据集有哪些符合条件的条目”，使用独立 SQLite 投影，不受检索 Top-K 冒充全量。
+- 详情按稳定实体 ID 组合已存资料，不重新执行语义搜索。
+- 问答消费检索证据；Provider 不直接写回事实库。引用结构校验不代替语义支持评测和人工审核。
 
-P10的行为保持整理把独立帮助函数移到`application/search_projection.py`（证据归属、结构事实、公开来源白名单和请求内证据复用）与`application/search_timing.py`（可选计时）。`SearchService`继续负责检索编排、排序/折叠/分页和响应模型，原导入及方法入口保持。固定开发输入的436项前后响应与旧代码回滚对照一致；仅排除明确列出的计时值，详见[P6审计](../changes/p10-player-quality-upgrade/P6-AUDIT.md)。
+当前 `local-full.toml` 开启 Hybrid，实际能否加载与资源及参数有关；不能将早期实验 `enabled=false` 写成当前系统必然只有 P1。Provider 启动配置仍默认关闭，已有临时会话入口。
 
-P10离线真实评测独立于在线问答：冻结Bundle → 显式运行计划/许可/预算 → 请求前持久预留 → 原Provider与引用审计 → 本地不可覆盖结果 → 完整答案人工审阅。报告区分引用结构、语义支持、未运行及未审核；当前没有本轮真实模型质量结论，见[P5入口](../changes/p10-player-quality-upgrade/P5-MODEL.md)。
+## 模块边界
 
-随机词条与人物目录是当前profile/build内的加法只读接口。词条修正是单独、默认关闭的写入边界：`POST /v1/entry-feedback`只写私有反馈SQLite，不进入事实库或检索；审核/导出/清理/备份恢复仅离线CLI，详见[P4反馈边界](../changes/p10-player-quality-upgrade/P4-FEEDBACK.md)。玩家手动进度仅存浏览器，提示分级只保护支线DOM，详见[P4玩家辅助](../changes/p10-player-quality-upgrade/P4-PLAYER.md)。
+`domain` 定义契约；`ingest` 处理来源；`storage` 构建和读取投影；`retrieval` 实现查询与召回；`application` 编排业务；`answering` 组织生成与审计；`interfaces` 适配协议；`evaluation` 进行离线评测与发布边界验证。
 
-## 关键接口
+前端 `web/src/` 按搜索/目录、词条详情、人物图、问答/设置和玩家进度划分。人物图页面当前仍存在；计划撤下该独立页面不等同删除所有人物资料或共享关系组件。
 
-| 边界 | 输入 | 输出 | 失败语义 |
-|---|---|---|---|
-| SearchService | `SearchRequest` | `SearchResponse` | 无结果、歧义、游标冲突和索引不可用彼此区分 |
-| Bundle Builder | SearchResponse / Evidence | `EvidenceBundle` | 无证据与证据不足在调用 Provider 前短路 |
-| Answer Provider | EvidenceBundle + versioned prompt | `ProviderOutput` | 关闭、超时、不可用、格式错误和伪造引用分类 |
-| Answer Service | `AnswerRequest` | `AnswerResponse` | 生成失败保留结构化检索 fallback |
-| Public Demo | 同源 `/v1` API | UI | 页面保留 status、evidence、claim 与降级信息 |
+## 数据与写入边界
 
-公开演示截图见 [demo-public.png](demo-public.png)。最终指标、失败案例和设计追踪见 [P3 最终报告](../evaluation/P3-FINAL.md)。
+- 本地完整与合成演示模式当前仍分离，缺失时不互相回退；后续取消 public-demo 尚未实施。
+- 反馈通过独立入口写私有 SQLite，审核不会自动改写知识库。
+- 玩家手动进度存浏览器，不回写游戏或事实库。
+- 多数据集与 Mod 必须有各自基线、身份映射和证据范围；当前没有用户切换机制，不能把未来方案写成已有能力。
+- 本地数据、模型、密钥和生成报告不发布到仓库；发布和数据库切换需另行授权。
+
+历史架构、实验结果、行为对照和恢复位置见 [历史导航](../README.md#历史档案按需追溯) 及对应阶段专题。

@@ -1,5 +1,7 @@
 # Linux 服务器部署
 
+> 2026-10-21 文档整理：最近发布章节是 2026-10-12 的历史验收，本轮未重新检查服务器。public-demo 后续取消方案未实施，以下命令对应现有代码。先核对 [当前状态](project/CURRENT-STATE.md) 和 [讨论边界](changes/dataset-and-character-graph/DISCUSSION.md)；本轮没有部署授权。
+
 ## 最新发布（2026-10-12）
 
 应用 `3d25d67` 已通过 [Actions 38160877340](https://github.com/styleliyu/ElderRingHelper/actions/runs/38160877340) 部署。私有检索 `p1-db6ca646892d43cc` 与详情 `p5-b88a7d71aeeadff2` 已隔离验证后激活；4553 词条、人物详情、静态资源与源站 HTTPS 通过，混合检索实查无降级。公网仍为备案 HTTP 403 / HTTPS 握手失败。详见 [当前发布记录](project/CURRENT-STATE.md)。

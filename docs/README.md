@@ -1,41 +1,42 @@
 # 项目文档导航
 
-文档按用途分为当前状态、架构与评测、阶段设计记录以及数据工具说明。需要了解项目现状时，优先阅读“当前状态”；历史阶段文档用于追溯决策，不代表当前启用配置。
+当前事实只在当前状态入口汇总；方案与历史证据分别维护。继续开发前先看最新授权边界，再按任务读取直接相关记录，不以旧阶段“下一步”自动启动工作。
 
-## 当前状态与设计
+## 先读这些
 
-- [当前项目参数与状态](project/CURRENT-STATE.md)：正式 profile、冻结参数、已完成门禁和待决事项。
-- [P10 玩家体验升级与未完成任务](changes/p10-player-quality-upgrade/EXECUTION.md)：本轮搜索/UI、获取、装备、敌人及 Wiki 的实际完成边界；[原反馈追踪](changes/p10-player-quality-upgrade/FEEDBACK.md)。
-- [P10 受控真实模型评测](changes/p10-player-quality-upgrade/P5-MODEL.md)：默认dry-run、运行计划/许可/预算、请求恢复与完整答案人工审阅；未运行不计通过。
-- [P10 职责整理与总验收](changes/p10-player-quality-upgrade/P6-AUDIT.md)：固定行为对照、22项需求与14项反馈、验证证据和未关闭门禁。
-- [系统总体设计](project/DESIGN.md)：检索、证据、回答和降级边界。
-- [执行台账](project/EXECUTION.md)：各阶段实现与验证记录。
-- [P1 冻结基线](project/P1-BASELINE.md)：正式词法检索基线。
-- [P4 MCP 运行说明](project/MCP.md)：stdio/HTTP 接入、开关与回滚。
-- [P5 schema v2 迁移说明](project/P5-MIGRATION.md)：详情构建、质量门禁、激活与回滚。
-- [P6 Web UI 运行说明](project/P6-UI.md)：Vite 构建、检索/详情/关系/制作/接入页、默认入口与独立回滚。
-- [P4–P6 执行台账](changes/p4-mcp-entry-detail-ui/EXECUTION.md)：逐任务完成证据与最终审计。
-- [本机测试反馈与详情体验优化方案](changes/p6-test-feedback-optimization/DESIGN.md)：本机测试发现的问题、根因、优先级与验收标准。
-- [P7 结构化数据、战技关联与参考数值展示优化方案](changes/p7-structured-data-skill-relations/DESIGN.md)：异常状态检索、武器—战技、生物—掉落物关系及非索引战技数值对照的下一阶段设计。
+1. [当前项目状态](project/CURRENT-STATE.md)：当前代码/配置、最后发布记录、未完成项和按任务入口。
+2. [本轮 TASKS](changes/dataset-and-character-graph/TASKS.md)：public-demo 清理、人物图分离、可泛化检索质量升级的设计与三个轻量任务；代码未实施。[讨论归档](changes/dataset-and-character-graph/DISCUSSION.md)只保留决策来源。
+3. [原版与 Mod 对照方案](changes/dataset-and-character-graph/DATASETS.md)：基线、继承、身份匹配、字段变化与双向链接；尚未实现。
+4. [系统架构](architecture/OVERVIEW.md)：实际模块与数据流。
+5. [待办与未完成事项](project/BACKLOG.md)：已确认未实施、已有缺口、暂缓和待核实内容；本轮任务统一链接 TASKS，不重复拆分或排期。
 
-## 架构与最终评测
+## 开发与运行手册
 
-- [系统架构](architecture/OVERVIEW.md)：组件关系、运行路径和公开演示边界。
-- [P1–P3 最终评测](evaluation/P3-FINAL.md)：最终指标、失败案例和复现方法。
+| 任务 | 文档 |
+|---|---|
+| 本地运行与 Web 入口 | [Web UI](project/P6-UI.md)、[前端说明](../web/README.md) |
+| MCP stdio / HTTP | [MCP](project/MCP.md) |
+| 详情库构建和配对 | [schema v2 迁移](project/P5-MIGRATION.md) |
+| Linux 发布和恢复 | [部署手册](deployment-linux.md)，执行前核对实际配置；本轮不发布 |
+| 数据模型、来源和本地解包 | [P0 模型](P0数据模型.md)、[WitchyBND](WitchyBND使用指南.md) |
+| 评测集与实验复现 | [evals 说明](../evals/README.md) |
 
-## Hybrid 阶段记录
+## 最近完成的专题与剩余证据
 
-`changes/` 中每个阶段均包含冻结设计和执行记录：
+这里的记录保存各自执行时的验证，不自动等于今日状态。
 
-- `p2-1-hybrid-admission`：结构化证据感知准入。
-- `p2-2-hybrid-recovery`：准入修复与验收隔离。
-- `p2-3-hybrid-feasibility`：本地 ONNX 可行性恢复。
-- `p2-4-hybrid-warm-path`：warm 路径性能优化。
-- `p2-5-hybrid-repair`：融合保护、地点召回和关系证据修复。
+- 清单、去重、筛选与内容：[目录实现](changes/p10-player-quality-upgrade/CATALOG-IMPLEMENTATION.md)、[内容补全](changes/p10-player-quality-upgrade/NEXT-CONTENT-EXECUTION.md)。
+- 地点与敌人最新补全：[LOCATION-ENEMY-COMPLETION](changes/p10-player-quality-upgrade/LOCATION-ENEMY-COMPLETION.md)；细节按需看 [获取](changes/p10-player-quality-upgrade/P3-DATA-ACCEPTANCE.md)、[装备](changes/p10-player-quality-upgrade/P3-EQUIPMENT.md)、[敌人](changes/p10-player-quality-upgrade/P3-ENEMIES.md)、[Wiki](changes/p10-player-quality-upgrade/P3-WIKI.md)、[关系](changes/p10-player-quality-upgrade/P3-RELATIONS.md)。
+- 人物与地图来源调查：[研究记录](changes/p10-player-quality-upgrade/MAP-AND-CHARACTER-RESEARCH.md)。
+- 独立私有反馈与玩家进度：[反馈](changes/p10-player-quality-upgrade/P4-FEEDBACK.md)、[玩家辅助](changes/p10-player-quality-upgrade/P4-PLAYER.md)。
+- 问答测评的凭据/许可/预算与人工审阅：[模型评测](changes/p10-player-quality-upgrade/P5-MODEL.md)。
 
-## 数据与工具
+## 历史档案（按需追溯）
 
-- [P0 数据增强模型](P0数据模型.md)：实体、数值、位置和关系数据边界。
-- [WitchyBND 使用指南](WitchyBND使用指南.md)：本地游戏文件解包流程。
-- [评测集说明](../evals/README.md)：dev/acceptance 隔离和评测入口。
-- [公开演示说明](../demo/README.md)：本地完整模式与发布安全模式。
+- [截至 2026-10-12 的合并历史](project/HISTORY-THROUGH-2026-10-12.md)：原 CURRENT-STATE 与初始设计输入包，保留来源、指标和恢复点；根目录输入包只留短跳转，避免打断冻结设计引用。
+- [P1–P3 设计](project/DESIGN.md)、[阶段执行](project/EXECUTION.md)、[P1 基线](project/P1-BASELINE.md)、[P3 最终报告](evaluation/P3-FINAL.md)：早期阶段契约和结果，不作为当前启用状态或实施授权。
+- `changes/p2-*`：Hybrid 各轮实验；[P4–P6](changes/p4-mcp-entry-detail-ui/EXECUTION.md)、`p6-test-feedback-optimization`、`p7-structured-data-skill-relations`、`p8-data-search-answer-optimization`、`p9-character-questlines`：各阶段设计与证据。
+- [P10 原设计](changes/p10-player-quality-upgrade/DESIGN.md)、[阶段台账](changes/p10-player-quality-upgrade/EXECUTION.md)、[总审计](changes/p10-player-quality-upgrade/P6-AUDIT.md)：保留需求追踪和当时未通过门禁；后来的内容发布记录不能倒填为早期全范围通过。
+- [旧演示素材说明](../demo/README.md)：public-demo 尚存在于代码中，已讨论后续取消；不再作为继续扩展的产品方向。
+
+历史文件保留原相对位置，冻结 DESIGN 原文保持不变，避免打断设计指纹、脚本说明、来源链接与未来问题复现。新增决定写讨论页，实际实施后再更新当前状态与对应专题；不要继续往历史快照追加“本轮最新”。

@@ -1,5 +1,7 @@
 # P6 前端壳运行与回滚
 
+> 2026-10-21：本页描述现有运行方式。已记录后续撤下独立人物图页面及取消 public-demo 的方向，代码尚未改动；先看 [当前状态](CURRENT-STATE.md) 和 [讨论记录](../changes/dataset-and-character-graph/DISCUSSION.md)。不要将讨论视为发布授权。
+
 P6 新前端位于 `web/`，使用无框架 Vite + TypeScript。当前已完成设计系统、hash 路由、同源 REST client、基础状态、业务检索页、类型化词条详情页、人物关系双视图、双向制作链和证据问答聊天页；旧 `demo/` 未被替换或删除。
 
 ## 构建与验证
