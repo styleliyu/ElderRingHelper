@@ -226,7 +226,7 @@ def _optional_string(
 
 
 def _load_answering_config(
-    raw: object, *, profile: Profile, config_path: Path
+    raw: object, *, config_path: Path
 ) -> AnsweringConfig:
     if raw is None:
         return AnsweringConfig()
@@ -567,7 +567,7 @@ def load_config(path: str | Path) -> RuntimeConfig:
         )
 
     answering = _load_answering_config(
-        raw.get("answering"), profile=profile, config_path=config_path
+        raw.get("answering"), config_path=config_path
     )
     mcp = _load_mcp_config(raw.get("mcp"), config_path=config_path)
     detail = _load_detail_config(raw.get("detail"), config_path=config_path)

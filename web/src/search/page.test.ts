@@ -12,8 +12,8 @@ function apiFrom(handler: (body: SearchRequest, signal?: AbortSignal) => Promise
   return { search: handler } as unknown as SearchApi;
 }
 
-function resolvedApi(profile: "local-full" = "local-full"): SearchApi {
-  return apiFrom(async (body) => fixtureSearchResponse(body, profile));
+function resolvedApi(): SearchApi {
+  return apiFrom(async (body) => fixtureSearchResponse(body));
 }
 
 function tick(): Promise<void> {
@@ -205,7 +205,7 @@ describe("search page", () => {
   });
 
   it("labels local-full evidence without exposing source metadata", async () => {
-    const view = mount("q=moon", resolvedApi("local-full"));
+    const view = mount("q=moon", resolvedApi());
     await tick();
     expect(view.container.textContent).toContain("本地来源 · 路径受保护");
     expect(view.container.textContent).not.toContain("local_dataset");
@@ -214,7 +214,7 @@ describe("search page", () => {
 
   it("describes game-text provenance with table meaning and record count", async () => {
     const api = apiFrom(async (body) => {
-      const response = fixtureSearchResponse(body, "local-full");
+      const response = fixtureSearchResponse(body);
       response.groups[0]!.results[0]!.evidence[0]!.source_refs = [
         {
           table: "TalkMsg.fmg",

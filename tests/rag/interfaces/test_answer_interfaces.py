@@ -148,7 +148,7 @@ def test_answer_validation_is_422_and_missing_index_is_503(tmp_path: Path) -> No
 def test_runtime_retries_only_once_with_same_bundle_and_reports_bound() -> None:
     provider = _FlakyProvider()
     runtime = AnswerRuntime(
-        AnswerService(provider),
+        AnswerService(provider, remote=True),
         retry_policy=RetryPolicy(max_retries=1, backoff_seconds=0),
     )
 

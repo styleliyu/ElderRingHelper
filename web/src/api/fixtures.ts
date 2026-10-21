@@ -11,7 +11,6 @@ import type {
   SearchRequest,
   SearchResponse,
   SearchResult,
-  ServiceProfile,
 } from "./types";
 
 export const fixtureHealth: HealthResponse = {
@@ -255,16 +254,15 @@ export function fixtureEntryDetail(entityId: string): EntryDetailResponse {
 }
 
 function evidence(suffix: string, text: string): SearchEvidence {
-  const isPublic = false;
   return {
     evidence_id: `fixture-evidence-${suffix}`,
     evidence_type: "entity_text",
     evidence_kind: "reviewed_summary",
     text,
     structured_fact: null,
-    source_refs: [{ source_type: isPublic ? "repository" : "local_dataset", publicly_releasable: isPublic }],
+    source_refs: [{ source_type: "local_dataset", publicly_releasable: false }],
     strength: "strong",
-    publicly_releasable: isPublic,
+    publicly_releasable: false,
   };
 }
 
@@ -291,7 +289,6 @@ function result(
 
 export function fixtureSearchResponse(
   request: SearchRequest,
-  _profile: ServiceProfile = "local-full",
 ): SearchResponse {
   const query = request.query.trim();
   const empty = /无结果|no[ -]?results?/i.test(query);

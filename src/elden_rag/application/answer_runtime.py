@@ -124,12 +124,7 @@ class AnswerRuntime:
             answer_service = AnswerService(
                 provider,
                 search_service=search_service,
-                remote=bool(
-                    answering
-                    and (
-                        answering.remote_enabled
-                    )
-                ),
+                remote=bool(answering and answering.remote_enabled),
                 allow_proprietary_text=bool(
                     answering and answering.allow_proprietary_text
                 ),
