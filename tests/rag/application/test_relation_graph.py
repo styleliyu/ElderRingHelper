@@ -163,7 +163,7 @@ def test_character_directory_filters_and_keeps_isolated_candidate() -> None:
     assert [node.entity_id for node in isolated.nodes] == ["er:npc:z"]
     assert isolated.nodes[0].reviewed_edge_count == 0
     assert isolated.edges == ()
-    assert isolated.profile == "public-demo"
+    assert isolated.profile == "local-full"
     filtered = service.get_character_directory({"relation_type": "serves"})
     assert {node.entity_id for node in filtered.nodes} == {"er:npc:a", "er:npc:b", "er:npc:c", "er:npc:e"}
     assert all(evidence.quote is None for edge in filtered.edges for evidence in edge.evidence)

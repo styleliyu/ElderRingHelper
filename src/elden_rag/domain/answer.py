@@ -179,7 +179,7 @@ class EvidenceBundle(StrictModel):
     status: BundleStatus = "ready"
     evidence: tuple[Evidence, ...] = ()
     retrieval_profile: str = Field(default="p1", min_length=1)
-    data_scope: Literal["local-full", "public-demo"] | None = None
+    data_scope: Literal["local-full"] | None = None
     diagnostics: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")

@@ -17,15 +17,15 @@ import type {
 
 export const fixtureHealth: HealthResponse = {
   schema_version: "p6-ui-fixture-v1",
-  build_id: "fixture-public-demo",
-  profile: "public-demo",
+  build_id: "fixture-local-full",
+  profile: "local-full",
   status: "ready",
 };
 
 export const fixtureDiagnostics: DiagnosticsResponse = {
   schema_version: "p6-ui-fixture-v1",
-  build_id: "fixture-public-demo",
-  profile: "public-demo",
+  build_id: "fixture-local-full",
+  profile: "local-full",
   status: "ready",
   retrieval: { status: "ready" },
   answering: { status: "disabled" },
@@ -145,8 +145,8 @@ export function fixtureRelations(entityId: string, query = new URLSearchParams()
   const nextCursor = !pageTwo && allEdges.length > 3 ? "fixture-relation-page-2" : null;
   return {
     schema_version: "relation-graph-v1",
-    build_id: "fixture-public-demo",
-    profile: "public-demo",
+    build_id: "fixture-local-full",
+    profile: "local-full",
     status: allEdges.length ? "ok" : "empty",
     center_entity_id: entityId,
     center,
@@ -200,8 +200,8 @@ export function fixtureCharacterDirectory(query = new URLSearchParams()): Charac
   const pageIds = new Set(page.map((node) => node.entity_id));
   return {
     schema_version: "character-directory-v1",
-    build_id: "fixture-public-demo",
-    profile: "public-demo",
+    build_id: "fixture-local-full",
+    profile: "local-full",
     nodes: page,
     edges: relationEdges.filter((edge) => pageIds.has(edge.source_entity_id) && pageIds.has(edge.target_entity_id)),
     total_nodes: filtered.length,
@@ -249,8 +249,8 @@ export function fixtureCrafting(entityId: string, query = new URLSearchParams())
   if (entityId === base.material_entity_id && direction !== "inputs") links.push({ ...base, direction: "outputs" });
   return {
     schema_version: "crafting-links-v1",
-    build_id: "fixture-public-demo",
-    profile: "public-demo",
+    build_id: "fixture-local-full",
+    profile: "local-full",
     entity_id: entityId,
     direction,
     game_version: query.get("game_version") || "1.16",
@@ -280,9 +280,9 @@ export function fixtureEntryDetail(entityId: string): EntryDetailResponse {
   });
   return {
     schema_version: "entry-detail-v1",
-    build_id: "fixture-public-demo",
+    build_id: "fixture-local-full",
     data_version: "1.16",
-    profile: "public-demo",
+    profile: "local-full",
     status: "found",
     entry: {
       entity_id: entityId,
@@ -306,8 +306,8 @@ export function fixtureEntryDetail(entityId: string): EntryDetailResponse {
   };
 }
 
-function evidence(profile: ServiceProfile, suffix: string, text: string): SearchEvidence {
-  const isPublic = profile === "public-demo";
+function evidence(suffix: string, text: string): SearchEvidence {
+  const isPublic = false;
   return {
     evidence_id: `fixture-evidence-${suffix}`,
     evidence_type: "entity_text",
@@ -321,7 +321,6 @@ function evidence(profile: ServiceProfile, suffix: string, text: string): Search
 }
 
 function result(
-  profile: ServiceProfile,
   entityId: string,
   entityType: string,
   displayName: string,
@@ -338,13 +337,13 @@ function result(
     matched_fields: ["name_zh", "description"],
     reasons: [reason],
     variants: [],
-    evidence: [evidence(profile, entityId.replaceAll(":", "-"), summary)],
+    evidence: [evidence(entityId.replaceAll(":", "-"), summary)],
   };
 }
 
 export function fixtureSearchResponse(
   request: SearchRequest,
-  profile: ServiceProfile = "public-demo",
+  _profile: ServiceProfile = "local-full",
 ): SearchResponse {
   const query = request.query.trim();
   const empty = /无结果|no[ -]?results?/i.test(query);
@@ -352,10 +351,9 @@ export function fixtureSearchResponse(
   const weakOnly = /弱结果|weak/i.test(query);
   const degraded = /降级|degraded/i.test(query);
   const pageTwo = request.cursor === "fixture-page-2";
-  const buildId = profile === "public-demo" ? "fixture-public-demo" : "fixture-local-full";
+  const buildId = "fixture-local-full";
 
   const moonlight = result(
-    profile,
     "er:weapon:dark-moon-greatsword",
     "weapon",
     "暗月大剑",
@@ -363,7 +361,6 @@ export function fixtureSearchResponse(
     "传说中的大剑，与月之公主的誓约相关；结果正文来自经过投影的检索证据。",
   );
   const ranni = result(
-    profile,
     "er:character:ranni",
     "character",
     "“月之公主”菈妮",
@@ -371,7 +368,6 @@ export function fixtureSearchResponse(
     "菈妮是与暗月主题相关的人物，关系事实由结构化记录支持。",
   );
   const moonAltar = result(
-    profile,
     "er:location:moonlight-altar",
     "location",
     "月光祭坛",
@@ -379,7 +375,6 @@ export function fixtureSearchResponse(
     "位于湖之利耶尼亚的高地区域，可作为获取路线中的地点证据。",
   );
   const weak = result(
-    profile,
     "er:sorcery:rannis-dark-moon",
     "sorcery",
     "菈妮的暗月",
@@ -436,7 +431,7 @@ function fixtureRequest(init?: RequestInit): SearchRequest {
 export function fixtureResponse(path: string, init?: RequestInit): unknown {
   if (path === "/v1/health") return fixtureHealth;
   if (path === "/v1/diagnostics") return fixtureDiagnostics;
-  if (path === "/v1/catalog") return { build_id: "fixture-public-demo", total: 0, offset: 0, limit: 30, items: [], facets: {} };
+  if (path === "/v1/catalog") return { build_id: "fixture-local-full", total: 0, offset: 0, limit: 30, items: [], facets: {} };
   if (path === "/v1/search") return fixtureSearchResponse(fixtureRequest(init));
   if (path.startsWith("/v1/entities/random")) {
     const excluded = new URLSearchParams(path.split("?", 2)[1] ?? "").get("exclude_entity_id");

@@ -45,10 +45,8 @@ COPY --chown=app:app config/rag/query-rules.toml /app/config/rag/query-rules.tom
 COPY --chown=app:app config/rag/lexical.toml /app/config/rag/lexical.toml
 COPY --chown=app:app config/rag/ranking.toml /app/config/rag/ranking.toml
 COPY --chown=app:app config/rag/fuzzy.toml /app/config/rag/fuzzy.toml
-COPY --chown=app:app config/rag/public-demo.toml /app/config/rag/public-demo.toml
 COPY --chown=app:app config/rag/local-full.toml /app/config/rag/local-full.toml
 COPY --chown=app:app config/rag/hybrid-serving.toml /app/config/rag/hybrid-serving.toml
-COPY --chown=app:app demo/public_data/ /app/demo/public_data/
 
 USER app
 EXPOSE 8000
@@ -56,4 +54,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=3).read()"]
 
-CMD ["python", "-m", "elden_rag.interfaces.cli", "serve", "--config", "/app/config/rag/public-demo.toml", "--project-root", "/app", "--output-root", "/app/artifacts/rag", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "-m", "elden_rag.interfaces.cli", "serve", "--config", "/app/config/rag/local-full.toml", "--project-root", "/app", "--output-root", "/app/artifacts/rag", "--host", "0.0.0.0", "--port", "8000"]

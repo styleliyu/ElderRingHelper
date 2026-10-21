@@ -78,16 +78,13 @@ def test_public_demo_never_reads_explicit_proprietary_root(tmp_path: Path) -> No
     local.mkdir()
     (local / "npc.esd.xml").write_text("<secret />", encoding="utf-8")
 
-    report = probe_quest_script_sources(
-        repository_root=tmp_path,
-        profile="public-demo",
-        input_root=local,
-        parser_formats=("talk_esd", "emevd"),
-    )
-
-    assert report.status == "unavailable"
-    assert report.assets == ()
-    assert report.gaps == ("public_demo_proprietary_inputs_disabled",)
+    with pytest.raises(ValueError, match="unsupported profile"):
+        probe_quest_script_sources(
+            repository_root=tmp_path,
+            profile="public-demo",
+            input_root=local,
+            parser_formats=("talk_esd", "emevd"),
+        )
 
 
 def test_read_only_source_rejects_missing_root_and_unsafe_label(tmp_path: Path) -> None:

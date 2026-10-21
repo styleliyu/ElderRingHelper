@@ -1,4 +1,4 @@
-export type ServiceProfile = "local-full" | "public-demo";
+export type ServiceProfile = "local-full";
 
 export interface ApiEnvelope {
   schema_version: string;

@@ -41,11 +41,11 @@ def test_concurrent_idempotency_consumes_one_quota(tmp_path):
 def test_client_window_and_midnight_cannot_reset_limit(tmp_path):
     inbox = FeedbackRepository(tmp_path / "inbox")
     for number in range(5):
-        inbox.submit(payload(), str(number) * 24, "client", "public-demo", now=86399)
+        inbox.submit(payload(), str(number) * 24, "client", "local-full", now=86399)
     with pytest.raises(FeedbackError) as caught:
-        FeedbackRepository(inbox.directory).submit(payload(), "x" * 24, "client", "public-demo", now=86401)
+        FeedbackRepository(inbox.directory).submit(payload(), "x" * 24, "client", "local-full", now=86401)
     assert caught.value.status == 429
-    assert inbox.submit(payload(), "x" * 24, "client", "public-demo", now=87000)[1]
+    assert inbox.submit(payload(), "x" * 24, "client", "local-full", now=87000)[1]
 
 
 def test_daily_limit_survives_restart_and_only_resets_next_utc_day(tmp_path):
@@ -142,5 +142,5 @@ def test_replay_survives_build_change_and_preserves_profile_isolation(tmp_path):
     receipt, _ = inbox.submit(payload(), "a" * 24, "client", "local-full")
     assert inbox.replay(payload(), "a" * 24, "local-full") == receipt
     with pytest.raises(FeedbackError) as caught:
-        inbox.replay(payload(), "a" * 24, "public-demo")
+        inbox.replay(payload(), "a" * 24, "archived-profile")
     assert caught.value.status == 409

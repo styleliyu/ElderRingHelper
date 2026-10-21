@@ -287,7 +287,7 @@ def test_missing_index_is_503_but_version_remains_available(tmp_path: Path) -> N
 
 def test_public_profile_cannot_read_restricted_text() -> None:
     repository = ReadOnlyRepository.open_current(ARTIFACTS, public_only=True)
-    service = SearchService(repository, profile=Profile.PUBLIC_DEMO)
+    service = SearchService(repository, profile=Profile.LOCAL_FULL)
     try:
         response = service.search(SearchRequest("Ranni"))
         entity = service.get_entity("er:npc:110600")

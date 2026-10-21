@@ -74,21 +74,11 @@ class RelationGraphService:
 
     @property
     def profile(self) -> str:
-        value = getattr(self.search_service, "profile", None)
-        value = getattr(value, "value", value)
-        if value is None:
-            try:
-                value = getattr(self.repository, "manifest", {}).get("profile")
-            except Exception:
-                value = None
-        text = self._safe_text(value)
-        if text:
-            return text
-        return "public-demo" if bool(getattr(self.repository, "public_only", False)) else "local-full"
+        return "local-full"
 
     @property
     def is_public_profile(self) -> bool:
-        return self.profile == "public-demo" or bool(
+        return bool(
             getattr(self.repository, "public_only", False)
         )
 

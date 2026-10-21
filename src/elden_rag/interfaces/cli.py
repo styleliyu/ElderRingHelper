@@ -182,7 +182,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="repository root used for public release manifests",
     )
     release_audit_parser = subparsers.add_parser(
-        "audit-release", help="audit the public-demo release boundary"
+        "audit-public-fixtures", help="offline audit of synthetic public test assets"
     )
     release_audit_parser.add_argument(
         "--project-root", type=Path, default=Path.cwd()
@@ -1491,7 +1491,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(response.model_dump_json())
         return 0
 
-    if args.command == "audit-release":
+    if args.command == "audit-public-fixtures":
         report = audit_release(args.project_root)
         payload = report.as_dict()
         if args.report is not None:

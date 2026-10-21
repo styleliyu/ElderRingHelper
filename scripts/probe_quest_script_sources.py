@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Probe authorized local quest script inputs")
-    parser.add_argument("--profile", choices=("local-full", "public-demo"), default="local-full")
+    parser.add_argument("--profile", choices=("local-full",), default="local-full")
     parser.add_argument("--input-root", type=Path)
     args = parser.parse_args()
 

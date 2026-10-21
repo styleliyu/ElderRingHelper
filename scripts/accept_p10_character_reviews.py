@@ -117,7 +117,7 @@ def main() -> int:
             raise AssertionError("local review conclusions leaked into public directory")
         if "data/sources/" in public_json or "local-game-text:" in public_json:
             raise AssertionError("local source locator leaked into public directory")
-        facade = KnowledgeFacade(SearchService(repository, profile=Profile.PUBLIC_DEMO))
+        facade = KnowledgeFacade(SearchService(repository, profile=Profile.LOCAL_FULL))
         with TestClient(create_app(facade=facade, mcp_enabled=False)) as client:
             rest = client.get("/v1/characters/graph", params={"limit": 200})
             if rest.status_code != 200 or rest.json()["coverage"]["reviewed_relation_count"] != 22:

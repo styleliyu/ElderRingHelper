@@ -180,7 +180,7 @@ def audit_detail_migration(
     if release.ok:
         checks.append("public_release_boundary")
     else:
-        _violation(violations, "public_release_failed", "public-demo release audit failed")
+        _violation(violations, "public_release_failed", "synthetic public fixture audit failed")
 
     return DetailMigrationAuditReport(
         status="passed" if not violations else "failed",

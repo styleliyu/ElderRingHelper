@@ -31,7 +31,7 @@ describe("bounded search memory", () => {
     const s = setup();
     await s.run();
     const version = structuredClone(fixtureDiagnostics);
-    if (change === "profile") version.profile = "local-full";
+    if (change === "profile") version.profile = null;
     if (change === "retrieval") version.build_id = "new";
     if (change === "detail") version.detail!.build_id = "new";
     if (change === "unavailable") version.detail!.status = "unavailable";

@@ -110,7 +110,7 @@ describe("Wiki quest reading", () => {
       profile: data.profile, open: true, stage: questStageAnchor(stage().stage_id), focusId: null, scrollY: 320 };
     expect(restoreQuestPosition(container, data, position)).toBe(true);
     expect(document.activeElement?.id).toBe(position.stage);
-    for (const changed of [{ ...data, build_id: "new" }, { ...data, profile: "public-demo" as const }, { ...data, data_version: "new" }]) {
+    for (const changed of [{ ...data, build_id: "new" }, { ...data, data_version: "other-source" }, { ...data, data_version: "new" }]) {
       container.querySelector<HTMLDetailsElement>("details")!.open = false;
       expect(restoreQuestPosition(container, changed, position)).toBe(false);
       expect(container.querySelector<HTMLDetailsElement>("details")!.open).toBe(false);

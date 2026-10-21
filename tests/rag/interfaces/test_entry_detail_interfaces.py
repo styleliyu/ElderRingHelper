@@ -282,7 +282,7 @@ def test_public_profile_returns_restricted_crafting_instead_of_empty_data(
         result.current_manifest_path.parent,
         public_only=True,
     )
-    facade = KnowledgeFacade(SearchService(repository, profile=Profile.PUBLIC_DEMO))
+    facade = KnowledgeFacade(SearchService(repository, profile=Profile.LOCAL_FULL))
     try:
         client = TestClient(create_app(facade=facade, mcp_enabled=False))
         rest = client.get("/v1/entries/er:goods:150/crafting")

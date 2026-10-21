@@ -34,7 +34,7 @@ print(expected)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--base-image", default="elden-rag:public-demo")
+    parser.add_argument("--base-image", default="elden-rag:local-full")
     args = parser.parse_args()
     root = args.root.resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=False)

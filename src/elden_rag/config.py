@@ -16,12 +16,10 @@ from urllib.parse import urlsplit
 
 class Profile(str, Enum):
     LOCAL_FULL = "local-full"
-    PUBLIC_DEMO = "public-demo"
 
 
 class DataSource(str, Enum):
     ENVIRONMENT = "environment"
-    RELEASE_MANIFEST = "release-manifest"
 
 
 class ProviderKind(str, Enum):
@@ -137,7 +135,6 @@ class RuntimeConfig:
     allow_proprietary_text: bool
     data_source: DataSource
     root_env: str | None = None
-    release_manifest: Path | None = None
     answering: AnsweringConfig = field(default_factory=AnsweringConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     detail: DetailConfig = field(default_factory=DetailConfig)
@@ -157,8 +154,7 @@ class DataAccess:
     """Resolved source information without any implicit fallback."""
 
     profile: Profile
-    data_root: Path | None
-    release_manifest: Path | None
+    data_root: Path
 
 
 _ROOT_KEYS = {
@@ -177,7 +173,6 @@ _CONTENT_KEYS = {
     "allow_proprietary_text",
     "source",
     "root_env",
-    "release_manifest",
 }
 _ANSWERING_KEYS = {
     "enabled",
@@ -322,12 +317,6 @@ def _load_answering_config(
             "must be an uppercase environment variable name, not a secret",
         )
 
-    if profile is Profile.PUBLIC_DEMO and allow_proprietary:
-        raise _error(
-            config_path,
-            "answering.allow_proprietary_text",
-            "public-demo must forbid proprietary text",
-        )
     if provider is ProviderKind.DISABLED:
         if enabled:
             raise _error(
@@ -524,7 +513,7 @@ def load_config(path: str | Path) -> RuntimeConfig:
         profile = Profile(profile_value)
     except (TypeError, ValueError) as exc:
         raise _error(
-            config_path, "profile", "must be 'local-full' or 'public-demo'"
+            config_path, "profile", "must be 'local-full'"
         ) from exc
 
     content = raw.get("content")
@@ -539,7 +528,7 @@ def load_config(path: str | Path) -> RuntimeConfig:
         raise _error(
             config_path,
             "content.scope",
-            "must be 'local-full' or 'public-demo'",
+            "must be 'local-full'",
         ) from exc
     if scope is not profile:
         raise _error(config_path, "content.scope", "must match profile")
@@ -557,64 +546,25 @@ def load_config(path: str | Path) -> RuntimeConfig:
         raise _error(
             config_path,
             "content.source",
-            "must be 'environment' or 'release-manifest'",
+            "must be 'environment'",
         ) from exc
 
     root_env = content.get("root_env")
-    release_manifest_value = content.get("release_manifest")
-    release_manifest: Path | None = None
 
-    if profile is Profile.LOCAL_FULL:
-        if not allow_proprietary:
-            raise _error(
-                config_path,
-                "content.allow_proprietary_text",
-                "local-full must explicitly allow local proprietary text",
-            )
-        if source is not DataSource.ENVIRONMENT:
-            raise _error(
-                config_path, "content.source", "local-full must use environment"
-            )
-        if not isinstance(root_env, str) or not root_env.strip():
-            raise _error(
-                config_path, "content.root_env", "must name an environment variable"
-            )
-        if release_manifest_value is not None:
-            raise _error(
-                config_path,
-                "content.release_manifest",
-                "is not allowed for local-full",
-            )
-    else:
-        if allow_proprietary:
-            raise _error(
-                config_path,
-                "content.allow_proprietary_text",
-                "public-demo must forbid proprietary text",
-            )
-        if source is not DataSource.RELEASE_MANIFEST:
-            raise _error(
-                config_path,
-                "content.source",
-                "public-demo must use release-manifest",
-            )
-        if root_env is not None:
-            raise _error(
-                config_path, "content.root_env", "is not allowed for public-demo"
-            )
-        if not isinstance(release_manifest_value, str) or not release_manifest_value:
-            raise _error(
-                config_path,
-                "content.release_manifest",
-                "must be a repository-relative path",
-            )
-        release_manifest = Path(release_manifest_value)
-        if release_manifest.is_absolute() or ".." in release_manifest.parts:
-            raise _error(
-                config_path,
-                "content.release_manifest",
-                "must stay within the repository",
-            )
+    if not allow_proprietary:
+        raise _error(
+            config_path,
+            "content.allow_proprietary_text",
+            "local-full must explicitly allow local proprietary text",
+        )
+    if source is not DataSource.ENVIRONMENT:
+        raise _error(
+            config_path, "content.source", "local-full must use environment"
+        )
+    if not isinstance(root_env, str) or not root_env.strip():
+        raise _error(
+            config_path, "content.root_env", "must name an environment variable"
+        )
 
     answering = _load_answering_config(
         raw.get("answering"), profile=profile, config_path=config_path
@@ -632,7 +582,6 @@ def load_config(path: str | Path) -> RuntimeConfig:
         allow_proprietary_text=allow_proprietary,
         data_source=source,
         root_env=root_env if isinstance(root_env, str) else None,
-        release_manifest=release_manifest,
         answering=answering,
         mcp=mcp,
         detail=detail,
@@ -680,30 +629,14 @@ def resolve_data_access(
     """Resolve only the source declared by the selected profile."""
 
     environment = os.environ if environ is None else environ
-    root = Path(project_root).resolve()
-
-    if config.profile is Profile.LOCAL_FULL:
-        assert config.root_env is not None
-        raw_root = environment.get(config.root_env)
-        if not raw_root:
-            raise ConfigurationError(
-                f"environment variable {config.root_env}: required by local-full; "
-                "no public-demo fallback is permitted"
-            )
-        return DataAccess(
-            profile=config.profile,
-            data_root=Path(raw_root).expanduser().resolve(),
-            release_manifest=None,
-        )
-
-    assert config.release_manifest is not None
-    manifest = (root / config.release_manifest).resolve()
-    if not manifest.is_relative_to(root):
+    assert config.root_env is not None
+    raw_root = environment.get(config.root_env)
+    if not raw_root:
         raise ConfigurationError(
-            f"content.release_manifest: resolved path escapes project root: {manifest}"
+            f"environment variable {config.root_env}: required by local-full; "
+            "no fallback data source is permitted"
         )
     return DataAccess(
         profile=config.profile,
-        data_root=None,
-        release_manifest=manifest,
+        data_root=Path(raw_root).expanduser().resolve(),
     )

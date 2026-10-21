@@ -313,7 +313,7 @@ def test_http_client_disconnect_and_fresh_app_restart_keep_rest_available() -> N
     _run(exercise_one_app())
 
 
-def test_public_demo_ignores_local_data_root_bait(
+def test_injected_synthetic_repository_ignores_local_data_root_bait(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -324,19 +324,18 @@ def test_public_demo_ignores_local_data_root_bait(
     )
     monkeypatch.setenv("ELDEN_RAG_DATA_ROOT", str(bait_root))
 
-    app = create_app(
-        config_path=PROJECT_ROOT / "config" / "rag" / "public-demo.toml",
-        project_root=PROJECT_ROOT,
-    )
+    repository = ReadOnlyRepository.open_manifest(PROJECT_ROOT / "tests/fixtures/synthetic_release/release-manifest.json", public_only=True)
+    app = create_app(SearchService(repository), mcp_enabled=False)
     with TestClient(app) as client:
         health = client.get("/v1/health")
         search = client.post("/v1/search", json={"query": "P4_LOCAL_ONLY_BAIT"})
         detail = client.get("/v1/entities/demo%3Aweapon%3Aember-blade")
 
     assert health.status_code == 200
-    assert health.json()["profile"] == "public-demo"
+    assert health.json()["profile"] == "local-full"
     assert search.status_code == 200
     assert search.json()["status"] == "no_results"
     combined = health.text + search.text + detail.text
     assert str(bait_root) not in combined
     assert "P4_LOCAL_ONLY_BAIT.txt" not in combined
+    repository.close()

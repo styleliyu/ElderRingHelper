@@ -233,7 +233,7 @@ class EntryDetailService:
     @property
     def is_public_profile(self) -> bool:
         repository = getattr(self.search_service, "repository", None)
-        return self.profile == "public-demo" or bool(
+        return bool(
             getattr(repository, "public_only", False)
         )
 
@@ -2505,7 +2505,7 @@ class EntryDetailService:
             self._safe_text(manifest.get("release_id"))
             or self._safe_text(manifest.get("catalog_version"))
             or self.build_id
-            or "public-demo"
+            or "public-fixture"
         )
         return DetailSourceRef(
             source_id=f"release:{release_id}",

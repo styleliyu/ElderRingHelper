@@ -141,9 +141,7 @@ def _merge_report_with_probe_status(
     report["coverage"] = dict(report["coverage"])
     report["coverage"]["script_input_status"] = input_status
     report["coverage"]["script_input_reason"] = (
-        "public_demo_proprietary_inputs_disabled"
-        if profile == "public-demo"
-        else "script_operations_unavailable"
+        "script_operations_unavailable"
     ) if script_build is None else None
     upstream_unmapped = upstream_report.get("unmapped", {})
     upstream_branch_candidates = upstream_report.get("branch_candidates", [])
@@ -212,7 +210,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--profile",
-        choices=("local-full", "public-demo"),
+        choices=("local-full",),
         default="local-full",
     )
     args = parser.parse_args()

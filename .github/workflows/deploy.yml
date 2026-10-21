@@ -64,7 +64,7 @@ jobs:
             tests/rag/evaluation/test_p2_evidence.py \
             tests/rag/evaluation/test_acceptance.py \
             tests/rag/release/test_release_audit.py::test_public_release_audit_passes \
-            tests/rag/release/test_release_audit.py::test_public_demo_serves_api_and_five_representative_journeys \
+            tests/rag/release/test_release_audit.py::test_synthetic_repository_serves_representative_journeys \
             -k "not full_corpus and not disabled_provider_is_explicit_and_structured_search_remains_available"
 
       - name: Verify isolated Docker release rollback
@@ -74,10 +74,10 @@ jobs:
             --base-image python:3.11.14-slim-bookworm \
             --root "$RUNNER_TEMP/elder-rag-rollback-check"
 
-      - name: Validate public demo release
+      - name: Validate runtime config and offline public fixtures
         run: |
-          uv run elden-rag config config/rag/public-demo.toml --resolve-data --project-root .
-          uv run elden-rag audit-release --project-root .
+          uv run elden-rag config config/rag/local-full.toml
+          uv run elden-rag audit-public-fixtures --project-root .
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

@@ -161,7 +161,7 @@ def test_public_and_remote_filters_fail_closed_without_local_fallback() -> None:
     public = _evidence("evidence:public", text="public text")
 
     public_bundle = EvidenceBundleBuilder(token_budget=300).build(
-        (restricted, public), query="q", data_scope="public-demo"
+        (restricted, public), query="q", data_scope="local-full", public_only=True
     )
     remote_bundle = EvidenceBundleBuilder(token_budget=300).build(
         (restricted,), query="q", remote=True

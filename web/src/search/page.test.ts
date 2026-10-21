@@ -12,7 +12,7 @@ function apiFrom(handler: (body: SearchRequest, signal?: AbortSignal) => Promise
   return { search: handler } as unknown as SearchApi;
 }
 
-function resolvedApi(profile: "local-full" | "public-demo" = "public-demo"): SearchApi {
+function resolvedApi(profile: "local-full" = "local-full"): SearchApi {
   return apiFrom(async (body) => fixtureSearchResponse(body, profile));
 }
 
@@ -57,7 +57,17 @@ describe("search page", () => {
     view.dispose();
   });
   it("restores filters from the URL and renders safe result links and evidence", async () => {
-    const view = mount("q=%E6%9A%97%E6%9C%88&type=weapon&scope=dlc&context=pvp&theme=moon&stat_min=10");
+    const publicApi = apiFrom(async (body) => {
+      const response = fixtureSearchResponse(body);
+      for (const group of response.groups) for (const result of group.results) {
+        for (const evidence of result.evidence) {
+          evidence.publicly_releasable = true;
+          evidence.source_refs = [{ source_type: "repository", publicly_releasable: true }];
+        }
+      }
+      return response;
+    });
+    const view = mount("q=%E6%9A%97%E6%9C%88&type=weapon&scope=dlc&context=pvp&theme=moon&stat_min=10", publicApi);
     await tick();
 
     expect(view.container.querySelector<HTMLInputElement>("[name=query]")?.value).toBe("暗月");

@@ -1,6 +1,6 @@
 # Linux 服务器部署
 
-> 2026-10-21 文档整理：最近发布章节是 2026-10-12 的历史验收，本轮未重新检查服务器。public-demo 后续取消方案未实施，以下命令对应现有代码。先核对 [当前状态](project/CURRENT-STATE.md) 和 [讨论边界](changes/dataset-and-character-graph/DISCUSSION.md)；本轮没有部署授权。
+> 2026-10-21 文档整理：最近发布章节是 2026-10-12 的历史验收，本轮未重新检查服务器。2026-10-22 已开始移除 public-demo；当前部署仅支持 local-full，数据路径须显式配置。先核对 [当前状态](project/CURRENT-STATE.md) 和 [讨论边界](changes/dataset-and-character-graph/DISCUSSION.md)；本轮没有部署授权。
 
 ## 最新发布（2026-10-12）
 
@@ -24,7 +24,7 @@ Windows 独立外网 HTTPS 检查仍为 TLS 握手失败，不能将源站通过
 
 ## 部署边界
 
-容器默认使用 `public-demo` profile：仅打包仓库跟踪的公开 SQLite、发布清单和 Web 静态资源，不读取或上传 `data/`、`artifacts/`、本地配置与密钥。默认只把应用映射到宿主机回环地址 `127.0.0.1:18081`，避免绕过现有 Nginx 直接暴露 Uvicorn。经数据所有者明确授权后，也可以通过服务器本地 `.env` 切换到只读挂载的 `local-full` 索引；私有索引仍须位于代码目录之外，且不得进入 Git 或 GitHub Actions 归档。
+容器仅支持 `local-full`，镜像仅包含源码、运行配置与 Web 静态资源，不携带真实或合成数据库。默认 Compose 必须设置检索、详情、输入根三个挂载路径；缺失时配置直接失败，不回退到演示资料。应用只映射宿主机回环地址 `127.0.0.1:18081`。私有资料不得进入 Git 或 Actions 归档，公开资料校验和远程模型外发权限保持独立。
 
 仓库同时提供 `deploy/compose.local-full.yaml` 和 Nginx 配置，供已经取得数据所有者授权的站点使用。当前按用户要求免站点密码访问，保留 HTTPS、宿主机回环监听和单 worker；它不提供账户体系，也不自动迁移私有数据。访客的 DeepSeek Key 仅进入服务端进程内存中的独立会话，不写入 `.env`、TOML、文件、数据库、日志或镜像。
 
@@ -98,20 +98,9 @@ ss -ltnp | grep 18081
 docker compose -f deploy/compose.local-full.yaml restart elden-rag
 ```
 
-### 回滚到 public-demo
+### 恢复上一版本
 
-切流前先备份 Nginx 配置并确认默认 Compose 可启动。回滚会主动销毁进程内会话并撤销所有私有挂载：
-
-```bash
-cd /opt/elden-rag
-docker compose -f deploy/compose.local-full.yaml down
-unset ELDEN_RAG_ARTIFACTS_HOST_PATH ELDEN_RAG_DETAIL_HOST_PATH ELDEN_RAG_DATA_HOST_PATH
-docker compose up -d --build
-curl --fail http://127.0.0.1:18081/v1/diagnostics | grep '"profile":"public-demo"'
-docker inspect elden-rag-elden-rag-1 --format '{{json .Mounts}}'
-```
-
-最后恢复已备份的 Nginx 上游/访问策略并执行 `nginx -t && systemctl reload nginx`。检查容器挂载中不存在 `/opt/elder-rag-private`，且 `public-demo` 的设置写接口返回 403；否则回滚不算完成。
+不再提供回滚到演示模式。发布前保存上一镜像、Compose 配置、环境文件及数据指针，失败时使用 `scripts/deployment_state.py` 的 capture/restore 机制恢复已保存组合；见下文工作流。不得以清空数据路径或改挂合成资料替代恢复。恢复后核对镜像、local-full、数据构建、健康状态及回环监听；当前没有发布或切换数据授权。
 
 ## 服务器前置条件
 
@@ -194,7 +183,7 @@ docker compose logs --tail=200 elden-rag
 上线前先给当前镜像打保留标签：
 
 ```bash
-docker image tag elden-rag:public-demo elden-rag:rollback
+docker image tag elden-rag:local-full elden-rag:rollback
 ```
 
 若新版本健康检查失败，可停止 Compose 服务，并用保留镜像启动同一只读服务：
@@ -215,7 +204,7 @@ curl --fail http://127.0.0.1:18081/v1/health
 
 1. 在 GitHub runner 上运行后端测试、公开发布审计和前端验证；
 2. 通过 SSH 将本次提交的源码归档上传到服务器 `/opt/elder-rag`；
-3. 只更新归档中的跟踪文件，保留服务器上的 `data/`、`artifacts/` 和本地覆盖文件，然后重新构建 `public-demo` 镜像并启动 Compose；
+3. 只更新归档中的跟踪文件，保留服务器上的 `data/`、`artifacts/` 和本地覆盖文件，然后重新构建 `local-full` 镜像并启动 Compose；
 4. 检查 Docker healthcheck 和 `http://127.0.0.1:18081/v1/health`；
 5. 新版本不健康时，用部署前的镜像尝试回滚。
 

@@ -26,7 +26,7 @@ def trial(tmp_path: Path) -> tuple[Path, dict]:
         "attempt_order": 1,
         "code_revision": "a" * 40,
         "build_id": "fixture-build",
-        "profile": "public-demo",
+        "profile": "local-full",
         "config_sha256": {"runtime": "b" * 64},
         "result_refs": ["result.json"],
     }

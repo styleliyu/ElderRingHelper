@@ -25,7 +25,7 @@ def workspace(tmp_path, monkeypatch):
     monkeypatch.setenv("P10_TEST_CREDENTIAL", "test-placeholder")
     bundle = EvidenceBundle.model_validate({
         "bundle_id": "bundle:test", "query": "Where is the fixture?", "build_id": "test-build",
-        "data_scope": "public-demo", "evidence": [{
+        "data_scope": "local-full", "evidence": [{
             "evidence_id": "e:1", "entity_id": "test:1", "evidence_type": "description",
             "text": "The fixture is in the test room.", "publicly_releasable": True,
             "source_refs": [{"source_id": "test", "license": "fixture"}]}]})
@@ -102,6 +102,8 @@ def test_permission_hash_and_input_fail_closed(workspace, change):
     elif change == "hash":
         case["bundle"]["query"] = "changed"
     elif change == "public":
+        # Legacy public product metadata is no longer executable.
+        case["bundle"]["data_scope"] = "public-demo"
         case["bundle"]["evidence"][0]["publicly_releasable"] = False
         case["bundle_sha256"] = digest(case["bundle"])
     else:

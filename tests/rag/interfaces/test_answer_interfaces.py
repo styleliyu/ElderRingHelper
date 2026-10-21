@@ -47,7 +47,7 @@ def _bundle() -> EvidenceBundle:
         query="runtime fixture",
         build_id="build:runtime",
         evidence=[_evidence()],
-        data_scope="public-demo",
+        data_scope="local-full",
     )
 
 
@@ -187,13 +187,13 @@ def test_configured_fake_runtime_uses_the_same_configured_retry_bounds(
     config_path = tmp_path / "runtime.toml"
     config_path.write_text(
         """schema_version = 1
-profile = "public-demo"
+profile = "local-full"
 
 [content]
-scope = "public-demo"
-allow_proprietary_text = false
-source = "release-manifest"
-release_manifest = "demo/public_data/release-manifest.json"
+scope = "local-full"
+allow_proprietary_text = true
+source = "environment"
+root_env = "ELDEN_RAG_DATA_ROOT"
 
 [answering]
 enabled = true
@@ -315,7 +315,7 @@ def test_answering_settings_reject_public_cross_origin_and_arbitrary_provider_fi
     repository = ReadOnlyRepository.open_current(ARTIFACTS)
     service = SearchService(repository)
     public_client = TestClient(
-        create_app(service, config_path=ROOT / "config" / "rag" / "public-demo.toml")
+        create_app(SearchService(ReadOnlyRepository.open_manifest(ROOT / "tests/fixtures/synthetic_release/release-manifest.json", public_only=True)), config_path=ROOT / "tests" / "fixtures" / "runtime.toml")
     )
     local_client = TestClient(
         create_app(service, config_path=ROOT / "config" / "rag" / "local-full.toml")

@@ -1,6 +1,6 @@
-"""Build the small synthetic SQLite release used by the public demo.
+"""Build the small synthetic SQLite release used by the synthetic fixture.
 
-The catalog is the only public-demo fact source.  The generated SQLite file is
+The catalog is the only synthetic fact source.  The generated SQLite file is
 an immutable projection in the release directory; it never reads ``data/`` or
 the local-full environment.
 """
@@ -19,8 +19,8 @@ from elden_rag.retrieval.tokenization import lexicon_from_aliases
 from elden_rag.storage.fts_builder import build_fts_index, load_lexical_config
 
 
-ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_DATA = ROOT / "demo" / "public_data"
+ROOT = Path(__file__).resolve().parents[2]
+PUBLIC_DATA = ROOT / "tests/fixtures/synthetic_release"
 CATALOG_PATH = PUBLIC_DATA / "catalog.json"
 DATABASE_PATH = PUBLIC_DATA / "public-demo.sqlite3"
 RELEASE_MANIFEST_PATH = PUBLIC_DATA / "release-manifest.json"
@@ -325,9 +325,9 @@ def build_public_data() -> dict[str, Any]:
         )
         connection.commit()
         if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise RuntimeError("public demo SQLite integrity check failed")
+            raise RuntimeError("synthetic fixture SQLite integrity check failed")
         if connection.execute("PRAGMA foreign_key_check").fetchall():
-            raise RuntimeError("public demo SQLite foreign key check failed")
+            raise RuntimeError("synthetic fixture SQLite foreign key check failed")
     finally:
         connection.close()
     os.replace(temporary_path, DATABASE_PATH)

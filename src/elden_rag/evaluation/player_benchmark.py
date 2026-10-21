@@ -37,7 +37,7 @@ class EvalCase(DraftModel):
     expected_build_id: Text
     expected_detail_build_id: Text | None
     expected_config_sha256: SHA256
-    profile: Literal["local-full", "public-demo"]
+    profile: Literal["local-full"]
     filters: dict[str, str] = Field(default_factory=dict)
     entity_types: list[str] = Field(default_factory=list)
     limit: int = Field(default=20, ge=1, le=100)

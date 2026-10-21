@@ -72,7 +72,7 @@ describe("manual progress and explicit edges", () => {
     const original = localStorage.getItem(store.key)!;
     expect(original).not.toMatch(/秘密|未分级|真实结构/);
     expect(new ProgressStore(context, q).state.stages.s1).toBe("completed");
-    for (const changed of [{ ...context, profile: "public-demo" }, { ...context, version: "v2" }, { ...context, slot: "2" }]) {
+    for (const changed of [{ ...context, profile: "another-source" }, { ...context, version: "v2" }, { ...context, slot: "2" }]) {
       const other = new ProgressStore(changed, q); expect(other.state.current).toBeNull();
       other.update(s => { s.current = "s2"; }); other.reset();
       expect(localStorage.getItem(store.key)).toBe(original);

@@ -65,12 +65,8 @@ class LiveCase(DraftModel):
     def bind_bundle(self) -> LiveCase:
         if digest(self.bundle.model_dump(mode="json")) != self.bundle_sha256:
             raise ValueError("bundle fingerprint mismatch")
-        if self.bundle.data_scope not in {"local-full", "public-demo"}:
+        if self.bundle.data_scope not in {"local-full"}:
             raise ValueError("explicit data scope required")
-        if self.bundle.data_scope == "public-demo" and any(
-            not item.publicly_releasable for item in self.bundle.evidence
-        ):
-            raise ValueError("private evidence in public bundle")
         return self
 
 

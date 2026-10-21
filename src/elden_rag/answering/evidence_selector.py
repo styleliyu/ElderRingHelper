@@ -727,7 +727,7 @@ class EvidenceSelector:
         public_only: bool = False,
         remote: bool = False,
         allow_proprietary_text: bool = False,
-        data_scope: Literal["local-full", "public-demo"] | None = None,
+        data_scope: Literal["local-full"] | None = None,
     ) -> None:
         if max_tokens is not None:
             if token_budget != 2048:
@@ -740,8 +740,8 @@ class EvidenceSelector:
             raise ValueError("minimum_direct_evidence must be a non-negative integer")
         if type(minimum_evidence_count) is not int or minimum_evidence_count < 0:
             raise ValueError("minimum_evidence_count must be a non-negative integer")
-        if data_scope not in {None, "local-full", "public-demo"}:
-            raise ValueError("data_scope must be local-full, public-demo, or None")
+        if data_scope not in {None, "local-full"}:
+            raise ValueError("data_scope must be local-full or None")
         self.max_evidence = max_evidence
         self.minimum_direct_evidence = minimum_direct_evidence
         self.minimum_evidence_count = minimum_evidence_count
@@ -765,7 +765,7 @@ class EvidenceSelector:
         public_only: bool | None = None,
         remote: bool | None = None,
         allow_proprietary_text: bool | None = None,
-        data_scope: Literal["local-full", "public-demo"] | None = None,
+        data_scope: Literal["local-full"] | None = None,
     ) -> EvidenceSelection:
         if token_budget is not None:
             if max_tokens is not None:
@@ -798,12 +798,11 @@ class EvidenceSelector:
             raise ValueError("minimum_direct_evidence must be a non-negative integer")
         if type(count_required) is not int or count_required < 0:
             raise ValueError("minimum_evidence_count must be a non-negative integer")
-        if scope not in {None, "local-full", "public-demo"}:
-            raise ValueError("data_scope must be local-full, public-demo, or None")
+        if scope not in {None, "local-full"}:
+            raise ValueError("data_scope must be local-full or None")
         if build_id is not None and not str(build_id).strip():
             raise ValueError("build_id must not be empty when provided")
         resolved_build_id = str(build_id).strip() if build_id is not None else None
-        public_filter = public_filter or scope == "public-demo"
 
         raw_values = self._safe_candidates(source)
         audits: list[dict[str, Any]] = []

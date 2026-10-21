@@ -64,7 +64,7 @@ MCP_SUMMARY_MAX_CHARS = 240
 class _FacadeBinding:
     """Mutable binding used only so a host can replace its answer runtime.
 
-    ``demo/server.py`` historically replaces the answer runtime after the
+    Synthetic test applications can replace the answer runtime after the
     FastAPI app is created.  Keeping the binding inside the adapter lets the
     already-mounted HTTP app observe that replacement without rebuilding
     routes or transport state.

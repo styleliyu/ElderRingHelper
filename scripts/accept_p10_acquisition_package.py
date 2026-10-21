@@ -98,8 +98,8 @@ def main() -> int:
             raise ValueError(f"frozen input changed: {name}")
     protected = [old_db, new_db, old_root / "current-manifest.json",
                  args.detail_root / "current-manifest.json", project / "artifacts/rag/current-manifest.json",
-                 project / "config/rag/public-demo.toml"]
-    protected.extend(path for path in (project / "demo/public_data").rglob("*") if path.is_file())
+                 project / "config/rag/local-full.toml"]
+    protected.extend(path for path in (project / "tests/fixtures/synthetic_release").rglob("*") if path.is_file())
     protected_before = {str(path.relative_to(project)): file_hash(path) for path in protected}
 
     triage = []

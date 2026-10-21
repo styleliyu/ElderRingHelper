@@ -257,13 +257,18 @@ class AnswerService:
         return self.generator.provider
 
     @property
+    def public_only(self) -> bool:
+        repository = getattr(self.search_service, "repository", None)
+        return bool(getattr(repository, "public_only", False)) or self.bundle_builder.selector.public_only
+
+    @property
     def metadata(self) -> ModelMetadata | None:
         return _model_metadata(self.generator)
 
     def _prepare_existing_bundle(self, bundle: EvidenceBundle) -> EvidenceBundle:
         """Re-apply an explicit remote/public boundary before model access."""
 
-        public_scope = bundle.data_scope == "public-demo"
+        public_scope = self.public_only
         if not self.remote and not public_scope:
             return bundle
         filtered = self.bundle_builder.build(
@@ -307,20 +312,20 @@ class AnswerService:
 
         scope_value = _profile_value(self.search_service)
         scope: BundleDataScope | None = (
-            scope_value if scope_value in {"local-full", "public-demo"} else None
+            scope_value if scope_value in {"local-full"} else None
         )  # type: ignore[assignment]
         bundle = self.bundle_builder.build(
             response,
             query=query,
             build_id=response.build_id,
             data_scope=scope,
-            public_only=True if scope == "public-demo" else None,
+            public_only=True if self.public_only else None,
             remote=True if self.remote else None,
             allow_proprietary_text=True if self.allow_proprietary_text else None,
         )
         bundle = _scrub_bundle_sources(
             bundle,
-            public_boundary=self.remote or scope == "public-demo",
+            public_boundary=self.remote or self.public_only,
         )
         if response.status == "ambiguous":
             diagnostics = dict(bundle.diagnostics)
@@ -384,7 +389,7 @@ class AnswerService:
         reason: str,
         error_category: str | None = None,
     ) -> dict[str, Any]:
-        public_boundary = self.remote or bundle.data_scope == "public-demo"
+        public_boundary = self.remote or self.public_only
         allowed_ids = (
             bundle.evidence_ids
             if public_boundary
@@ -727,14 +732,14 @@ class AnswerService:
             response,
             query=query,
             build_id=response.build_id,
-            data_scope=(profile if profile in {"local-full", "public-demo"} else None),
-            public_only=True if profile == "public-demo" else None,
+            data_scope=(profile if profile in {"local-full"} else None),
+            public_only=True if self.public_only else None,
             remote=True if self.remote else None,
             allow_proprietary_text=True if self.allow_proprietary_text else None,
         )
         bundle = _scrub_bundle_sources(
             bundle,
-            public_boundary=self.remote or profile == "public-demo",
+            public_boundary=self.remote or self.public_only,
         )
         if response.status == "ambiguous":
             bundle = bundle.model_copy(

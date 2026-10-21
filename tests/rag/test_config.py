@@ -27,14 +27,12 @@ def test_random_entry_switch_requires_boolean(tmp_path: Path, setting: str) -> N
         assert load_config(config).ui.random_entry_enabled is (setting == "true")
 
 
-def test_tracked_profiles_are_distinct_and_valid() -> None:
+def test_tracked_local_profile_is_valid() -> None:
     local = load_config(CONFIG_ROOT / "local-full.toml")
-    public = load_config(CONFIG_ROOT / "public-demo.toml")
 
     assert local.profile is Profile.LOCAL_FULL
     assert local.data_source is DataSource.ENVIRONMENT
     assert local.allow_proprietary_text is True
-    assert local.release_manifest is None
     assert local.mcp.http_available is True
     assert local.mcp.stdio_available is True
     assert local.detail.enabled is True
@@ -43,84 +41,35 @@ def test_tracked_profiles_are_distinct_and_valid() -> None:
     assert local.ui.enabled is True
     assert local.ui.default_entry is True
 
-    assert public.profile is Profile.PUBLIC_DEMO
-    assert public.data_source is DataSource.RELEASE_MANIFEST
-    assert public.allow_proprietary_text is False
-    assert public.root_env is None
-    assert public.mcp.http_available is True
-    assert public.mcp.stdio_available is True
-    assert public.detail.enabled is True
-    assert public.search.quest_enabled is False
-    assert public.search.quest_search_enabled is True
-    assert public.ui.enabled is True
-    assert public.ui.default_entry is True
-
 
 def test_local_profile_requires_its_environment_source_without_fallback() -> None:
     config = load_config(CONFIG_ROOT / "local-full.toml")
 
-    with pytest.raises(ConfigurationError, match="no public-demo fallback"):
+    with pytest.raises(ConfigurationError, match="no fallback data source"):
         resolve_data_access(config, project_root=PROJECT_ROOT, environ={})
 
 
-def test_public_profile_ignores_local_data_environment() -> None:
-    config = load_config(CONFIG_ROOT / "public-demo.toml")
-
-    access = resolve_data_access(
-        config,
-        project_root=PROJECT_ROOT,
-        environ={"ELDEN_RAG_DATA_ROOT": "D:/private/full-data"},
-    )
-
-    assert access.data_root is None
-    assert access.release_manifest == (
-        PROJECT_ROOT / "demo" / "public_data" / "release-manifest.json"
-    ).resolve()
+@pytest.mark.parametrize("profile", ["public-demo", "unknown"])
+def test_removed_profiles_are_rejected(tmp_path: Path, profile: str) -> None:
+    source = (CONFIG_ROOT / "local-full.toml").read_text(encoding="utf-8")
+    target = tmp_path / "removed.toml"
+    target.write_text(source.replace('profile = "local-full"', f'profile = "{profile}"'), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="profile"):
+        load_config(target)
 
 
-@pytest.mark.parametrize(
-    ("content", "field"),
-    [
-        (
-            'scope = "public-demo"\n'
-            "allow_proprietary_text = true\n"
-            'source = "release-manifest"\n'
-            'release_manifest = "demo/public_data/release-manifest.json"',
-            "allow_proprietary_text",
-        ),
-        (
-            'scope = "public-demo"\n'
-            "allow_proprietary_text = false\n"
-            'source = "environment"\n'
-            'root_env = "ELDEN_RAG_DATA_ROOT"',
-            "content.source",
-        ),
-        (
-            'scope = "public-demo"\n'
-            "allow_proprietary_text = false\n"
-            'source = "release-manifest"\n'
-            'release_manifest = "../private.json"',
-            "content.release_manifest",
-        ),
-    ],
-)
-def test_public_profile_rejects_cross_boundary_configuration(
-    tmp_path: Path, content: str, field: str
-) -> None:
-    path = tmp_path / "bad.toml"
-    path.write_text(
-        f'schema_version = 1\nprofile = "public-demo"\n\n[content]\n{content}\n',
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ConfigurationError, match=field):
-        load_config(path)
+def test_removed_manifest_source_is_rejected(tmp_path: Path) -> None:
+    source = (CONFIG_ROOT / "local-full.toml").read_text(encoding="utf-8")
+    target = tmp_path / "manifest.toml"
+    target.write_text(source.replace('source = "environment"', 'source = "release-manifest"'), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="content.source"):
+        load_config(target)
 
 
 def test_configuration_errors_name_file_and_field(tmp_path: Path) -> None:
     path = tmp_path / "bad.toml"
     path.write_text(
-        'schema_version = 1\nprofile = "public-demo"\n\n[content]\nunknown = true\n',
+        'schema_version = 1\nprofile = "local-full"\n\n[content]\nunknown = true\n',
         encoding="utf-8",
     )
 
@@ -204,7 +153,7 @@ def test_ui_default_entry_is_strict_and_requires_the_ui_mount(
 
 @pytest.mark.parametrize("value", ['"false"', "1", "[]"])
 def test_quest_master_gate_rejects_non_boolean(tmp_path, value):
-    source = (CONFIG_ROOT / "public-demo.toml").read_text(encoding="utf-8")
+    source = (PROJECT_ROOT / "tests/fixtures/runtime.toml").read_text(encoding="utf-8")
     target = tmp_path / "profile.toml"
     target.write_text(source.replace("quest_enabled = false", f"quest_enabled = {value}"), encoding="utf-8")
     with pytest.raises(ConfigurationError, match="search.quest_enabled"):
@@ -212,7 +161,7 @@ def test_quest_master_gate_rejects_non_boolean(tmp_path, value):
 
 
 def test_legacy_config_defaults_quest_master_gate_off(tmp_path):
-    source = (CONFIG_ROOT / "public-demo.toml").read_text(encoding="utf-8")
+    source = (PROJECT_ROOT / "tests/fixtures/runtime.toml").read_text(encoding="utf-8")
     target = tmp_path / "profile.toml"
     target.write_text(source.replace("quest_enabled = false", ""), encoding="utf-8")
     assert load_config(target).search.quest_enabled is False

@@ -69,7 +69,7 @@ class RelationGraphEvidence(DetailModel):
 
     Local parameter paths and raw record identifiers are intentionally absent.
     ``quote`` is retained for the local-full profile and removed by the
-    application projection for public-demo responses.
+    application projection for public-only repository responses.
     """
 
     document_id: StrictStr = Field(min_length=1)

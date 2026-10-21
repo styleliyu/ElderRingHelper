@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from elden_rag.application import SearchService
 from elden_rag.application.entry_detail_service import EntryDetailService
 from elden_rag.interfaces.api import create_app
-from elden_rag.storage import DetailReadOnlyRepository
+from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
 
 
 def rows(path):
@@ -79,9 +79,10 @@ def main() -> None:
             assert prior.quest_mentions_for_stage(next(iter(stages))) == ()
             old = EntryDetailService(SearchService(prior, quest_enabled=True)).get_detail("er:npc:122800")
             assert all(not stage.mentions for section in old.sections if section.kind == "questline" for stage in section.data.stages)
-        public_manifest = project / "demo/public_data/release-manifest.json"
+        public_manifest = project / "tests/fixtures/synthetic_release/release-manifest.json"
         before = hashlib.sha256(public_manifest.read_bytes()).hexdigest()
-        with SearchService.open(config_path=project / "config/rag/public-demo.toml", project_root=project) as public:
+        with ReadOnlyRepository.open_manifest(public_manifest, public_only=True) as public_repository:
+            public = SearchService(public_repository)
             assert not public.quest_enabled
             with TestClient(create_app(public, detail_enabled=True, mcp_enabled=False)) as client:
                 assert client.get("/v1/entries/er:npc:122800/detail").status_code == 404

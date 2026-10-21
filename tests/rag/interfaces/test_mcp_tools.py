@@ -29,7 +29,7 @@ def _run(coroutine: Any) -> Any:
 
 class _FakeFacade:
     build_id = "p4-test-build"
-    profile = "public-demo"
+    profile = "local-full"
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
@@ -168,8 +168,8 @@ def test_mcp_tools_return_structured_data_and_short_text() -> None:
     status = _run(_call(server, "get_service_status", {}))
     assert status.is_error is False
     assert status.structured_content["data"]["status"] == "ready"
-    assert status.structured_content["data"]["profile"] == "public-demo"
-    assert status.structured_content["profile"] == "public-demo"
+    assert status.structured_content["data"]["profile"] == "local-full"
+    assert status.structured_content["profile"] == "local-full"
 
 
 @pytest.fixture

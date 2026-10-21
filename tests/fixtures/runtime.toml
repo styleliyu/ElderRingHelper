@@ -1,0 +1,24 @@
+schema_version = 1
+profile = "local-full"
+
+[content]
+scope = "local-full"
+allow_proprietary_text = true
+source = "environment"
+root_env = "ELDEN_RAG_DATA_ROOT"
+
+[mcp]
+enabled = true
+http_enabled = true
+stdio_enabled = true
+
+[detail]
+enabled = true
+
+[search]
+quest_enabled = false
+quest_search_enabled = true
+
+[ui]
+enabled = true
+default_entry = true

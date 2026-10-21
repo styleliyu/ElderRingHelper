@@ -6,7 +6,7 @@ services:
       args:
         GIT_REVISION: "${ELDEN_RAG_GIT_REVISION:-unknown}"
         PIP_INDEX_URL: "${ELDEN_RAG_PIP_INDEX_URL:-https://pypi.org/simple}"
-    image: elden-rag:public-demo
+    image: elden-rag:local-full
     restart: unless-stopped
     init: true
     ports:
@@ -17,7 +17,7 @@ services:
       - elden_rag.interfaces.cli
       - serve
       - --config
-      - "${ELDEN_RAG_RUNTIME_CONFIG:-/app/config/rag/public-demo.toml}"
+      - "${ELDEN_RAG_RUNTIME_CONFIG:-/app/config/rag/local-full.toml}"
       - --project-root
       - /app
       - --output-root
@@ -39,9 +39,9 @@ services:
       # Runtime configuration remains part of the tracked source deployment;
       # private data and generated indexes live outside the checkout in prod.
       - ./config/rag:/app/config/rag:ro
-      - "${ELDEN_RAG_ARTIFACTS_HOST_PATH:-./demo/public_data}:/app/artifacts/rag:ro"
-      - "${ELDEN_RAG_DETAIL_HOST_PATH:-./demo/public_data}:/app/artifacts/detail-v2:ro"
-      - "${ELDEN_RAG_DATA_HOST_PATH:-./demo/public_data}:/app/data:ro"
+      - "${ELDEN_RAG_ARTIFACTS_HOST_PATH:?set retrieval build root}:/app/artifacts/rag:ro"
+      - "${ELDEN_RAG_DETAIL_HOST_PATH:?set detail build root}:/app/artifacts/detail-v2:ro"
+      - "${ELDEN_RAG_DATA_HOST_PATH:?set explicit input root}:/app/data:ro"
       # Anonymous reports use an independent private store, never the RAG DB.
       - "${ELDEN_RAG_FEEDBACK_HOST_PATH:-./artifacts/feedback}:/app/artifacts/feedback:rw"
     read_only: true

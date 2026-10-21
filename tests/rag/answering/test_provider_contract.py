@@ -202,13 +202,13 @@ def test_provider_exception_does_not_retain_a_secret_in_message_or_cause() -> No
 
 
 def test_config_defaults_disable_answering_and_only_names_a_key_environment() -> None:
-    public = load_config(PROJECT_ROOT / "config" / "rag" / "public-demo.toml")
+    public = load_config(PROJECT_ROOT / "tests" / "fixtures" / "runtime.toml")
 
     assert public.answering.enabled is False
     assert public.answering.provider is ProviderKind.DISABLED
     assert public.answering.api_key_env is None
     assert "api_key" not in (
-        PROJECT_ROOT / "config" / "rag" / "public-demo.toml"
+        PROJECT_ROOT / "tests" / "fixtures" / "runtime.toml"
     ).read_text(encoding="utf-8").casefold()
 
 

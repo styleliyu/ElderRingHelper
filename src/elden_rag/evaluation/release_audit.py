@@ -1,4 +1,4 @@
-"""Fail-closed audit for the public-demo release boundary."""
+"""Offline fail-closed audit of preserved synthetic public test assets."""
 
 from __future__ import annotations
 
@@ -13,13 +13,9 @@ from typing import Any
 
 RELEASE_AUDIT_VERSION = "p3-release-audit-v1"
 _REQUIRED_FILES = (
-    "demo/index.html",
-    "demo/app.js",
-    "demo/styles.css",
-    "demo/server.py",
-    "demo/public_data/catalog.json",
-    "demo/public_data/release-manifest.json",
-    "demo/public_data/public-demo.sqlite3",
+    "tests/fixtures/synthetic_release/catalog.json",
+    "tests/fixtures/synthetic_release/release-manifest.json",
+    "tests/fixtures/synthetic_release/public-demo.sqlite3",
 )
 _TEXT_SUFFIXES = {".css", ".html", ".js", ".json", ".py", ".toml", ".txt"}
 _SENSITIVE_PATTERNS = (
@@ -205,7 +201,7 @@ def _audit_database_boundary(
 def _audit_database(root: Path, manifest: dict[str, Any], violations: list[dict[str, str]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     database_value = manifest.get("database_path")
-    manifest_path = root / "demo" / "public_data" / "release-manifest.json"
+    manifest_path = root / "tests" / "fixtures" / "synthetic_release" / "release-manifest.json"
     if not isinstance(database_value, str) or not database_value or Path(database_value).is_absolute() or ".." in Path(database_value).parts:
         _violation(violations, "invalid_database_path", _relative(root, manifest_path), "database_path must be repository-relative")
         return counts
@@ -262,17 +258,17 @@ def _audit_database(root: Path, manifest: dict[str, Any], violations: list[dict[
 
 
 def audit_release(project_root: str | Path = Path.cwd()) -> ReleaseAuditReport:
-    """Audit the tracked public-demo boundary and its read-only database."""
+    """Offline audit of synthetic public fixtures, never a runtime product gate."""
 
     root = Path(project_root).resolve()
     violations: list[dict[str, str]] = []
     required_paths = [root / relative for relative in _REQUIRED_FILES]
     for path, relative in zip(required_paths, _REQUIRED_FILES):
         if not path.is_file():
-            _violation(violations, "missing_required_file", relative, "required public-demo asset is missing")
+            _violation(violations, "missing_required_file", relative, "required synthetic fixture is missing")
 
-    manifest_path = root / "demo" / "public_data" / "release-manifest.json"
-    catalog_path = root / "demo" / "public_data" / "catalog.json"
+    manifest_path = root / "tests" / "fixtures" / "synthetic_release" / "release-manifest.json"
+    catalog_path = root / "tests" / "fixtures" / "synthetic_release" / "catalog.json"
     manifest = _read_json(manifest_path, violations, root) if manifest_path.is_file() else None
     catalog = _read_json(catalog_path, violations, root) if catalog_path.is_file() else None
     if manifest is not None:
@@ -290,8 +286,8 @@ def audit_release(project_root: str | Path = Path.cwd()) -> ReleaseAuditReport:
                 if not isinstance(chunk, dict) or len(str(chunk.get("text") or "")) > 240:
                     _violation(violations, "long_public_excerpt", _relative(root, catalog_path), str(chunk.get("chunk_id", "unknown")) if isinstance(chunk, dict) else "unknown")
     _audit_tracked_boundary(root, violations)
-    demo_files = [path for path in (root / "demo").rglob("*") if path.is_file()]
-    checked = _audit_text_files(root, demo_files + [root / "config" / "rag" / "public-demo.toml"], violations)
+    fixture_files = [path for path in (root / "tests/fixtures/synthetic_release").rglob("*") if path.is_file()]
+    checked = _audit_text_files(root, fixture_files, violations)
     return ReleaseAuditReport(
         status="passed" if not violations else "failed",
         audit_version=RELEASE_AUDIT_VERSION,
@@ -302,7 +298,7 @@ def audit_release(project_root: str | Path = Path.cwd()) -> ReleaseAuditReport:
 
 
 def _audit_database_counts(root: Path) -> dict[str, int]:
-    manifest_path = root / "demo" / "public_data" / "release-manifest.json"
+    manifest_path = root / "tests" / "fixtures" / "synthetic_release" / "release-manifest.json"
     if not manifest_path.is_file():
         return {}
     try:

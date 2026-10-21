@@ -154,7 +154,7 @@ def test_quest_search_switch_and_public_boundary(quest_build) -> None:
         result.build_manifest_path,
         public_only=True,
     ) as public_repository:
-        public = SearchService(public_repository, profile=Profile.PUBLIC_DEMO, quest_enabled=True)
+        public = SearchService(public_repository, profile=Profile.LOCAL_FULL, quest_enabled=True)
         public_result = _quest_results(public.search(SearchRequest("圣人桥", limit=10)))[0]
         assert public_result.source_refs
         assert all('"path"' not in json.dumps(source, ensure_ascii=False) for source in public_result.source_refs)

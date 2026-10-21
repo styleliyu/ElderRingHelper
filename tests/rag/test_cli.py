@@ -23,8 +23,8 @@ def test_cli_reports_locatable_configuration_error(tmp_path: Path, capsys) -> No
     assert "file" in error
 
 
-def test_cli_validates_public_profile_without_resolving_local_data(capsys) -> None:
-    config = PROJECT_ROOT / "config" / "rag" / "public-demo.toml"
+def test_cli_validates_local_profile_without_resolving_data(capsys) -> None:
+    config = PROJECT_ROOT / "tests" / "fixtures" / "runtime.toml"
 
     assert main(["config", str(config)]) == 0
-    assert "profile=public-demo" in capsys.readouterr().out
+    assert "profile=local-full" in capsys.readouterr().out

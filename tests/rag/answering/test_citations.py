@@ -67,7 +67,7 @@ def _bundle(*evidence: Evidence, status: str = "ready") -> EvidenceBundle:
         build_id="build:fixture",
         status=status,  # type: ignore[arg-type]
         evidence=evidence,
-        data_scope="public-demo",
+        data_scope="local-full",
     )
 
 

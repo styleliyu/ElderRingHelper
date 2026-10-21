@@ -73,7 +73,7 @@ def _bundle(
         status=status,  # type: ignore[arg-type]
         evidence=evidence,
         retrieval_profile="p1",
-        data_scope="public-demo",
+        data_scope="local-full",
     )
 
 

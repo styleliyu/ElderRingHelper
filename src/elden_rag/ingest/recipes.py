@@ -37,7 +37,7 @@ _DEFAULT_SOURCE_MANIFEST = (
 )
 _RECIPE_OUTPUT_KEYS = ("recipes.jsonl", "recipe_edges.jsonl", "unlinked_recipe_outputs.jsonl")
 _SOURCE_LICENSE = "用户本地结构化详情数据；仅限本地使用，不重新分发完整参数或本地记录。"
-_SOURCE_RESTRICTIONS = "仅限本地详情构建与审计；不得把本地参数或内部记录标识发布到 public-demo。"
+_SOURCE_RESTRICTIONS = "仅限本地详情构建与审计；不得把本地参数或内部记录标识公开发布。"
 
 
 class RecipeImportError(ValueError):

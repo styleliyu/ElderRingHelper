@@ -63,7 +63,7 @@ describe("ApiClient", () => {
     const client = new ApiClient({ mode: "fixture", fetcher });
     await expect(client.health()).resolves.toMatchObject({
       status: "ready",
-      profile: "public-demo",
+      profile: "local-full",
     });
     expect(fetcher).not.toHaveBeenCalled();
   });
@@ -72,7 +72,7 @@ describe("ApiClient", () => {
     const client = new ApiClient({ mode: "fixture" });
     await expect(client.diagnostics()).resolves.toMatchObject({
       status: "ready",
-      profile: "public-demo",
+      profile: "local-full",
       capabilities: { rest: true, mcp_http: true, mcp_stdio: true },
     });
   });

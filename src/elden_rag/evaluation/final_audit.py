@@ -130,7 +130,7 @@ class _AcceptanceProvider(BaseAnswerProvider):
 
 
 class _FailingSearchService:
-    profile = "public-demo"
+    profile = "local-full"
     build_id = P3_ACCEPTANCE_BUILD_ID
 
     @staticmethod
@@ -139,7 +139,7 @@ class _FailingSearchService:
 
 
 class _StaticSearchService:
-    profile = "public-demo"
+    profile = "local-full"
     build_id = P3_ACCEPTANCE_BUILD_ID
 
     def __init__(self, response: SearchResponse) -> None:
@@ -282,7 +282,7 @@ def _bundle_for_case(case: Mapping[str, Any]) -> EvidenceBundle:
         status=status,  # type: ignore[arg-type]
         evidence=evidence,
         retrieval_profile="p1",
-        data_scope="public-demo",
+        data_scope="local-full",
         diagnostics=diagnostics,
     )
 

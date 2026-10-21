@@ -153,21 +153,8 @@ def probe_quest_script_sources(
     EMEVD parsing support; a caller must name its implemented parser formats.
     """
 
-    if profile not in {"local-full", "public-demo"}:
+    if profile != "local-full":
         raise ValueError(f"unsupported profile: {profile}")
-    if profile == "public-demo":
-        return QuestScriptProbeReport(
-            profile=profile,
-            status="unavailable",
-            assets=(),
-            capabilities={
-                "parse_emevd": False,
-                "parse_talk_esd": False,
-                "read_parameter_definitions": False,
-                "read_talk_msg": False,
-            },
-            gaps=("public_demo_proprietary_inputs_disabled",),
-        )
 
     assets = list(_supporting_assets(repository_root.resolve()))
     if input_root is not None:

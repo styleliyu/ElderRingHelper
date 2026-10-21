@@ -21,7 +21,7 @@ def client_for(tmp_path, *, enabled=True, proxies=(), validate=None):
     repo = FeedbackRepository(tmp_path / "inbox")
     app = FastAPI()
     app.include_router(create_feedback_router(FeedbackConfig(enabled=enabled, allowed_origins=("http://testserver",),
-                                                            trusted_proxies=proxies), repo, validate or (lambda _: "public-demo")))
+                                                            trusted_proxies=proxies), repo, validate or (lambda _: "local-full")))
     return TestClient(app), repo
 
 
@@ -107,7 +107,7 @@ def test_full_app_current_detail_build_public_profile_and_fact_readonly(tmp_path
     from elden_rag.storage import CraftingSQLiteBuilder, DetailReadOnlyRepository
     build = CraftingSQLiteBuilder(output_root=tmp_path / "detail").build()
     repository = DetailReadOnlyRepository.open_current(build.current_manifest_path.parent, public_only=public)
-    profile = Profile.PUBLIC_DEMO if public else Profile.LOCAL_FULL
+    profile = Profile.LOCAL_FULL if public else Profile.LOCAL_FULL
     facade = KnowledgeFacade(SearchService(repository, profile=profile))
     fact_hash = hashlib.sha256(repository.database_path.read_bytes()).hexdigest()
     config = FeedbackConfig(enabled=True, directory=tmp_path / "inbox", allowed_origins=("http://testserver",))
@@ -160,7 +160,7 @@ def test_offline_cli_metadata_export_review_and_backup_restore(tmp_path, capsys)
 
 
 def test_config_defaults_and_rejects_unknown_or_missing_origin(tmp_path):
-    source = Path("config/rag/public-demo.toml").read_text(encoding="utf-8")
+    source = Path("tests/fixtures/runtime.toml").read_text(encoding="utf-8")
     path = tmp_path / "config.toml"
     path.write_text(source, encoding="utf-8")
     assert load_config(path).feedback.enabled is False
@@ -178,11 +178,11 @@ def test_saved_receipt_replay_does_not_require_the_old_build_to_remain_active(tm
         validated.append(payload)
         if len(validated) > 1:
             raise FeedbackError(409, "feedback_build_changed")
-        return "public-demo"
+        return "local-full"
 
     app = FastAPI()
     app.include_router(create_feedback_router(FeedbackConfig(enabled=True, allowed_origins=("http://testserver",)),
-                       repo, validate, current_profile=lambda: "public-demo"))
+                       repo, validate, current_profile=lambda: "local-full"))
     with TestClient(app) as client:
         first = client.post("/v1/entry-feedback", json=BODY, headers=HEADERS)
         replay = client.post("/v1/entry-feedback", json=BODY, headers=HEADERS)

@@ -5,17 +5,27 @@ import json
 from pathlib import Path
 import shutil
 import sqlite3
-import sys
 
 from fastapi.testclient import TestClient
 
 from elden_rag.evaluation.release_audit import audit_release
+from elden_rag.application import SearchService, AnswerRuntime
+from elden_rag.answering import AnswerService, FakeProvider
+from elden_rag.interfaces.api import create_app
+from elden_rag.storage import ReadOnlyRepository
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT))
-
-from demo.server import app, create_demo_app  # noqa: E402
+@pytest.fixture
+def client():
+    with ReadOnlyRepository.open_manifest(
+        ROOT / "tests/fixtures/synthetic_release/release-manifest.json", public_only=True
+    ) as repository:
+        service = SearchService(repository)
+        runtime = AnswerRuntime(AnswerService(FakeProvider(provider_id="synthetic-fake"), search_service=service, remote=True))
+        with TestClient(create_app(service, answer_runtime=runtime, mcp_enabled=False)) as client:
+            yield client
 
 
 def test_public_release_audit_passes() -> None:
@@ -28,26 +38,13 @@ def test_public_release_audit_passes() -> None:
     assert report.violations == ()
 
 
-def test_public_demo_serves_api_and_five_representative_journeys() -> None:
-    client = TestClient(app)
+def test_synthetic_repository_serves_representative_journeys(client) -> None:
     journeys = (
         "月冠学者",
         "火焰",
         "雾谷观测台",
         "焰星短刃 雾谷观测台",
     )
-
-    entry = client.get("/", follow_redirects=False)
-    if app.state.ui_default_active:
-        assert entry.status_code == 307
-        assert entry.headers["location"] == "/ui/"
-        assert client.get("/ui/").status_code == 200
-    else:
-        assert entry.status_code == 200
-        assert "选择一个代表旅程" in entry.text
-    legacy_page = client.get("/index.html")
-    assert legacy_page.status_code == 200
-    assert "选择一个代表旅程" in legacy_page.text
 
     for query in journeys:
         response = client.post("/v1/search", json={"query": query})
@@ -64,7 +61,7 @@ def test_public_demo_serves_api_and_five_representative_journeys() -> None:
     assert answer.status_code == 200
     answer_payload = answer.json()
     assert answer_payload["status"] == "ok"
-    assert answer_payload["model"]["provider_id"] == "public-demo-fake"
+    assert answer_payload["model"]["provider_id"] == "synthetic-fake"
     assert answer_payload["claims"]
     assert answer_payload["evidence"]
     assert answer_payload["evidence"][0]["structured_fact"]["location"] == "雾谷观测台"
@@ -79,18 +76,16 @@ def test_public_demo_serves_api_and_five_representative_journeys() -> None:
     health = client.get("/v1/health")
     diagnostics = client.get("/v1/diagnostics")
     assert health.status_code == diagnostics.status_code == 200
-    assert health.json()["profile"] == "public-demo"
+    assert health.json()["profile"] == "local-full"
     assert diagnostics.json()["answering"]["status"] == "ready"
 
 
-def test_local_test_page_uses_full_index_and_serves_entity_details() -> None:
-    local_app = create_demo_app(profile="local-full")
-    with TestClient(local_app) as client:
+def test_local_runtime_uses_full_index_and_serves_entity_details() -> None:
+    with SearchService.open(output_root=ROOT / "artifacts/rag") as service, TestClient(create_app(service, mcp_enabled=False)) as client:
         health = client.get("/v1/health")
         broad_search = client.post("/v1/search", json={"query": "剑"})
         exact_search = client.post("/v1/search", json={"query": "名刀月隐"})
         detail = client.get("/v1/entities/er:weapon:9060000")
-        page = client.get("/")
 
     assert health.status_code == 200
     assert health.json()["profile"] == "local-full"
@@ -102,17 +97,13 @@ def test_local_test_page_uses_full_index_and_serves_entity_details() -> None:
     )
     assert detail.json()["entity"]["name_en"] == "Moonveil"
     assert detail.json()["stats"]
-    assert "entity-panel" in page.text
 
 
 def test_release_audit_blocks_local_path_in_public_catalog(tmp_path: Path) -> None:
-    demo_root = tmp_path / "demo"
-    shutil.copytree(ROOT / "demo", demo_root)
-    config_root = tmp_path / "config" / "rag"
-    config_root.mkdir(parents=True)
-    shutil.copy2(ROOT / "config" / "rag" / "public-demo.toml", config_root)
+    demo_root = tmp_path / "tests/fixtures/synthetic_release"
+    shutil.copytree(ROOT / "tests/fixtures/synthetic_release", demo_root)
 
-    catalog_path = demo_root / "public_data" / "catalog.json"
+    catalog_path = demo_root / "catalog.json"
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
     catalog["source"]["path"] = "D:/private/full-data/catalog.json"
     catalog_path.write_text(
@@ -128,13 +119,10 @@ def test_release_audit_blocks_local_path_in_public_catalog(tmp_path: Path) -> No
 def test_release_audit_blocks_schema_v2_local_rows_paths_and_record_ids(
     tmp_path: Path,
 ) -> None:
-    demo_root = tmp_path / "demo"
-    shutil.copytree(ROOT / "demo", demo_root)
-    config_root = tmp_path / "config" / "rag"
-    config_root.mkdir(parents=True)
-    shutil.copy2(ROOT / "config" / "rag" / "public-demo.toml", config_root)
+    demo_root = tmp_path / "tests/fixtures/synthetic_release"
+    shutil.copytree(ROOT / "tests/fixtures/synthetic_release", demo_root)
 
-    database_path = demo_root / "public_data" / "public-demo.sqlite3"
+    database_path = demo_root / "public-demo.sqlite3"
     connection = sqlite3.connect(database_path)
     try:
         connection.execute(
@@ -156,7 +144,7 @@ def test_release_audit_blocks_schema_v2_local_rows_paths_and_record_ids(
     finally:
         connection.close()
 
-    manifest_path = demo_root / "public_data" / "release-manifest.json"
+    manifest_path = demo_root / "release-manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["database_sha256"] = hashlib.sha256(database_path.read_bytes()).hexdigest()
     manifest_path.write_text(

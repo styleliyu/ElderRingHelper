@@ -45,7 +45,7 @@ class TrialRecord(BaseModel):
     attempt_order: Annotated[int, Field(ge=1)]
     code_revision: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{40}$")]
     build_id: Text
-    profile: Literal["local-full", "public-demo"]
+    profile: Literal["local-full"]
     config_sha256: dict[Text, SHA256]
     result_refs: Annotated[list[Text], Field(min_length=1)]
 

@@ -5,8 +5,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Historical P1/P3 stage replay, not the current deployment gate.
+
 uv lock --check
-uv run python -m compileall -q src tests/rag demo
+uv run python -m compileall -q src tests/rag
 uv run pytest -q
 
 if (-not $ReuseFrozenStageReports) {
@@ -28,6 +30,5 @@ else {
     }
 }
 
-uv run python -m demo.build_public_data
-uv run elden-rag audit-release
+uv run elden-rag audit-public-fixtures
 uv run elden-rag audit-final

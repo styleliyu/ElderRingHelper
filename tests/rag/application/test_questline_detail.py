@@ -307,7 +307,7 @@ def test_runtime_drops_unsafe_mentions_and_does_not_create_fallback_links(case):
     elif case == "unreviewed":
         record["review_status"] = "pending"
     elif case == "profile_denied":
-        service.profile = "public-demo"
+        service.profile = "local-full"
         service.repository.public_only = True
         service.repository.get_entities_many = lambda ids: {"er:npc:1": {"name_zh": "测试人物"}}
     output = next(section for section in EntryDetailService(service).get_detail("er:npc:1").sections if section.kind == "questline")

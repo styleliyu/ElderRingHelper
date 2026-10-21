@@ -20,7 +20,7 @@ from .evidence_selector import (
 from .token_budget import TokenBudget
 
 
-BundleDataScope = Literal["local-full", "public-demo"]
+BundleDataScope = Literal["local-full"]
 
 
 def _source_value(source: Any, key: str, default: Any = None) -> Any:
@@ -121,7 +121,7 @@ def _scope_from_source(source: Any) -> BundleDataScope | None:
     if value is None:
         return None
     text = str(getattr(value, "value", value))
-    return text if text in {"local-full", "public-demo"} else None  # type: ignore[return-value]
+    return text if text in {"local-full"} else None  # type: ignore[return-value]
 
 
 def _safe_source_diagnostics(source: Any) -> dict[str, Any]:
@@ -269,8 +269,8 @@ class EvidenceBundleBuilder:
                 resolved_build = "unknown-build"
 
         resolved_scope = data_scope if data_scope is not None else _scope_from_source(source)
-        if resolved_scope not in {None, "local-full", "public-demo"}:
-            raise ValueError("data_scope must be local-full, public-demo, or None")
+        if resolved_scope not in {None, "local-full"}:
+            raise ValueError("data_scope must be local-full or None")
         resolved_profile = (retrieval_profile or _profile_from_source(source) or "p1").strip()
         if not resolved_profile:
             raise ValueError("retrieval_profile must not be empty")

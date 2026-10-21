@@ -26,7 +26,7 @@ from elden_rag.domain.entry_detail import (
 
 @pytest.mark.parametrize("public", [False, True])
 def test_optional_enrichment_is_local_only_and_legacy_safe(public):
-    service = _response("character", profile="public-demo" if public else "local-full", public_only=public)
+    service = _response("character", profile="local-full", public_only=public)
     calls = []
     def reader(entity_id):
         calls.append(entity_id)
@@ -327,7 +327,7 @@ def test_acquisition_preserves_list_requirements_and_per_record_provenance() -> 
 
 
 def test_acquisition_public_record_provenance_uses_release_only() -> None:
-    service = EntryDetailService(_response("weapon", profile="public-demo", public_only=True))
+    service = EntryDetailService(_response("weapon", profile="local-full", public_only=True))
     item = service._acquisition({"acquisition_type": "pickup", "source_refs": [
         {"source_id": "private-source", "revision": "private-revision"},
     ]})
@@ -479,7 +479,7 @@ def test_dialogue_evidence_marks_complete_text_and_record_count() -> None:
 def test_public_profile_restricts_mechanics_without_local_fields() -> None:
     fake = _response(
         "weapon",
-        profile="public-demo",
+        profile="local-full",
         public_only=True,
         stats=[
             {
@@ -706,7 +706,7 @@ def test_equipment_detail_uses_selected_variant_and_keeps_safe_sources() -> None
 
 
 def test_public_detail_never_reads_private_equipment_projection() -> None:
-    fake = _response("weapon", profile="public-demo", public_only=True)
+    fake = _response("weapon", profile="local-full", public_only=True)
     def forbidden(entity_id):
         raise AssertionError("public profile must not read local mechanics")
     fake.repository.detail_records_for_entity = forbidden
@@ -758,7 +758,7 @@ def test_enemy_detail_rejects_unavailable_conditions(selectors: dict, expected: 
 
 
 def test_public_enemy_detail_does_not_read_local_parameters() -> None:
-    fake = _enemy_response(profile="public-demo", public_only=True)
+    fake = _enemy_response(profile="local-full", public_only=True)
     def forbidden(entity_id: str):
         raise AssertionError("public profile accessed local enemy data")
     fake.repository.detail_records_for_entity = forbidden

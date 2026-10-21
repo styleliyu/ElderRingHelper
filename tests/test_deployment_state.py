@@ -38,7 +38,7 @@ def runtime(tmp_path):
             "database_sha256": state.digest(root / "old.sqlite3"),
         }))
         volumes.append({"type": "bind", "source": str(root), "target": "/app/artifacts/" + name, "read_only": True})
-    compose = {"services": {"elden-rag": {"image": "elden-rag:public-demo", "build": {}, "volumes": volumes}}}
+    compose = {"services": {"elden-rag": {"image": "elden-rag:local-full", "build": {}, "volumes": volumes}}}
     container = {
         "State": {"Health": {"Status": "healthy"}}, "Image": "sha256:old",
         "Config": {"Cmd": ["python", "-m", "app"], "Env": ["LITERAL=$value"], "Labels": {

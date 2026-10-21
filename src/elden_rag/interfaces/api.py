@@ -146,7 +146,7 @@ class DiagnosticsResponse(BaseModel):
     schema_version: str = ANSWER_RUNTIME_VERSION
     build_id: str | None = None
     status: Literal["ready", "not_ready"]
-    profile: Literal["local-full", "public-demo"] | None = None
+    profile: Literal["local-full"] | None = None
     retrieval: dict[str, Any] = Field(default_factory=dict)
     answering: dict[str, Any] = Field(default_factory=dict)
     detail: dict[str, Any] = Field(default_factory=dict)
@@ -626,7 +626,7 @@ def create_app(
             if runtime_config is not None
             else active_facade.profile
         )
-        if profile != Profile.LOCAL_FULL.value:
+        if profile != Profile.LOCAL_FULL.value or bool(getattr(getattr(service, "repository", None), "public_only", False)):
             raise HTTPException(
                 status_code=403,
                 detail="answering settings are available only in local-full mode",

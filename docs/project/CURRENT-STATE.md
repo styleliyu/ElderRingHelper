@@ -4,11 +4,11 @@
 
 ## 本轮授权与后续方向
 
-当前授权已推进到编写正式 task 文档：本轮三项的设计和轻量任务统一见 [TASKS.md](../changes/dataset-and-character-graph/TASKS.md)，代码仍未实施，不创建分支、提交、推送或部署。影响需求范围、体验或取舍的歧义直接询问用户，不自行猜测。决策来源见 [讨论归档](../changes/dataset-and-character-graph/DISCUSSION.md)，未来 Mod 方案见 [数据集对照](../changes/dataset-and-character-graph/DATASETS.md)，其它未完成事项见 [待办汇总](BACKLOG.md)。
+2026-10-22 用户已授权按 [TASKS.md](../changes/dataset-and-character-graph/TASKS.md) 开始实施，包括人物图分离所需的本地提交和保留分支；未授权推送、部署、切换数据库或真实模型调用。T1 代码已完成、验证中，T2–T3 继续按依赖推进。影响需求范围、体验或取舍的歧义直接询问用户。决策来源见 [讨论归档](../changes/dataset-and-character-graph/DISCUSSION.md)，未来 Mod 方案见 [数据集对照](../changes/dataset-and-character-graph/DATASETS.md)，其它未完成事项见 [待办汇总](BACKLOG.md)。
 
 | 已确认方向 | 当前实现状态 |
 |---|---|
-| 后续不再保留 public-demo 产品模式 | 配置、运行入口及合成测试仍存在，尚未清理 |
+| 不再保留 public-demo 产品模式 | 已撤除运行配置、启动器及生产分支；合成资产显式用于测试；全量验证中 |
 | 独立“人物与关系星图”页面先撤下，拆到人物图分支，资料完整后再开发合并；词条详情关系区块保留 | `#/characters` 页面与接口已在 main，尚未拆分或下线；不是移除全部人物功能 |
 | 支持游戏本体 / Mod 数据集，并识别沿用、修改、新增及原版对照跳转 | 尚未实现数据集选择、差异识别或跨集链接；具体方案仍在讨论 |
 | 先选本体或法魂 Mod，再按武器、道具等类别限定范围，随后在范围内检索 | 原则已确认，类别分区或索引方式未定，代码未改 |
@@ -16,7 +16,7 @@
 
 用户已确认法魂 Mod 与“褪色者包／褪色包 DLC”为独立内容，后者归入游戏本体范围；其此前暂缓状态保持，不因分类确认启动导入。
 
-黑夜君临与法魂各为独立数据集；魂一、魂三等仅为未来可能扩展。取消 public-demo、人物图暂撤与保留分支、检索质量三项已转为 task 设计，尚未实施。检索目标是可泛化的质量提升，旧 60 条仅为回归样本，不能以针对样例的硬修复代替升级。
+黑夜君临与法魂各为独立数据集；魂一、魂三等仅为未来可能扩展。三项 task 正在实施。检索目标是可泛化的质量提升，旧 60 条仅为回归样本，不能以针对样例的硬修复代替升级。
 
 ## 当前代码与配置
 
@@ -32,7 +32,7 @@
 | 问答 | Evidence Bundle → Provider → 引用审计/降级；启动配置默认 disabled，已有临时会话设置入口 |
 | Web | Vite + TypeScript；生产构建 `web/dist/`，当前仍含人物图页 |
 | 进度与反馈 | 玩家进度存浏览器；反馈写独立私有 SQLite，不进入事实库；local-full 当前配置开启 |
-| 访问模式 | local-full 需要明确本地数据根；public-demo 仍从合成发布清单读取，二者不互相回退 |
+| 访问模式 | 仅 local-full；需要明确本地数据根和索引路径；生产镜像不带真实或合成库，也不回退到夹具 |
 
 实际参数以 [local-full.toml](../../config/rag/local-full.toml)、[hybrid-serving.toml](../../config/rag/hybrid-serving.toml)、[ranking.toml](../../config/rag/ranking.toml) 与 [chunking.toml](../../config/rag/chunking.toml) 为准。P2 各实验配置及其结论仅代表该实验，不等同于当前 serving 配置。
 

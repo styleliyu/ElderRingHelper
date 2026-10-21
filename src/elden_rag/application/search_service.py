@@ -206,8 +206,8 @@ class SearchService:
         owns_quest_projection_repository: bool = False,
         player_results_enabled: bool = True,
     ) -> None:
-        if profile is Profile.PUBLIC_DEMO and not repository.public_only:
-            raise ValueError("public-demo requires a public-only repository")
+        if profile is not Profile.LOCAL_FULL:
+            raise ValueError("only local-full is supported")
         self.repository = repository
         self.player_results_enabled = player_results_enabled
         self.quest_projection_repository = quest_projection_repository or repository
@@ -270,7 +270,6 @@ class SearchService:
         quest_projection_repository: ReadOnlyRepository | None = None
         owns_quest_projection_repository = False
         if config_path is None:
-            repository = ReadOnlyRepository.open_current(output_root)
             profile = Profile.LOCAL_FULL
         else:
             config = load_config(config_path)
@@ -281,32 +280,24 @@ class SearchService:
                 quest_enabled = config.search.quest_enabled
             if quest_search_enabled is None:
                 quest_search_enabled = config.search.quest_search_enabled
-        if profile is Profile.PUBLIC_DEMO:
-            assert config_path is not None
-            access = resolve_data_access(config, project_root=project_root)
-            assert access.release_manifest is not None
-            repository = ReadOnlyRepository.open_manifest(
-                access.release_manifest, public_only=True
-            )
-        else:
-            # The data environment remains mandatory for the local-full
-            # profile, while the derived SQLite root stays an explicit CLI/API
-            # option.  No public manifest is considered as a fallback.
-            if config_path is not None:
-                resolve_data_access(config, project_root=project_root)
-            repository = ReadOnlyRepository.open_current(output_root)
-            if config_path is not None and config.detail.enabled:
-                detail_root = (Path(project_root) / config.detail.output_root).resolve()
-                try:
-                    quest_projection_repository = DetailReadOnlyRepository.open_current(
-                        detail_root
-                    )
-                    owns_quest_projection_repository = True
-                except (RepositoryVersionError, FileNotFoundError, OSError, ValueError):
-                    # The optional v2 projection must never prevent the
-                    # established v1 search path from starting.
-                    quest_projection_repository = None
-                    owns_quest_projection_repository = False
+        # The data environment remains mandatory for the local-full
+        # profile, while the derived SQLite root stays an explicit CLI/API
+        # option.  No public manifest is considered as a fallback.
+        if config_path is not None:
+            resolve_data_access(config, project_root=project_root)
+        repository = ReadOnlyRepository.open_current(output_root)
+        if config_path is not None and config.detail.enabled:
+            detail_root = (Path(project_root) / config.detail.output_root).resolve()
+            try:
+                quest_projection_repository = DetailReadOnlyRepository.open_current(
+                    detail_root
+                )
+                owns_quest_projection_repository = True
+            except (RepositoryVersionError, FileNotFoundError, OSError, ValueError):
+                # The optional v2 projection must never prevent the
+                # established v1 search path from starting.
+                quest_projection_repository = None
+                owns_quest_projection_repository = False
         hybrid_engine: HybridEngine | None = None
         vector_retriever: VectorRetriever | None = None
         if config_path is not None and profile is Profile.LOCAL_FULL and config.search.hybrid_enabled and hybrid_config_path is None and hybrid_enabled is not False:
@@ -314,8 +305,6 @@ class SearchService:
             vector_manifest_path = vector_manifest_path or os.environ.get("ELDEN_RAG_VECTOR_MANIFEST") or repository.database_path.parent / "hybrid/vector-manifest.json"
             runtime_manifest_path = runtime_manifest_path or os.environ.get("ELDEN_RAG_ONNX_MANIFEST")
         if hybrid_config_path is not None:
-            if profile is Profile.PUBLIC_DEMO and vector_manifest_path is not None:
-                raise ValueError("public-demo cannot attach a local vector manifest")
             hybrid_config = HybridConfig.from_toml(hybrid_config_path)
             hybrid_engine = HybridEngine(hybrid_config, enabled=hybrid_enabled)
             if vector_manifest_path is not None and hybrid_engine.enabled:
@@ -668,7 +657,7 @@ class SearchService:
                         for candidate in candidates
                         if candidate.entity_id in form_ids
                     )
-                if self.profile is Profile.PUBLIC_DEMO:
+                if bool(getattr(self.repository, "public_only", False)):
                     candidates = tuple(
                         projected
                         for candidate in candidates
@@ -701,7 +690,7 @@ class SearchService:
                 for candidate in quest_candidates
                 if candidate.entity_id in form_ids
             )
-        if self.profile is Profile.PUBLIC_DEMO:
+        if bool(getattr(self.repository, "public_only", False)):
             quest_candidates = tuple(
                 projected
                 for candidate in quest_candidates
@@ -1496,12 +1485,11 @@ class SearchService:
             if chunk.get("evidence_id")
         ]
         relations = list(self.repository.relations_for_entity(entity_id))
-        if self.profile is Profile.PUBLIC_DEMO:
+        if bool(getattr(self.repository, "public_only", False)):
             aliases = [self._public_detail_row(value) for value in aliases]
             manifest = self.repository.manifest
             if (
-                manifest.get("profile") == "public-demo"
-                and manifest.get("public_only") is True
+                manifest.get("public_only") is True
             ):
                 facts = [self._public_detail_row(value) for value in facts]
                 stats = [self._public_detail_row(value) for value in stats]
@@ -1886,7 +1874,7 @@ class SearchService:
             } else source
             for source in source_refs
         ]
-        if self.profile is Profile.PUBLIC_DEMO:
+        if bool(getattr(self.repository, "public_only", False)):
             source_refs = [self._public_source_ref(value) for value in source_refs]
         resolved_id = str(
             row.get("evidence_id")
@@ -1911,7 +1899,7 @@ class SearchService:
                 bool(row["publicly_releasable"])
                 if row.get("publicly_releasable") is not None
                 else True
-                if self.profile is Profile.PUBLIC_DEMO
+                if bool(getattr(self.repository, "public_only", False))
                 else None
             ),
         )

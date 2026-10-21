@@ -46,7 +46,7 @@ def test_image_and_ui_contain_no_private_data_or_shared_key_configuration() -> N
     assert 'name="robots" content="noindex, nofollow, noarchive"' in html
 
 
-def test_runbook_contains_security_rotation_session_clear_and_public_rollback() -> None:
+def test_runbook_contains_security_rotation_session_clear_and_saved_runtime_restore() -> None:
     runbook = _read("docs/deployment-linux.md")
 
     for expected in (
@@ -57,8 +57,8 @@ def test_runbook_contains_security_rotation_session_clear_and_public_rollback() 
         "创建 8 小时",
         "轮换",
         "清空全部问答会话",
-        "回滚到 public-demo",
-        "撤销所有私有挂载",
-        '"profile":"public-demo"',
+        "恢复上一版本",
+        "capture/restore",
+        '"profile":"local-full"',
     ):
         assert expected in runbook

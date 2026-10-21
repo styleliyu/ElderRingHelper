@@ -30,11 +30,8 @@ def _representative_statuses(reason: str) -> list[dict[str, str]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="提取可追溯的支线脚本中间证据")
     parser.add_argument("--operations", type=Path)
-    parser.add_argument("--profile", choices=("local-full", "public-demo"), default="local-full")
+    parser.add_argument("--profile", choices=("local-full",), default="local-full")
     args = parser.parse_args()
-    if args.profile == "public-demo":
-        print(json.dumps({"schema_version": 1, "profile": args.profile, "status": "unavailable", "representative_tasks": _representative_statuses("public_demo_proprietary_inputs_disabled"), "records": [], "issues": ["public_demo_proprietary_inputs_disabled"]}, ensure_ascii=False, indent=2))
-        return 0
     configured = os.environ.get("ELDEN_RAG_DATA_ROOT")
     documents = ROOT / "data" / "normalized" / "documents.jsonl"
     if args.operations is None:

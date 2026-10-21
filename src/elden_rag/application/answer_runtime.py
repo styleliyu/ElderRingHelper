@@ -19,7 +19,6 @@ from elden_rag.answering.providers.base import (
 )
 from elden_rag.config import (
     ConfigurationError,
-    Profile,
     ProviderKind,
     RuntimeConfig,
     resolve_provider_secret,
@@ -129,7 +128,6 @@ class AnswerRuntime:
                     answering
                     and (
                         answering.remote_enabled
-                        or config.profile is Profile.PUBLIC_DEMO
                     )
                 ),
                 allow_proprietary_text=bool(

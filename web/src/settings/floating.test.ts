@@ -37,8 +37,9 @@ describe("floating settings", () => {
     settings.dispose(); preferences.dispose();
   });
 
-  it("keeps general settings available in public-demo while API configuration remains restricted", async () => {
+  it("keeps general settings available when API configuration is unavailable", async () => {
     const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "diagnostics").mockResolvedValue({ ...await api.diagnostics(), profile: null });
     const requestSettings = vi.spyOn(api, "answeringSettings");
     const host = document.createElement("div");
     document.body.append(host);

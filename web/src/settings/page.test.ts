@@ -9,7 +9,7 @@ function response(body: unknown): Response {
 }
 
 function diagnostics(
-  profile: "local-full" | "public-demo",
+  profile: "local-full" | null,
   status: "ready" | "not_ready" = "ready",
 ): DiagnosticsResponse {
   return {
@@ -112,8 +112,8 @@ describe("answering settings page", () => {
     dispose();
   });
 
-  it("does not expose the settings request in public-demo mode", async () => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response(diagnostics("public-demo")));
+  it("does not expose the settings request when the profile is unavailable", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response(diagnostics(null)));
     const container = document.createElement("section");
     const dispose = mountSettingsPage(container, { api: new ApiClient({ fetcher }) });
 
