@@ -45,7 +45,6 @@ from elden_rag.domain.answer import AnswerRequest, AnswerResponse
 from elden_rag.domain.crafting import CraftingLinks, CraftingRequest
 from elden_rag.domain.entry_detail import EntryDetail, EntryDetailRequest
 from elden_rag.domain.relation_graph import RelationGraph, RelationGraphRequest
-from elden_rag.domain.character_directory import CharacterDirectory, CharacterDirectoryRequest
 from elden_rag.interfaces.mcp import (
     MCP_HTTP_PATH,
     create_mcp_http_app,
@@ -941,35 +940,6 @@ def create_app(
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             return require_facade().get_entry_detail(request)
 
-        @app.get(
-            "/v1/characters/graph",
-            response_model=CharacterDirectory,
-            responses={
-                409: error_responses[409],
-                422: error_responses[422],
-                503: error_responses[503],
-            },
-        )
-        def character_graph(
-            scope: Literal["all", "base", "dlc"] = "all",
-            entity_type: Literal["all", "character", "boss", "creature"] = Query(default="all", alias="type"),
-            name: str | None = None,
-            relation_type: str | None = None,
-            limit: int = Query(default=100, ge=1, le=200),
-            cursor: str | None = None,
-        ) -> CharacterDirectory:
-            try:
-                request = CharacterDirectoryRequest(
-                    scope=scope,
-                    entity_type=entity_type,
-                    name=name,
-                    relation_type=relation_type,
-                    limit=limit,
-                    cursor=cursor,
-                )
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            return require_facade().get_character_directory(request)
 
         @app.get(
             "/v1/entries/{entity_id}/relations",

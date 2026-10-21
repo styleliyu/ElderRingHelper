@@ -178,37 +178,6 @@ def test_new_rest_and_mcp_projections_are_business_json_equivalent(tmp_path: Pat
         repository.close()
 
 
-def test_character_graph_rest_pages_filters_and_preserves_isolates(tmp_path: Path) -> None:
-    facade, repository = _build_facade(tmp_path)
-    try:
-        client = TestClient(create_app(facade=facade, mcp_enabled=False))
-        first = client.get("/v1/characters/graph", params={"limit": 100})
-        assert first.status_code == 200
-        payload = first.json()
-        assert payload["coverage"]["available_candidate_count"] == 484
-        assert payload["coverage"]["status"] == "incomplete"
-        assert payload["coverage"]["reviewed_relation_count"] == 22
-        assert len(payload["nodes"]) == 100
-        assert payload["next_cursor"]
-        assert all(node["relation_review"] == "pending" for node in payload["nodes"])
-        assert all(
-            {edge["source_entity_id"], edge["target_entity_id"]}
-            <= {node["entity_id"] for node in payload["nodes"]}
-            for edge in payload["edges"]
-        )
-        next_page = client.get("/v1/characters/graph", params={"limit": 100, "cursor": payload["next_cursor"]})
-        assert next_page.status_code == 200
-        assert {node["entity_id"] for node in payload["nodes"]}.isdisjoint(
-            node["entity_id"] for node in next_page.json()["nodes"]
-        )
-        name = client.get("/v1/characters/graph", params={"name": "菈妮"})
-        assert name.status_code == 200
-        assert any(node["entity_id"] == "er:npc:110600" for node in name.json()["nodes"])
-        assert client.get("/v1/characters/graph", params={"relation_type": "unknown"}).status_code == 422
-        assert client.get("/v1/characters/graph", params={"limit": 201}).status_code == 422
-        assert client.get("/v1/characters/graph", params={"name": "菈妮", "cursor": payload["next_cursor"]}).status_code == 409
-    finally:
-        repository.close()
 
 
 def test_new_rest_and_mcp_endpoints_keep_unknown_invalid_and_cursor_errors_stable(
@@ -309,22 +278,25 @@ def test_public_profile_returns_restricted_crafting_instead_of_empty_data(
         repository.close()
 
 
-def test_openapi_keeps_entry_paths_and_adds_character_graph(tmp_path: Path) -> None:
+def test_openapi_keeps_entry_paths_and_excludes_character_graph(tmp_path: Path) -> None:
     facade, repository = _build_facade(tmp_path)
     try:
-        document = TestClient(create_app(facade=facade, mcp_enabled=False)).get(
+        client = TestClient(create_app(facade=facade, mcp_enabled=False))
+        assert client.get("/v1/characters/graph").status_code == 404
+        document = client.get(
             "/v1/openapi.json"
         ).json()
     finally:
         repository.close()
 
     assert {
-        "/v1/characters/graph",
         "/v1/entries/{entity_id}/detail",
         "/v1/entries/{entity_id}/relations",
         "/v1/entries/{entity_id}/crafting",
     } <= set(document["paths"])
-    assert {"EntryDetail", "RelationGraph", "CharacterDirectory", "CraftingLinks"} <= set(
+    assert {"EntryDetail", "RelationGraph", "CraftingLinks"} <= set(
         document["components"]["schemas"]
     )
     assert "/v1/entities/{entity_id}" in document["paths"]
+    assert "/v1/characters/graph" not in document["paths"]
+    assert "CharacterDirectory" not in document["components"]["schemas"]

@@ -580,41 +580,6 @@ export interface RelationGraphResponse {
   };
 }
 
-export interface CharacterDirectoryNode {
-  entity_id: string;
-  entity_type: "character" | "boss" | "creature";
-  name_zh?: string | null;
-  name_en?: string | null;
-  is_dlc: boolean;
-  classification?: "story_actor" | "anonymous_or_type_actor" | "world_object" | "unresolved_placeholder" | null;
-  classification_review: "pending" | "reviewed";
-  relation_review: "pending" | "reviewed";
-  relation_review_result?: "evidenced_subset" | "unknown" | "identity_variant" | "ambiguous_identity" | "not_individual" | "not_character" | "placeholder" | null;
-  relation_review_note?: string | null;
-  reviewed_edge_count: number;
-}
-
-export interface CharacterDirectoryResponse {
-  schema_version: "character-directory-v1";
-  build_id: string;
-  profile: ServiceProfile;
-  nodes: CharacterDirectoryNode[];
-  edges: RelationGraphEdge[];
-  total_nodes: number;
-  limit: number;
-  next_cursor?: string | null;
-  truncated: boolean;
-  coverage: {
-    frozen_candidate_count: number;
-    available_candidate_count: number;
-    classification_reviewed_count: number;
-    relation_reviewed_count: number;
-    reviewed_relation_count: number;
-    status: "incomplete" | "complete";
-    note: string;
-  };
-}
-
 export type CraftingDirection = "inputs" | "outputs" | "both";
 export type RecipeUnlockStatus = "not_required" | "unmapped" | "mapped";
 

@@ -630,19 +630,6 @@ class ReadOnlyRepository:
         )
         return tuple(row[0] for row in rows)
 
-    def character_directory_candidates(self) -> tuple[dict[str, Any], ...]:
-        """Return only display metadata for the frozen relation candidate types."""
-
-        rows = self._connection.execute(
-            """
-            SELECT entity_id, entity_type, name_zh, name_en, is_dlc
-            FROM entities
-            WHERE build_id = ? AND entity_type IN ('character', 'boss', 'creature')
-            ORDER BY entity_id
-            """,
-            (self.build_id,),
-        ).fetchall()
-        return tuple(dict(row) for row in rows)
 
     def iter_retrieval_entities(self) -> Iterator[dict[str, Any]]:
         """Yield entity ranking metadata without decoding unused source JSON."""

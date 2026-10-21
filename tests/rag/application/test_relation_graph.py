@@ -131,84 +131,12 @@ class _Repository:
         return len(self.rows)
 
 
-def test_character_directory_pages_candidates_and_preserves_unreviewed_status() -> None:
-    repository = _Repository()
-    service = RelationGraphService(repository)
-    first = service.get_character_directory({"limit": 2})
-    assert first.total_nodes == 6
-    assert first.truncated is True
-    assert first.next_cursor
-    assert all(node.relation_review == "pending" for node in first.nodes)
-    assert first.coverage.reviewed_relation_count == 4
-    assert first.coverage.status == "incomplete"
-    assert all(
-        {edge.source_entity_id, edge.target_entity_id}
-        <= {node.entity_id for node in first.nodes}
-        for edge in first.edges
-    )
-    second = service.get_character_directory({"limit": 2, "cursor": first.next_cursor})
-    assert {node.entity_id for node in first.nodes}.isdisjoint(
-        node.entity_id for node in second.nodes
-    )
-    with pytest.raises(CursorMismatch):
-        service.get_character_directory({"limit": 2, "name": "甲", "cursor": first.next_cursor})
 
 
-def test_character_directory_filters_and_keeps_isolated_candidate() -> None:
-    repository = _Repository(public_only=True)
-    repository.entities["er:npc:z"]["is_dlc"] = True
-    repository.entities["er:npc:z"]["entity_type"] = "boss"
-    service = RelationGraphService(repository)
-    isolated = service.get_character_directory({"name": "己", "scope": "dlc", "entity_type": "boss"})
-    assert [node.entity_id for node in isolated.nodes] == ["er:npc:z"]
-    assert isolated.nodes[0].reviewed_edge_count == 0
-    assert isolated.edges == ()
-    assert isolated.profile == "local-full"
-    filtered = service.get_character_directory({"relation_type": "serves"})
-    assert {node.entity_id for node in filtered.nodes} == {"er:npc:a", "er:npc:b", "er:npc:c", "er:npc:e"}
-    assert all(evidence.quote is None for edge in filtered.edges for evidence in edge.evidence)
-    with pytest.raises(ValueError, match="unknown relation type"):
-        service.get_character_directory({"relation_type": "made_up"})
 
 
-def test_character_directory_projects_build_bound_classifications_and_new_relation_types() -> None:
-    repository = _Repository()
-    repository.character_directory_reviews = lambda: {  # type: ignore[attr-defined]
-        entity_id: {"classification": "story_actor", "relation_review": "pending"}
-        for entity_id in repository.entities
-    }
-    consort = _relation("rel:p10:consort", "er:npc:a", "er:npc:b")
-    consort["relationship_type"] = "consort_of"
-    consort["relationship_category"] = "consort"
-    repository.rows += (consort,)
-
-    service = RelationGraphService(repository)
-    page = service.get_character_directory({"relation_type": "consort_of"})
-    assert {node.entity_id for node in page.nodes} == {"er:npc:a", "er:npc:b"}
-    assert all(node.classification == "story_actor" for node in page.nodes)
-    assert all(node.classification_review == "reviewed" for node in page.nodes)
-    assert page.coverage.classification_reviewed_count == 6
-    assert page.coverage.relation_reviewed_count == 0
-    assert page.coverage.reviewed_relation_count == 5
-    assert page.coverage.status == "incomplete"
 
 
-def test_unknown_relation_decision_stays_visible_without_claiming_complete_coverage() -> None:
-    repository = _Repository()
-    repository.character_directory_reviews = lambda: {  # type: ignore[attr-defined]
-        "er:npc:z": {
-            "classification": "story_actor", "relation_review": "reviewed",
-            "relation_review_result": "unknown", "relation_review_note": "当前资料不足，关系未知。",
-        }
-    }
-    page = RelationGraphService(repository).get_character_directory()
-    node = next(node for node in page.nodes if node.entity_id == "er:npc:z")
-    assert node.reviewed_edge_count == 0
-    assert node.relation_review_result == "unknown"
-    assert node.relation_review_note == "当前资料不足，关系未知。"
-    assert page.coverage.relation_reviewed_count == 1
-    assert page.coverage.status == "incomplete"
-    assert "不代表全部剧情关系已穷尽" in page.coverage.note
 
 
 def test_graph_preserves_direction_assertion_and_deduplicates_nodes() -> None:
