@@ -128,8 +128,20 @@ def evidence_contract_for_plan(plan: Any) -> EvidenceContract:
     # An entity-detail question may carry an inferred theme or statistic as a
     # retrieval hint, but its answer still needs entity-owned descriptive
     # evidence.  Keep the intent contract ahead of those inferred filters.
-    if intent in {"exact_entity", "entity_detail"}:
+    if intent == "entity_detail":
+        # A content lookup can be supported by the linked speaker's dialogue
+        # or world text; requiring an unrelated name row loses that evidence.
+        return EvidenceContract(intent, ("description", "entity_name", "alias", "npc_dialogue", "world_text", "location"))
+    if intent == "exact_entity":
         return EvidenceContract(intent, ("description", "entity_name", "alias"))
+    if intent == "location":
+        diagnostics = getattr(plan, "diagnostics", {})
+        if diagnostics.get("explicit_entity_types", False) and not diagnostics.get("explicit_filter_fields"):
+            # A caller-selected result type is a scope boundary. It does not
+            # ask for a location claim and must retain text linked to that
+            # location, even when the source chunk is NPC dialogue.
+            return EvidenceContract(intent, ("location", "description", "entity_name", "alias", "npc_dialogue", "world_text"))
+        return EvidenceContract(intent, ("location",))
     if intent == "acquisition":
         return EvidenceContract(intent, ("acquisition",))
     if intent == "theme" or (theme and intent != "structured_filter"):
@@ -149,8 +161,6 @@ def evidence_contract_for_plan(plan: Any) -> EvidenceContract:
             intent,
             ("description", "theme_tag", "acquisition", "location", "stat", "entity_name", "alias", "relationship"),
         )
-    if intent == "location":
-        return EvidenceContract(intent, ("location",))
     if intent == "relationship":
         return EvidenceContract(intent, ("relationship",), relationship_mode="confirmed_only")
     if intent == "empty":
@@ -280,10 +290,12 @@ class EvidenceHydrator:
         values = tuple(candidates)
         entity_ids = tuple(dict.fromkeys(candidate.entity_id for candidate in values))
         hydration_timings: dict[str, float] = {}
+        prefetched_rows: dict[str, Mapping[str, Any]] = {}
         entities, supplemental, diagnostics = self._prefetch(
             entity_ids,
             selected_contract,
             timing_sink=hydration_timings if collect_timings else None,
+            evidence_rows=prefetched_rows,
         )
         evidence_ids = tuple(
             dict.fromkeys(
@@ -298,11 +310,19 @@ class EvidenceHydrator:
             )
         )
         materialization_started = time.perf_counter() if collect_timings else 0.0
-        evidence_map: dict[str, Mapping[str, Any]] = {}
+        # Chunk prefetch already materialized complete rows. Reuse those
+        # request-local values instead of reading and JSON-decoding them again.
+        # ID-only repository adapters retain the ordinary lookup path.
+        evidence_map = {
+            evidence_id: prefetched_rows[evidence_id]
+            for evidence_id in evidence_ids if evidence_id in prefetched_rows
+        }
+        missing_ids = tuple(evidence_id for evidence_id in evidence_ids if evidence_id not in evidence_map)
+        diagnostics["prefetched_evidence_count"] = len(evidence_map)
         get_many = getattr(self.repository, "get_evidence_many", None)
         if callable(get_many):
-            for offset in range(0, len(evidence_ids), self.batch_size * 8):
-                batch = evidence_ids[offset : offset + self.batch_size * 8]
+            for offset in range(0, len(missing_ids), self.batch_size * 8):
+                batch = missing_ids[offset : offset + self.batch_size * 8]
                 loaded = get_many(batch)
                 if isinstance(loaded, Mapping):
                     evidence_map.update(
@@ -317,7 +337,7 @@ class EvidenceHydrator:
                 ) + 1
         else:
             get_one = getattr(self.repository, "get_evidence", None)
-            for evidence_id in evidence_ids:
+            for evidence_id in missing_ids:
                 if callable(get_one):
                     value = get_one(evidence_id)
                     if isinstance(value, Mapping):
@@ -424,6 +444,7 @@ class EvidenceHydrator:
         contract: EvidenceContract,
         *,
         timing_sink: MutableMapping[str, float] | None = None,
+        evidence_rows: MutableMapping[str, Mapping[str, Any]] | None = None,
     ) -> tuple[
         dict[str, Mapping[str, Any]],
         dict[str, tuple[str, ...]],
@@ -485,6 +506,15 @@ class EvidenceHydrator:
                     evidence_id = row.get(key) if isinstance(row, Mapping) else None
                     if evidence_id and str(evidence_id) not in target:
                         target.append(str(evidence_id))
+                    if (
+                        evidence_rows is not None
+                        and key == "evidence_id"
+                        and isinstance(row, Mapping)
+                        and {"chunk_id", "evidence_id", "content_type", "entity_ids", "sources", "text", "title", "publicly_releasable"} <= row.keys()
+                    ):
+                        value = {"evidence_type": "chunk", **row}
+                        evidence_rows[str(row["evidence_id"])] = value
+                        evidence_rows[str(row["chunk_id"])] = value
                     diagnostics["rows_read"] = int(diagnostics["rows_read"]) + 1
 
         if allowed & {"description", "entity_name", "location", "npc_dialogue", "world_text", "alias"}:

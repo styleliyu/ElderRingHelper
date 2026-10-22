@@ -184,7 +184,35 @@ def test_entity_detail_contract_keeps_description_when_theme_is_only_an_inferred
     contract = evidence_contract_for_plan(plan)
 
     assert plan.intent.value == "entity_detail"
-    assert contract.evidence_types == ("description", "entity_name", "alias")
+    assert contract.evidence_types == ("description", "entity_name", "alias", "npc_dialogue", "world_text", "location")
+
+
+@pytest.mark.parametrize("query,entity_types,filters,accepted", [
+    ("资料", (), {}, True),
+    ("古塔", (), {}, False),
+    ("火焰", ("location",), {}, True),
+    ("火焰", ("location",), {"stat_field": "fp_cost"}, False),
+])
+def test_linked_dialogue_supports_content_and_scoped_text_but_not_a_location_claim(query, entity_types, filters, accepted) -> None:
+    class Repository:
+        public_only = False
+
+        def get_entity(self, entity_id):
+            return {"entity_id": entity_id, "entity_type": "location", "is_dlc": False}
+
+        def get_evidence(self, evidence_id):
+            return {
+                "evidence_type": "chunk", "content_type": "dialogue",
+                "entity_ids": ["entity:one"], "sources": [{"source_id": "source:one"}],
+            }
+
+        def chunks_for_entity(self, entity_id, *, limit=10000):
+            return ()
+
+    plan = QueryPlanner().plan(SearchRequest(query, entity_types=entity_types, filters=filters))
+    result = EvidenceHydrator(Repository()).hydrate(plan, (_candidate_plan(),))
+    assert bool(result.candidates) is accepted
+    assert bool(result.rejected) is not accepted
 
 
 def test_relation_paraphrase_returns_confirmed_relation_evidence() -> None:
@@ -304,6 +332,52 @@ def test_evidence_hydrator_rejects_foreign_or_missing_evidence() -> None:
 
     assert result.candidates == ()
     assert result.rejected == {"entity:one": "missing_or_invalid_evidence"}
+
+
+@pytest.mark.parametrize("public_only", [False, True])
+def test_prefetched_chunks_avoid_rereads_with_identical_ownership_and_privacy_checks(public_only) -> None:
+    class Repository:
+        def __init__(self, complete):
+            self.complete = complete
+            self.public_only = public_only
+            self.calls = []
+            self.rows = {
+                evidence_id: {
+                    "chunk_id": "chunk:" + evidence_id,
+                    "evidence_id": evidence_id, "content_type": "item_description",
+                    "entity_ids": [owner], "sources": [{"source_id": "local"}],
+                    "text": "source text", "title": "目标", "publicly_releasable": visible,
+                }
+                for evidence_id, owner, visible in (
+                    ("evidence:foreign", "entity:other", 1),
+                    ("evidence:owned", "entity:one", 0),
+                )
+            }
+
+        def get_entity(self, entity_id):
+            return {"entity_id": entity_id, "entity_type": "weapon", "name_zh": "目标", "is_dlc": False}
+
+        def chunks_for_entities(self, entity_ids, *, limit):
+            rows = tuple(self.rows.values()) if self.complete else tuple(
+                {"evidence_id": eid} for eid in self.rows
+            )
+            return {eid: rows for eid in entity_ids}
+
+        def get_evidence_many(self, evidence_ids):
+            self.calls.append(tuple(evidence_ids))
+            return {eid: {"evidence_type": "chunk", **self.rows[eid]} for eid in evidence_ids if eid in self.rows}
+
+    plan = QueryPlanner().plan("资料")
+    complete, identifiers = Repository(True), Repository(False)
+    reused = EvidenceHydrator(complete).hydrate(plan, (_candidate_plan(),))
+    reread = EvidenceHydrator(identifiers).hydrate(plan, (_candidate_plan(),))
+    assert reused.evidence_by_entity == reread.evidence_by_entity
+    assert reused.rejected == reread.rejected
+    assert bool(reused.candidates) is not public_only
+    assert complete.calls == []
+    assert len(identifiers.calls) == 1
+    if not public_only:
+        assert reused.candidates[0].evidence_ids == ("evidence:owned",)
 
 
 def test_enabled_hybrid_does_not_call_vector_for_exact_identity() -> None:

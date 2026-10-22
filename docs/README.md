@@ -5,10 +5,10 @@
 ## 先读这些
 
 1. [当前项目状态](project/CURRENT-STATE.md)：当前代码/配置、最后发布记录、未完成项和按任务入口。
-2. [本轮 TASKS](changes/dataset-and-character-graph/TASKS.md)：public-demo 清理、人物图分离、范围内检索改进的设计、实施与验收；其它质量缺口仍保留。[讨论归档](changes/dataset-and-character-graph/DISCUSSION.md)只保留决策来源。
+2. [检索质量提升 TASKS](changes/retrieval-quality/TASKS.md)：准入、内容召回、证据链和前列排序的设计、实现及质量/性能对照；[发布记录](changes/retrieval-quality/RELEASE.md) 维护本次整理、CI 和服务器同步。[上一轮 TASKS](changes/dataset-and-character-graph/TASKS.md) 保留 public-demo 清理、人物图分离、范围内召回的设计与验收；[讨论归档](changes/dataset-and-character-graph/DISCUSSION.md)保留决策来源。
 3. [原版与 Mod 对照方案](changes/dataset-and-character-graph/DATASETS.md)：基线、继承、身份匹配、字段变化与双向链接；尚未实现。
 4. [系统架构](architecture/OVERVIEW.md)：实际模块与数据流。
-5. [待办与未完成事项](project/BACKLOG.md)：已确认未实施、已有缺口、暂缓和待核实内容；本轮任务统一链接 TASKS，不重复拆分或排期。
+5. [待办与未完成事项](project/BACKLOG.md)：已确认未实施、已有缺口、暂缓和待核实内容；各专题链接对应 TASKS，不复制任务细节或排期。
 
 ## 开发与运行手册
 
@@ -17,7 +17,7 @@
 | 本地运行与 Web 入口 | [Web UI](project/P6-UI.md)、[前端说明](../web/README.md) |
 | MCP stdio / HTTP | [MCP](project/MCP.md) |
 | 详情库构建和配对 | [schema v2 迁移](project/P5-MIGRATION.md) |
-| Linux 发布和恢复 | [部署手册](deployment-linux.md)，执行前核对实际配置；本轮不发布 |
+| Linux 发布和恢复 | [部署手册](deployment-linux.md)，当前执行与验收见发布记录，历史记录不作为当前主机状态 |
 | 数据模型、来源和本地解包 | [P0 模型](P0数据模型.md)、[WitchyBND](WitchyBND使用指南.md) |
 | 评测集与实验复现 | [evals 说明](../evals/README.md) |
 
@@ -37,6 +37,6 @@
 - [P1–P3 设计](project/DESIGN.md)、[阶段执行](project/EXECUTION.md)、[P1 基线](project/P1-BASELINE.md)、[P3 最终报告](evaluation/P3-FINAL.md)：早期阶段契约和结果，不作为当前启用状态或实施授权。
 - `changes/p2-*`：Hybrid 各轮实验；[P4–P6](changes/p4-mcp-entry-detail-ui/EXECUTION.md)、`p6-test-feedback-optimization`、`p7-structured-data-skill-relations`、`p8-data-search-answer-optimization`、`p9-character-questlines`：各阶段设计与证据。
 - [P10 原设计](changes/p10-player-quality-upgrade/DESIGN.md)、[阶段台账](changes/p10-player-quality-upgrade/EXECUTION.md)、[总审计](changes/p10-player-quality-upgrade/P6-AUDIT.md)：保留需求追踪和当时未通过门禁；后来的内容发布记录不能倒填为早期全范围通过。
-- [旧演示素材说明](../demo/README.md)：public-demo 尚存在于代码中，已讨论后续取消；不再作为继续扩展的产品方向。
+- [旧演示素材说明](../demo/README.md)：public-demo 产品模式已移除，保留的合成素材仅作为测试资产使用。
 
 历史文件保留原相对位置，冻结 DESIGN 原文保持不变，避免打断设计指纹、脚本说明、来源链接与未来问题复现。新增决定写讨论页，实际实施后再更新当前状态与对应专题；不要继续往历史快照追加“本轮最新”。

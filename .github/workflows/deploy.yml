@@ -55,6 +55,10 @@ jobs:
             tests/rag/retrieval/test_embedding.py \
             tests/rag/retrieval/test_fuzzy.py \
             tests/rag/retrieval/test_hybrid.py \
+            tests/rag/retrieval/test_p21_admission.py::test_entity_detail_contract_keeps_description_when_theme_is_only_an_inferred_filter \
+            tests/rag/retrieval/test_p21_admission.py::test_linked_dialogue_supports_content_and_scoped_text_but_not_a_location_claim \
+            tests/rag/retrieval/test_p21_admission.py::test_evidence_hydrator_rejects_foreign_or_missing_evidence \
+            tests/rag/retrieval/test_p21_admission.py::test_prefetched_chunks_avoid_rereads_with_identical_ownership_and_privacy_checks \
             tests/rag/retrieval/test_query_planner.py \
             tests/rag/retrieval/test_ranking.py \
             tests/rag/retrieval/test_retrievers.py \

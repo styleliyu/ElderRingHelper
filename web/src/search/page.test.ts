@@ -164,7 +164,7 @@ describe("search page", () => {
   it.each([
     ["无结果", "没有找到主要结果"],
     ["歧义", "查询存在多个合理解释"],
-    ["弱结果", "低置信度候选"],
+    ["弱结果", "可能相关"],
     ["降级", "服务已降级但仍返回结果"],
   ])("keeps the %s response state distinct", async (query, expected) => {
     const view = mount(`q=${encodeURIComponent(query)}`);

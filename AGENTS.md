@@ -37,4 +37,4 @@ The history uses short conventional-style subjects (for example, `chore: organiz
 
 ## Security & Data Hygiene
 
-Use `ELDEN_RAG_DATA_ROOT` for local-full data. Public-demo configuration must remain repository-only and must not fall back to local files. Treat proprietary text, paths, secrets, and generated reports as local unless approved for publication.
+Runtime supports only `local-full`, with explicit `ELDEN_RAG_DATA_ROOT` and index paths. Synthetic fixtures under `tests/fixtures/` are for tests and offline audits, never a runtime fallback. Treat proprietary text, paths, secrets, and generated reports as local unless approved for publication.

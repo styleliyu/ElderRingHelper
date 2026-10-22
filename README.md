@@ -4,7 +4,7 @@
 
 [当前状态](docs/project/CURRENT-STATE.md) · [文档导航](docs/README.md) · [系统架构](docs/architecture/OVERVIEW.md) · [数据集与人物图讨论](docs/changes/dataset-and-character-graph/DISCUSSION.md)
 
-本轮设计、实施与验收见 [TASKS.md](docs/changes/dataset-and-character-graph/TASKS.md)，其它待办与旧缺口见 [待办汇总](docs/project/BACKLOG.md)。
+本轮实现与验证见 [检索质量 TASKS](docs/changes/retrieval-quality/TASKS.md)；用户已授权整理、推送与服务器同步，进度及验收见 [发布记录](docs/changes/retrieval-quality/RELEASE.md)。模式清理、人物图分离及范围内召回的验收见 [上一轮 TASKS](docs/changes/dataset-and-character-graph/TASKS.md)，其它事项见 [待办汇总](docs/project/BACKLOG.md)。
 
 ## 当前边界
 
@@ -12,8 +12,8 @@
 - 问答以 Evidence Bundle 为输入并执行引用审计，失败时保留结构化检索降级。启动配置默认关闭 Provider，可使用已有会话设置临时启用。
 - 人物资料、获取信息、敌人数值和真实模型质量仍有明确缺口，见当前状态；工程测试通过不等于内容全覆盖。
 - 2026-10-22 已移除 public-demo 产品模式；独立人物图撤出 main，未完成代码保留在 `codex/character-graph`，普通词条关系区块保留。
-- 检索已把已有类型/本体范围约束前置到候选预算之前，范围内召回对照改善；未知查询拒绝、内容缺口和首次模糊索引成本仍有待办。多数据集与 Mod 对照尚未实现。
-- 当前仅完成本地代码、分支和验证，不推送、不部署、不切换数据库。
+- 检索已有范围前置；本轮改善名称格式、描述路由及局部名称候选准入，弱匹配单列“可能相关”，并减少补水重复读取。复杂条件、内容/证据缺口和首次模糊索引成本仍有待办。多数据集与 Mod 对照尚未实现。
+- 当前发布进度以发布记录为准；本次更新应用源码，保留已有数据库与模型，不合并未完成人物图分支。
 
 ## 目录
 

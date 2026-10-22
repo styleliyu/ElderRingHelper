@@ -5,6 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from elden_rag.retrieval.mention import MentionResolver
+from elden_rag.retrieval.base import SearchRequest, StructuredFilters
+
 from elden_rag.retrieval import (
     QueryIntent,
     QueryPlanner,
@@ -14,6 +19,50 @@ from elden_rag.retrieval import (
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def _content_planner() -> QueryPlanner:
+    resolver = MentionResolver(
+        aliases=(),
+        entities={
+            "actor": {"entity_id": "actor", "name_zh": "观星者", "entity_type": "character"},
+            "spell": {"entity_id": "spell", "name_zh": "霜月的祷告", "entity_type": "incantation"},
+        },
+    )
+    return QueryPlanner(mention_resolver=resolver)
+
+
+@pytest.mark.parametrize("query", [
+    "在荒野教授魔法的旅人",
+    "为旧日王朝寻找继承人的旅者",
+    "旅人说我们能够继续前行",
+    "观星者研究魔法学院",
+    "旅人担心修习魔法会改变命运吗",
+])
+def test_descriptions_use_content_without_inferred_type_exclusion(query: str) -> None:
+    plan = _content_planner().plan(query)
+    assert plan.intent is QueryIntent.ENTITY_DETAIL
+    assert plan.entity_types == ()
+    assert plan.filters.values() == ()
+    assert plan.channels == ("exact", "bm25")
+
+
+def test_description_cannot_cancel_explicit_type_or_structured_filter() -> None:
+    planner = _content_planner()
+    query = "在荒野教授魔法的旅人"
+    scoped = planner.plan(SearchRequest(query, entity_types=("sorcery",)))
+    assert scoped.entity_types == ("sorcery",)
+    constrained = planner.plan(SearchRequest(query, filters=StructuredFilters(stat_field="fp_cost")))
+    assert constrained.intent is QueryIntent.STRUCTURED_FILTER
+    assert constrained.filters.stat_field == "fp_cost"
+
+
+def test_literal_names_and_acquisition_questions_keep_their_routes() -> None:
+    planner = _content_planner()
+    assert planner.plan("霜月的祷告").intent is QueryIntent.EXACT_ENTITY
+    assert planner.plan("霜月的祷告").entity_types == ("incantation",)
+    assert planner.plan("旅者的短剑在哪里").intent is QueryIntent.ACQUISITION
+    assert planner.plan("回声短剑QX19").intent is QueryIntent.EXACT_ENTITY
 
 
 def test_dev_golden_intents_are_classified_without_database_access() -> None:

@@ -617,6 +617,21 @@ class SearchService:
                     plan,
                     channel=channel,
                 )
+                if channel == "bm25" and plan.intent.value == "exact_entity":
+                    # A few matching n-grams do not identify an unknown name.
+                    # Preserve them in the existing weak partition, including
+                    # when Vector is disabled and P1 fusion handles the result.
+                    candidates = tuple(
+                        replace(candidate, diagnostics={
+                            **candidate.diagnostics,
+                            "weak": True,
+                            "admission_class": "weak",
+                            "admission_reason": "partial text overlap does not establish the queried name",
+                        })
+                        if candidate.diagnostics.get("surface_term_coverage", 1.0) < 1.0
+                        else candidate
+                        for candidate in candidates
+                    )
                 if (
                     channel == "structured"
                     and self.hybrid_engine is not None

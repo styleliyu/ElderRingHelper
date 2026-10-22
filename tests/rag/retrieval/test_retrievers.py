@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from elden_rag.application import SearchService
+
 from elden_rag.retrieval import (
     BM25Retriever,
     ExactRetriever,
@@ -9,6 +11,18 @@ from elden_rag.retrieval import (
     StructuredRetriever,
     collect_channel_results,
 )
+
+
+def test_unknown_compound_name_keeps_partial_text_only_in_weak_results() -> None:
+    repository = FakeRepository()
+    repository.get_evidence = lambda evidence_id: None
+    service = SearchService(repository)
+    partial = service.search(SearchRequest("黑刀未知装置"))
+    assert partial.status == "no_results"
+    assert partial.total == 0
+    assert [result.entity_id for result in partial.weak_results] == ["er:weapon:black-knife"]
+    exact = service.search(SearchRequest("黑刀"))
+    assert exact.ordered_result_ids == ["er:weapon:black-knife"]
 
 
 class FakeRepository:

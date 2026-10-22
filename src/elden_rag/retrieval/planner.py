@@ -310,6 +310,21 @@ class QueryPlanner:
             else None
         )
 
+        # A type word inside a sentence describes context as often as the
+        # requested object. Only metadata-free lexical inference is softened;
+        # caller-provided filters and types remain authoritative.
+        descriptive = self._is_description(normalized, decision, resolution)
+        if descriptive and not explicit_filters.values():
+            if not explicit_types:
+                final_types = ()
+            combined_filters = explicit_filters
+            if decision.intent in {QueryIntent.EXACT_ENTITY, QueryIntent.ACQUISITION}:
+                decision = IntentDecision(
+                    QueryIntent.ENTITY_DETAIL, normalized,
+                    (*decision.matched_rules, "descriptive_context"),
+                    (*decision.reasons, "descriptive context uses content retrieval rather than a literal name or acquisition lookup"),
+                )
+
         planned_request = SearchRequest(
             normalized,
             entity_types=final_types,
@@ -325,6 +340,8 @@ class QueryPlanner:
         coverage = self._coverage_plan(normalized, decision.intent, keywords)
         relationship_enabled = decision.intent is QueryIntent.RELATIONSHIP or explicit_filters.relation is not None
         channels = self._CHANNELS_BY_INTENT[decision.intent]
+        if descriptive and decision.intent is QueryIntent.ENTITY_DETAIL and not explicit_filters.values():
+            channels = ("exact", "bm25")
         diagnostics = {
             "config_path": str(self.rules.path),
             "config_sha256": self.rules.sha256,
@@ -334,6 +351,7 @@ class QueryPlanner:
                 field_name for field_name, value in explicit_filters.values() if value is not None
             ),
             "explicit_entity_types": bool(explicit_types),
+            "descriptive_context": descriptive,
         }
         if resolution is not None:
             diagnostics["mention_resolution"] = resolution.as_dict()
@@ -369,6 +387,30 @@ class QueryPlanner:
             ),
             anchor_reasons=resolution.reasons if resolution is not None else (),
         )
+
+    def _is_description(self, query: str, decision: IntentDecision, resolution: Any) -> bool:
+        if self.mention_resolver is None:
+            return False
+        mentions = resolution.mentions if resolution is not None else ()
+        if any(match.start == 0 and match.end == len(query) for match in mentions):
+            return False
+        if decision.intent is QueryIntent.EXACT_ENTITY and mentions and (
+            len(mentions) > 1 or self._infer_entity_types(query)
+        ):
+            return True
+        # A CJK relative clause has descriptive syntax; it is not evidence of
+        # a result type. Keep mixed-script identifiers on the literal route.
+        relative_clause = bool(re.search(r"[\u3400-\u9fff]{2,}的[\u3400-\u9fff]+", query))
+        # Interrogatives, personal/reflexive pronouns and sentence terminators
+        # also establish clause syntax without recognizing a particular name.
+        clause = relative_clause or bool(re.search(r"什么|怎样|为何|自己|我们|你们|他们|她们|不要|[。！？]|[吗呢][?？]?$", query))
+        if not clause or re.search(r"[a-z0-9]", query):
+            return False
+        if decision.intent is QueryIntent.ACQUISITION:
+            # An acquisition cue at an edge asks for an acquisition target;
+            # the same word in the body can be part of a biography.
+            return not any(query.startswith(cue) or query.endswith(cue) for cue in self.rules.terms_for("acquisition"))
+        return decision.intent in {QueryIntent.EXACT_ENTITY, QueryIntent.MULTI_KEYWORD}
 
     def _empty_plan(
         self,

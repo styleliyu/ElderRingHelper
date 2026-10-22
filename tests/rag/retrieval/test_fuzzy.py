@@ -106,6 +106,22 @@ def test_fuzzy_index_recalls_deletion_and_substitution_from_aliases_only() -> No
     assert english[0]["similarity"] >= 0.9
 
 
+def test_format_equivalent_name_is_not_discarded_as_zero_distance() -> None:
+    index = FuzzyAliasIndex(_Repository(), _config())
+    result = index.find(SearchRequest("Sword-of-Night-and-Flame"))
+    assert result[0]["entity_id"] == "weapon:night-and-flame"
+    assert result[0]["match_kind"] == "exact"
+    assert result[0]["edit_distance"] == 0
+    assert result[0]["similarity"] == 1.0
+
+
+def test_meaningful_symbol_is_not_promoted_to_format_equivalent_exact_name() -> None:
+    result = FuzzyAliasIndex(_Repository(), _config()).find(SearchRequest("夜与火之剑＋"))
+    assert result[0]["entity_id"] == "weapon:night-and-flame"
+    assert result[0]["match_kind"] == "fuzzy"
+    assert result[0]["edit_distance"] == 1
+
+
 def test_fuzzy_index_rejects_short_ambiguous_terms_and_can_be_disabled() -> None:
     repository = _Repository()
 

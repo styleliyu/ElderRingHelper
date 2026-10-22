@@ -95,7 +95,7 @@ def normalize_fuzzy_text(value: str) -> str:
     """Fold spelling while discarding separators, never semantic content."""
 
     folded = unicodedata.normalize("NFKC", value).casefold()
-    return "".join(char for char in folded if unicodedata.category(char)[0] in {"L", "N"})
+    return "".join(char for char in folded if unicodedata.category(char)[0] in {"L", "N", "S"})
 
 
 def bounded_damerau_levenshtein(left: str, right: str, limit: int) -> int | None:
@@ -235,7 +235,7 @@ class FuzzyAliasIndex:
             record = self.records[record_index]
             alias = str(record["fuzzy_normalized_alias"])
             distance = bounded_damerau_levenshtein(query, alias, edit_limit)
-            if distance is None or distance == 0:
+            if distance is None:
                 continue
             similarity = 1.0 - (distance / max(len(query), len(alias)))
             if similarity < self.config.min_similarity:
@@ -270,7 +270,10 @@ class FuzzyAliasIndex:
                     "entity_id": entity_id,
                     "alias": str(record.get("alias") or ""),
                     "alias_type": str(record.get("alias_type") or "alias"),
-                    "match_kind": "fuzzy",
+                    # Separators and typography carry no spelling edit. A
+                    # normalized equality must not disappear between SQL's
+                    # literal lookup and the typo fallback.
+                    "match_kind": "exact" if distance == 0 else "fuzzy",
                     "entity": entity,
                     "edit_distance": distance,
                     "similarity": -negative_similarity,

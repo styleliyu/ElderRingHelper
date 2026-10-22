@@ -1,6 +1,6 @@
 # Linux 服务器部署
 
-> 2026-10-21 文档整理：最近发布章节是 2026-10-12 的历史验收，本轮未重新检查服务器。2026-10-22 已开始移除 public-demo；本地代码的部署配置仅支持 local-full，数据路径须显式配置。先核对 [当前状态](project/CURRENT-STATE.md) 和 [讨论边界](changes/dataset-and-character-graph/DISCUSSION.md)；本轮没有部署授权。
+> 2026-10-22：用户已授权应用更新，当前执行与验收见 [发布记录](changes/retrieval-quality/RELEASE.md)。运行仅支持 local-full，数据路径显式配置；本次沿用服务器现有数据与模型，不切换构建。下方按日期保留历史发布记录；不能将历史“最新发布”或无授权表述当作当前状态。
 
 ## 最新发布（2026-10-12）
 

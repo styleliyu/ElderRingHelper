@@ -1,8 +1,8 @@
 # 待办与未完成事项汇总
 
-更新：2026-10-22。用途：清理、合并待办口径，保留已确认方向与真实缺口。本页维护事项，不另拆任务或排期；本轮三个轻量任务统一见 [TASKS.md](../changes/dataset-and-character-graph/TASKS.md)。已有明确暂缓安排保留，条目顺序仅用于阅读。
+更新：2026-10-22。用途：清理、合并待办口径，保留已确认方向与真实缺口。本页维护事项，不另拆任务或排期；上一轮三个任务见 [TASKS.md](../changes/dataset-and-character-graph/TASKS.md)，本轮质量实现与对照见 [检索质量 TASKS](../changes/retrieval-quality/TASKS.md)（本地验证完成，未部署）。已有明确暂缓安排保留，条目顺序仅用于阅读。
 
-2026-10-22 已授权按 task 实施；模式清理与人物图分离已在本地完成，范围内检索对照已改善，完整回归已覆盖，环境跳过与证据见 TASKS。不推送、不部署、不切换数据库，不根据旧执行台账的“下一步”扩大范围。
+2026-10-22 已授权按 task 实施，随后授权项目整理、推送及服务器同步，进度见 [发布记录](../changes/retrieval-quality/RELEASE.md)。模式清理、人物图分离与检索改善的本地回归已完成；不切换数据库，不根据旧执行台账的“下一步”扩大范围。
 
 ## 已确认方向及当前状态
 
@@ -17,7 +17,7 @@
 
 相关讨论与建议保留在 [讨论记录](../changes/dataset-and-character-graph/DISCUSSION.md) 和 [数据集与对照方案](../changes/dataset-and-character-graph/DATASETS.md)。算法、表结构与分支名等建议不写成用户已确认要求。
 
-取消 public-demo、人物图暂撤及保留分支、检索质量的实现和验收统一见 [正式 task](../changes/dataset-and-character-graph/TASKS.md)。本轮提升范围内召回，旧 60 条保持回归；未知查询拒绝、部分内容召回、既有补水降级和模糊索引冷启动仍需继续改善。首页入口与全站反馈保留为独立需求，未并入这三个任务。
+取消 public-demo、人物图暂撤及保留分支、范围内召回的实现和验收见 [上一轮 task](../changes/dataset-and-character-graph/TASKS.md)。未知查询准入、部分内容召回、既有补水降级和前列排序由 [新阶段 task](../changes/retrieval-quality/TASKS.md) 承接；旧 60 与已暴露 149 请求只作开发/回归。模糊索引冷启动继续单列暂缓，不默认并入新阶段。首页入口与全站反馈保留为独立需求。
 
 ## 已有功能或资料的未完成项
 
@@ -31,7 +31,7 @@
 | 敌人实战语义 | 区域、周目、联机、动态效果、异常重复触发和免疫等尚未完整验证；基础值不能当成完整实战值 | [最新补全](../changes/p10-player-quality-upgrade/LOCATION-ENEMY-COMPLETION.md) |
 | 人物阵营资料 | 251 条具名剧情记录中 180 条有明确归属、71 条未明确；后者保留未知，不预设每个人一定有阵营 | [内容补全](../changes/p10-player-quality-upgrade/NEXT-CONTENT-EXECUTION.md) |
 | 人物支线、对白与剧情关系资料 | 简介、对白档案已有部分覆盖；完整阶段/分支归属、回复后果及关系证据仍有缺口。关系目录工程通过不等于完整剧情关系已知；独立人物图的开发暂挂，不抹去资料缺口 | [地图与人物研究](../changes/p10-player-quality-upgrade/MAP-AND-CHARACTER-RESEARCH.md)、[关系记录](../changes/p10-player-quality-upgrade/P3-RELATIONS.md) |
-| 检索质量 | 最新独立新编 60 案例首次 48/60；不存在查询的无关返回、简介和对白漏召回仍需改善。此结果不是外部人工盲验，也不能由后续调参重跑改成独立首测 | [内容补全与评测](../changes/p10-player-quality-upgrade/NEXT-CONTENT-EXECUTION.md) |
+| 检索质量 | 本轮旧 60 提升至 60/60；新 40 正例 Hit@20 为 39/40，新 8 负例普通误返回为 0，weak 保留。仍缺完整 Top5 相关性标注；复杂否定/结构条件、上下文实体排序、来源/身份映射和个别补水降级待办继续保留。新检查现已暴露，后续不能再次当作新保留集调参 | [本轮 TASKS](../changes/retrieval-quality/TASKS.md)、[上轮验收](../changes/dataset-and-character-graph/TASKS.md) |
 | 模糊索引冷启动 | 2026-10-22 用户已接受本轮约 1.00 → 1.28 秒的首次请求成本，后续再优化；不与稳态 p50/p95 混计，不改写此次对照结果 | [本轮性能对照与确认](../changes/dataset-and-character-graph/TASKS.md) |
 | Wiki 正文链接与支线语义审核 | 历史记录保留正文链接、条件和流程内容审核缺口；后续人物内容有更新，本轮不沿用早期数量作为最新结论，也不宣称全覆盖 | [Wiki 记录](../changes/p10-player-quality-upgrade/P3-WIKI.md)、[后续人物研究](../changes/p10-player-quality-upgrade/MAP-AND-CHARACTER-RESEARCH.md) |
 

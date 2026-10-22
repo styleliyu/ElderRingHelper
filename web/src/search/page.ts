@@ -445,8 +445,8 @@ function renderResponse(
   if (response.weak_results.length || response.weak_total > 0) {
     const weak = element("section", "weak-results");
     const heading = element("div", "result-group__heading");
-    heading.append(element("h2", undefined, "低置信度候选"), element("span", "count-badge", String(response.weak_total)));
-    weak.append(heading, element("p", "muted", "这些候选未达到主要结果阈值，请结合证据谨慎判断。"));
+    heading.append(element("h2", undefined, "可能相关"), element("span", "count-badge", String(response.weak_total)));
+    weak.append(heading, element("p", "muted", "这些候选依据较弱，可能并非你要找的词条，请结合原文确认。"));
     const grid = element("div", "result-grid");
     for (const result of response.weak_results) grid.append(renderResultCard(result, true));
     weak.append(grid);
