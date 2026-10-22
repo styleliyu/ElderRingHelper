@@ -2,6 +2,10 @@
 
 > 2026-10-22：用户已授权应用更新，当前执行与验收见 [发布记录](changes/retrieval-quality/RELEASE.md)。运行仅支持 local-full，数据路径显式配置；本次沿用服务器现有数据与模型，不切换构建。下方按日期保留历史发布记录；不能将历史“最新发布”或无授权表述当作当前状态。
 
+## 当前发布（2026-10-22）
+
+应用 `5484667` 通过 [Actions 39725249231](https://github.com/styleliyu/ElderRingHelper/actions/runs/39725249231) 发布，镜像 `elden-rag:local-full`、健康、回环端口与源站有效 TLS 通过。检索 `p1-0d775fe66c5c919f` 和详情 `p5-ec97c0f387025d57` 保持，人物目录页面/API 撤下、普通词条关系保留。恢复点及独立验收见发布记录。本机公网 HTTPS 更新前后仍握手失败。
+
 ## 最新发布（2026-10-12）
 
 应用 `3d25d67` 已通过 [Actions 38160877340](https://github.com/styleliyu/ElderRingHelper/actions/runs/38160877340) 部署。私有检索 `p1-db6ca646892d43cc` 与详情 `p5-b88a7d71aeeadff2` 已隔离验证后激活；4553 词条、人物详情、静态资源与源站 HTTPS 通过，混合检索实查无降级。公网仍为备案 HTTP 403 / HTTPS 握手失败。详见 [当前发布记录](project/CURRENT-STATE.md)。
