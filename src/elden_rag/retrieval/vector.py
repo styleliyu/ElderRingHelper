@@ -43,6 +43,8 @@ class VectorQueryStore(Protocol):
 
 
 def _record_matches(record: Mapping[str, Any], request: SearchRequest) -> bool:
+    if request.allowed_entity_ids is not None and record.get("entity_id") not in request.allowed_entity_ids:
+        return False
     entity_type = str(record.get("entity_type") or "")
     if request.entity_types and entity_type not in request.entity_types:
         return False
@@ -251,6 +253,7 @@ class VectorRetriever:
             content_scope=request.content_scope,
             stat_context=request.stat_context,
             public_only=bool(getattr(self.repository, "public_only", False)),
+            **({"allowed_entity_ids": request.allowed_entity_ids} if request.allowed_entity_ids is not None else {}),
         )
         if timing_sink is not None:
             timing_sink["store_search"] = max(0.0, (time.perf_counter() - started) * 1000.0)

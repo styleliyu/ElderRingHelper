@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Literal
 from urllib.error import HTTPError, URLError
@@ -54,7 +55,7 @@ from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository, RepositoryVersionError
 from elden_rag.application.random_entry_service import RandomEntryRequest, RandomEntryResponse
-from elden_rag.application.catalog import CatalogQuery, CatalogService
+from elden_rag.application.catalog import CatalogFilters, CatalogQuery, CatalogService
 from elden_rag.domain.p0 import EntityType
 from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
@@ -103,6 +104,7 @@ class SearchBody(BaseModel):
     require_all_terms: bool = False
     filters: FilterBody = Field(default_factory=FilterBody)
     cursor: str | None = None
+    catalog_filters: CatalogFilters = Field(default_factory=CatalogFilters)
 
     def to_domain(self) -> SearchRequest:
         return SearchRequest(
@@ -832,9 +834,25 @@ def create_app(
     def search(body: SearchBody) -> SearchResponse:
         try:
             request = body.to_domain()
+            needs_catalogue = bool(body.catalog_filters.model_fields_set) or "ammo" in body.entity_types
+            if needs_catalogue or (body.entity_types and catalog_service is not None):
+                if catalog_service is None:
+                    raise HTTPException(status_code=503, detail="范围筛选暂不可用")
+                selected = CatalogQuery(
+                    **body.catalog_filters.model_dump(),
+                    types=body.entity_types, scope=body.content_scope,
+                )
+                request = replace(
+                    request,
+                    entity_types=tuple("weapon" if t == "ammo" else t for t in selected.selected_types),
+                    allowed_entity_ids=catalog_service.eligible_entity_ids(selected),
+                )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return require_facade().search(request)
+        response = require_facade().search(request)
+        if body.catalog_filters.model_fields_set:
+            response.request["catalog_filters"] = body.catalog_filters.model_dump(exclude_defaults=True)
+        return response
 
     @app.post(
         "/v1/answer",

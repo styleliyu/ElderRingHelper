@@ -5,18 +5,49 @@ import { createApp } from "./app";
 import type { AnsweringSettingsResponse } from "./api/types";
 
 describe("application shell", () => {
-  it("refreshes the catalog when a category changes without a hashchange event", async () => {
+  it("offers random exploration directly on the homepage and opens the returned entry", async () => {
+    window.history.replaceState(null, "", "#/search");
+    const api = new ApiClient({ mode: "fixture" });
+    const random = vi.spyOn(api, "randomEntry");
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    expect(root.querySelector(".hero .random-exploration button")?.textContent).toBe("随机词条");
+    root.querySelector<HTMLButtonElement>(".random-exploration button")!.click();
+    await vi.waitFor(() => expect(window.location.hash).toMatch(/^#\/entry\//));
+    expect(random.mock.calls[0]![0]).toBeUndefined();
+    await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")).not.toBeNull());
+    dispose();
+  });
+  it("keeps a disabled homepage random entry visible with an explanation", async () => {
+    window.history.replaceState(null, "", "#/search");
+    const api = new ApiClient({ mode: "fixture" });
+    const diagnostics = await api.diagnostics();
+    vi.spyOn(api, "diagnostics").mockResolvedValue({ ...diagnostics,
+      capabilities: { ...diagnostics.capabilities, random_entry: false } });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>(".random-exploration button")!.disabled).toBe(true));
+    expect(root.querySelector<HTMLElement>(".random-exploration")!.hidden).toBe(false);
+    expect(root.querySelector(".random-exploration")?.textContent).toContain("随机探索暂未启用");
+    dispose();
+  });
+  it("uses one homepage form for browsing and searching without mode tabs", async () => {
     window.history.replaceState(null, "", "#/search?view=catalog");
     const root = document.createElement("div");document.body.append(root);
     const api = new ApiClient({ mode: "fixture" });
     const base = { offset: 0, limit: 30, items: [], facets: { types: [{ value: "weapon", count: 406 }] } };
     api.catalog = vi.fn().mockResolvedValueOnce({ ...base, total: 4553 }).mockResolvedValue({ ...base, total: 406 });
     const dispose = createApp(root, { api });
-    await vi.waitFor(() => expect(root.querySelector(".catalog-layout h2")?.textContent).toBe("共 4553 个词条"));
-    const input = root.querySelector<HTMLInputElement>('.catalog-filters input[type="checkbox"]')!;
+    await vi.waitFor(() => expect(root.querySelector(".search-results h2")?.textContent).toBe("共 4553 个词条"));
+    expect(root.querySelector(".explorer-controls")).toBeNull();
+    expect(root.querySelectorAll("form")).toHaveLength(1);
+    const input = root.querySelector<HTMLInputElement>('[name=entity_type][value=weapon]')!;
     input.checked = true;input.dispatchEvent(new Event("change"));
-    await vi.waitFor(() => expect(root.querySelector(".catalog-layout h2")?.textContent).toBe("共 406 个词条"));
-    expect(window.location.hash).toContain("types=weapon");
+    root.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(root.querySelector(".search-results h2")?.textContent).toBe("共 406 个词条"));
+    expect(window.location.hash).toContain("type=weapon");
     dispose();
   });
   it("opens settings without navigating or discarding the search draft", () => {
@@ -126,7 +157,7 @@ describe("application shell", () => {
 
     expect(root.querySelector("nav")?.getAttribute("aria-label")).toBe("主导航");
     expect([...root.querySelectorAll(".site-nav a")].map((link) => link.textContent)).toEqual(["搜索", "问答"]);
-    expect(root.querySelector(".random-exploration")).toBeNull();
+    expect(root.querySelector(".random-exploration button")?.textContent).toBe("随机词条");
     expect(root.querySelector(".settings-orb")).not.toBeNull();
     expect(root.querySelectorAll("[data-state]")).toHaveLength(5);
     expect(root.querySelectorAll(".site-nav [aria-current=page]")).toHaveLength(1);

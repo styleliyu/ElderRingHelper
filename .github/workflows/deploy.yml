@@ -50,6 +50,11 @@ jobs:
             tests/rag/domain \
             tests/rag/application/test_questline_detail.py \
             tests/rag/application/test_quest_feature_gate.py \
+            tests/rag/application/test_catalog.py \
+            tests/rag/interfaces/test_search_scope.py \
+            tests/rag/storage/test_scoped_fts.py \
+            tests/rag/retrieval/test_vector.py \
+            tests/rag/retrieval/test_p21_admission.py::test_numpy_and_flat_qdrant_backends_have_equivalent_filtered_chunks \
             tests/rag/ingest/test_chunking.py \
             tests/rag/ingest/test_entity_linking.py \
             tests/rag/retrieval/test_embedding.py \

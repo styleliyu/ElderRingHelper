@@ -2,6 +2,7 @@ import type { SearchRequest } from "../api/types";
 
 export const ENTITY_TYPES = [
   ["weapon", "武器"],
+  ["ammo", "箭与弩箭"],
   ["shield", "盾牌"],
   ["armor", "防具"],
   ["talisman", "护符"],
@@ -16,10 +17,13 @@ export const ENTITY_TYPES = [
   ["item", "一般物品"],
   ["ash_of_war", "战灰"],
   ["spirit_ash", "骨灰"],
+  ["skill", "战技"],
 ] as const;
 
 export type ContentScope = "all" | "base" | "dlc";
 export type StatContext = "any" | "default_pve" | "shared" | "pve" | "pvp";
+
+export const CATALOG_FILTER_KEYS = ["weapon_types", "effects", "regions", "acquisition_types", "factions"] as const;
 
 export interface StructuredSearchFilters {
   theme?: string;
@@ -41,6 +45,8 @@ export interface SearchState {
   requireAllTerms: boolean;
   filters: StructuredSearchFilters;
   cursor?: string;
+  catalogFilters?: NonNullable<SearchRequest["catalog_filters"]>;
+  offset?: number;
 }
 
 const FILTER_TEXT_KEYS = [
@@ -65,7 +71,7 @@ function finiteNumber(value: string | null): number | undefined {
 
 export function parseSearchState(params: URLSearchParams): SearchState {
   const knownTypes = new Set(ENTITY_TYPES.map(([value]) => value));
-  const entityTypes = [...new Set(params.getAll("type").filter((value) => knownTypes.has(value as never)))].sort();
+  const entityTypes = [...new Set([...params.getAll("type"), ...params.getAll("types")].filter((value) => knownTypes.has(value as never)))].sort();
   const filters: StructuredSearchFilters = {};
   for (const key of FILTER_TEXT_KEYS) {
     const value = params.get(key)?.trim();
@@ -76,6 +82,13 @@ export function parseSearchState(params: URLSearchParams): SearchState {
   if (statMin !== undefined) filters.stat_min = statMin;
   if (statMax !== undefined) filters.stat_max = statMax;
 
+  const catalogFilters: NonNullable<SearchState["catalogFilters"]> = {};
+  const offset = finiteNumber(params.get("offset"));
+  for (const key of CATALOG_FILTER_KEYS) {
+    const values = [...new Set(params.getAll(key).filter(Boolean))].sort();
+    if (values.length) catalogFilters[key] = values;
+  }
+  if (params.get("effect_match") === "all") catalogFilters.effect_match = "all";
   return {
     query: params.get("q")?.trim() ?? "",
     entityTypes,
@@ -88,6 +101,9 @@ export function parseSearchState(params: URLSearchParams): SearchState {
     requireAllTerms: params.get("all") === "1",
     filters,
     cursor: params.get("cursor")?.trim() || undefined,
+    ...(Object.keys(catalogFilters).length ? { catalogFilters } : {}),
+    ...(offset !== undefined && offset > 0 && !params.get("q")?.trim()
+      ? { offset: Math.min(1_000_000, Math.floor(offset)) } : {}),
   };
 }
 
@@ -106,6 +122,9 @@ export function serializeSearchState(state: SearchState): URLSearchParams {
   if (state.filters.stat_min !== undefined) params.set("stat_min", String(state.filters.stat_min));
   if (state.filters.stat_max !== undefined) params.set("stat_max", String(state.filters.stat_max));
   if (state.cursor) params.set("cursor", state.cursor);
+  for (const key of CATALOG_FILTER_KEYS) for (const value of [...new Set(state.catalogFilters?.[key] ?? [])].sort()) params.append(key, value);
+  if (state.catalogFilters?.effect_match === "all") params.set("effect_match", "all");
+  if (state.offset) params.set("offset", String(state.offset));
   return params;
 }
 
@@ -123,11 +142,14 @@ export function toSearchRequest(state: SearchState): SearchRequest {
     require_all_terms: state.requireAllTerms,
     filters: { ...state.filters },
     cursor: state.cursor ?? null,
+    ...(state.catalogFilters ? { catalog_filters: state.catalogFilters } : {}),
   };
 }
 
 export function validateSearchState(state: SearchState): string | null {
-  if (!state.query.trim()) return "请输入要检索的名称、地点、主题或关系。";
+  if (!state.query.trim() && Object.values(state.filters).some(value => value !== undefined && value !== "")) {
+    return "高级匹配需要填写关键词；只按分类、武器类型、效果、阵营或获取范围浏览时，可留空关键词。";
+  }
   const { stat_min: minimum, stat_max: maximum } = state.filters;
   if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
     return "数值下限不能大于上限。";

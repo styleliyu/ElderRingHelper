@@ -153,7 +153,7 @@ def test_fuzzy_index_reports_candidate_truncation_at_configured_bound() -> None:
     assert results[0]["fuzzy_candidate_truncated"] is True
 
 
-@pytest.mark.parametrize("boundary", ["type", "scope"])
+@pytest.mark.parametrize("boundary", ["type", "scope", "selected_ids"])
 def test_scoped_fuzzy_budget_is_not_consumed_by_out_of_scope_aliases(boundary) -> None:
     repository = _Repository()
     repository.entities["noise"] = {
@@ -165,5 +165,6 @@ def test_scoped_fuzzy_budget_is_not_consumed_by_out_of_scope_aliases(boundary) -
     )
     index = FuzzyAliasIndex(repository, _config(max_candidates=1, max_bucket_size=1))
     request = SearchRequest("Black Kniff", entity_types=("weapon",),
-                            content_scope="all" if boundary == "type" else "base")
+                            content_scope="base" if boundary == "scope" else "all",
+                            allowed_entity_ids=frozenset({"weapon:black-knife"}) if boundary == "selected_ids" else None)
     assert [r["entity_id"] for r in index.find(request)] == ["weapon:black-knife"]

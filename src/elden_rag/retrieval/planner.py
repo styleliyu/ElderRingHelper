@@ -335,6 +335,7 @@ class QueryPlanner:
             filters=combined_filters,
             limit_per_group=(request.limit_per_group if isinstance(request, SearchRequest) else 10),
             cursor=(request.cursor if isinstance(request, SearchRequest) else None),
+            allowed_entity_ids=(request.allowed_entity_ids if isinstance(request, SearchRequest) else None),
         )
         keywords, anchor = self._keywords_and_anchor(normalized, decision, combined_filters)
         coverage = self._coverage_plan(normalized, decision.intent, keywords)

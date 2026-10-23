@@ -155,6 +155,13 @@ def test_qdrant_build_is_reproducible_and_payload_is_metadata_only(tmp_path: Pat
             "chunk:00000000000000000000000000000003",
             "chunk:00000000000000000000000000000004",
         }
+        # The strongest global hit is outside this selected range.  LIMIT 1
+        # must still retrieve an in-range record, not filter the global top 1.
+        scoped = store.search(vectors[0], limit=1, allowed_entity_ids=frozenset({"entity:dlc"}))
+        assert [hit.chunk_id for hit in scoped] == ["chunk:00000000000000000000000000000003"]
+        assert store.search(vectors[0], limit=1, allowed_entity_ids=frozenset()) == ()
+        assert store.search(vectors[0], limit=1, entity_types=("weapon",),
+                            allowed_entity_ids=frozenset({"entity:pvp"})) == ()
 
 
 class _FixtureAdapter:

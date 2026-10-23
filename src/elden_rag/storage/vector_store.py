@@ -615,12 +615,15 @@ class VectorStore:
         *,
         limit: int,
         entity_types: Sequence[str] = (),
+        allowed_entity_ids: frozenset[str] | None = None,
         content_scope: str = "all",
         stat_context: str = "any",
         public_only: bool = False,
     ) -> tuple[VectorHit, ...]:
         if limit < 1 or limit > 10000:
             raise ValueError("limit must be between 1 and 10000")
+        if allowed_entity_ids is not None and not allowed_entity_ids:
+            return ()
         values = normalize_vectors(query_vector, expected_dimension=self.dimension)
         if values.shape != (1, self.dimension):
             raise ValueError("query vector must contain exactly one vector")
@@ -634,6 +637,7 @@ class VectorStore:
                 content_scope=content_scope,
                 stat_context=stat_context,
                 public_only=public_only,
+                allowed_entity_ids=allowed_entity_ids,
             ),
             limit=limit,
             with_payload=True,
@@ -678,6 +682,7 @@ class VectorStore:
         content_scope: str,
         stat_context: str,
         public_only: bool,
+        allowed_entity_ids: frozenset[str] | None = None,
     ) -> Any:
         must = [
             models.FieldCondition(
@@ -693,6 +698,8 @@ class VectorStore:
                 )
             )
         entity_must: list[Any] = []
+        if allowed_entity_ids is not None:
+            entity_must.append(cls._match_condition(models, "entity_id", sorted(allowed_entity_ids)))
         if entity_types:
             entity_must.append(
                 cls._match_condition(models, "entity_type", tuple(entity_types))
@@ -981,6 +988,14 @@ class _NumpyFilterIndex:
         # incorrectly combine a DLC weapon record with a base-game PvP record
         # from one multi-entity chunk.
         self._record_index = self._build_record_composite_index(payloads)
+        # Keep unscoped queries on the compact type/scope/context index.
+        unrestricted: dict[tuple[str, str, str], set[int]] = defaultdict(set)
+        for (_, entity_type, scope, context), rows in self._record_index.items():
+            unrestricted[(entity_type, scope, context)].update(rows.tolist())
+        self._unrestricted_record_index = MappingProxyType({
+            key: np.asarray(sorted(rows), dtype=np.int64)
+            for key, rows in unrestricted.items()
+        })
 
     @staticmethod
     def _build_payload_index(
@@ -1042,9 +1057,9 @@ class _NumpyFilterIndex:
     @staticmethod
     def _build_record_composite_index(
         payloads: Sequence[Mapping[str, Any]],
-    ) -> Mapping[tuple[str, str, str], Any]:
+    ) -> Mapping[tuple[str, str, str, str], Any]:
         np = _require_numpy()
-        values: dict[tuple[str, str, str], set[int]] = defaultdict(set)
+        values: dict[tuple[str, str, str, str], set[int]] = defaultdict(set)
         for index, payload in enumerate(payloads):
             records = payload.get("entity_records") or ()
             if not isinstance(records, (list, tuple)):
@@ -1064,7 +1079,7 @@ class _NumpyFilterIndex:
                 # regardless of whether a numeric stat context was attached.
                 effective_contexts = contexts or ("__any__",)
                 for context in effective_contexts:
-                    values[(entity_type, scope, context)].add(index)
+                    values[(str(record["entity_id"]), entity_type, scope, context)].add(index)
         return MappingProxyType({
             key: np.asarray(sorted(indexes), dtype=np.int64)
             for key, indexes in values.items()
@@ -1077,6 +1092,7 @@ class _NumpyFilterIndex:
         content_scope: str,
         stat_context: str,
         public_only: bool,
+        allowed_entity_ids: frozenset[str] | None = None,
     ) -> Any:
         np = _require_numpy()
         eligible = self._all
@@ -1094,7 +1110,11 @@ class _NumpyFilterIndex:
             else {str(value) for value in allowed_stat_contexts(stat_context)}
         )
         matching: list[Any] = []
-        for (entity_type, scope, context), rows in self._record_index.items():
+        records = self._unrestricted_record_index if allowed_entity_ids is None else self._record_index
+        for key, rows in records.items():
+            entity_type, scope, context = key[-3:]
+            if allowed_entity_ids is not None and key[0] not in allowed_entity_ids:
+                continue
             if requested_types and entity_type not in requested_types:
                 continue
             if scope not in requested_scopes:
@@ -1233,6 +1253,7 @@ class NumpyVectorStore:
         *,
         limit: int,
         entity_types: Sequence[str] = (),
+        allowed_entity_ids: frozenset[str] | None = None,
         content_scope: str = "all",
         stat_context: str = "any",
         public_only: bool = False,
@@ -1243,6 +1264,8 @@ class NumpyVectorStore:
             raise ValueError("content_scope must be all, base, or dlc")
         if stat_context not in {"any", "default_pve", "shared", "pve", "pvp"}:
             raise ValueError("unsupported stat_context")
+        if allowed_entity_ids is not None and not allowed_entity_ids:
+            return ()
         values = normalize_vectors(query_vector, expected_dimension=self.dimension)
         if values.shape != (1, self.dimension):
             raise ValueError("query vector must contain exactly one vector")
@@ -1253,6 +1276,7 @@ class NumpyVectorStore:
             content_scope=content_scope,
             stat_context=stat_context,
             public_only=public_only,
+            allowed_entity_ids=allowed_entity_ids,
         )
         scores = self.vectors[eligible] @ values[0] if len(eligible) else []
         ranked = sorted(
@@ -1674,12 +1698,15 @@ class FlatQdrantVectorStore:
         content_scope: str,
         stat_context: str,
         public_only: bool,
+        allowed_entity_ids: frozenset[str] | None = None,
     ) -> Any:
         must: list[Any] = [
             models.FieldCondition(key="has_entity_links", match=models.MatchValue(value=True))
         ]
         if public_only:
             must.append(models.FieldCondition(key="publicly_releasable", match=models.MatchValue(value=True)))
+        if allowed_entity_ids is not None:
+            must.append(cls._match_condition(models, "entity_id", sorted(allowed_entity_ids)))
         if entity_types:
             must.append(cls._match_condition(models, "entity_type", entity_types))
         if content_scope not in {"all", "base", "dlc"}:
@@ -1700,12 +1727,15 @@ class FlatQdrantVectorStore:
         *,
         limit: int,
         entity_types: Sequence[str] = (),
+        allowed_entity_ids: frozenset[str] | None = None,
         content_scope: str = "all",
         stat_context: str = "any",
         public_only: bool = False,
     ) -> tuple[VectorHit, ...]:
         if limit < 1 or limit > 10000:
             raise ValueError("limit must be between 1 and 10000")
+        if allowed_entity_ids is not None and not allowed_entity_ids:
+            return ()
         values = normalize_vectors(query_vector, expected_dimension=self.dimension)
         if values.shape != (1, self.dimension):
             raise ValueError("query vector must contain exactly one vector")
@@ -1719,6 +1749,7 @@ class FlatQdrantVectorStore:
                 content_scope=content_scope,
                 stat_context=stat_context,
                 public_only=public_only,
+                allowed_entity_ids=allowed_entity_ids,
             ),
             limit=limit,
             with_payload=True,

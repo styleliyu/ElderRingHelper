@@ -82,11 +82,16 @@ class ExactRetriever:
         anchor_kind = str(kwargs.pop("anchor_kind", "entity"))
         anchor_reason = str(kwargs.pop("anchor_reason", "explicit mention anchor"))
         request = coerce_request(request, **kwargs)
+        allowed = request.allowed_entity_ids
+        if allowed is not None:
+            anchor_entity_ids = tuple(entity_id for entity_id in anchor_entity_ids if entity_id in allowed)
+        scope_kwargs = {"allowed_entity_ids": allowed} if allowed is not None else {}
         self._fuzzy_diagnostics = self._empty_fuzzy_diagnostics()
         aliases = list(
             self.repository.find_alias_matches(
                 request.normalized_query, limit=10000,
                 entity_types=request.entity_types, content_scope=request.content_scope,
+                **scope_kwargs,
             )
         )
         name_finder = getattr(self.repository, "find_name_contains", None)
@@ -94,9 +99,11 @@ class ExactRetriever:
             aliases.extend(name_finder(
                 request.normalized_query, limit=10000,
                 entity_types=request.entity_types, content_scope=request.content_scope,
+                **scope_kwargs,
             ))
         aliases = [
             match for match in aliases
+            if allowed is None or match["entity_id"] in allowed
             if (not request.entity_types or match["entity"].get("entity_type") in request.entity_types)
             and content_scope_allows(match["entity"].get("is_dlc"), request.content_scope)
         ]
@@ -110,6 +117,8 @@ class ExactRetriever:
         seen_matches: set[tuple[str, str, str]] = set()
         for match in aliases:
             entity = match["entity"]
+            if allowed is not None and match["entity_id"] not in allowed:
+                continue
             if request.entity_types and entity["entity_type"] not in request.entity_types:
                 continue
             if not content_scope_allows(entity.get("is_dlc"), request.content_scope):
@@ -129,6 +138,8 @@ class ExactRetriever:
             # decided that the mention is explicit; this path must not turn a
             # long sentence into a broad substring search.
             for entity_id in anchor_entity_ids:
+                if allowed is not None and entity_id not in allowed:
+                    continue
                 entity = self.repository.get_entity(entity_id)
                 if entity is None:
                     continue

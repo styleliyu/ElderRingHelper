@@ -5,6 +5,7 @@
 ## 先读这些
 
 1. [当前项目状态](project/CURRENT-STATE.md)：当前代码/配置、最后发布记录、未完成项和按任务入口。
+   当前修正：[首页统一搜索与随机入口](changes/home-search/TASKS.md)，按用户已确认的范围先行原则合并浏览/搜索，不再增加模式标签。
 2. [检索质量提升 TASKS](changes/retrieval-quality/TASKS.md)：准入、内容召回、证据链和前列排序的设计、实现及质量/性能对照；[发布记录](changes/retrieval-quality/RELEASE.md) 维护本次整理、CI 和服务器同步。[上一轮 TASKS](changes/dataset-and-character-graph/TASKS.md) 保留 public-demo 清理、人物图分离、范围内召回的设计与验收；[讨论归档](changes/dataset-and-character-graph/DISCUSSION.md)保留决策来源。
 3. [原版与 Mod 对照方案](changes/dataset-and-character-graph/DATASETS.md)：基线、继承、身份匹配、字段变化与双向链接；尚未实现。
 4. [系统架构](architecture/OVERVIEW.md)：实际模块与数据流。

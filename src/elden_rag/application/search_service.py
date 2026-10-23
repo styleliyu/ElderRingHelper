@@ -431,7 +431,7 @@ class SearchService:
         planning_started = timing.begin()
         plan = self.planner.plan(request)
         timing.end("planning", planning_started)
-        if plan.is_empty:
+        if plan.is_empty or request.allowed_entity_ids == frozenset():
             projection_started = timing.begin()
             query_plan = self._plan_dict(plan.as_dict())
             response = SearchResponse(
@@ -508,6 +508,7 @@ class SearchService:
                     require_all_terms=step.require_all_terms,
                     filters=plan.request.filters,
                     limit_per_group=plan.request.limit_per_group,
+                    allowed_entity_ids=plan.request.allowed_entity_ids,
                 )
                 for step in passes
             ]
@@ -672,6 +673,8 @@ class SearchService:
                         for candidate in candidates
                         if candidate.entity_id in form_ids
                     )
+                if request.allowed_entity_ids is not None:
+                    candidates = tuple(c for c in candidates if c.entity_id in request.allowed_entity_ids)
                 if bool(getattr(self.repository, "public_only", False)):
                     candidates = tuple(
                         projected
@@ -698,6 +701,8 @@ class SearchService:
                 break
         quest_projection_started = timing.begin()
         quest_candidates = self._quest_projection_candidates(plan)
+        if request.allowed_entity_ids is not None:
+            quest_candidates = tuple(c for c in quest_candidates if c.entity_id in request.allowed_entity_ids)
         if form_boundary_ids:
             form_ids = set(form_boundary_ids)
             quest_candidates = tuple(
@@ -869,6 +874,9 @@ class SearchService:
             ]
 
         fusion_started = timing.begin()
+        if request.allowed_entity_ids is not None:
+            for channel, values in raw.items():
+                raw[channel] = [c for c in values if c.entity_id in request.allowed_entity_ids]
         if self.hybrid_engine is not None:
             fusion = self.hybrid_engine.fuse(
                 raw,
@@ -953,6 +961,9 @@ class SearchService:
         ):
             timing.ensure_sub("evidence_hydration", name)
         folding_started = timing.begin()
+        if request.allowed_entity_ids is not None:
+            main_candidates = tuple(c for c in main_candidates if c.entity_id in request.allowed_entity_ids)
+            weak_candidates = tuple(c for c in weak_candidates if c.entity_id in request.allowed_entity_ids)
         all_candidates = tuple((*main_candidates, *weak_candidates))
         entity_ids = tuple(dict.fromkeys(candidate.entity_id for candidate in all_candidates))
         get_entities_many = getattr(self.repository, "get_entities_many", None)
@@ -1332,7 +1343,8 @@ class SearchService:
             started,
             accumulate=True,
         )
-        return values
+        allowed = getattr(plan.request, "allowed_entity_ids", None)
+        return [c for c in values if allowed is None or c.entity_id in allowed]
 
     def _formal_relation_candidates(
         self,

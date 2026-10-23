@@ -6,7 +6,6 @@ import { mountEntryDetailPage } from "./entry-detail/page";
 import { mountIntegrationsPage } from "./integrations/page";
 import { applyRouteRedirect, resolveRoute, type Route } from "./router";
 import { mountSearchPage } from "./search/page";
-import { mountCatalog } from "./search/catalog";
 import { SearchCache, type SearchPosition } from "./search/cache";
 import { parseSearchState, searchHash } from "./search/state";
 import type { QuestPosition } from "./entry-detail/quest-navigation";
@@ -193,11 +192,13 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       element("p", "lede", title.lede),
     );
 
-    if (route.kind === "entry") {
-      hero.replaceChildren();
-      hero.classList.add("hero--entry");
+    if (route.kind === "entry" || route.kind === "search") {
+      if (route.kind === "entry") {
+        hero.replaceChildren();
+        hero.classList.add("hero--entry");
+      }
       const exploration = element("div", "random-exploration");
-      disposeRandom = mountRandomEntry(exploration, api, route.entityId, (id) => {
+      disposeRandom = mountRandomEntry(exploration, api, route.kind === "entry" ? route.entityId : undefined, (id) => {
         history.pushState({ p10Navigation: ++navigationId }, "",
           `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
         render();
@@ -207,8 +208,15 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       void api.diagnostics().then((diagnostics) => {
         if (disposed || !exploration.isConnected) return;
         if (diagnostics.capabilities.random_entry === false) {
-          exploration.hidden = true;
-          disposeRandom?.();
+          if (route.kind === "entry") {
+            exploration.hidden = true;
+            disposeRandom?.();
+          } else {
+            const button = exploration.querySelector("button");
+            if (button) button.disabled = true;
+            const status = exploration.querySelector('[role="status"]');
+            if (status) status.textContent = "随机探索暂未启用。";
+          }
         }
       }).catch(() => { /* The button reports API errors when clicked. */ });
     }
@@ -217,15 +225,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     content.setAttribute("aria-label", "页面内容");
     if (route.kind === "search") {
       lastSearchHash = location.hash;
-      const tabs = element("nav", "explorer-controls");
-      const catalogMode = route.query.get("view") === "catalog" || (!route.query.has("view") && !route.query.has("q"));
-      tabs.append(navLink("#/search?view=catalog", "词条清单", catalogMode), navLink("#/search?view=search", "搜索", !catalogMode));
       const resultsRoot = element("div");
-      content.append(tabs, resultsRoot);
-      disposePage = catalogMode ? mountCatalog(resultsRoot, { api, query: route.query, navigate: (hash) => {
-        history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}${hash}`);
-        render();
-      } }) : mountSearchPage(resultsRoot, {
+      content.append(resultsRoot);
+      disposePage = mountSearchPage(resultsRoot, {
         api,
         query: route.query,
         navigate: push,

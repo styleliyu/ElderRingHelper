@@ -351,6 +351,8 @@ class StructuredRetriever:
         return tuple(candidates[: request.limit])
 
     def _eligible(self, request: SearchRequest, entity_id: str) -> dict[str, Any] | None:
+        if request.allowed_entity_ids is not None and entity_id not in request.allowed_entity_ids:
+            return None
         entity = self._entities.get(entity_id)
         if entity is None:
             return None

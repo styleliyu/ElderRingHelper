@@ -50,6 +50,14 @@ def test_complete_browse_pagination_and_cross_category_union():
     assert service.browse(CatalogQuery(query="' OR 1=1 --"))['total'] == 0
 
 
+def test_selected_range_is_complete_and_independent_of_keyword_or_page():
+    service = CatalogService(Repository())
+    selected = CatalogQuery(types=['weapon'], effects=['bleed'], limit=1, offset=100, query='no such name')
+    assert service.eligible_entity_ids(selected) == frozenset({'w1', 'w2'})
+    assert service.eligible_entity_ids(CatalogQuery(effects=['frost'], scope='base')) == frozenset()
+    assert service.eligible_entity_ids(CatalogQuery(regions=['Caelid'], acquisition_types=['chest'])) == frozenset({'w2'})
+
+
 def test_public_catalog_does_not_read_local_acquisitions_or_enrichments():
     class PublicRepository(Repository):
         public_only = True

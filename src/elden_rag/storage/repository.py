@@ -343,12 +343,13 @@ class ReadOnlyRepository:
     def find_alias_matches(
         self, alias: str, *, limit: int = 100,
         entity_types: tuple[str, ...] = (), content_scope: str = "all",
+        allowed_entity_ids: frozenset[str] | None = None,
     ) -> tuple[dict[str, Any], ...]:
         """Return exact alias hits with their alias type and matched spelling."""
 
         self._validate_limit(limit)
         normalized = " ".join(unicodedata.normalize("NFKC", alias).casefold().split())
-        scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope)
+        scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope, allowed_entity_ids)
         rows = self._connection.execute(
             f"""
             SELECT a.entity_id AS matched_entity_id,
@@ -383,6 +384,7 @@ class ReadOnlyRepository:
     def find_name_contains(
         self, query: str, *, limit: int = 100,
         entity_types: tuple[str, ...] = (), content_scope: str = "all",
+        allowed_entity_ids: frozenset[str] | None = None,
     ) -> tuple[dict[str, Any], ...]:
         """Return bounded formal-name matches for a partial user query.
 
@@ -397,7 +399,7 @@ class ReadOnlyRepository:
         )
         if not normalized:
             return ()
-        scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope)
+        scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope, allowed_entity_ids)
         rows = self._connection.execute(
             f"""
             SELECT e.*,
@@ -916,6 +918,7 @@ class ReadOnlyRepository:
         self, match_query: str, *, limit: int = 200,
         entity_types: tuple[str, ...] = (), content_scope: str = "all",
         entity_ids: tuple[str, ...] = (),
+        allowed_entity_ids: frozenset[str] | None = None,
     ) -> tuple[dict[str, Any], ...]:
         """Read FTS candidates with their linked entity and BM25 diagnostic.
 
@@ -926,7 +929,7 @@ class ReadOnlyRepository:
         """
 
         self._validate_limit(limit)
-        scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope)
+        scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope, allowed_entity_ids)
         if not isinstance(match_query, str) or not match_query.strip():
             return ()
         # Filter linked result entities before the candidate budget, while
@@ -978,12 +981,19 @@ class ReadOnlyRepository:
         return tuple(result)
 
     @staticmethod
-    def _entity_scope_sql(entity_types: tuple[str, ...], content_scope: str) -> tuple[str, tuple[Any, ...]]:
+    def _entity_scope_sql(
+        entity_types: tuple[str, ...], content_scope: str,
+        allowed_entity_ids: frozenset[str] | None = None,
+    ) -> tuple[str, tuple[Any, ...]]:
         """Internal SQL predicates for the linked result entity alias ``e``."""
         if content_scope not in {"all", "base", "dlc"}:
             raise ValueError("content_scope must be all, base, or dlc")
         clauses: list[str] = []
         parameters: list[Any] = []
+        if allowed_entity_ids is not None:
+            # One bound JSON parameter avoids SQLite variable-count limits.
+            clauses.append("e.entity_id IN (SELECT value FROM json_each(?))")
+            parameters.append(json.dumps(sorted(allowed_entity_ids)))
         if entity_types:
             clauses.append(f"e.entity_type IN ({','.join('?' for _ in entity_types)})")
             parameters.extend(entity_types)

@@ -170,7 +170,7 @@ class FuzzyAliasIndex:
             return
         records: list[dict[str, Any]] = []
         buckets: dict[str, list[int]] = defaultdict(list)
-        bucket_counts: dict[tuple[str, str, Any], int] = defaultdict(int)
+        bucket_counts: dict[tuple[str, str], int] = defaultdict(int)
         for source in repository.iter_alias_records():
             normalized = normalize_fuzzy_text(str(source.get("alias") or ""))
             if len(normalized) < config.min_query_length:
@@ -184,7 +184,7 @@ class FuzzyAliasIndex:
                 limit=config.max_delete_variants,
             ):
                 bucket = buckets[signature]
-                partition = (signature, str(source.get("entity_type") or ""), source.get("is_dlc"))
+                partition = (signature, str(source.get("entity_id") or ""))
                 if bucket_counts[partition] < config.max_bucket_size:
                     bucket.append(record_index)
                     bucket_counts[partition] += 1
@@ -213,6 +213,8 @@ class FuzzyAliasIndex:
             bucket_count = 0
             for record_index in self.deletions.get(signature, ()):
                 record = self.records[record_index]
+                if request.allowed_entity_ids is not None and record.get("entity_id") not in request.allowed_entity_ids:
+                    continue
                 if request.entity_types and record.get("entity_type") not in request.entity_types:
                     continue
                 if not content_scope_allows(record.get("is_dlc"), request.content_scope):

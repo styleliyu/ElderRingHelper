@@ -121,6 +121,14 @@ export interface SearchRequest {
   require_all_terms?: boolean;
   filters?: Record<string, string | number | null | undefined>;
   cursor?: string | null;
+  catalog_filters?: {
+    weapon_types?: string[];
+    effects?: string[];
+    effect_match?: "any" | "all";
+    regions?: string[];
+    acquisition_types?: string[];
+    factions?: string[];
+  };
 }
 
 export interface SourceReference {

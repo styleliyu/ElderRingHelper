@@ -105,6 +105,9 @@ class SearchRequest:
     # display layer uses the independent per-group budget required by IF-002.
     limit_per_group: int = 10
     cursor: str | None = None
+    # None means unrestricted; an empty set is an explicitly empty range.
+    # Resolved server-side from catalogue facts, never accepted as client IDs.
+    allowed_entity_ids: frozenset[str] | None = None
 
     def __post_init__(self) -> None:
         normalized = normalize_query(self.query)
@@ -120,6 +123,8 @@ class SearchRequest:
             types = self.entity_types
         normalized_types = tuple(sorted({str(value).strip() for value in types if str(value).strip()}))
         object.__setattr__(self, "entity_types", normalized_types)
+        if self.allowed_entity_ids is not None:
+            object.__setattr__(self, "allowed_entity_ids", frozenset(self.allowed_entity_ids))
         if self.content_scope not in {"all", "base", "dlc"}:
             raise ValueError("content_scope must be all, base, or dlc")
         if self.stat_context not in {"any", "default_pve", "shared", "pve", "pvp"}:

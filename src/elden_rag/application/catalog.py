@@ -20,19 +20,32 @@ REGION_ALIASES = {
 }
 
 
-class CatalogQuery(BaseModel):
+class CatalogFilters(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    query: str = Field(default="", max_length=200)
-    types: list[str] = Field(default_factory=list, max_length=20)
     weapon_types: list[str] = Field(default_factory=list, max_length=50)
     effects: list[str] = Field(default_factory=list, max_length=8)
     effect_match: Literal["any", "all"] = "any"
     regions: list[str] = Field(default_factory=list, max_length=100)
     acquisition_types: list[str] = Field(default_factory=list, max_length=20)
     factions: list[str] = Field(default_factory=list, max_length=50)
+
+
+class CatalogQuery(CatalogFilters):
+    query: str = Field(default="", max_length=200)
+    types: list[str] = Field(default_factory=list, max_length=20)
     scope: Literal["all", "base", "dlc"] = "all"
     offset: int = Field(default=0, ge=0, le=1000000)
     limit: int = Field(default=30, ge=1, le=100)
+
+    @property
+    def selected_types(self) -> tuple[str, ...]:
+        if self.types:
+            return tuple(self.types)
+        if self.weapon_types or self.effects:
+            return ("weapon",)
+        if self.factions:
+            return ("character", "boss", "creature")
+        return ()
 
 
 class CatalogService:
@@ -56,9 +69,11 @@ class CatalogService:
         for e in entities:
             groups.setdefault(e.get('identity_id') or e['entity_id'], []).append(e)
         canonical_ids = {}
+        self.member_ids: dict[str, tuple[str, ...]] = {}
         self.article_types = {}
         for members in groups.values():
             e = min(members, key=lambda row: (row['entity_type'] != 'character', not row.get('identity_primary'), row['entity_id']))
+            self.member_ids[e['entity_id']] = tuple(row['entity_id'] for row in members)
             categories = sorted({'ammo' if row.get('subcategory') in {'arrow', 'bolt'} else row['entity_type'] for row in members})
             category = 'ammo' if e.get('subcategory') in {'arrow', 'bolt'} else e['entity_type']
             self.article_types[e['entity_id']] = categories
@@ -142,15 +157,14 @@ class CatalogService:
     def close(self) -> None:
         self.db.close()
 
-    def browse(self, request: CatalogQuery) -> dict[str, Any]:
+    def _predicates(self, request: CatalogQuery) -> tuple[str, list[Any]]:
         clauses, args = [], []
 
         def selected(column: str, values: list[str]) -> str:
             args.extend(values)
             return column + ' IN (' + ','.join('?' for _ in values) + ')'
 
-        types = request.types or (['weapon'] if request.weapon_types or request.effects else
-                                 ['character', 'boss', 'creature'] if request.factions else [])
+        types = request.selected_types
         if types:
             predicate = selected('f.value', types)
             clauses.append("EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='type' AND " + predicate + ')')
@@ -178,6 +192,17 @@ class CatalogService:
         if acquisition:
             clauses.append('EXISTS(SELECT 1 FROM acquisition a WHERE a.entity_id=e.id AND ' + ' AND '.join(acquisition) + ')')
         where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        return where, args
+
+    def eligible_entity_ids(self, request: CatalogQuery) -> frozenset[str]:
+        """Resolve the entire selected range, without a page or Top-K budget."""
+        where, args = self._predicates(request.model_copy(update={"query": ""}))
+        with self.lock:
+            rows = self.db.execute('SELECT id FROM entity e' + where, args).fetchall()
+        return frozenset(member for row in rows for member in self.member_ids[row['id']])
+
+    def browse(self, request: CatalogQuery) -> dict[str, Any]:
+        where, args = self._predicates(request)
         with self.lock:
             total = self.db.execute('SELECT count(*) FROM entity e' + where, args).fetchone()[0]
             rows = self.db.execute('SELECT id,name,type,dlc FROM entity e' + where + ' ORDER BY name,id LIMIT ? OFFSET ?', [*args, request.limit, request.offset]).fetchall()

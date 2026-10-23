@@ -62,6 +62,9 @@ def filter_hash(value: Any) -> str:
         ):
             if hasattr(value, name):
                 payload[name] = getattr(value, name)
+        allowed = getattr(value, "allowed_entity_ids", None)
+        if allowed is not None:
+            payload["allowed_entity_ids"] = sorted(allowed)
         value = payload
     elif isinstance(value, Mapping):
         value = {key: item for key, item in value.items() if key not in {"cursor", "next_cursor"}}

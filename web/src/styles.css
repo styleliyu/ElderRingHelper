@@ -278,8 +278,8 @@ h2 { margin-bottom: var(--space-2); font: 600 1.2rem/1.25 var(--font-display); }
 .relation-explorer, .crafting-explorer { grid-column: 1 / -1; }
 .explorer-heading { display: flex; align-items: start; justify-content: space-between; gap: var(--space-4); }
 .explorer-heading p { margin: var(--space-1) 0 0; }
-.explorer-controls, .depth-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.explorer-controls .button, .depth-controls .button { min-height: 2.35rem; padding: 0.45rem 0.75rem; }
+.depth-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.depth-controls .button { min-height: 2.35rem; padding: 0.45rem 0.75rem; }
 .button.is-active { border-color: var(--color-ink); background: var(--color-ink); color: var(--color-surface); }
 .coverage-note { min-width: 0; padding: var(--space-4); border-left: 0.25rem solid var(--color-accent); border-radius: var(--radius-sm); background: var(--color-canvas); }
 .coverage-note p { margin: var(--space-1) 0 0; color: var(--color-muted); overflow-wrap: anywhere; }
@@ -406,8 +406,8 @@ h2 { margin-bottom: var(--space-2); font: 600 1.2rem/1.25 var(--font-display); }
   .detail-control-grid, .detail-stat-grid, .acquisition-list { grid-template-columns: 1fr; }
   .detail-control-actions .button { width: 100%; }
   .explorer-heading { display: grid; }
-  .explorer-controls, .depth-controls { align-items: stretch; }
-  .explorer-controls .button, .depth-controls .button { flex: 1 1 auto; }
+  .depth-controls { align-items: stretch; }
+  .depth-controls .button { flex: 1 1 auto; }
   .relation-graph-canvas { height: 22rem; }
   .chat-heading { display: grid; }
   .chat-thread { min-height: 22rem; padding: var(--space-3); }
@@ -635,19 +635,12 @@ button:disabled { cursor: not-allowed; opacity: .6; }
 .dialogue-archive-scene + .dialogue-archive-scene { margin-top: .75rem; }
 .dialogue-archive-scene > summary { cursor: pointer; line-height: 1.65; }
 /* Complete catalog browsing shares stable detail links with ranked search. */
-.catalog-layout { display: grid; grid-template-columns: minmax(210px, 270px) minmax(0, 1fr); gap: 1.5rem; margin-top: 1.5rem; }
-.catalog-filters { padding: 1rem; border: 1px solid var(--border, #79694d); border-radius: 12px; }
-.catalog-filters details { margin: 1rem 0; }
+.catalog-facets details { margin: 1rem 0; }
 .catalog-options { max-height: 240px; overflow-y: auto; }
-.catalog-selected { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
-.catalog-layout > details { align-self: start; }
-.catalog-filters summary { cursor: pointer; font-weight: 700; margin-bottom: .6rem; }
-.catalog-filters label { display: flex; align-items: center; gap: .5rem; padding: .3rem 0; }
-.catalog-filters input[type=checkbox] { width: auto; min-height: auto; }
-.catalog-query { display: flex; gap: .5rem; }
-.catalog-query input { min-width: 0; flex: 1; }
+.catalog-facets summary { cursor: pointer; font-weight: 700; margin-bottom: .6rem; }
+.catalog-facets label { display: flex; align-items: center; gap: .5rem; padding: .3rem 0; }
+.catalog-facets input[type=checkbox] { width: auto; min-height: auto; }
 .catalog-results { list-style: none; padding: 0; }
 .catalog-results li { display: flex; justify-content: space-between; gap: 1rem; padding: 1rem; border-bottom: 1px solid var(--border, #79694d); }
 .catalog-results span { color: var(--muted, #cec0ac); font-size: .85rem; }
 .catalog-pagination { display: flex; gap: 1rem; }
-@media (max-width: 700px) { .catalog-layout { grid-template-columns: 1fr; } }

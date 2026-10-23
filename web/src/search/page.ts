@@ -3,6 +3,7 @@ import type { SearchEvidence, SearchResponse, SearchResult } from "../api/types"
 import { createStatePanel } from "../components/state-panel";
 import { entryHash } from "../router";
 import { SearchCache, type SearchPosition } from "./cache";
+import { catalogFiltersFromForm, renderCatalogFilters, renderCatalogResults, toCatalogRequest, type CatalogResponse } from "./catalog";
 import {
   ENTITY_TYPES,
   parseSearchState,
@@ -13,7 +14,7 @@ import {
 } from "./state";
 
 interface SearchPageOptions {
-  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics">>;
+  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog">>;
   query: URLSearchParams;
   navigate: (hash: string) => void;
   currentUrl: () => string;
@@ -94,12 +95,11 @@ function createSearchForm(state: SearchState): HTMLFormElement {
   const queryInput = element("input");
   queryInput.type = "search";
   queryInput.name = "query";
-  queryInput.required = true;
   queryInput.autocomplete = "off";
-  queryInput.placeholder = "例如：暗月大剑、盖利德 获取、菈妮 布莱泽";
+  queryInput.placeholder = "输入名称或描述；留空可浏览所选范围";
   queryInput.value = state.query;
   queryLabel.append(queryInput);
-  const submit = element("button", "button button--primary", "检索知识库");
+  const submit = element("button", "button button--primary", "查找词条");
   submit.type = "submit";
   primary.append(queryLabel, submit);
 
@@ -126,6 +126,9 @@ function createSearchForm(state: SearchState): HTMLFormElement {
   }
   categories.append(categoryGrid);
   quickFilters.append(categories);
+  const catalogFilters = element("div", "catalog-facets");
+  renderCatalogFilters(catalogFilters, { total: 0, offset: 0, limit: 30, items: [], facets: {} }, state);
+  quickFilters.append(catalogFilters);
 
   const advanced = element("details", "advanced-filters");
   const summary = element("summary", undefined, "更多筛选");
@@ -197,6 +200,9 @@ function createSearchForm(state: SearchState): HTMLFormElement {
     const named = [...form.querySelectorAll<HTMLInputElement>("input[name]:not([name=query]):not([name=entity_type])")]
       .filter((input) => input.type !== "checkbox" && input.value.trim())
       .map((input) => ({ label: `${input.closest("label")?.querySelector(".field__label")?.textContent ?? input.name}：${input.value}`, input }));
+    for (const input of form.querySelectorAll<HTMLInputElement>(".catalog-facets input:checked")) {
+      controls.push({ label: input.dataset.label ?? input.closest("label")?.textContent ?? input.value, input });
+    }
     const scope = form.querySelector<HTMLSelectElement>("[name=content_scope]");
     if (scope && scope.value !== "all") controls.push({ label: scope.selectedOptions[0]?.textContent ?? scope.value, input: scope });
     const requireAll = form.querySelector<HTMLInputElement>("[name=require_all_terms]");
@@ -293,6 +299,7 @@ function stateFromForm(form: HTMLFormElement): SearchState {
       stat_min: optionalNumber(data, "stat_min"),
       stat_max: optionalNumber(data, "stat_max"),
     },
+    ...(catalogFiltersFromForm(form) ? { catalogFilters: catalogFiltersFromForm(form) } : {}),
   };
 }
 
@@ -485,6 +492,15 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
 
   const workspace = element("div", "search-workspace");
   const form = createSearchForm(state);
+  let facetData: CatalogResponse | undefined;
+  let facetsPending = false;
+  const facetController = new AbortController();
+  const updateFacets = (data: CatalogResponse): void => {
+    facetData = data;
+    const draft = stateFromForm(form);
+    renderCatalogFilters(form.querySelector<HTMLElement>(".catalog-facets")!, data, draft);
+    form.dispatchEvent(new Event("change"));
+  };
   const results = element("section", "search-results");
   results.setAttribute("aria-label", "检索结果");
   results.setAttribute("aria-live", "polite");
@@ -504,11 +520,29 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   };
   // Stable focus identifiers cover filters, pagination and action buttons too.
   const assignFocusIds = (): void => {
+    const assigned = new Set([...workspace.querySelectorAll<HTMLElement>("[id]")].map(node => node.id));
     workspace.querySelectorAll<HTMLElement>("a,button,input,select,summary").forEach((node, index) => {
-      if (!node.id) node.id = `search-control-${index}`;
+      if (node.id) return;
+      const base = node instanceof HTMLInputElement && node.name
+        ? `search-input-${node.name}-${encodeURIComponent(node.type === "checkbox" ? node.value : "")}`
+        : `search-control-${index}`;
+      let id = base;
+      for (let suffix = 1; assigned.has(id); suffix++) id = `${base}-${suffix}`;
+      node.id = id;
+      assigned.add(id);
     });
   };
   assignFocusIds();
+  const loadFacets = (): void => {
+    if (facetData || facetsPending || !options.api.catalog) return;
+    facetsPending = true;
+    void options.api.catalog<CatalogResponse>(toCatalogRequest({ ...state, offset: 0 }), facetController.signal)
+      .then((data) => { if (!disposed) { updateFacets(data); assignFocusIds(); } })
+      .catch(() => {
+        if (disposed) return;
+        form.querySelector(".catalog-facets")?.append(element("p", "muted", "详细筛选暂时无法加载，已选条件仍保留。"));
+      }).finally(() => { facetsPending = false; });
+  };
   window.addEventListener("scroll", savePosition, { passive: true });
   workspace.addEventListener("focusin", savePosition);
   workspace.addEventListener("click", savePosition, { capture: true });
@@ -537,6 +571,29 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     results.setAttribute("aria-busy", "true");
     results.replaceChildren(createStatePanel({ kind: "loading", title: "正在检索", message: "正在查询实体、结构化事实与可用证据。" }));
     try {
+      if (!nextState.query) {
+        if (!options.api.catalog) {
+          results.replaceChildren(createStatePanel({ kind: "empty", title: "浏览所选范围", message: "输入关键词搜索，或按分类浏览词条。" }));
+          results.setAttribute("aria-busy", "false");
+          return;
+        }
+        const response = await options.api.catalog<CatalogResponse>(toCatalogRequest(nextState), controller.signal);
+        if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+        updateFacets(response);
+        renderCatalogResults(results, response, (offset) => {
+          const pageState = { ...nextState, offset };
+          navigate(pageState);
+          void run(pageState);
+        });
+        results.setAttribute("aria-busy", "false");
+        assignFocusIds();
+        if (restore && restored?.hash === searchHash(nextState)) {
+          if (restored.focus) document.getElementById(restored.focus)?.focus({ preventScroll: true });
+          window.scrollTo({ top: restored.scrollY, behavior: "instant" });
+        }
+        return;
+      }
+      loadFacets();
       const response = options.cache && options.api.diagnostics
         ? await options.cache.search(options.api as Pick<ApiClient, "search" | "diagnostics">, toSearchRequest(nextState), controller.signal, refresh)
         : await options.api.search<SearchResponse>(toSearchRequest(nextState), controller.signal);
@@ -597,7 +654,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     const advanced = form.querySelector<HTMLDetailsElement>("details");
     if (advanced) advanced.open = false;
     if (validation) validation.hidden = true;
-    results.replaceChildren(createStatePanel({ kind: "empty", title: "从一个问题开始", message: "输入实体名称、地点、主题或关系；筛选条件会保存在可分享 URL 中。" }));
+    if (facetData) renderCatalogFilters(form.querySelector<HTMLElement>(".catalog-facets")!, facetData, emptyState);
+    form.dispatchEvent(new Event("change"));
+    void run(emptyState);
   });
 
   copyButton?.addEventListener("click", async () => {
@@ -611,15 +670,12 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     }
   });
 
-  if (state.query) {
-    void run(state, false, true);
-  } else {
-    results.append(createStatePanel({ kind: "empty", title: "从一个问题开始", message: "输入实体名称、地点、主题或关系；筛选条件会保存在可分享 URL 中。" }));
-  }
+  void run(state, false, true);
 
   return () => {
     disposed = true;
     requestController?.abort();
+    facetController.abort();
     window.removeEventListener("scroll", savePosition);
   };
 }

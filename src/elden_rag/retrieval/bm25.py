@@ -60,6 +60,8 @@ class BM25Retriever:
 
     def retrieve(self, request: SearchRequest | str, **kwargs: Any) -> tuple[Candidate, ...]:
         request = coerce_request(request, **kwargs)
+        allowed = request.allowed_entity_ids
+        scope_kwargs = {"allowed_entity_ids": allowed} if allowed is not None else {}
         terms = self.candidate.query_terms(request.normalized_query, lexicon=self.lexicon)
         if not terms:
             return ()
@@ -71,6 +73,7 @@ class BM25Retriever:
             for match in self.repository.find_alias_matches(
                 request.normalized_query, limit=10000,
                 entity_types=request.entity_types, content_scope=request.content_scope,
+                **scope_kwargs,
             )
             if (not request.entity_types or match["entity"].get("entity_type") in request.entity_types)
             and content_scope_allows(match["entity"].get("is_dlc"), request.content_scope)
@@ -80,6 +83,7 @@ class BM25Retriever:
             match_query, limit=self.max_scan_rows,
             entity_types=request.entity_types, content_scope=request.content_scope,
             entity_ids=tuple(sorted(exact_anchor_ids)),
+            **scope_kwargs,
         )
         surface_terms = tuple(
             self._normalize_for_match(term)
@@ -92,6 +96,8 @@ class BM25Retriever:
             if not entity_id:
                 # An unlinked text hit remains a useful FTS diagnostic, but it
                 # is not an entity candidate and cannot be shown as a fact.
+                continue
+            if allowed is not None and entity_id not in allowed:
                 continue
             if exact_anchor_ids and str(entity_id) not in exact_anchor_ids:
                 continue

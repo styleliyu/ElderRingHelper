@@ -61,3 +61,16 @@ def test_scope_is_bound_as_data_and_public_visibility_is_independent(repository)
 def test_name_candidate_budget_is_also_within_selected_scope(repository, method, query):
     rows = getattr(repository, method)(query, limit=1, entity_types=("weapon",), content_scope="dlc")
     assert [row["entity_id"] for row in rows] == ["dlc"]
+
+
+@pytest.mark.parametrize("method,query,id_key", [
+    ("find_alias_matches", "Ember Mark", "entity_id"),
+    ("find_name_contains", "Ember", "entity_id"),
+    ("search_chunks_fts", '"embers"', "matched_entity_id"),
+])
+def test_detailed_selected_range_precedes_every_sql_budget(repository, method, query, id_key):
+    search = getattr(repository, method)
+    rows = search(query, limit=1, allowed_entity_ids=frozenset({"weapon"}))
+    assert [row[id_key] for row in rows] == ["weapon"]
+    assert search(query, limit=1, allowed_entity_ids=frozenset()) == ()
+    assert search(query, allowed_entity_ids=frozenset({"weapon') OR 1=1 --"})) == ()

@@ -280,6 +280,10 @@ def test_numpy_and_flat_qdrant_backends_have_equivalent_filtered_chunks(tmp_path
             content_scope="base",
             stat_context="default_pve",
         )
+        scoped_numpy = numpy_store.search(vectors[0], limit=1, allowed_entity_ids=frozenset({"entity:dlc"}))
+        empty_numpy = numpy_store.search(vectors[0], limit=1, allowed_entity_ids=frozenset())
+        mixed_numpy = numpy_store.search(vectors[0], limit=1, entity_types=("weapon",),
+                                        allowed_entity_ids=frozenset({"entity:pvp"}))
     with FlatQdrantVectorStore.open(flat_result.manifest_path) as flat_store:
         flat_hits = flat_store.search(
             np.asarray([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
@@ -288,10 +292,17 @@ def test_numpy_and_flat_qdrant_backends_have_equivalent_filtered_chunks(tmp_path
             content_scope="base",
             stat_context="default_pve",
         )
+        scoped_flat = flat_store.search(vectors[0], limit=1, allowed_entity_ids=frozenset({"entity:dlc"}))
+        empty_flat = flat_store.search(vectors[0], limit=1, allowed_entity_ids=frozenset())
+        mixed_flat = flat_store.search(vectors[0], limit=1, entity_types=("weapon",),
+                                      allowed_entity_ids=frozenset({"entity:pvp"}))
 
     assert [hit.chunk_id for hit in numpy_hits] == ["chunk:00000000000000000000000000000001"]
     assert [hit.chunk_id for hit in flat_hits] == ["chunk:00000000000000000000000000000001"]
     assert all("text" not in hit.payload and "source_refs" not in hit.payload for hit in flat_hits)
+    assert [hit.chunk_id for hit in scoped_numpy] == [hit.chunk_id for hit in scoped_flat] == [
+        "chunk:00000000000000000000000000000003"]
+    assert empty_numpy == empty_flat == mixed_numpy == mixed_flat == ()
 
 
 def test_evidence_hydrator_rejects_foreign_or_missing_evidence() -> None:
