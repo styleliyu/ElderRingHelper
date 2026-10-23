@@ -1,6 +1,6 @@
 # 首页搜索入口修正
 
-日期：2026-10-23。状态：实施中；尚未发布。
+日期：2026-10-23。状态：实现、验证、推送与服务器发布完成。
 
 ## 已确认要求
 
@@ -30,4 +30,13 @@
 - 浏览器复核显式使用 `artifacts/rag/content-completion-20261012/candidate-final/` 的配套 RAG/detail。默认旧 detail 缺少固有效果，最初相应用例未通过；改用已知配套输入后保持断言通过，没有改默认 current、数据库或游戏值。上述结果属于本地验证，不代替线上验收。
 - 本机证据：`artifacts/rag/home-search-backend-tests.log`、`home-search-browser.json`、`home-search-desktop.png`、`home-search-mobile.png`。生成物不入 Git。
 
-待完成：GitHub CI 和线上版本/页面验收。实现及最终差异已复核，未提交生成物或游戏数据。
+## 发布结果
+
+- 实现提交 `c8b1771d2b59157ce358f3e037ab9978c1e97c65` 已推送 main；[GitHub Actions 39913755325](https://github.com/styleliyu/ElderRingHelper/actions/runs/39913755325) 的后端/Web 验证、隔离回滚验证和服务器部署全部成功。
+- 服务器镜像 `elden-rag:local-full`，revision 为 `c8b1771`，healthy。RAG `p1-0d775fe66c5c919f`、detail `p5-ec97c0f387025d57` 不变，混合检索无降级；目录仍为 3939 项、406 武器。
+- 线上独立检查复现 6 项“本体 + 刀 + 出血”范围及关键词命中，改成大剑范围后不返回名刀月隐；未知名称普通结果仍为 0；随机词条能读取对应详情，已有词条关系可用。新 JS/CSS 可读取，源站有效 HTTPS 通过。首轮自检脚本误按顶层读取详情 ID，核对现有 `entry.entity_id` 契约后修正脚本，未改接口/产品或放宽一致性断言。
+- 通过 SSH 隧道读取服务器页面，以及直接访问公网 `https://rag.still-fantasy.com/ui/` 的 Edge 浏览器检查均通过：一个表单、零模式标签，桌面/手机首屏随机可见，筛选和关键词状态保持，随机实际打开详情。Node 的公网有效 HTTPS 请求也返回 200 且引用新版本资源；不能沿用前一天 Schannel 失败记录描述当前公网状态。
+- 当前快照 `/opt/elder-rag-private/releases/release-nigc0r52`；旧应用 `5484667` 恢复点 `/opt/elder-rag-private/releases/release-04mmlimp`。既有部署流程保存镜像、配置和数据指针，没有切库、迁移数据或合并人物图分支。
+- 服务器验收记录 `/opt/elder-rag-private/releases/verification-home-search-c8b1771-20261023.json`，本机副本位于 `artifacts/rag/`。线上浏览器记录为 `home-search-server-browser.json` / `home-search-public-browser.json`，附对应 desktop/mobile 截图，均不提交 Git。最后仅同步事实文档，不重建镜像或重启服务。
+
+本任务完成。首页反馈与全站反馈、跨游戏数据集选择继续留在总待办，未标为已交付。
