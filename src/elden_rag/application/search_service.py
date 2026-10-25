@@ -27,6 +27,7 @@ from elden_rag.application.search_projection import (
 )
 from elden_rag.application.search_timing import SearchTiming as _SearchTiming
 from elden_rag.config import Profile, load_config, resolve_data_access
+from elden_rag.domain.entry_images import EntryImage
 from elden_rag.retrieval import (
     BM25Retriever,
     ExactRetriever,
@@ -124,6 +125,7 @@ class ResultView(_Model):
     hit_channels: list[str] = Field(default_factory=list)
     source_refs: list[dict[str, Any]] = Field(default_factory=list)
     preview: ResultPreview | None = None
+    image: EntryImage | None = None
 
 
 class ResultGroup(_Model):

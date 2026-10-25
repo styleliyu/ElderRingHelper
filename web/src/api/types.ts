@@ -1,5 +1,13 @@
 export type ServiceProfile = "local-full";
 
+export interface ImageResource { url: string; width: number; height: number }
+export interface EntryImageVariant { label: string; thumbnail: ImageResource; detail: ImageResource }
+export interface EntryImage {
+  thumbnail: ImageResource;
+  detail: ImageResource;
+  alternatives?: EntryImageVariant[];
+}
+
 export interface ApiEnvelope {
   schema_version: string;
   build_id: string | null;
@@ -151,6 +159,7 @@ export interface SearchEvidence {
 }
 
 export interface SearchResult {
+  image?: EntryImage | null;
   preview?: { text: string; evidence_ids: string[]; kind: "description" | "effect" | "context" } | null;
   group_id: string;
   entity_id: string;
@@ -511,6 +520,7 @@ export interface QuestlineData {
 }
 
 export interface EntryDetailResponse {
+  image?: EntryImage | null;
   schema_version: string;
   build_id: string;
   data_version?: string | null;

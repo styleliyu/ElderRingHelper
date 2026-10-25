@@ -643,4 +643,29 @@ button:disabled { cursor: not-allowed; opacity: .6; }
 .catalog-results { list-style: none; padding: 0; }
 .catalog-results li { display: flex; justify-content: space-between; gap: 1rem; padding: 1rem; border-bottom: 1px solid var(--border, #79694d); }
 .catalog-results span { color: var(--muted, #cec0ac); font-size: .85rem; }
+.entry-thumbnail { display: inline-flex; width: 72px; height: 72px; flex: 0 0 72px; align-items: center; justify-content: center; }
+.entry-thumbnail img { width: 100%; height: 100%; object-fit: contain; }
+.catalog-results li { align-items: center; justify-content: flex-start; }
+.catalog-result-text { display: flex; min-width: 0; flex: 1; gap: 1rem; align-items: baseline; justify-content: space-between; }
+.catalog-result-text .result-link { overflow-wrap: anywhere; }
+.catalog-result-text span { flex-shrink: 0; }
+.result-card__heading--illustrated { justify-content: flex-start; align-items: center; }
+.result-card__title { display: grid; gap: .5rem; min-width: 0; }
+.entry-heading--illustrated { grid-template-columns: minmax(0, 1fr) 320px; align-items: start; }
+.entry-heading-text { display: grid; gap: var(--space-3); min-width: 0; }
+.entry-picture { margin: 0; width: 320px; max-width: 100%; text-align: center; }
+.entry-picture__zoom { display: grid; place-items: center; width: 100%; aspect-ratio: 1; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.entry-picture__zoom img { width: 100%; height: 100%; object-fit: contain; }
+.entry-picture figcaption { font-size: .8rem; color: var(--color-muted); }
+.entry-picture__variants { display: flex; justify-content: center; gap: .5rem; margin-top: .5rem; }
+.entry-picture__variants [aria-pressed="true"] { outline: 1px solid var(--color-accent-strong); }
+.entry-image-dialog { width: min(94vw, 1100px); max-height: 94dvh; padding: 1rem; color: inherit; background: var(--color-surface, #242321); border: 1px solid var(--color-line); }
+.entry-image-dialog::backdrop { background: rgb(0 0 0 / .8); }
+.entry-image-dialog img { display: block; width: min(100%, 1024px); height: auto; max-height: 80dvh; object-fit: contain; margin: auto; }
+.entry-image-dialog__close { display: block; margin: 0 0 .5rem auto; }
+@media (max-width: 700px) {
+  .entry-heading--illustrated { grid-template-columns: minmax(0, 1fr); }
+  .entry-picture { justify-self: center; }
+  .catalog-result-text { flex-direction: column; gap: .35rem; }
+}
 .catalog-pagination { display: flex; gap: 1rem; }

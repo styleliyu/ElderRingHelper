@@ -1,6 +1,7 @@
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { SearchEvidence, SearchResponse, SearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
+import { entryThumbnail } from "../components/entry-image";
 import { entryHash } from "../router";
 import { SearchCache, type SearchPosition } from "./cache";
 import { catalogFiltersFromForm, renderCatalogFilters, renderCatalogResults, toCatalogRequest, type CatalogResponse } from "./catalog";
@@ -365,7 +366,14 @@ function renderResultCard(result: SearchResult, weak = false): HTMLElement {
   link.id = `search-result-${result.entity_id}`;
   link.href = entryHash(result.entity_id);
   title.append(link);
-  heading.append(title, element("span", "entity-type", entityTypeLabel(result.entity_type || "unknown")));
+  const thumbnail = entryThumbnail(result.image, result.display_name);
+  const type = element("span", "entity-type", entityTypeLabel(result.entity_type || "unknown"));
+  if (thumbnail) {
+    heading.classList.add("result-card__heading--illustrated");
+    const text = element("div", "result-card__title");
+    text.append(title, type);
+    heading.append(thumbnail, text);
+  } else heading.append(title, type);
   card.append(heading);
   const details = element("details", "result-evidence");
   details.append(element("summary", undefined, "依据与匹配详情"));

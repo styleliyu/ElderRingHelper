@@ -1,0 +1,8 @@
+# Optional local-image release. Combine with compose.yaml only when preparing
+# an explicitly approved deployment; the default stack stays text-only.
+services:
+  elden-rag:
+    environment:
+      ELDEN_RAG_ENTRY_IMAGES_ROOT: /app/entry-images
+    volumes:
+      - "${ELDEN_RAG_ENTRY_IMAGES_HOST_ROOT:?Set an explicit reviewed image release root}:/app/entry-images:ro"

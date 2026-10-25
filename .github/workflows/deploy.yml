@@ -43,6 +43,10 @@ jobs:
           uv run pytest -q \
             tests/rag/test_cli.py \
             tests/rag/test_config.py \
+            tests/rag/test_entry_images.py::test_spell_goods_identity_never_uses_same_numbered_magic_icon \
+            tests/rag/test_entry_images.py::test_param_defaults_and_gender_variants_are_preserved \
+            tests/rag/test_entry_images.py::test_store_rejects_other_build_external_urls_and_missing_files \
+            tests/rag/test_entry_images.py::test_release_excludes_only_unreliable_entities_and_rejects_stale_review \
             tests/test_deployment_state.py \
             tests/test_detail_compatibility_audit.py \
             tests/test_quest_release.py \

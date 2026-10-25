@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from dataclasses import replace
+import logging
+import os
 from pathlib import Path
 from typing import Any, Callable, Literal
 from urllib.error import HTTPError, URLError
@@ -11,7 +13,7 @@ from urllib.request import Request as UrlRequest, urlopen
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from mcp.server import MCPServer
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.staticfiles import StaticFiles
@@ -59,6 +61,7 @@ from elden_rag.application.catalog import CatalogFilters, CatalogQuery, CatalogS
 from elden_rag.domain.p0 import EntityType
 from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
+from elden_rag.storage.entry_images import EntryImageStore
 from .feedback import create_feedback_router
 
 from .answer_sessions import (
@@ -317,6 +320,7 @@ def create_app(
     ui_enabled: bool | None = None,
     ui_default_entry: bool | None = None,
     ui_dist: Path | str | None = None,
+    entry_images_root: Path | str | None = None,
     mcp_host: str = "127.0.0.1",
     answer_session_store: AnswerSessionStore | None = None,
     answer_provider_probe: Callable[[AnswerSessionConfig], None] | None = None,
@@ -500,6 +504,14 @@ def create_app(
     if catalog_repository_service is not None and isinstance(getattr(catalog_repository_service, "repository", None), ReadOnlyRepository):
         catalog_service = CatalogService(catalog_repository_service.repository)
 
+    image_store = None
+    image_root = entry_images_root or os.environ.get("ELDEN_RAG_ENTRY_IMAGES_ROOT")
+    if image_root and service is not None:
+        try:
+            image_store = EntryImageStore(image_root, rag_build_id=service.repository.build_id)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            logging.getLogger(__name__).warning("Entry images unavailable; continuing with text-only entries")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
@@ -556,6 +568,7 @@ def create_app(
     ).resolve()
     ui_available = effective_ui_enabled and (ui_dist_path / "index.html").is_file()
     app.state.ui_available = ui_available
+    app.state.entry_images = image_store
     app.state.ui_default_active = ui_available and effective_ui_default_entry
     if app.state.ui_default_active:
 
@@ -828,7 +841,22 @@ def create_app(
     def catalog(body: CatalogQuery) -> dict[str, Any]:
         if catalog_service is None:
             raise HTTPException(status_code=503, detail="词条目录暂不可用")
-        return catalog_service.browse(body)
+        response = catalog_service.browse(body)
+        if image_store is not None:
+            for item in response["items"]:
+                image = image_store.get(item["id"], build_id=catalog_service.build_id)
+                if image is not None:
+                    item["image"] = image.model_dump(mode="json")
+        return response
+
+    @app.get("/media/entry-images/{version}/{kind}/{filename}", include_in_schema=False)
+    def entry_image_file(version: str, kind: str, filename: str) -> FileResponse:
+        path = image_store.file(version, kind, filename) if image_store is not None else None
+        if path is None:
+            raise HTTPException(status_code=404, detail="图片不可用")
+        return FileResponse(path, media_type="image/webp", headers={
+            "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff",
+        })
 
     @app.post("/v1/search", response_model=SearchResponse, responses=error_responses)
     def search(body: SearchBody) -> SearchResponse:
@@ -850,6 +878,13 @@ def create_app(
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         response = require_facade().search(request)
+        if image_store is not None:
+            def decorate(result):
+                return result.model_copy(update={"image": image_store.get(result.entity_id, build_id=response.build_id)})
+            response = response.model_copy(update={
+                "groups": [group.model_copy(update={"results": [decorate(result) for result in group.results]}) for group in response.groups],
+                "weak_results": [decorate(result) for result in response.weak_results],
+            })
         if body.catalog_filters.model_fields_set:
             response.request["catalog_filters"] = body.catalog_filters.model_dump(exclude_defaults=True)
         return response
@@ -956,7 +991,10 @@ def create_app(
                 )
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-            return require_facade().get_entry_detail(request)
+            response = require_facade().get_entry_detail(request)
+            if image_store is not None:
+                response = response.model_copy(update={"image": image_store.get(response.entry.entity_id, build_id=response.build_id)})
+            return response
 
 
         @app.get(

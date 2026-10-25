@@ -1,10 +1,12 @@
 import { entryHash } from "../router";
+import type { EntryImage } from "../api/types";
+import { entryThumbnail } from "../components/entry-image";
 import { ENTITY_TYPES, CATALOG_FILTER_KEYS, type SearchState } from "./state";
 
 interface Option { value: string; count: number; label?:string }
 export interface CatalogResponse {
   total: number; offset: number; limit: number;
-  items: { id: string; name: string; type: string; types?:string[]; dlc: number | null }[];
+  items: { id: string; name: string; type: string; types?:string[]; dlc: number | null; image?: EntryImage | null }[];
   facets: Record<string, Option[]>;
 }
 const WEAPONS: Record<string, string> = {
@@ -99,7 +101,12 @@ export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, p
     link.className = "result-link";
     link.id = `search-result-${item.id}`;
     link.href = entryHash(item.id);
-    li.append(link, node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／")));
+    const thumbnail = entryThumbnail(item.image, item.name);
+    if (thumbnail) li.append(thumbnail);
+    const text = node("div");
+    text.className = "catalog-result-text";
+    text.append(link, node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／")));
+    li.append(text);
     list.append(li);
   }
   host.append(list);

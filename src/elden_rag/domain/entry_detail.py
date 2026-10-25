@@ -22,6 +22,8 @@ from pydantic import (
     model_validator,
 )
 
+from elden_rag.domain.entry_images import EntryImage
+
 
 ENTRY_DETAIL_SCHEMA_VERSION = "entry-detail-v1"
 DETAIL_SCHEMA_VERSION = ENTRY_DETAIL_SCHEMA_VERSION
@@ -904,6 +906,7 @@ class EntryDetail(DetailModel):
     entry: EntryIdentity
     sections: tuple[EntryDetailSection, ...] = Field(min_length=1, max_length=32)
     links: EntryDetailLinks
+    image: EntryImage | None = None
 
 
 # The design document uses both names in its diagrams; keep the response name

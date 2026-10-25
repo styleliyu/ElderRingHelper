@@ -8,6 +8,7 @@ import { semanticFingerprint } from "../quest-player/state";
 import { mountRelationView } from "./relation-view";
 import { hasItemDescription, renderDetailSection, sourceSummary } from "./registry";
 import { entryHash } from "../router";
+import { entryPicture } from "../components/entry-image";
 import { revealQuestStage, restoreQuestPosition, type QuestPosition } from "./quest-navigation";
 import {
   parseDetailState,
@@ -120,6 +121,14 @@ function renderResponse(
   if (aliases.length) hero.append(element("p", "entry-aliases", `也称：${aliases.join("、")}`));
   if (entry.availability === "restricted_by_profile") {
     hero.append(element("p", "entry-restricted", "当前资料范围只提供此词条的基础信息。"));
+  }
+
+  const picture = entryPicture(response.image, name);
+  if (picture) {
+    const text = element("div", "entry-heading-text");
+    text.append(...Array.from(hero.childNodes));
+    hero.classList.add("entry-heading--illustrated");
+    hero.append(text, picture);
   }
 
   const sections = element("div", "detail-sections");
