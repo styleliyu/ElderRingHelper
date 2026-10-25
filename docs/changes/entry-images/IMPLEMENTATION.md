@@ -1,6 +1,6 @@
 # 词条图片本地实施记录
 
-日期：2026-10-25。代码、原版素材构建及本地浏览器验证已完成；未切换 current，未提交、推送或部署。本页记录实际结果，不将本地检查当作线上验收。
+日期：2026-10-25。代码、原版素材构建与本地验收已完成；用户随后授权上线，应用 `5767546` 已发布，知识库 current 保持。线上检查单独见 [发布记录](RELEASE.md)，本页前半部分保留本地构建口径。
 
 ## 展示与接口
 
@@ -79,7 +79,7 @@ uv run python scripts/prepare_entry_images.py release --rendered "$runDir/high-r
 
 30 个武器目录响应实测 14969 字节，其中去除图片元数据后相同 JSON 为 7889 字节；图片二进制独立传输。所有候选缩略资源平均约 8800 字节，最大 26638；高清平均约 176527，最大 728260。浏览器已验证 `public, max-age=31536000, immutable` 缓存头；资源内容变化会改变版本 URL。
 
-前端 `npm run verify` 已通过（181 测试、类型检查、构建与项目发布审计）。`uv run pytest -q` 全量后端 896 通过、2 项环境跳过，耗时 936.03 秒；既有 Starlette/anyio 弃用警告 1 条。图片专项最终为 6 项通过，包含全量收集后补充并单独验证的审核过期/排除实体/资源版本回归。最终差异空白检查通过。服务器 Nginx/Compose 未实际加载，未做服务器并发容量测试。
+前端 `npm run verify` 已通过（181 测试、类型检查、构建与项目发布审计）。`uv run pytest -q` 全量后端 896 通过、2 项环境跳过，耗时 936.03 秒；既有 Starlette/anyio 弃用警告 1 条。图片专项最终为 6 项通过，包含全量收集后补充并单独验证的审核过期/排除实体/资源版本回归。最终差异空白检查通过。这是上线前的本地验收口径；后续服务器 Nginx/Compose 和实际加载检查见发布记录，样例请求不等同于服务器容量认证。
 
 `deploy/compose.entry-images.yaml` 提供可选只读挂载，显式指定 `ELDEN_RAG_ENTRY_IMAGES_HOST_ROOT` 并与基础 compose 合用。Nginx 的公开目录为 `/opt/elder-rag-media/entry-images/`，只放版本子目录及审核通过的 WebP；manifest、报告和原始归档留在私有目录。面板站点使用 `deploy/nginx/entry-images.location.conf`，由现有 server 的 extension include 加载；不覆盖证书、面板主配置或已有反代。公开资源与私有资源使用独立路径，避免放宽整个私有资料目录的权限。
 
@@ -89,4 +89,4 @@ uv run python scripts/prepare_entry_images.py release --rendered "$runDir/high-r
 
 线上与本地 4553 个实体的 ID、game_id、分类、子类、identity_id、主成员标记及 DLC 标记完全相同；线上参数来源 revision 与本机原版参数副本一致，详情 manifest 的 RAG baseline 也匹配。基于该实际核对生成独立线上包 `ei-a84fe1a9f66b1962`，只声明线上详情版本，仍覆盖 2742 个目录词条/2774 个成员、2627 张不同图；不切换数据库。
 
-部署私有证据保存在 `artifacts/rag/entry-images/deployment-20261025/`。图片经 SSH 单独传输并校验；代码按现有 main 发布流程部署，仅提交本次图片功能相关文件，其他工作区文档修改保留。此处上线结果尚待流水线、服务器和公网检查后填写；不能把素材暂存当作应用发布成功。
+部署私有证据保存在 `artifacts/rag/entry-images/deployment-20261025/`。图片经 SSH 单独传输并校验；代码按现有 main 发布流程上线，仅提交本次图片功能相关文件，其他工作区文档修改保留。Git 推送传输失败后通过 GitHub 连接器上传，文件树与本地验证提交完全相同；远端应用提交为 `5767546`。CI、服务器与公网浏览器验收均成功，详见发布记录。
