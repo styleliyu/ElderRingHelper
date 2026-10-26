@@ -9,6 +9,7 @@ import type {
   DiagnosticsResponse,
   HealthResponse,
   SearchRequest,
+  SiteFeedbackBody,
 } from "./types";
 
 export type ApiMode = "live" | "fixture";
@@ -27,6 +28,7 @@ export class ApiClientError extends Error {
 }
 
 export interface ApiClientOptions {
+  datasetId?: string;
   baseUrl?: string;
   mode?: ApiMode;
   fetcher?: Fetcher;
@@ -49,17 +51,36 @@ export class ApiClient {
   private readonly mode: ApiMode;
   private readonly fetcher: Fetcher;
   private readonly timeoutMs: number;
+  private selectedDataset: string;
+  private readonly pending = new Set<AbortController>();
 
   constructor(options: ApiClientOptions = {}) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl ?? "");
     this.mode = options.mode ?? "live";
     this.fetcher = options.fetcher ?? window.fetch.bind(window);
     this.timeoutMs = options.timeoutMs ?? 10_000;
+    this.selectedDataset = options.datasetId ?? "eldenring";
+  }
+
+  get datasetId(): string { return this.selectedDataset; }
+
+  setDataset(value: string): void {
+    if (!/^[a-z][a-z0-9-]{0,47}$/.test(value)) throw new ApiClientError("数据集标识无效。", "invalid-response");
+    if (value === this.selectedDataset) return;
+    for (const request of this.pending) request.abort("dataset_changed");
+    this.pending.clear();
+    this.selectedDataset = value;
+  }
+
+  datasets(signal?: AbortSignal): Promise<{ default: string; datasets: { id: string; label: string; available: boolean }[] }> {
+    return this.request("/v1/datasets", { signal }, this.timeoutMs, true);
   }
 
   get healthUrl(): string {
-    return `${this.baseUrl}/v1/health`;
+    return `${this.baseUrl}${this.datasetPrefix}/v1/health`;
   }
+
+  private get datasetPrefix(): string { return this.datasetId === "eldenring" ? "" : `/datasets/${encodeURIComponent(this.datasetId)}`; }
 
   health(signal?: AbortSignal): Promise<HealthResponse> {
     return this.request<HealthResponse>("/v1/health", { signal });
@@ -87,6 +108,13 @@ export class ApiClient {
     receipt_id: string; status: "submitted";
   }> {
     return this.request("/v1/entry-feedback", { method: "POST", body: JSON.stringify(body),
+      headers: { "Idempotency-Key": key }, signal, cache: "no-store" });
+  }
+
+  siteFeedback(body: SiteFeedbackBody, key: string, signal?: AbortSignal): Promise<{
+    receipt_id: string; status: "submitted";
+  }> {
+    return this.request("/v1/site-feedback", { method: "POST", body: JSON.stringify(body),
       headers: { "Idempotency-Key": key }, signal, cache: "no-store" });
   }
 
@@ -157,7 +185,7 @@ export class ApiClient {
     return this.request<T>(`/v1/entries/${encodeURIComponent(entityId)}/${resource}${suffix}`, { signal });
   }
 
-  private async request<T>(path: string, init: RequestInit, timeoutMs = this.timeoutMs): Promise<T> {
+  private async request<T>(path: string, init: RequestInit, timeoutMs = this.timeoutMs, registry = false): Promise<T> {
     if (this.mode === "fixture") {
       try {
         return fixtureResponse(path, init) as T;
@@ -170,12 +198,13 @@ export class ApiClient {
     }
 
     const timeoutController = new AbortController();
+    this.pending.add(timeoutController);
     const timeoutId = window.setTimeout(() => timeoutController.abort(), timeoutMs);
     const relayAbort = () => timeoutController.abort();
     init.signal?.addEventListener("abort", relayAbort, { once: true });
 
     try {
-      const response = await this.fetcher(`${this.baseUrl}${path}`, {
+      const response = await this.fetcher(`${this.baseUrl}${registry ? "" : this.datasetPrefix}${path}`, {
         ...init,
         headers: { accept: "application/json", "content-type": "application/json", ...init.headers },
         signal: timeoutController.signal,
@@ -198,13 +227,14 @@ export class ApiClient {
       if (error instanceof ApiClientError) throw error;
       if (timeoutController.signal.aborted) {
         throw new ApiClientError(
-          init.signal?.aborted ? "请求已取消。" : "请求超时，请稍后重试。",
+          init.signal?.aborted || timeoutController.signal.reason === "dataset_changed" ? "请求已取消。" : "请求超时，请稍后重试。",
           "timeout",
         );
       }
       throw new ApiClientError("无法连接到本地知识库服务。", "network");
     } finally {
       window.clearTimeout(timeoutId);
+      this.pending.delete(timeoutController);
       init.signal?.removeEventListener("abort", relayAbort);
     }
   }

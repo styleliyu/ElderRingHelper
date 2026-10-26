@@ -6,16 +6,14 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class EntryFeedback(BaseModel):
+class FeedbackContent(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     schema_version: Literal[1] = 1
-    entity_id: str = Field(min_length=1, max_length=256)
-    build_id: str = Field(min_length=1, max_length=128)
     content: str = Field(min_length=1, max_length=4000)
     reference_urls: list[str] = Field(default_factory=list, max_length=3)
 
-    @field_validator("entity_id", "build_id", "content")
+    @field_validator("content")
     @classmethod
     def validate_unicode(cls, value: str) -> str:
         if any(0xD800 <= ord(char) <= 0xDFFF for char in value):
@@ -43,3 +41,18 @@ class EntryFeedback(BaseModel):
                 raise ValueError("reference URLs must be HTTP(S) text")
             _ = url.port
         return values
+
+
+class EntryFeedback(FeedbackContent):
+    entity_id: str = Field(min_length=1, max_length=256)
+    build_id: str = Field(min_length=1, max_length=128)
+
+    @field_validator("entity_id", "build_id")
+    @classmethod
+    def validate_identifiers(cls, value: str) -> str:
+        return cls.validate_unicode(value)
+
+
+class SiteFeedback(FeedbackContent):
+    feedback_type: Literal["site"] = "site"
+    category: Literal["problem", "suggestion", "data"]

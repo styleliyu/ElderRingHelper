@@ -18,8 +18,10 @@ import type {
   QuestTransitionData,
   SkillRecord,
   WeaponSkillSlot,
+  SameNameConfiguration,
 } from "../api/types";
 import { entryHash } from "../router";
+import { weaponTypeLabel } from "../search/catalog";
 import { evidenceOwner, orderedEvidence, sourceGroup } from "./evidence-order";
 import { questStageAnchor, questTextFragment } from "./quest-text";
 
@@ -100,6 +102,16 @@ const MECHANIC_LABELS: Record<string, string> = {
   scarlet_rot: "猩红腐败", death_blight: "死亡咒死", strike: "打击", slash: "斩击", pierce: "突刺",
 };
 
+const MECHANIC_ORDER = [
+  "physical", "strike", "slash", "pierce", "magic", "fire", "lightning", "holy",
+  "strength", "str", "dexterity", "dex", "intelligence", "int", "faith", "fai", "arcane", "arc",
+  "bleed", "blood_loss", "frost", "poison", "scarlet_rot", "rot", "sleep", "madness", "death_blight",
+];
+
+function mechanicEntries<T>(value: Record<string, T>): [string, T][] {
+  return Object.entries(value).sort(([left], [right]) => MECHANIC_ORDER.indexOf(left.toLowerCase()) - MECHANIC_ORDER.indexOf(right.toLowerCase()));
+}
+
 const AFFINITY_LABELS: Record<string, string> = {
   standard: "普通", heavy: "厚重", keen: "锋利", quality: "优质", fire: "火焰",
   flame_art: "焰术", lightning: "雷电", sacred: "神圣", magic: "魔力", cold: "寒冷",
@@ -115,7 +127,7 @@ function addMap(grid: HTMLElement, value: unknown): number {
   const map = record(value);
   if (!map) return 0;
   let count = 0;
-  for (const [key, item] of Object.entries(map)) {
+  for (const [key, item] of mechanicEntries(map)) {
     const label = MECHANIC_LABELS[key.toLowerCase()];
     if (label && text(item) !== null) {
       addDefinition(grid, label, item);
@@ -135,9 +147,14 @@ function addMechanicGroup(parent: HTMLElement, title: string, value: unknown): n
   return count;
 }
 
+function displayGameVersion(value: string): string {
+  const convergence = /^convergence-([0-9.]+)(?:\/regulation-[0-9]+)?$/.exec(value);
+  return convergence ? `法魂 ${convergence[1]}` : value;
+}
+
 function statContext(stat: DetailStat): string {
   const parts: string[] = [];
-  if (stat.game_version) parts.push(`版本 ${stat.game_version}`);
+  if (stat.game_version) parts.push(`版本 ${displayGameVersion(stat.game_version)}`);
   if (stat.upgrade_level !== null && stat.upgrade_level !== undefined) parts.push(`+${stat.upgrade_level}`);
   if (stat.affinity) parts.push(AFFINITY_LABELS[stat.affinity] ?? stat.affinity);
   if (stat.context === "pve") parts.push("PVE");
@@ -149,7 +166,7 @@ function equipmentGroup(parent: HTMLElement, title: string, value: Record<string
   if (!value) return 0;
   const group = element("section", "mechanic-group");
   const grid = element("dl", "detail-stat-grid");
-  for (const [key, amount] of Object.entries(value)) {
+  for (const [key, amount] of mechanicEntries(value)) {
     const label = MECHANIC_LABELS[key];
     if (!label) continue;
     const shown = amount == null ? "尚未核验" : `${truncate ? Math.floor(amount) : Number(amount.toFixed(3))}${unit}`;
@@ -174,7 +191,10 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
     card.append(element("h3", undefined, statContext(stat)));
     const grid = element("dl", "detail-stat-grid");
     addDefinition(grid, "重量", stat.weight);
-    addDefinition(grid, "专注消耗", stat.fp_cost, " FP");
+    if (section.kind === "equipment" && section.data?.equipment_type === "spirit_ash") {
+      const cost = typeof stat.fp_cost === "number" && stat.fp_cost >= 0 ? stat.fp_cost : null;
+      addDefinition(grid, "专注消耗", cost ?? "尚未核验", cost === null ? "" : " FP");
+    } else addDefinition(grid, "专注消耗", stat.fp_cost, " FP");
     addDefinition(grid, "精力消耗", stat.stamina_cost);
     if (grid.childElementCount) card.append(grid);
     let mechanicCount = grid.childElementCount;
@@ -311,7 +331,7 @@ function acquisition(section: DetailSection): HTMLElement {
     acquisitionConditions(card, "前置条件", item.prerequisites);
     acquisitionConditions(card, "其他要求", item.requirements);
     const gameVersion = text(item.game_version);
-    if (gameVersion) card.append(element("p", "muted", `适用版本：${gameVersion}`));
+    if (gameVersion) card.append(element("p", "muted", `适用版本：${displayGameVersion(gameVersion)}`));
     if (item.is_repeatable === true) card.append(element("span", "detail-tag", "可重复获得"));
     if (item.is_repeatable === false) card.append(element("span", "detail-tag", "不可重复获得"));
     const sources = records(item.source_refs);
@@ -364,7 +384,7 @@ function evidence(section: DetailSection): HTMLElement {
     disclosure.append(element("summary", undefined, item.title ?? (item.text ? "查看证据摘录" : "查看结构化依据")));
     const metadata = element("div", "detail-evidence__meta");
     if (item.source_summary) metadata.append(element("span", "detail-tag", item.source_summary));
-    if (item.game_version) metadata.append(element("span", "detail-tag", `游戏版本 ${item.game_version}`));
+    if (item.game_version) metadata.append(element("span", "detail-tag", `游戏版本 ${displayGameVersion(String(item.game_version))}`));
     if (item.upgrade_level !== undefined && item.upgrade_level !== null) metadata.append(element("span", "detail-tag", `强化 +${item.upgrade_level}`));
     const fullDialogue = item.complete_text === true || item.evidence_kind === "对话片段";
     if (fullDialogue) metadata.append(element("span", "detail-tag", "完整对话"));
@@ -848,12 +868,6 @@ function enemy(section: DetailSection): HTMLElement {
   const selected = element("div", "mechanic-list");
   const show = (stat: EnemyStat): void => {
     const card = element("article", "mechanic-card");
-    const context = element("dl", "detail-stat-grid");
-    addDefinition(context, "词条形态", stat.phase ? phaseLabels[stat.phase] ?? "当前词条形态" : "尚未核验");
-    addDefinition(context, "周目", stat.cycle === null ? "尚未核验" : String(stat.cycle));
-    addDefinition(context, "联机", stat.multiplayer ?? "尚未核验");
-    addDefinition(context, "区域", "名称与适用条件尚未核验");
-    card.append(context);
     const grid = element("dl", "detail-stat-grid");
     addDefinition(grid, stat.hp_shared ? "共用血量基础值" : "基础血量", stat.hp ?? "尚未核验", stat.hp === null ? "" : " HP");
     addDefinition(grid, "基础架势", stat.stance ?? "尚未核验", stat.stance === null ? "" : " 点");
@@ -961,6 +975,10 @@ function biography(section: DetailSection): HTMLElement {
 
 function geography(section: DetailSection): HTMLElement {
   const shell = sectionShell("地点与获取位置", section);
+  const coverage = text(section.data?.coverage_note);
+  if (coverage && section.source_refs.some(source => source.source_id.startsWith("convergence:"))) {
+    shell.append(element("p", "muted geography-coverage", coverage));
+  }
   const mapImages = records(section.data?.map_images);
   const legacyImage = record(section.data?.map_image);
   if (legacyImage) mapImages.push(legacyImage);
@@ -1002,6 +1020,31 @@ function geography(section: DetailSection): HTMLElement {
   }
   enrichmentSources(shell, section);
   return shell;
+}
+
+export function renderSameNameConfigurations(peers: SameNameConfiguration[], selected: string): HTMLElement {
+  const panel = element("details", "same-name-configurations");
+  panel.open = true;
+  panel.append(element("summary", undefined, `同名装备配置（${peers.length}）`),
+    element("p", "muted", "以下记录名称相同、参数不同；是否为同一装备的不同形态尚未核验。"));
+  const list = element("ul", "configuration-peers");
+  for (const peer of peers) {
+    const item = element("li");
+    const link = element("a", "text-link", weaponTypeLabel(peer.hint.weapon_type) ?? peer.name);
+    link.href = entryHash(peer.entity_id);
+    if (peer.entity_id === selected) { link.setAttribute("aria-current", "page"); link.textContent += "（当前）"; }
+    item.append(link, element("span", "muted", peer.hint.weight == null ? "重量待核验" : `重量 ${peer.hint.weight}`));
+    const values = peer.stat?.attack_power ?? peer.stat?.damage_types;
+    const attack = values ? Object.entries(values).filter(([key]) => key in MECHANIC_LABELS)
+      .map(([key, value]) => `${MECHANIC_LABELS[key]} ${typeof value === "number" ? Math.floor(value) : "待核验"}`).join(" / ") : "待核验";
+    item.append(element("p", "configuration-peer-values", `基础攻击：${attack}`));
+    const requirements = record(peer.stat?.requirements);
+    if (requirements) item.append(element("p", "configuration-peer-values", `能力需求：${Object.entries(requirements)
+      .filter(([key]) => key in MECHANIC_LABELS).map(([key, value]) => `${MECHANIC_LABELS[key]} ${value ?? "待核验"}`).join(" / ")}`));
+    list.append(item);
+  }
+  panel.append(list);
+  return panel;
 }
 
 const SECTION_REGISTRY: Record<string, SectionRenderer> = {

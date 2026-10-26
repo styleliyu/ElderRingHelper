@@ -49,7 +49,7 @@ def load_params(root: Path, table: str) -> dict[str, dict[str, str]]:
 
 
 def icon_references(entity: dict, tables: dict) -> list[dict]:
-    namespace, separator, record_id = entity["game_id"].partition(":")
+    namespace, separator, record_id = (entity.get("game_id") or "").partition(":")
     if not separator or namespace not in TABLES:
         return [{"entity_id": entity["entity_id"], "status": "unsupported_namespace"}]
     table, fields = TABLES[namespace]
@@ -66,13 +66,27 @@ def icon_references(entity: dict, tables: dict) -> list[dict]:
 
 
 def references(args: argparse.Namespace) -> None:
-    regulation = args.params.parent / "regulation.bin"
+    regulation = getattr(args, "regulation_source", None) or args.params.parent / "regulation.bin"
     source_bytes = regulation.read_bytes()
     if source_bytes != (args.game / "regulation.bin").read_bytes():
         raise ValueError("installed game regulation differs from the parameter source snapshot")
     source_revision = "sha256:" + hashlib.sha256(source_bytes).hexdigest()
+    convergence_manifest = getattr(args, "convergence_manifest", None)
+    if convergence_manifest is not None:
+        from elden_rag.ingest.convergence import validate_manifest
+        manifest = validate_manifest(convergence_manifest)
+        if manifest["canonical_source"]["sha256"] != source_revision.removeprefix("sha256:"):
+            raise ValueError("Mod regulation differs from its canonical source manifest")
+        expected = {row["name"]: row["sha256"] for row in manifest["tables"]}
+        for name, _ in TABLES.values():
+            if hashlib.sha256((args.params / f"{name}.param.xml").read_bytes()).hexdigest() != expected.get(name):
+                raise ValueError(f"Mod icon parameter source differs: {name}")
     tables = {name: load_params(args.params, name) for name, _ in TABLES.values()}
     with ReadOnlyRepository(args.database, manifest_path=args.manifest) as repository:
+        if convergence_manifest is not None and any(
+            source["dataset"] != "convergence" for row in repository.iter_chunks() for source in row["sources"]
+        ):
+            raise ValueError("Mod image references require a Convergence corpus")
         entities = list(repository.iter_entities())
         by_id = {e["entity_id"]: e for e in entities}
         # Use the product's actual identity grouping/canonical selection, without
@@ -92,11 +106,12 @@ def references(args: argparse.Namespace) -> None:
                     raise ValueError(f"parameter source differs from catalog member: {member}")
             groups.append({
                 "entity_id": canonical, "member_ids": list(members), "type": category,
-                "name_zh": e.get("name_zh"), "name_en": e.get("name_en"), "is_dlc": bool(e.get("is_dlc")),
+                "name_zh": e.get("name_zh"), "name_en": e.get("name_en"), "is_dlc": e.get("is_dlc"),
                 "references": [ref for member in members for ref in icon_references(by_id[member], tables)],
             })
         document = {
             "schema_version": 1, "build_id": repository.build_id,
+            "dataset_id": "convergence" if convergence_manifest is not None else "eldenring",
             "database": str(args.database.resolve()), "manifest": str(args.manifest.resolve()),
             "param_root": str(args.params.resolve()), "catalog_entities": len(catalog.member_ids),
             "regulation_revision": source_revision, "regulation_matches_installed_game": True,
@@ -234,7 +249,7 @@ def release(args: argparse.Namespace) -> None:
                 if ref["entity_id"] != entity_id or icon not in approved or icon in seen:
                     continue
                 seen.add(icon)
-                variants.append({"icon_id": icon, "label": {"iconIdM": "男式外观", "iconIdF": "女式外观"}.get(ref["field"], "原版图标")})
+                variants.append({"icon_id": icon, "label": {"iconIdM": "男式外观", "iconIdF": "女式外观"}.get(ref["field"], "游戏图标")})
             if variants:
                 selected[entity_id] = variants
     resources = {}
@@ -278,6 +293,8 @@ def main() -> None:
     for name in ("database", "manifest", "params", "game", "output"):
         refs.add_argument("--" + name, type=Path, required=True)
     refs.set_defaults(run=references)
+    refs.add_argument("--convergence-manifest", type=Path)
+    refs.add_argument("--regulation-source", type=Path)
     images = sub.add_parser("render")
     for name in ("references", "native", "output"):
         images.add_argument("--" + name, type=Path, required=True)

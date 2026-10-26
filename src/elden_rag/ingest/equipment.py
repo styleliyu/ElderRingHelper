@@ -59,6 +59,8 @@ def project_equipment(
     kind: str,
     tables: Mapping[str, Any],
     source_ref: Callable[[str, str], ParamSourceRef],
+    *,
+    include_affinities: bool = True,
 ) -> dict[str, Any]:
     """Keep complete, separately sourced variant rows inside the existing JSON."""
     if kind == "armor":
@@ -92,8 +94,8 @@ def project_equipment(
     # The two vanilla flags gate affinities. Existing dummy variant rows on
     # unique weapons must never become selectable just because their IDs exist.
     can_infuse = kind != "ammo" and values.get("gemMountType") in (1, 2) and values.get("disableGemAttr") == 0
-    candidates = [("standard" if kind != "ammo" else None, row)]
-    if can_infuse:
+    candidates = [("standard" if kind != "ammo" and include_affinities else None, row)]
+    if can_infuse and include_affinities:
         for index, affinity in enumerate(AFFINITIES[1:], start=1):
             variant = tables["EquipParamWeapon"].rows.get(str(weapon_id + index * 100))
             if variant is not None:

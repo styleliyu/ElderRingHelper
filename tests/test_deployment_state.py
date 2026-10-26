@@ -72,6 +72,14 @@ def test_snapshot_preserves_config_and_pointers_after_live_files_change(tmp_path
     assert (snapshot / "rag-current.json").stat().st_mode & 0o444 == 0o444
 
 
+def test_snapshot_roundtrips_compose_exported_string_swappiness_as_integer(tmp_path, runtime):
+    runtime[0]["services"]["elden-rag"]["mem_swappiness"] = "20"
+    snapshot = freeze(tmp_path, runtime)
+    service = json.loads((snapshot / "compose.json").read_text())["services"]["elden-rag"]
+    assert type(service["mem_swappiness"]) is int
+    assert service["mem_swappiness"] == 20
+
+
 @pytest.mark.parametrize("relative", ["config/local-full.toml", "rag-current.json", "compose.json"])
 def test_modified_snapshot_is_rejected_before_container_changes(tmp_path, runtime, relative, monkeypatch):
     snapshot = freeze(tmp_path, runtime)
@@ -94,6 +102,28 @@ def test_unhealthy_previous_release_cannot_become_rollback(tmp_path, runtime):
     runtime[1]["State"]["Health"]["Status"] = "unhealthy"
     with pytest.raises(ValueError, match="healthy"):
         freeze(tmp_path, runtime)
+
+
+def test_multi_dataset_release_assets_are_bound_and_checked_before_restore(tmp_path, runtime, monkeypatch):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    registry = assets / "datasets.json"
+    registry.write_text('{"datasets":[]}')
+    (assets / "bundle-manifest.json").write_text(json.dumps({"files": [
+        {"path": "datasets.json", "sha256": state.digest(registry)},
+    ]}))
+    runtime[1]["Config"]["Env"].append("ELDEN_RAG_RELEASE_MANIFEST=/app/convergence/bundle-manifest.json")
+    volume = {"type": "bind", "source": str(assets), "target": "/app/convergence", "read_only": True}
+    runtime[0]["services"]["elden-rag"]["volumes"].append(volume)
+    runtime[1]["Mounts"].append({"Source": str(assets), "Destination": "/app/convergence", "RW": False})
+    snapshot = freeze(tmp_path, runtime)
+    assert len(state.validate_snapshot(snapshot)["identity"]["release_assets"]) == 2
+    registry.write_text('{"datasets":["changed"]}')
+    calls = []
+    monkeypatch.setattr(state, "command", lambda *args: calls.append(args))
+    with pytest.raises(ValueError, match="release asset integrity"):
+        state.restore(snapshot)
+    assert calls == []
 
 
 def test_repeat_accept_preserves_distinct_rollback(tmp_path, runtime, monkeypatch):

@@ -1,4 +1,4 @@
-// Read only the exact original-game icon binder; never write into the game.
+// Read exact icon binders from Data0 or an explicitly selected loose Mod root.
 using System.Collections;
 using System.Numerics;
 using System.Reflection;
@@ -7,7 +7,9 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-if (args.Length != 4) throw new ArgumentException("<library-root> <game-root> <output> <list|@icon-ids-file>");
+if (args.Length is < 4 or > 5 || (args.Length == 5 && args[4] != "--loose-icons"))
+    throw new ArgumentException("<library-root> <game-root> <output> <list|@icon-ids-file> [--loose-icons]");
+bool loose = args.Length == 5;
 string lib = Path.GetFullPath(args[0]), game = Path.GetFullPath(args[1]), output = Path.GetFullPath(args[2]);
 if (output.Equals(game, StringComparison.OrdinalIgnoreCase) || output.StartsWith(game + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
     throw new ArgumentException("output must be outside the game installation");
@@ -19,6 +21,7 @@ Environment.CurrentDirectory = lib;
 Directory.CreateDirectory(output);
 var paths = new[] { "/menu/hi/00_solo.tpfbhd", "/menu/hi/00_solo.tpfbdt" };
 var archiveInputs = new List<object>();
+if (!loose) {
 using (var header = new MemoryStream(Decrypt(File.ReadAllBytes(Path.Combine(game, "Data0.bhd")), File.ReadAllText(Path.Combine(lib, "Data0.pem"))))) {
     var bhd = library.GetType("SoulsFormats.BHD5")!.GetMethod("Read")!.Invoke(null,
         new object[] { header, Enum.Parse(library.GetType("SoulsFormats.BHD5+Game")!, "EldenRing") })!;
@@ -41,31 +44,57 @@ using (var header = new MemoryStream(Decrypt(File.ReadAllBytes(Path.Combine(game
     }
     if (found.Count != paths.Length) throw new InvalidDataException("required original-game binder not found");
 }
-var binder = library.GetType("SoulsFormats.BXF4")!.GetMethod("Read", BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy,
-    null, new[] { typeof(string), typeof(string) }, null)!.Invoke(null,
-    new object[] { Path.Combine(output, "00_solo.tpfbhd"), Path.Combine(output, "00_solo.tpfbdt") })!;
+} else {
+    foreach (string path in paths) {
+        var info = new FileInfo(Path.Combine(game, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar)));
+        if (!info.Exists) throw new FileNotFoundException("required loose Mod binder not found", info.FullName);
+        archiveInputs.Add(new { archive = "loose-mod", path, bytes = info.Length });
+    }
+}
+string binderRoot = loose ? Path.Combine(game, "menu", "hi") : output;
+// BXF4Reader loads only requested entries, avoiding a multi-GB binder allocation.
+var binder = Activator.CreateInstance(library.GetType("SoulsFormats.BXF4Reader")!,
+    Path.Combine(binderRoot, "00_solo.tpfbhd"), Path.Combine(binderRoot, "00_solo.tpfbdt"))!;
+using var binderLifetime = (IDisposable)binder;
+var readFile = binder.GetType().GetMethod("ReadFile", new[] { library.GetType("SoulsFormats.BinderFileHeader")! })!;
 var files = Items(Get(binder, "Files")).ToArray();
-Save("binder-inventory.json", new { archive_inputs = archiveInputs, entries = files.Select(file => new { name = Get(file, "Name"), bytes = ((byte[])Get(file, "Bytes")).Length }) });
+Save("binder-inventory.json", new { archive_inputs = archiveInputs, entries = files.Select(file => new { name = Get(file, "Name"), bytes = Get(file, "UncompressedSize") }) });
 if (args[3] == "list") { Console.WriteLine($"{files.Length} binder entries; see binder-inventory.json"); return; }
 if (!args[3].StartsWith("@")) throw new ArgumentException("expected list or @icon-ids-file");
 var wanted = File.ReadAllLines(request).Where(line => !string.IsNullOrWhiteSpace(line)).Select(int.Parse).ToHashSet();
 var records = new List<object>();
 var matched = new HashSet<int>();
+var conflicts = new List<object>();
+var identicalCopies = new List<object>();
 var pattern = new Regex(@"^MENU_Knowledge_(\d+)\.tpf(?:\.dcx)?$", RegexOptions.IgnoreCase);
 Directory.CreateDirectory(Path.Combine(output, "dds"));
-foreach (var file in files) {
-    string entryName = (string)Get(file, "Name");
-    var match = pattern.Match(Path.GetFileName(entryName.Replace('\\', '/')));
-    if (!match.Success || !wanted.Contains(int.Parse(match.Groups[1].Value))) continue;
-    int iconId = int.Parse(match.Groups[1].Value);
-    if (!matched.Add(iconId)) throw new InvalidDataException("ambiguous icon entry: " + iconId);
-    var tpf = library.GetType("SoulsFormats.TPF")!.GetMethod("Read", BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy,
-        null, new[] { typeof(byte[]) }, null)!.Invoke(null, new[] { Get(file, "Bytes") })!;
-    var textures = Items(Get(tpf, "Textures")).ToArray();
-    if (textures.Length != 1) throw new InvalidDataException("expected one texture per icon: " + entryName);
-    var texture = textures[0];
+var candidates = files.Select(file => new { file, match = pattern.Match(Path.GetFileName(((string)Get(file, "Name")).Replace('\\', '/'))) })
+    .Where(item => item.match.Success && wanted.Contains(int.Parse(item.match.Groups[1].Value)))
+    .GroupBy(item => int.Parse(item.match.Groups[1].Value));
+foreach (var group in candidates) {
+    int iconId = group.Key;
+    if (!loose && group.Count() > 1) throw new InvalidDataException("ambiguous icon entry: " + iconId);
+    var variants = new List<(object texture, byte[] bytes, string entry, object id)>();
+    foreach (var item in group) {
+        string name = (string)Get(item.file, "Name");
+        var tpf = library.GetType("SoulsFormats.TPF")!.GetMethod("Read", BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy,
+            null, new[] { typeof(byte[]) }, null)!.Invoke(null, new[] { readFile.Invoke(binder, new[] { item.file }) })!;
+        var textures = Items(Get(tpf, "Textures")).ToArray();
+        if (textures.Length != 1) throw new InvalidDataException("expected one texture per icon: " + name);
+        variants.Add((textures[0], (byte[])Get(textures[0], "Bytes"), name, Get(item.file, "ID")));
+    }
+    var first = variants[0];
+    if (variants.Skip(1).Any(value => !value.bytes.AsSpan().SequenceEqual(first.bytes))) {
+        conflicts.Add(new { icon_id = iconId, reason = "different DDS payloads for one icon ID; no runtime precedence assumed",
+            entries = variants.Select(value => new { entry = value.entry, binder_id = value.id, bytes = value.bytes.Length, sha256 = Convert.ToHexString(SHA256.HashData(value.bytes)).ToLowerInvariant() }) });
+        continue;
+    }
+    if (variants.Count > 1) identicalCopies.Add(new { icon_id = iconId, occurrences = variants.Count });
+    matched.Add(iconId);
+    var texture = first.texture;
+    string entryName = first.entry;
     string relative = $"dds/{iconId:D5}.dds";
-    byte[] bytes = (byte[])Get(texture, "Bytes");
+    byte[] bytes = first.bytes;
     string destination = Path.Combine(output, relative);
     if (File.Exists(destination)) {
         if (!File.ReadAllBytes(destination).AsSpan().SequenceEqual(bytes)) throw new InvalidDataException("existing DDS differs: " + relative);
@@ -73,12 +102,13 @@ foreach (var file in files) {
         using var target = new FileStream(destination, FileMode.CreateNew);
         target.Write(bytes);
     }
-    records.Add(new { icon_id = iconId, archive = "Data0", binder = paths, entry = entryName,
-        texture = Get(texture, "Name"), dds_path = relative, bytes = bytes.Length });
+    records.Add(new { icon_id = iconId, archive = loose ? "loose-mod" : "Data0", binder = paths, entry = entryName,
+        texture = Get(texture, "Name"), dds_path = relative, bytes = bytes.Length,
+        occurrences = variants.Select(value => new { entry = value.entry, binder_id = value.id }) });
 }
 Save("extracted.json", new { requested = wanted.Count, extracted = records.Count,
-    missing_icon_ids = wanted.Except(matched).OrderBy(id => id), textures = records,
-    source_files = new[] { "Data0.bhd", "Data0.bdt", "regulation.bin" }.Select(name => {
+    missing_icon_ids = wanted.Except(matched).OrderBy(id => id), conflicting_icons = conflicts, identical_copies = identicalCopies, textures = records,
+    source_files = (loose ? new[] { "menu/hi/00_solo.tpfbhd", "menu/hi/00_solo.tpfbdt", "regulation.bin" } : new[] { "Data0.bhd", "Data0.bdt", "regulation.bin" }).Select(name => {
         var info = new FileInfo(Path.Combine(game, name));
         return new { name, bytes = info.Length, modified_utc = info.LastWriteTimeUtc };
     }) });

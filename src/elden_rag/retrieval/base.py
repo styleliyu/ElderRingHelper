@@ -85,6 +85,18 @@ class StructuredFilters:
         )
 
 
+def numeric_bounds_allow(row: Mapping[str, Any], filters: StructuredFilters) -> bool:
+    if filters.stat_min is None and filters.stat_max is None:
+        return True
+    root, separator, child = str(filters.stat_field or "").partition(".")
+    value = row.get(root)
+    if separator:
+        value = value.get(child) if isinstance(value, Mapping) else None
+    return (type(value) in {int, float} and math.isfinite(value)
+            and (filters.stat_min is None or value >= filters.stat_min)
+            and (filters.stat_max is None or value <= filters.stat_max))
+
+
 @dataclass(frozen=True, slots=True)
 class SearchRequest:
     """A channel-neutral, JSON-friendly retrieval request.

@@ -391,6 +391,67 @@ def test_prefetched_chunks_avoid_rereads_with_identical_ownership_and_privacy_ch
         assert reused.candidates[0].evidence_ids == ("evidence:owned",)
 
 
+def test_descriptive_search_keeps_typo_index_lazy() -> None:
+    with ReadOnlyRepository.open_manifest(BUILD_ROOT / "build-manifest.json") as repository:
+        service = SearchService(repository)
+        response = service.search(SearchRequest("能同时施展夜之魔法与火焰攻击的传说宝剑是哪一把"))
+        assert response.query_plan["intent"] == "entity_detail"
+        assert service.retrievers["exact"]._fuzzy_index is None
+
+
+def test_misspelled_names_are_suggestions_and_do_not_become_answer_evidence():
+    from elden_rag.answering import AnswerService, FakeProvider
+
+    with ReadOnlyRepository.open_manifest(BUILD_ROOT / "build-manifest.json") as repository:
+        service = SearchService(repository)
+        exact = service.search(SearchRequest("夜与火之剑"))
+        assert exact.total > 0
+        typo = service.search(SearchRequest("夜与火剑"))
+        assert typo.total == 0 and typo.status == "no_results"
+        assert any(row.entity_id == "er:weapon:2140000" for row in typo.weak_results)
+        assert all("fuzzy" in row.hit_channels for row in typo.weak_results)
+        bundle = AnswerService(FakeProvider(), search_service=service)._bundle_from_search_response(typo)
+        assert not bundle.evidence
+        assert bundle.diagnostics["filters"]["include_weak"] is False
+        unrelated = service.search(SearchRequest("卫星爆米花护符"))
+        assert unrelated.total == unrelated.weak_total == 0
+
+
+def test_numpy_topk_preserves_all_boundary_ties_and_filtered_order(tmp_path) -> None:
+    payloads = [{"publicly_releasable": True, "entity_records": [{
+        "entity_id": f"entity:{i}", "entity_type": "weapon", "is_dlc": False,
+        "stat_contexts": ["shared"],
+    }]} for i in range(4)]
+    with NumpyVectorStore(vectors_path=tmp_path / "vectors.npy", sidecar_path=tmp_path / "sidecar.json",
+                          manifest_path=tmp_path / "manifest.json", manifest={"dimension": 2},
+                          vectors=np.asarray([[1, 0]] * 4, dtype=np.float32),
+                          chunk_ids=("z", "a", "m", "b"), point_ids=("z", "a", "m", "b"), payloads=payloads) as store:
+        assert [hit.point_id for hit in store.search([1, 0], limit=2)] == ["a", "b"]
+        scoped = store.search([1, 0], limit=1, allowed_entity_ids=frozenset({"entity:0", "entity:2"}))
+        assert [hit.point_id for hit in scoped] == ["m"]
+
+
+@pytest.mark.parametrize("public_only", [False, True])
+def test_cached_alias_metadata_and_point_evidence_reads_keep_ownership(public_only) -> None:
+    with ReadOnlyRepository.open_manifest(BUILD_ROOT / "build-manifest.json", public_only=public_only) as repository:
+        first = repository.find_alias_mentions("Ranni的资料")
+        assert first
+        original_name = first[0]["entity"]["name_zh"]
+        first[0]["entity"]["name_zh"] = "caller mutation"
+        assert repository.find_alias_mentions("Ranni的资料")[0]["entity"]["name_zh"] == original_name
+        with ReadOnlyRepository.open_manifest(BUILD_ROOT / "build-manifest.json") as private:
+            row = private.chunks_for_entity("er:weapon:2140000", limit=1)[0]
+        by_id = repository.get_evidence(row["evidence_id"])
+        by_chunk = repository.get_evidence(row["chunk_id"])
+        batch = repository.get_evidence_many((row["evidence_id"], row["chunk_id"]))
+        if public_only and not row["publicly_releasable"]:
+            assert by_id is by_chunk is None
+            assert batch == {}
+            return
+        assert by_id == by_chunk == batch[row["evidence_id"]] == batch[row["chunk_id"]]
+        assert by_id["entity_ids"] == row["entity_ids"]
+
+
 def test_enabled_hybrid_does_not_call_vector_for_exact_identity() -> None:
     repository = ReadOnlyRepository.open_manifest(BUILD_ROOT / "build-manifest.json")
 

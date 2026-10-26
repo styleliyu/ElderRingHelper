@@ -17,6 +17,44 @@ function mount(query = "", data = response) {
 }
 
 describe("unified browsing and search", () => {
+  it("opens facets for selected categories and clears inapplicable conditions when deselected", async () => {
+    const data = { ...response, facets: { ...response.facets,
+      weapon_types: [{ value: "5", count: 20 }], factions: [{ value: "ranni", label: "菈妮一方", count: 5 }] } };
+    const view = mount("", data);
+    document.body.append(view.root);
+    await vi.waitFor(() => expect(view.root.querySelector("[name=weapon_types]")).not.toBeNull());
+    const form = view.root.querySelector("form")!;
+    const weaponTypes = form.querySelector<HTMLInputElement>("[name=weapon_types]")!;
+    const faction = form.querySelector<HTMLInputElement>("[name=factions]")!;
+    expect(weaponTypes.closest("details")!.hidden).toBe(true);
+    expect(faction.closest("details")!.hidden).toBe(true);
+    const weapon = form.querySelector<HTMLInputElement>('[data-entity-types="weapon"]')!;
+    weapon.click();
+    expect(weaponTypes.closest("details")!.open).toBe(true);
+    expect(weaponTypes.closest("details")!.hidden).toBe(false);
+    expect(faction.closest("details")!.hidden).toBe(true);
+    const effect = form.querySelector<HTMLInputElement>("[name=effects]")!;
+    effect.click();
+    expect(view.root.textContent).toContain("出血 ×");
+    form.querySelector<HTMLInputElement>('[data-entity-types="character"]')!.click();
+    expect(faction.closest("details")!.hidden).toBe(false);
+    expect(faction.closest("details")!.open).toBe(true);
+    faction.click();
+    weapon.click();
+    expect(effect.checked).toBe(false);
+    expect(effect.disabled).toBe(true);
+    expect(view.root.querySelector(".selected-filters")!.textContent).not.toContain("出血");
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(view.api.catalog).toHaveBeenCalledTimes(2));
+    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ types: ["character"], factions: ["ranni"] });
+    expect(view.api.catalog.mock.calls.at(-1)![0]).not.toHaveProperty("effects");
+    form.reset();
+    expect(form.querySelector<HTMLInputElement>('[data-entity-types="character"]')!.checked).toBe(false);
+    expect(form.querySelector<HTMLInputElement>("[name=factions]")!.closest("details")!.hidden).toBe(true);
+    view.dispose();
+    view.root.remove();
+  });
+
   it("lists the complete range without a keyword and keeps one search form", async () => {
     const view = mount("types=weapon&scope=base");
     await vi.waitFor(() => expect(view.root.textContent).toContain("共 61 个词条"));

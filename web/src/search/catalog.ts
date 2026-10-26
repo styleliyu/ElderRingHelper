@@ -1,12 +1,12 @@
 import { entryHash } from "../router";
-import type { EntryImage } from "../api/types";
+import type { EntryImage, EquipmentHint } from "../api/types";
 import { entryThumbnail } from "../components/entry-image";
 import { ENTITY_TYPES, CATALOG_FILTER_KEYS, type SearchState } from "./state";
 
 interface Option { value: string; count: number; label?:string }
 export interface CatalogResponse {
   total: number; offset: number; limit: number;
-  items: { id: string; name: string; type: string; types?:string[]; dlc: number | null; image?: EntryImage | null }[];
+  items: { id: string; name: string; type: string; types?:string[]; dlc: number | null; image?: EntryImage | null; equipment_hint?: EquipmentHint | null }[];
   facets: Record<string, Option[]>;
 }
 const WEAPONS: Record<string, string> = {
@@ -15,6 +15,13 @@ const WEAPONS: Record<string, string> = {
   39:"软鞭",41:"特大武器",50:"小弓",51:"长弓",53:"大弓",55:"弩",56:"弩炮",57:"手杖",61:"圣印记",87:"火把",
   88:"格斗术",89:"调香瓶",91:"投掷剑",92:"反手剑",93:"轻大剑",94:"大刀",95:"兽爪",
 };
+export function weaponTypeLabel(value: number | null | undefined): string | undefined {
+  return value == null ? undefined : WEAPONS[String(value)];
+}
+export function equipmentHintLabel(hint: EquipmentHint | null | undefined): string {
+  if (!hint) return "";
+  return [weaponTypeLabel(hint.weapon_type), typeof hint.weight === "number" && hint.weight >= 0 ? `重量 ${hint.weight}` : ""].filter(Boolean).join(" · ");
+}
 const LABELS: Record<string,string> = {
   ...Object.fromEntries(ENTITY_TYPES), ammo:"箭与弩箭", skill:"战技", bleed:"出血", frost:"冻伤", poison:"中毒", scarlet_rot:"猩红腐败",
   sleep:"睡眠", madness:"发狂", death_blight:"死亡", boss_reward:"首领奖励", chest:"宝箱", crafting:"制作", enemy_drop:"敌人掉落",
@@ -40,6 +47,18 @@ export function toCatalogRequest(state: SearchState): Record<string, unknown> {
     ...state.catalogFilters, offset: state.offset ?? 0, limit: 30 };
 }
 
+export function syncCatalogFilterVisibility(host: HTMLElement, types: string[], clearInapplicable = false): void {
+  for (const group of host.querySelectorAll<HTMLElement>("[data-facet-types]")) {
+    const relevant = group.dataset.facetTypes!.split(",").some(type => types.includes(type));
+    const inputs = [...group.querySelectorAll<HTMLInputElement>("input")];
+    if (!relevant && clearInapplicable) for (const input of inputs) input.checked = false;
+    // Preserve old shared links until the player explicitly changes categories.
+    group.hidden = !relevant && !inputs.some(input => input.checked);
+    for (const input of inputs) input.disabled = group.hidden;
+    if (group instanceof HTMLDetailsElement && relevant) group.open = true;
+  }
+}
+
 export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, state: SearchState): void {
   host.replaceChildren();
   for (const [key, title] of [["weapon_types", "武器类型"], ["effects", "武器固有效果"],
@@ -51,6 +70,8 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
     if (!available.length) continue;
     if (key === "weapon_types") available.sort((a, b) => Number(a.value) - Number(b.value));
     const group = node("details");
+    if (key === "weapon_types" || key === "effects") group.dataset.facetTypes = "weapon";
+    if (key === "factions") group.dataset.facetTypes = "character,creature,boss";
     group.open = selected.length > 0;
     group.append(node("summary", title));
     const choices = node("div");
@@ -71,6 +92,7 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
   }
   if (data.facets.effects?.length || state.catalogFilters?.effects?.length) {
     const label = node("label", "同时具备所有已选效果");
+    label.dataset.facetTypes = "weapon";
     const check = node("input");
     check.type = "checkbox";
     check.name = "effect_match";
@@ -78,6 +100,7 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
     label.prepend(check);
     host.append(label);
   }
+  syncCatalogFilterVisibility(host, state.entityTypes);
 }
 
 export function catalogFiltersFromForm(form: HTMLFormElement): SearchState["catalogFilters"] {
@@ -106,6 +129,8 @@ export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, p
     const text = node("div");
     text.className = "catalog-result-text";
     text.append(link, node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／")));
+    const hint = equipmentHintLabel(item.equipment_hint);
+    if (hint) text.append(node("span", hint));
     li.append(text);
     list.append(li);
   }

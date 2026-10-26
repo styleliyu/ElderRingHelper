@@ -1,0 +1,87 @@
+from dataclasses import replace
+from types import SimpleNamespace
+
+from elden_rag.application.search_projection import description_matches
+from elden_rag.retrieval import FusedCandidate, QueryIntent, QueryPlanner, SearchRequest
+from elden_rag.retrieval.folding import fold_candidates
+from elden_rag.retrieval.mention import MentionResolver
+
+
+def planner():
+    return QueryPlanner(mention_resolver=MentionResolver(entities={
+        "named": {"entity_id": "named", "name_zh": "逐光的纪念", "entity_type": "item"},
+    }))
+
+
+def test_resource_effect_relative_clause_is_a_description_not_a_cost_filter():
+    query = "旧城用来调配药剂，使用后能缓慢恢复专注值的发光薄片"
+    plan = planner().plan(query)
+    assert plan.intent is QueryIntent.ENTITY_DETAIL
+    assert plan.diagnostics["descriptive_context"]
+    assert plan.filters.values() == ()
+    assert "structured" not in plan.channels
+    for query in ("专注值消耗低于20的魔法", "重量小于5的武器", "这个祷告的专注值消耗"):
+        assert planner().plan(query).intent is QueryIntent.STRUCTURED_FILTER
+    explicit = planner().plan(SearchRequest(plan.original_query, filters={"stat_field": "fp_cost"}))
+    assert explicit.filters.stat_field == "fp_cost"
+
+
+def test_detail_cue_preserves_prose_and_known_name_lookup():
+    plan = planner().plan("旧城附近叶片带着发光露水的材料叫什么")
+    assert plan.intent is QueryIntent.ENTITY_DETAIL
+    assert plan.diagnostics["descriptive_context"]
+    assert plan.diagnostics["description_match_terms"]
+    name = planner().plan("逐光的纪念")
+    assert name.intent is QueryIntent.EXACT_ENTITY
+    assert "description_match_terms" not in name.diagnostics
+
+
+def test_numeric_effects_and_explicit_contrast_keep_description_context():
+    plan = planner().plan("不是火属性伤害，而是65点圣属性伤害、持续45秒的右手武器附魔祷告")
+    assert plan.intent is QueryIntent.ENTITY_DETAIL
+    assert plan.filters.values() == ()
+    assert "不是" not in plan.request.query and "火属性伤害" not in plan.request.query
+    assert "65点圣属性伤害" in plan.request.query
+    assert planner().plan("重量小于5的武器，火属性").filters.stat_max < 5
+    assert planner().plan("能附魔一分钟的祷告").request.query == "能附魔60秒的祷告"
+    assert planner().plan("能释放2分钟的祷告").request.query == "能释放120秒的祷告"
+
+
+def test_requested_object_type_is_distinct_from_named_context():
+    p = QueryPlanner(mention_resolver=MentionResolver(entities={
+        "skill": {"entity_id": "skill", "name_zh": "雷鸣风暴", "entity_type": "skill"},
+    }))
+    assert p.plan("两手持鹰斧并能施放雷鸣风暴的战士傀儡是哪一种").entity_types == ("spirit_ash",)
+    assert p.plan("给小弓用的架式战灰，能连续出箭").entity_types == ("ash_of_war",)
+
+
+def test_description_ranking_counts_distinct_supported_prose_not_parameters_or_foreign_text():
+    plan = SimpleNamespace(diagnostics={"description_match_terms": ("叶片", "露水", "旧城")})
+    candidate = SimpleNamespace(entity_id="item", evidence_ids=("own", "duplicate", "other", "stat"))
+    rows = {
+        "own": {"evidence_type": "chunk", "entity_ids": ["item"], "content_type": "item_description", "text": "叶片沾着露水"},
+        "duplicate": {"evidence_type": "chunk", "entity_ids": ["item"], "content_type": "item_description", "text": "叶片沾着露水"},
+        "other": {"evidence_type": "chunk", "entity_ids": ["foreign"], "content_type": "item_description", "text": "旧城"},
+        "stat": {"evidence_type": "stat", "entity_id": "item", "text": "旧城"},
+    }
+    assert description_matches(plan, candidate, rows) == 2
+
+
+def test_described_weapon_uses_admitted_primary_but_explicit_form_and_numeric_search_remain_specific():
+    base = FusedCandidate(entity_id="base", build_id="test", score=.1, channels=("bm25",),
+                          matched_fields=("text",), evidence_ids=("base-caption",))
+    heavy = replace(base, entity_id="heavy", score=.2, evidence_ids=("heavy-caption",),
+                    features=replace(base.features, normalized_score=.2))
+    entities = {
+        "base": {"entity_id": "base", "entity_type": "weapon", "identity_id": "weapon-id", "identity_primary": True,
+                 "form_id": "affinity:standard", "name_zh": "基底锤"},
+        "heavy": {"entity_id": "heavy", "entity_type": "weapon", "identity_id": "weapon-id", "identity_primary": False,
+                  "form_id": "affinity:heavy", "name_zh": "厚重基底锤"},
+    }
+    result = fold_candidates((heavy, base), entities, prefer_primary_affinities=True)
+    assert result.groups[0].entity_id == "base"
+    assert result.groups[0].representative.evidence_ids == ("base-caption",)
+    assert fold_candidates((heavy, base), entities).groups[0].entity_id == "heavy"
+    explicit = fold_candidates((heavy, base), entities, prefer_primary_affinities=True, form_anchor_ids=("heavy",))
+    assert explicit.groups[0].entity_id == "heavy"
+    assert fold_candidates((heavy,), entities, prefer_primary_affinities=True).groups[0].entity_id == "heavy"

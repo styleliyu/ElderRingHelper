@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { DetailSection, EntryIdentity } from "../api/types";
-import { renderDetailSection, renderQuestStage } from "./registry";
+import { renderDetailSection, renderQuestStage, renderSameNameConfigurations } from "./registry";
 import type { QuestStageData } from "../api/types";
 
 const entry = {
@@ -16,6 +16,62 @@ const entry = {
 } satisfies EntryIdentity;
 
 describe("entry enrichments", () => {
+  it("compares separate same-name configurations without merging values or inventing a form name", () => {
+    const root = renderSameNameConfigurations([
+      {entity_id:"er:weapon:1",name:"同名之刃",hint:{weapon_type:14,weight:0},stat:{attack_power:{physical:0},requirements:{strength:9}}},
+      {entity_id:"er:weapon:2",name:"同名之刃",hint:{weapon_type:5,weight:3.5},stat:{attack_power:{physical:142},requirements:{strength:17}}},
+    ],"er:weapon:1");
+    const rows = [...root.querySelectorAll("li")];
+    expect(rows[0]?.textContent).toContain("双头剑（当前）");
+    expect(rows[0]?.textContent).toContain("重量 0");
+    expect(rows[0]?.textContent).toContain("物理 0");
+    expect(rows[0]?.textContent).not.toContain("142");
+    expect(rows[1]?.textContent).toContain("大剑");
+    expect(rows[1]?.textContent).toContain("物理 142");
+    expect(rows[1]?.querySelector("a")?.getAttribute("href")).toContain("er%3Aweapon%3A2");
+    expect(root.textContent).toContain("是否为同一装备的不同形态尚未核验");
+  });
+
+  it("shows bound Mod map context without promoting unrelated internal coverage notes", () => {
+    const mod = section({coverage_note:"传送分组：测试地区。入口待核验。",links:[],positions:[]},"geography");
+    mod.source_refs=[{source_id:"convergence:BonfireWarpParam:1"}];
+    expect(renderDetailSection(mod,entry).textContent).toContain("传送分组：测试地区");
+    const original = section({coverage_note:"内部检查记录",links:[],positions:[]},"geography");
+    expect(renderDetailSection(original,entry).textContent).not.toContain("内部检查记录");
+  });
+
+  it.each([[-1, "尚未核验"], [null, "尚未核验"], [0, "0 FP"], [3, "3 FP"]])("distinguishes summon FP cost %s from missing data", (cost, expected) => {
+    const root = renderDetailSection(section({ equipment_type: "spirit_ash", stats: [{ fp_cost: cost, upgrade_level: 10 }] }, "equipment"), entry);
+    expect(root.querySelector(".mechanic-card")?.textContent).toContain(`专注消耗${expected}`);
+    expect(root.textContent).not.toContain("-1 FP");
+  });
+
+  it("shows the Mod version without exposing the internal regulation identifier in the value card", () => {
+    const root = renderDetailSection(section({ stats: [{ game_version: "convergence-3.0.2.0/regulation-11711000",
+      projection_version: "p10-equipment-v1", weight: 0, upgrade_level: 0, attack_power: { physical: 0 },
+    }] }, "weapon"), entry);
+    expect(root.querySelector(".mechanic-card")?.textContent).toContain("法魂 3.0.2.0");
+    expect(root.querySelector(".mechanic-card")?.textContent).not.toContain("regulation-");
+  });
+  it("keeps equipment zeros, unknown values and units in grouped rows", () => {
+    const root = renderDetailSection(section({ stats: [{
+      projection_version: "p10-equipment-v1", weight: 10, upgrade_level: 0, affinity: "standard",
+      attack_power: { physical: 142, fire: 0, holy: null }, requirements: { strength: 17, dexterity: 9 },
+      scaling_coefficients: { strength: 0.44, dexterity: 0.36 }, guard_absorption: { physical: 68, fire: 36 },
+      guard_boost: 44, status_buildup: { bleed: 0, frost: null },
+    }] }, "weapon"), entry);
+    const groups = [...root.querySelectorAll(".mechanic-group")];
+    expect(groups.find(group => group.querySelector("h4")?.textContent?.startsWith("基础攻击力"))?.textContent).toContain("火0");
+    expect(root.textContent).toContain("圣尚未核验");
+    expect(root.textContent).toContain("物理68%");
+    expect(root.textContent).toContain("出血0 点");
+    expect(root.textContent).toContain("冻伤尚未核验");
+    expect(root.textContent).toContain("力气0.44");
+    expect(root.textContent).toContain("不包含玩家属性");
+    const attack = groups.find(group => group.querySelector("h4")?.textContent?.startsWith("基础攻击力"))!;
+    expect([...attack.querySelectorAll("dt")].map(node => node.textContent)).toEqual(["物理", "火", "圣"]);
+  });
+
   it("does not show orphaned choices without their quest stage", () => {
     const root = renderDetailSection(section({ conversations: [], coverage_note: "内部采集状态", menu_options: [
       { label: "忘记就行了", effect: "之后加入蕾妲阵营。", evidence_status: "guide" },

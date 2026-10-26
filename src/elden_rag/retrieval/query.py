@@ -19,6 +19,25 @@ _EDGE_PUNCTUATION = "\"'`“”‘’()（）[]【】{}《》<>「」『』:：!
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002FA1F]")
 
 
+def description_text(value: str) -> str:
+    """Align common player vocabulary in descriptions and supporting text."""
+    # In an explicit correction, retrieve the asserted clause. The discarded
+    # clause is not positive evidence for the requested object.
+    value = re.sub(r"(?:不是|并非)[^，,。]*?而是", "", value)
+    for phrase, replacement in {
+        "生命条": "血量", "回蓝": "恢复专注值", "蓝量": "专注值",
+        "回血": "恢复血量", "处决": "致命一击", "慢慢": "缓慢",
+        "满格": "全满", "满血": "血量全满", "睡着": "催眠", "一会儿": "暂时", "延续": "持续",
+        "附近友方": "周围我方人物", "不给自己恢复": "对自身没有恢复效果",
+        "睡眠": "催眠", "圣伤": "圣属性伤害", "黑色火球": "黑焰球",
+        "减少所受伤害": "减伤", "减轻受到的损伤": "减伤", "减轻受伤": "减伤",
+        "防御力会提升": "减伤", "提升防御力": "减伤", "提高防御力": "减伤",
+        "增加强韧": "提升强韧", "边走边": "走动", "火焰伤害": "火属性伤害",
+    }.items():
+        value = value.replace(phrase, replacement)
+    return value
+
+
 def normalize_user_query(value: str) -> str:
     """Normalize input without changing meaningful query symbols.
 

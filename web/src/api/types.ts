@@ -30,6 +30,15 @@ export interface IntegrationCapabilities {
   mcp_stdio: boolean;
   random_entry?: boolean;
   entry_feedback?: boolean;
+  site_feedback?: boolean;
+}
+
+export interface SiteFeedbackBody {
+  schema_version: 1;
+  feedback_type: "site";
+  category: "problem" | "suggestion" | "data";
+  content: string;
+  reference_urls: string[];
 }
 
 export interface DiagnosticsResponse extends ApiEnvelope {
@@ -158,7 +167,17 @@ export interface SearchEvidence {
   publicly_releasable?: boolean | null;
 }
 
+export interface EquipmentHint { weapon_type?: number | null; weight?: number | null }
+
+export interface SameNameConfiguration {
+  entity_id: string;
+  name: string;
+  hint: EquipmentHint;
+  stat?: DetailStat | null;
+}
+
 export interface SearchResult {
+  equipment_hint?: EquipmentHint | null;
   image?: EntryImage | null;
   preview?: { text: string; evidence_ids: string[]; kind: "description" | "effect" | "context" } | null;
   group_id: string;
@@ -241,7 +260,7 @@ export interface EntryIdentity {
   name_zh?: string | null;
   name_en?: string | null;
   aliases: string[];
-  is_dlc: boolean;
+  is_dlc: boolean | null;
   description?: string | null;
   availability: DetailAvailability;
 }
@@ -520,6 +539,19 @@ export interface QuestlineData {
 }
 
 export interface EntryDetailResponse {
+  weapon_affinities?: {
+    canonical_entity_id: string;
+    note?: string | null;
+    variants: { entity_id: string; label: string }[];
+    source_refs: DetailSourceReference[];
+  } | null;
+  same_name_configurations?: SameNameConfiguration[];
+  reinforcement?: {
+    canonical_entity_id: string;
+    selected_level: number;
+    variants: { entity_id: string; upgrade_level: number }[];
+    source_refs: DetailSourceReference[];
+  } | null;
   image?: EntryImage | null;
   schema_version: string;
   build_id: string;

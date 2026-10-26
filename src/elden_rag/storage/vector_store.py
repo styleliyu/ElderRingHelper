@@ -71,7 +71,12 @@ def _sha256_json_sequence(values: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _sha256_vectors(vectors: Any) -> str:
-    return hashlib.sha256(vectors.tobytes(order="C")).hexdigest()
+    digest = hashlib.sha256()
+    # Keep integrity validation without copying the complete mmap into bytes.
+    # Row slices preserve C ordering even for non-contiguous input arrays.
+    for start in range(0, len(vectors), 1024):
+        digest.update(vectors[start : start + 1024].tobytes(order="C"))
+    return digest.hexdigest()
 
 
 def _write_json_atomic(path: Path, value: Any) -> None:
@@ -1278,9 +1283,20 @@ class NumpyVectorStore:
             public_only=public_only,
             allowed_entity_ids=allowed_entity_ids,
         )
-        scores = self.vectors[eligible] @ values[0] if len(eligible) else []
+        if not len(eligible):
+            return ()
+        np = _require_numpy()
+        # A full-scope query can multiply the mmap directly; advanced
+        # indexing would copy the entire matrix for every request.
+        matrix = self.vectors if len(eligible) == len(self.chunk_ids) else self.vectors[eligible]
+        scores = matrix @ values[0]
+        positions = np.arange(len(eligible))
+        if len(scores) > limit:
+            cutoff = np.partition(scores, -limit)[-limit]
+            # Include every boundary tie before the stable ID tie-breaker.
+            positions = np.flatnonzero(scores >= cutoff)
         ranked = sorted(
-            zip(eligible.tolist(), scores),
+            ((int(eligible[index]), scores[index]) for index in positions),
             key=lambda item: (-float(item[1]), self.chunk_ids[item[0]], self.point_ids[item[0]]),
         )[:limit]
         return tuple(

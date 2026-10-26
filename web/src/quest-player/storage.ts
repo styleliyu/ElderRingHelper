@@ -2,7 +2,7 @@ import type { QuestlineData } from "../api/types";
 import { emptyProgress, validProgress, type Progress } from "./state";
 
 export const PREFIX = "elden-rag:quest-player:v1:";
-export interface ProgressContext { profile: string; quest: string; version: string | null; fingerprint: string; slot: string }
+export interface ProgressContext { profile: string; quest: string; version: string | null; fingerprint: string; slot: string; dataset?: string }
 export class ProgressStore {
   state = emptyProgress();
   message = "";
@@ -13,7 +13,8 @@ export class ProgressStore {
   private history: Progress[] = [];
   private storage: Storage | null = null;
   constructor(readonly context: ProgressContext, private quest: QuestlineData, storage: () => Storage = () => window.localStorage) {
-    this.key = PREFIX + JSON.stringify([context.profile, context.quest, context.slot, context.version]);
+    const namespace = context.dataset && context.dataset !== "eldenring" ? `${PREFIX}${context.dataset}:` : PREFIX;
+    this.key = namespace + JSON.stringify([context.profile, context.quest, context.slot, context.version]);
     if (!context.version || !context.fingerprint) { this.temporary = true; this.message = "资料版本无法确认，本次使用临时进度。"; return; }
     try {
       this.storage = storage();
@@ -27,9 +28,9 @@ export class ProgressStore {
       } else {
         for (let i = 0; i < this.storage.length; i++) {
           const key = this.storage.key(i);
-          if (!key?.startsWith(PREFIX)) continue;
+          if (!key?.startsWith(namespace)) continue;
           try {
-            const parts = JSON.parse(key.slice(PREFIX.length));
+            const parts = JSON.parse(key.slice(namespace.length));
             if (parts[0] === context.profile && parts[1] === context.quest && parts[2] === context.slot && parts[3] !== context.version) {
               this.message = "发现其他资料版本的进度。请对照复核后重新记录；旧记录保留，未自动迁移。";
               break;

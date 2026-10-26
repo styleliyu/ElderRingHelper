@@ -1,7 +1,7 @@
 import type { ApiClient } from "../api/client";
 import type { DiagnosticsResponse, SearchRequest, SearchResponse } from "../api/types";
 
-type SearchApi = Pick<ApiClient, "search" | "diagnostics">;
+type SearchApi = Pick<ApiClient, "search" | "diagnostics"> & { datasetId?: string };
 interface Cached { response: SearchResponse; expires: number; bytes: number }
 interface Pending { promise: Promise<SearchResponse>; controller: AbortController; users: number }
 
@@ -55,7 +55,7 @@ export class SearchCache {
       return api.search<SearchResponse>(request, signal);
     }
     if (version !== this.version) { this.clear(); this.version = version; }
-    const key = JSON.stringify([version, canonical({
+    const key = JSON.stringify([api.datasetId ?? "eldenring", version, canonical({
       ...request, query: request.query.normalize("NFKC").trim(),
       entity_types: [...new Set(request.entity_types ?? [])].sort(),
     })]);

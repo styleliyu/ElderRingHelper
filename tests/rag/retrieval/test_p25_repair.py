@@ -166,7 +166,9 @@ def test_p25_admission_marks_structured_and_reliable_multi_keyword_hits_hard() -
     service = SearchService(repository, hybrid_engine=HybridEngine(config, enabled=True))
     try:
         theme_plan = service.planner.plan(
-            SearchRequest("尖牙小恶魔的骨灰属于哪类", entity_types=("spirit_ash",))
+            # Exercise an explicit type filter. A known item's classification is
+            # now a content question, not an implicit subtype constraint.
+            SearchRequest("尖牙小恶魔的骨灰", entity_types=("spirit_ash",), filters={"subtype": "spirit_ash"})
         )
         theme_candidates = service.retrievers["structured"].retrieve(theme_plan.request)
         theme_annotated = service._annotate_admission(

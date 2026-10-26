@@ -15,7 +15,7 @@ import time
 from threading import RLock
 from typing import Iterator
 
-from elden_rag.domain.entry_feedback import EntryFeedback
+from elden_rag.domain.entry_feedback import FeedbackContent
 
 
 class FeedbackError(Exception):
@@ -160,7 +160,7 @@ class FeedbackRepository:
             if db is not None:
                 db.close()
 
-    def submit(self, payload: EntryFeedback, key: str, client: str, profile: str,
+    def submit(self, payload: FeedbackContent, key: str, client: str, profile: str,
                *, now: float | None = None) -> tuple[dict[str, str], bool]:
         now = time.time() if now is None else now
         serialized = json.dumps({**payload.model_dump(), "profile": profile},
@@ -202,7 +202,7 @@ class FeedbackRepository:
             db.commit()
             return {"receipt_id": receipt, "status": "submitted"}, True
 
-    def replay(self, payload: EntryFeedback, key: str, profile: str) -> dict[str, str] | None:
+    def replay(self, payload: FeedbackContent, key: str, profile: str) -> dict[str, str] | None:
         if not self.path.exists():
             return None
         serialized = json.dumps({**payload.model_dump(), "profile": profile},

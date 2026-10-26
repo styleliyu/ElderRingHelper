@@ -49,6 +49,38 @@ def escape_compose(value):
     return value
 
 
+def release_assets(container):
+    """Bind an explicitly mounted multi-dataset bundle to its rollback record."""
+    environment = dict(item.split("=", 1) for item in container["Config"].get("Env", []))
+    manifest_target = environment.get("ELDEN_RAG_RELEASE_MANIFEST")
+    if not manifest_target:
+        return []
+    target = Path(manifest_target)
+    for mount in sorted(container["Mounts"], key=lambda item: len(item["Destination"]), reverse=True):
+        destination = Path(mount["Destination"])
+        if destination not in target.parents:
+            continue
+        if mount.get("RW", True):
+            raise ValueError("Release assets must be mounted read-only")
+        manifest = Path(mount["Source"]) / target.relative_to(destination)
+        root = manifest.parent.resolve()
+        content = json.loads(manifest.read_text())
+        assets = [{"path": str(manifest), "sha256": digest(manifest)}]
+        seen = set()
+        for entry in content["files"]:
+            relative = Path(entry["path"])
+            path = root / relative
+            if (relative.is_absolute() or ".." in relative.parts or str(relative) in seen
+                    or root not in path.resolve().parents or path.is_symlink()):
+                raise ValueError("Invalid release asset path")
+            seen.add(str(relative))
+            if digest(path) != entry["sha256"]:
+                raise ValueError("Release asset integrity check failed")
+            assets.append({"path": str(path), "sha256": entry["sha256"]})
+        return assets
+    raise ValueError("Release manifest must belong to an explicit read-only mount")
+
+
 def freeze(snapshot, compose, container):
     """Freeze the image, runtime config and active data pointers as one unit."""
     if container.get("State", {}).get("Health", {}).get("Status") != "healthy":
@@ -57,6 +89,12 @@ def freeze(snapshot, compose, container):
     if set(compose["services"]) != {"elden-rag"}:
         raise ValueError("Release snapshots require the single-service deployment")
     service = compose["services"]["elden-rag"]
+    # Some Compose versions export this integer as a JSON string, then reject
+    # their own exported form on input. Keep the frozen file directly usable.
+    if "mem_swappiness" in service:
+        service["mem_swappiness"] = int(service["mem_swappiness"])
+        if not 0 <= service["mem_swappiness"] <= 100:
+            raise ValueError("Invalid memory swappiness in resolved Compose")
     service.pop("build", None)
     service["image"] = container["Image"]
     service["command"] = container["Config"].get("Cmd")
@@ -109,6 +147,9 @@ def freeze(snapshot, compose, container):
     # Reuse the existing network/project rather than create a second stack.
     compose["name"] = project
     identity = {"image": container["Image"], "config": config_hashes, "data": pointers}
+    assets = release_assets(container)
+    if assets:
+        identity["release_assets"] = assets
     fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     record = {"project": project, "identity": identity, "fingerprint": fingerprint,
               "revision": container["Config"]["Labels"].get("org.opencontainers.image.revision", "unknown")}
@@ -148,6 +189,9 @@ def validate_snapshot(snapshot):
         name = data["target"].rsplit("/", 1)[1] + "-current.json"
         if digest(snapshot / name) != data["pointer_sha256"] or digest(data["database"]) != data["database_sha256"]:
             raise ValueError("Rollback data integrity check failed")
+    for asset in record["identity"].get("release_assets", []):
+        if digest(asset["path"]) != asset["sha256"]:
+            raise ValueError("Rollback release asset integrity check failed")
     return record
 
 

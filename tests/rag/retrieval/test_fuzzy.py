@@ -9,6 +9,8 @@ from elden_rag.retrieval.fuzzy import (
     FuzzyAliasIndex,
     FuzzySearchConfig,
     bounded_damerau_levenshtein,
+    normalize_fuzzy_text,
+    _delete_signatures,
 )
 
 
@@ -94,6 +96,38 @@ def test_bounded_distance_supports_one_transposition_and_hard_limit() -> None:
     assert bounded_damerau_levenshtein("unrelated", "blackknife", 2) is None
 
 
+def test_grouped_spellings_preserve_original_bucket_order_and_entity_cap() -> None:
+    from collections import defaultdict
+
+    repository = _Repository()
+    repository.aliases = tuple(
+        {"alias_id": str(i), "entity_id": entity, "alias": spelling,
+         "normalized_alias": spelling, "alias_type": "alias"}
+        for i, (entity, spelling) in enumerate((
+            ("weapon:night-and-flame", "abcdef"),
+            ("weapon:black-knife", "abcdeg"),
+            ("weapon:night-and-flame", "abcdeg"),
+            ("weapon:black-knife", "abcdef"),
+            ("weapon:night-and-flame", "abcdef"),
+        ))
+    )
+    config = _config(max_bucket_size=1)
+    expected = defaultdict(list)
+    counts = defaultdict(int)
+    for i, row in enumerate(repository.iter_alias_records()):
+        for signature in _delete_signatures(
+            normalize_fuzzy_text(row["alias"]), config.max_edit_distance,
+            limit=config.max_delete_variants,
+        ):
+            key = (signature, row["entity_id"])
+            if counts[key] < config.max_bucket_size:
+                expected[signature].append(i)
+                counts[key] += 1
+    index = FuzzyAliasIndex(repository, config)
+    assert index.deletions == {key: tuple(value) for key, value in expected.items()}
+    assert len(index.records) == len(repository.aliases)
+
+
 def test_fuzzy_index_recalls_deletion_and_substitution_from_aliases_only() -> None:
     index = FuzzyAliasIndex(_Repository(), _config())
 
@@ -168,3 +202,27 @@ def test_scoped_fuzzy_budget_is_not_consumed_by_out_of_scope_aliases(boundary) -
                             content_scope="base" if boundary == "scope" else "all",
                             allowed_entity_ids=frozenset({"weapon:black-knife"}) if boundary == "selected_ids" else None)
     assert [r["entity_id"] for r in index.find(request)] == ["weapon:black-knife"]
+
+
+def test_prepared_index_keeps_order_and_rebuilds_on_corruption_or_wrong_binding(tmp_path, monkeypatch):
+    repository = _Repository()
+    repository.database_path = tmp_path / "index.sqlite"
+    repository.manifest = {"database_sha256": "fixture"}
+    index = FuzzyAliasIndex(repository, _config())
+    expected = dict(index.deletions)
+    index.write_cache()
+    import elden_rag.retrieval.fuzzy as module
+    original = module._delete_signatures
+    monkeypatch.setattr(module, "_delete_signatures", lambda *a, **kw: pytest.fail("prepared index should avoid rebuilding"))
+    prepared = FuzzyAliasIndex(repository, _config())
+    assert dict(prepared.deletions) == expected
+    assert prepared.deletions._keys.readonly
+    prepared.write_cache()  # Reusing a verified mapped file does not truncate it.
+    del prepared
+    monkeypatch.setattr(module, "_delete_signatures", original)
+    (tmp_path / "fuzzy-index.bin").write_bytes(b"corrupt")
+    rebuilt = FuzzyAliasIndex(repository, _config())
+    assert dict(rebuilt.deletions) == expected
+    rebuilt.write_cache()
+    repository.manifest = {"database_sha256": "different"}
+    assert dict(FuzzyAliasIndex(repository, _config()).deletions) == expected

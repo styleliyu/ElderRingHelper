@@ -1,5 +1,7 @@
 # P5 schema v2 构建、审计与回滚
 
+> 更新：2026-10-23。本页维护详情投影的构建与激活方法，P5 金样本/表计数按该阶段输入读取，不作为当前内容覆盖率。当前只支持 local-full，离线合成审计不再是可启动的 public-demo 模式。实际运行输入及绑定先查 [工作区说明](WORKSPACE.md)，线上整版恢复见 [部署手册](../deployment-linux.md)。
+
 schema v2 是独立的详情投影，默认发布到 `artifacts/detail-v2/`；现有 RAG/schema v1 仍位于 `artifacts/rag/`。构建器不会原位修改或删除 v1 build，也不会把机械、配方或关系数据写回 `documents.jsonl`、chunks 或向量索引。
 
 ## 构建与迁移门禁
@@ -20,7 +22,7 @@ uv run elden-rag audit-detail-v2
 - 月隐、DLC 盾牌和 DLC 魔法的代表机械金样本；
 - SQLite 表计数、表级记录哈希、来源可见性和 schema 版本；
 - 原 RAG build manifest、`documents.jsonl` 和 `chunks.jsonl` 的哈希与记录数不变；
-- 当前 public-demo 发布审计通过，不含本地路径、本地参数记录 ID 或 `local_only` 详情行。
+- 合成测试资产的离线发布边界审计通过，不含本地路径、本地参数记录 ID 或 `local_only` 详情行。
 
 门禁失败返回非零退出码。报告可显式保存：
 

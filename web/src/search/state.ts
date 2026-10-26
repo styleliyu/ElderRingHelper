@@ -9,6 +9,7 @@ export const ENTITY_TYPES = [
   ["sorcery", "魔法"],
   ["incantation", "祷告"],
   ["character", "人物"],
+  ["npc", "人物／生物（待分类）"],
   ["creature", "生物"],
   ["boss", "首领"],
   ["location", "地点"],

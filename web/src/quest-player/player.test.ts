@@ -22,6 +22,12 @@ function quest(): QuestlineData {
   return { quest_id: "er:quest:test", scope: "base_game", name_zh: "真实结构测试", stages: [first, second, third], characters: [], field_evidence: [] };
 }
 const context = { profile: "local-full", quest: "er:quest:test", version: "v1", fingerprint: "hash", slot: "1" };
+it("keeps identical task IDs and versions in separate dataset progress stores", () => {
+  const vanilla = new ProgressStore(context, quest());
+  const convergence = new ProgressStore({ ...context, dataset: "convergence" }, quest());
+  expect(vanilla.key).not.toBe(convergence.key);
+  expect(vanilla.key).toBe(PREFIX + JSON.stringify([context.profile, context.quest, context.slot, context.version]));
+});
 function response() {
   const response = structuredClone(fixtureEntryDetail("er:character:ranni")!);
   response.profile = "local-full"; response.data_version = "v1";

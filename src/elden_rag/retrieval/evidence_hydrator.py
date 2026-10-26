@@ -13,15 +13,18 @@ from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from types import MappingProxyType
+from threading import Lock
 import time
 from typing import Any, Literal
 import unicodedata
 
-from elden_rag.retrieval.base import allowed_stat_contexts, content_scope_allows
+from elden_rag.retrieval.base import StructuredFilters, allowed_stat_contexts, content_scope_allows, numeric_bounds_allow
 from elden_rag.retrieval.fusion import FusedCandidate
+from elden_rag.retrieval.tokenization import LexicalCandidate, normalize_text
 
 
 EvidenceRelationshipMode = Literal["none", "confirmed_only", "direct_or_inference"]
+_EVIDENCE_TOKENIZER = LexicalCandidate("evidence-bigram-v1", "evidence selection", "bigram")
 
 _CHUNK_EVIDENCE_TYPES = {
     "item_description": "description",
@@ -277,6 +280,7 @@ class EvidenceHydrator:
         self.cache_size = int(cache_size)
         self.batch_size = int(batch_size)
         self._cache: OrderedDict[tuple[Any, ...], tuple[str, ...]] = OrderedDict()
+        self._cache_lock = Lock()
 
     def hydrate(
         self,
@@ -357,12 +361,14 @@ class EvidenceHydrator:
                 candidate_evidence_ids=candidate.evidence_ids,
                 required_relation_ids=_required_relation_ids(candidate, contract=selected_contract),
             )
-            cached = self._cache.get(cache_key)
+            with self._cache_lock:
+                cached = self._cache.get(cache_key)
+                if cached is not None:
+                    self._cache.move_to_end(cache_key)
             if cached is not None:
                 qualifying = cached
                 reason = None if qualifying else "missing_or_invalid_evidence"
                 diagnostics["cache_hits"] = int(diagnostics.get("cache_hits", 0)) + 1
-                self._cache.move_to_end(cache_key)
             else:
                 qualifying, reason = self._qualifying_from_rows(
                     plan,
@@ -616,6 +622,16 @@ class EvidenceHydrator:
             )
         )
         if not required_relation_ids:
+            supplied_order = {value: index for index, value in enumerate(candidate.evidence_ids)}
+            query_terms = _EVIDENCE_TOKENIZER.query_terms(str(getattr(plan, "normalized_query", "")))
+
+            def relevance(evidence_id: str) -> int:
+                raw = evidence_map.get(evidence_id) or {}
+                if raw.get("evidence_type") != "chunk":
+                    return 0
+                text = normalize_text(str(raw.get("text") or ""))
+                return sum(term in text for term in query_terms)
+
             evidence_ids = tuple(
                 sorted(
                     evidence_ids,
@@ -624,6 +640,8 @@ class EvidenceHydrator:
                             evidence_map.get(evidence_id),
                             entity,
                         ),
+                        -relevance(evidence_id),
+                        supplied_order.get(evidence_id, len(supplied_order)),
                         evidence_id,
                     ),
                 )
@@ -640,7 +658,7 @@ class EvidenceHydrator:
                 continue
             qualifying.append(evidence_id)
             if (
-                len(qualifying) >= max(contract.minimum_evidence_count, 1)
+                len(qualifying) >= max(contract.minimum_evidence_count, 3)
                 and set(required_relation_ids).issubset(qualifying)
             ):
                 break
@@ -698,6 +716,8 @@ class EvidenceHydrator:
             contract.required_relationship_ids,
             str(getattr(plan, "content_scope", "all")),
             str(getattr(plan, "stat_context", "any")),
+            getattr(plan, "filters").values() if isinstance(getattr(plan, "filters", None), StructuredFilters) else (),
+            str(getattr(plan, "normalized_query", "")),
             tuple(dict.fromkeys(str(value) for value in candidate_evidence_ids if str(value))),
             tuple(dict.fromkeys(str(value) for value in required_relation_ids if str(value))),
         )
@@ -705,10 +725,11 @@ class EvidenceHydrator:
     def _cache_put(self, key: tuple[Any, ...], value: tuple[str, ...]) -> None:
         if self.cache_size == 0:
             return
-        self._cache[key] = tuple(value)
-        self._cache.move_to_end(key)
-        while len(self._cache) > self.cache_size:
-            self._cache.popitem(last=False)
+        with self._cache_lock:
+            self._cache[key] = tuple(value)
+            self._cache.move_to_end(key)
+            while len(self._cache) > self.cache_size:
+                self._cache.popitem(last=False)
 
     def _qualifying_evidence(
         self,
@@ -785,6 +806,9 @@ class EvidenceHydrator:
             context = str(raw.get("context") or "")
             requested = str(getattr(plan, "stat_context", "any"))
             if context not in allowed_stat_contexts(requested):  # type: ignore[arg-type]
+                return False
+            filters = getattr(plan, "filters", None)
+            if isinstance(filters, StructuredFilters) and not numeric_bounds_allow(raw, filters):
                 return False
         if raw_type == "relation":
             certainty = str(raw.get("certainty") or "").casefold()

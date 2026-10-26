@@ -28,6 +28,60 @@ async function rendered(container: HTMLElement): Promise<void> {
 }
 
 describe("entry detail page", () => {
+  it("keeps custom Mod affinity names and selects the concrete old link", async () => {
+    const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+    detail.entry.entity_id = "er:weapon:1000500";
+    detail.weapon_affinities = { canonical_entity_id: "er:weapon:1000000",source_refs:[],
+      variants:[{entity_id:"er:weapon:1000000",label:"普通"},{entity_id:"er:weapon:1000500",label:"龙人"}] };
+    const api={entryDetail:vi.fn().mockResolvedValue(detail)} as unknown as ApiClient;
+    const {container,navigate,dispose}=mount(api,detail.entry.entity_id);
+    await rendered(container);
+    const select=container.querySelector<HTMLSelectElement>(".weapon-affinity-selector select")!;
+    expect(select.selectedOptions[0]?.textContent).toBe("龙人");
+    select.value="er:weapon:1000000";
+    select.dispatchEvent(new Event("change"));
+    expect(navigate).toHaveBeenCalledWith("#/entry/er%3Aweapon%3A1000000");
+    dispose();
+  });
+  it("keeps unclassified NPC records explicit instead of presenting them as a character", async () => {
+    const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+    detail.entry.entity_type = "npc";
+    detail.entry.detail_kind = "npc";
+    const api={entryDetail:vi.fn().mockResolvedValue(detail)} as unknown as ApiClient;
+    const {container,dispose}=mount(api);
+    await rendered(container);
+    expect(container.querySelector(".entry-badges")?.textContent).toContain("待分类");
+    dispose();
+  });
+  it("keeps a concrete reinforcement link selected and navigates to another preserved level", async () => {
+    const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+    detail.entry.entity_id = "er:goods:110";
+    detail.entry.detail_kind = "spirit_ash";
+    detail.reinforcement = { canonical_entity_id: "er:goods:100", selected_level: 10,
+      variants: Array.from({length: 11}, (_, level) => ({ entity_id: `er:goods:${100 + level}`, upgrade_level: level })), source_refs: [] };
+    const api = { entryDetail: vi.fn().mockResolvedValue(detail) } as unknown as ApiClient;
+    const { container, navigate, dispose } = mount(api, "er:goods:110");
+    await rendered(container);
+    const select = container.querySelector<HTMLSelectElement>(".reinforcement-selector select")!;
+    expect([...select.options].map(option => option.textContent)).toEqual(Array.from({length: 11}, (_, level) => `+${level}`));
+    expect(select.selectedOptions[0]?.textContent).toBe("+10");
+    select.value = "er:goods:102";
+    select.dispatchEvent(new Event("change"));
+    expect(navigate).toHaveBeenCalledWith("#/entry/er%3Agoods%3A102");
+    dispose();
+  });
+
+  it("labels Mod entries by the selected dataset without claiming a base/DLC origin", async () => {
+    const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+    detail.entry.is_dlc = null;
+    const api = { datasetId: "convergence", entryDetail: vi.fn().mockResolvedValue(detail) } as unknown as ApiClient;
+    const { container, dispose } = mount(api);
+    await rendered(container);
+    expect(container.querySelector(".entry-badges")?.textContent).toContain("法魂 Mod");
+    expect(container.querySelector(".entry-badges")?.textContent).not.toContain("归属待确认");
+    dispose();
+  });
+
   it("orders a character profile before quests, dialogue and relationships", async () => {
     const detail = fixtureEntryDetail("er:character:ranni")!;
     const base = { availability: "partial" as const, context: {}, source_refs: [{ source_id: "game" }] };

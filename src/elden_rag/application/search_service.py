@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import replace
+from functools import cached_property
 import inspect
 from pathlib import Path
 import json
 import os
 import logging
+import re
 import time
 import unicodedata
 from typing import Any, Literal, Mapping
@@ -17,6 +19,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from elden_rag import __version__
 from elden_rag.application.search_projection import (
+    description_has_subject_support,
+    description_matches,
+    is_credible_name_correction,
+    is_fuzzy_name_match,
     evidence_supports_entity as _evidence_supports_entity,
     projection_evidence_map,
     public_detail_row,
@@ -126,6 +132,7 @@ class ResultView(_Model):
     source_refs: list[dict[str, Any]] = Field(default_factory=list)
     preview: ResultPreview | None = None
     image: EntryImage | None = None
+    equipment_hint: dict[str, int | float | None] | None = None
 
 
 class ResultGroup(_Model):
@@ -207,6 +214,7 @@ class SearchService:
         quest_projection_repository: ReadOnlyRepository | None = None,
         owns_quest_projection_repository: bool = False,
         player_results_enabled: bool = True,
+        defer_retrieval: bool = False,
     ) -> None:
         if profile is not Profile.LOCAL_FULL:
             raise ValueError("only local-full is supported")
@@ -243,11 +251,22 @@ class SearchService:
         # The resolver is built once from immutable repository metadata.  It
         # is intentionally absent from the public request schema and can be
         # removed to recover the historical P1 planner behavior.
-        self.planner = QueryPlanner(mention_resolver=MentionResolver(repository))
-        self.retrievers = {
-            "exact": ExactRetriever(repository),
-            "structured": StructuredRetriever(repository),
-            "bm25": BM25Retriever(repository),
+        # Detail-only projections read rows directly; they never need a second
+        # copy of the planner, aliases or structured search indexes.
+        if not defer_retrieval:
+            self.planner
+            self.retrievers
+
+    @cached_property
+    def planner(self) -> QueryPlanner:
+        return QueryPlanner(mention_resolver=MentionResolver(self.repository))
+
+    @cached_property
+    def retrievers(self) -> dict[str, Any]:
+        return {
+            "exact": ExactRetriever(self.repository),
+            "structured": StructuredRetriever(self.repository),
+            "bm25": BM25Retriever(self.repository),
         }
 
     @classmethod
@@ -268,6 +287,8 @@ class SearchService:
         quest_enabled: bool | None = None,
         quest_search_enabled: bool | None = None,
         player_results_enabled: bool | None = None,
+        data_root: Path | str | None = None,
+        detail_output_root: Path | str | None = None,
     ) -> "SearchService":
         quest_projection_repository: ReadOnlyRepository | None = None
         owns_quest_projection_repository = False
@@ -286,10 +307,11 @@ class SearchService:
         # profile, while the derived SQLite root stays an explicit CLI/API
         # option.  No public manifest is considered as a fallback.
         if config_path is not None:
-            resolve_data_access(config, project_root=project_root)
+            resolve_data_access(config, project_root=project_root,
+                environ={**os.environ, config.root_env: str(Path(data_root).resolve())} if data_root is not None else None)
         repository = ReadOnlyRepository.open_current(output_root)
         if config_path is not None and config.detail.enabled:
-            detail_root = (Path(project_root) / config.detail.output_root).resolve()
+            detail_root = Path(detail_output_root).resolve() if detail_output_root is not None else (Path(project_root) / config.detail.output_root).resolve()
             try:
                 quest_projection_repository = DetailReadOnlyRepository.open_current(
                     detail_root
@@ -463,6 +485,10 @@ class SearchService:
             self._attach_timing(response.query_plan, timing)
             return response
         assert plan.request is not None
+        if plan.filters.stat_min is not None or plan.filters.stat_max is not None:
+            eligible = self.retrievers["structured"].eligible_numeric_entities(plan.request)
+            plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
+                           diagnostics={**plan.diagnostics, "numeric_eligible_count": len(eligible)})
         # A form anchor is a result boundary for ordinary entity queries, but
         # a relationship answer necessarily contains the other endpoint too.
         # Applying the form-only filter to a relationship route used to drop
@@ -580,6 +606,12 @@ class SearchService:
                             "anchor_kind": "entity",
                             "anchor_reason": "explicit entity mention in long query",
                         }
+                if channel == "exact" and plan.intent.value not in {"exact_entity", "ambiguous"} and _accepts_keyword(
+                    self.retrievers[channel].retrieve, "allow_fuzzy",
+                ):
+                    # Typo matching belongs to name lookup. Structured and
+                    # content questions already have their own recall paths.
+                    retrieve_kwargs["allow_fuzzy"] = False
                 if (
                     channel == "structured"
                     and self.hybrid_engine is not None
@@ -963,9 +995,33 @@ class SearchService:
         ):
             timing.ensure_sub("evidence_hydration", name)
         folding_started = timing.begin()
-        if request.allowed_entity_ids is not None:
-            main_candidates = tuple(c for c in main_candidates if c.entity_id in request.allowed_entity_ids)
-            weak_candidates = tuple(c for c in weak_candidates if c.entity_id in request.allowed_entity_ids)
+        unsupported_descriptions = ()
+        if hydration is not None:
+            unsupported_descriptions = tuple(candidate for candidate in main_candidates if not description_has_subject_support(
+                plan, candidate, hydration.evidence_rows_by_id,
+            ))
+            unsupported_ids = {candidate.entity_id for candidate in unsupported_descriptions}
+            main_candidates = tuple(candidate for candidate in main_candidates if candidate.entity_id not in unsupported_ids)
+            weak_candidates = (*weak_candidates, *(
+                replace(candidate, reasons=(*candidate.reasons, "现有原文仅命中类别，尚不能支持所述对象"),
+                        diagnostics={**candidate.diagnostics, "admission_class": "weak", "admission_reason": "description subject unsupported"})
+                for candidate in unsupported_descriptions
+            ))
+        if plan.request.allowed_entity_ids is not None:
+            main_candidates = tuple(c for c in main_candidates if c.entity_id in plan.request.allowed_entity_ids)
+            weak_candidates = tuple(c for c in weak_candidates if c.entity_id in plan.request.allowed_entity_ids)
+        name_suggestions_only = plan.intent.value in {"exact_entity", "ambiguous", "entity_detail"}
+        suppressed_weak_count = 0
+        if name_suggestions_only:
+            corrections = tuple(candidate for candidate in main_candidates if is_fuzzy_name_match(candidate))
+            main_candidates = tuple(candidate for candidate in main_candidates if not is_fuzzy_name_match(candidate))
+            proposed = (*weak_candidates, *corrections)
+            fuzzy_config = getattr(self.retrievers.get("exact"), "fuzzy_config", None)
+            weak_candidates = tuple(
+                replace(candidate, reasons=(*candidate.reasons, "名称可能输入有误，请确认是否为该词条"))
+                for candidate in proposed if is_credible_name_correction(candidate, fuzzy_config)
+            )
+            suppressed_weak_count = len(proposed) - len(weak_candidates)
         all_candidates = tuple((*main_candidates, *weak_candidates))
         entity_ids = tuple(dict.fromkeys(candidate.entity_id for candidate in all_candidates))
         get_entities_many = getattr(self.repository, "get_entities_many", None)
@@ -983,6 +1039,8 @@ class SearchService:
                 for row in self.repository.find_alias_matches(request.normalized_query, limit=10000)
             }
             query_key = unicodedata.normalize("NFKC", request.normalized_query).casefold()
+            numeric_terms = tuple(dict.fromkeys(re.findall(r"\d+(?:\.\d+)?(?:%|秒|点)",
+                str(plan.diagnostics.get("description_rewrites") or plan.normalized_query)))) if plan.diagnostics.get("descriptive_context") else ()
 
             def player_rank(candidate: Any) -> Any:
                 entity = entities.get(candidate.entity_id) or {}
@@ -996,6 +1054,12 @@ class SearchService:
                 # Keep the established order within each player-facing tier.
                 return replace(candidate, diagnostics={
                     **candidate.diagnostics, "player_name_tier": tier,
+                    "player_description_matches": description_matches(plan, candidate, hydration.evidence_rows_by_id)
+                    if hydration is not None else 0,
+                    "player_description_numeric_matches": sum(
+                        any(re.search(r"(?<![\d.])" + re.escape(term), str((hydration.evidence_rows_by_id.get(eid) or {}).get("text") or ""))
+                            for eid in candidate.evidence_ids) for term in numeric_terms
+                    ) if hydration is not None else 0,
                 })
 
             main_candidates = tuple(player_rank(item) for item in main_candidates)
@@ -1004,6 +1068,7 @@ class SearchService:
             entities,
             form_anchor_ids=form_boundary_ids,
             cross_type_identities=self.player_results_enabled,
+            prefer_primary_affinities=bool(self.player_results_enabled and plan.diagnostics.get("descriptive_context")),
         )
         weak_folded = fold_candidates(
             weak_candidates,
@@ -1022,14 +1087,17 @@ class SearchService:
             cursor=request.cursor,
             build_id=self.build_id,
             filter_hash_value=(
-                filter_hash({"request": filter_hash(request), "ranking": "p10-player-v1"})
+                filter_hash({"request": filter_hash(request), "ranking": "p10-description-targets-v3"})
                 if self.player_results_enabled else filter_hash(request)
             ),
             key=(
                 lambda item: (-max(
                     variant.candidate.diagnostics.get("player_name_tier", 1)
                     for variant in item.variants
-                ), *item.representative.sort_key, item.group_id)
+                ), -max(variant.candidate.diagnostics.get("player_description_numeric_matches", 0)
+                        for variant in item.variants), -max(
+                            variant.candidate.diagnostics.get("player_description_matches", 0)
+                            for variant in item.variants), *item.representative.sort_key, item.group_id)
             ) if self.player_results_enabled else None,
         )
         timing.end("folding_and_pagination", folding_started)
@@ -1101,6 +1169,9 @@ class SearchService:
                     else "pre_filter"
                 ),
                 "evidence_hydration": hydration.as_dict() if hydration is not None else None,
+                "unsupported_description_ids": [candidate.entity_id for candidate in unsupported_descriptions],
+                "name_suggestions_only": name_suggestions_only,
+                "suppressed_weak_count": suppressed_weak_count,
                 "admission_mode": (
                     self.hybrid_engine.config.admission_mode
                     if self.hybrid_engine is not None
@@ -1589,10 +1660,19 @@ class SearchService:
         entity: Mapping[str, Any] | None = None,
     ) -> ResultView:
         candidate = group.representative
+        npc_display = str((entity or {}).get("identity_id") or "").startswith("er:identity:entry:convergence:npc:")
+        def evidence_owner(evidence_id: str) -> str:
+            if npc_display:
+                row = (evidence_map or {}).get(evidence_id, {})
+                for variant in group.variants:
+                    if _evidence_supports_entity(row, variant.entity_id):
+                        return variant.entity_id
+            return candidate.entity_id
+
         evidence = [
             self._project_evidence(
                 evidence_id,
-                entity_id=candidate.entity_id,
+                entity_id=evidence_owner(evidence_id),
                 row=(evidence_map or {}).get(evidence_id),
             )
             for evidence_id in group.evidence_ids

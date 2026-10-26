@@ -4,7 +4,7 @@ import { createStatePanel } from "../components/state-panel";
 import { entryThumbnail } from "../components/entry-image";
 import { entryHash } from "../router";
 import { SearchCache, type SearchPosition } from "./cache";
-import { catalogFiltersFromForm, renderCatalogFilters, renderCatalogResults, toCatalogRequest, type CatalogResponse } from "./catalog";
+import { catalogFiltersFromForm, renderCatalogFilters, renderCatalogResults, syncCatalogFilterVisibility, toCatalogRequest, equipmentHintLabel, type CatalogResponse } from "./catalog";
 import {
   ENTITY_TYPES,
   parseSearchState,
@@ -15,7 +15,7 @@ import {
 } from "./state";
 
 interface SearchPageOptions {
-  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog">>;
+  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog" | "datasetId">>;
   query: URLSearchParams;
   navigate: (hash: string) => void;
   currentUrl: () => string;
@@ -26,11 +26,22 @@ interface SearchPageOptions {
 }
 
 const PLAYER_CATEGORIES = [
-  ["装备", ["weapon", "shield", "armor", "talisman", "ash_of_war"]],
+  ["武器", ["weapon"]],
+  ["盾牌", ["shield"]],
+  ["防具", ["armor"]],
+  ["护符", ["talisman"]],
+  ["战灰", ["ash_of_war"]],
   ["法术", ["sorcery", "incantation"]],
-  ["人物 / 生物", ["character", "creature", "boss"]],
+  ["人物", ["character"]],
+  ["生物 / 首领", ["creature", "boss"]],
   ["地点", ["location"]],
   ["材料 / 物品", ["material", "consumable", "item", "spirit_ash"]],
+] as const;
+const STAT_FIELDS = [
+  ["", "选择数值"], ["weight", "重量"], ["fp_cost", "专注值消耗"], ["stamina_cost", "精力消耗"],
+  ["damage_types.physical", "物理攻击力"], ["damage_types.magic", "魔力攻击力"],
+  ["damage_types.fire", "火属性攻击力"], ["damage_types.lightning", "雷属性攻击力"], ["damage_types.holy", "圣属性攻击力"],
+  ["status_buildup.bleed", "出血累积"], ["status_buildup.frost", "冻伤累积"], ["status_buildup.poison", "中毒累积"],
 ] as const;
 
 function entityTypeLabel(value: string): string {
@@ -97,12 +108,16 @@ function createSearchForm(state: SearchState): HTMLFormElement {
   queryInput.type = "search";
   queryInput.name = "query";
   queryInput.autocomplete = "off";
-  queryInput.placeholder = "输入名称或描述；留空可浏览所选范围";
+  queryInput.placeholder = "名称或描述";
+  queryInput.setAttribute("aria-describedby", "search-query-hint");
   queryInput.value = state.query;
   queryLabel.append(queryInput);
   const submit = element("button", "button button--primary", "查找词条");
   submit.type = "submit";
   primary.append(queryLabel, submit);
+  const queryHint = element("p", "muted search-query-hint", "留空可浏览当前范围的词条");
+  queryHint.id = "search-query-hint";
+  primary.append(queryHint);
 
   const quickFilters = element("div", "quick-filters");
   quickFilters.append(
@@ -133,7 +148,8 @@ function createSearchForm(state: SearchState): HTMLFormElement {
 
   const advanced = element("details", "advanced-filters");
   const summary = element("summary", undefined, "更多筛选");
-  const hasAdvanced = state.entityTypes.length > 0 || Object.keys(state.filters).length > 0 || state.requireAllTerms;
+  const hasExtraTypes = state.entityTypes.some(type => !PLAYER_CATEGORIES.some(([, types]) => (types as readonly string[]).includes(type)));
+  const hasAdvanced = hasExtraTypes || Object.values(state.filters).some(value => value !== undefined) || state.requireAllTerms;
   advanced.open = hasAdvanced;
 
   const typeFieldset = element("fieldset", "filter-fieldset");
@@ -166,20 +182,24 @@ function createSearchForm(state: SearchState): HTMLFormElement {
   statGroup.append(element("summary", undefined, "按数值筛选"));
   const statFields = element("div", "structured-grid");
   statFields.append(
-    inputField("数值字段", "stat_field", state.filters.stat_field, { placeholder: "如：weight" }),
+    selectField("数值项目", "stat_field", state.filters.stat_field ?? "", [
+      ...STAT_FIELDS,
+      ...(state.filters.stat_field && !STAT_FIELDS.some(([value]) => value === state.filters.stat_field)
+        ? [[state.filters.stat_field, "已保存的其他数值条件"] as const] : []),
+    ]),
     inputField("数值下限", "stat_min", state.filters.stat_min?.toString(), { type: "number", step: "any" }),
     inputField("数值上限", "stat_max", state.filters.stat_max?.toString(), { type: "number", step: "any" }),
   );
   statGroup.append(statFields);
 
   const expertGroup = element("details", "filter-task-group filter-task-group--nested");
-  expertGroup.open = state.entityTypes.length > 0 || Boolean(state.filters.theme || state.filters.subtype || state.filters.relation) || state.requireAllTerms;
+  expertGroup.open = hasExtraTypes || Boolean(state.filters.theme || state.filters.subtype || state.filters.relation) || state.requireAllTerms;
   expertGroup.append(element("summary", undefined, "高级匹配"));
   const expertFields = element("div", "structured-grid");
   expertFields.append(
     inputField("主题", "theme", state.filters.theme, { placeholder: "如：月、腐败" }),
-    inputField("子类型", "subtype", state.filters.subtype),
-    inputField("关系", "relation", state.filters.relation),
+    inputField("细分类别", "subtype", state.filters.subtype),
+    inputField("关联条件", "relation", state.filters.relation),
   );
 
   const allTerms = element("label", "check-field check-field--standalone");
@@ -206,6 +226,8 @@ function createSearchForm(state: SearchState): HTMLFormElement {
     }
     const scope = form.querySelector<HTMLSelectElement>("[name=content_scope]");
     if (scope && scope.value !== "all") controls.push({ label: scope.selectedOptions[0]?.textContent ?? scope.value, input: scope });
+    const stat = form.querySelector<HTMLSelectElement>("[name=stat_field]");
+    if (stat?.value) controls.push({ label: `数值项目：${stat.selectedOptions[0]?.textContent ?? "其他数值条件"}`, input: stat });
     const requireAll = form.querySelector<HTMLInputElement>("[name=require_all_terms]");
     if (requireAll?.checked) controls.push({ label: "全部检索词命中", input: requireAll });
     for (const item of [...controls, ...named]) {
@@ -213,8 +235,8 @@ function createSearchForm(state: SearchState): HTMLFormElement {
       chip.type = "button";
       chip.addEventListener("click", () => {
         if (item.input instanceof HTMLInputElement && item.input.type === "checkbox") item.input.checked = false;
-        else item.input.value = item.input instanceof HTMLSelectElement ? "all" : "";
-        refreshCategories();
+        else item.input.value = item.input.name === "content_scope" ? "all" : "";
+        refreshCategories(item.input.name === "entity_type");
         refreshSelected();
       });
       selected.append(chip);
@@ -223,21 +245,23 @@ function createSearchForm(state: SearchState): HTMLFormElement {
   };
   const exactTypeInputs = [...typeGrid.querySelectorAll<HTMLInputElement>("input[name=entity_type]")];
   const categoryInputs = [...categoryGrid.querySelectorAll<HTMLInputElement>("input[data-entity-types]")];
-  const refreshCategories = (): void => {
+  const refreshCategories = (clearInapplicable = false): void => {
     for (const input of categoryInputs) {
       const types = input.dataset.entityTypes?.split(",") ?? [];
       input.checked = types.some((type) => exactTypeInputs.some((exact) => exact.value === type && exact.checked));
     }
+    syncCatalogFilterVisibility(catalogFilters, exactTypeInputs.filter(input => input.checked).map(input => input.value), clearInapplicable);
   };
   for (const input of categoryInputs) {
     input.addEventListener("change", () => {
       const types = input.dataset.entityTypes?.split(",") ?? [];
       for (const exact of exactTypeInputs) if (types.includes(exact.value)) exact.checked = input.checked;
+      refreshCategories(true);
       refreshSelected();
     });
   }
   for (const input of exactTypeInputs) input.addEventListener("change", () => {
-    refreshCategories();
+    refreshCategories(true);
     refreshSelected();
   });
   form.addEventListener("input", (event) => {
@@ -321,7 +345,7 @@ function sourceLabel(evidence: SearchEvidence): string {
     const recordIds = Array.isArray(source.record_ids)
       ? source.record_ids.filter((value) => typeof value === "string" || typeof value === "number")
       : [];
-    if (kind && recordIds.length === 1) return `${kind} · 记录 ${String(recordIds[0])}`;
+    if (kind && recordIds.length === 1) return kind;
     if (kind && recordIds.length > 1) {
       return `${kind} · ${recordIds.length} ${/TalkMsg/i.test(table) ? "条连续记录" : "条记录"}`;
     }
@@ -330,28 +354,29 @@ function sourceLabel(evidence: SearchEvidence): string {
   const releasable = evidence.publicly_releasable
     ?? evidence.source_refs.find((source) => typeof source.publicly_releasable === "boolean")?.publicly_releasable;
   if (releasable === true) return "公开来源";
-  if (releasable === false) return "本地来源 · 路径受保护";
-  return evidence.source_refs.length ? "来源元数据已保护" : "来源信息已裁剪";
+  if (releasable === false) return "游戏资料";
+  return evidence.source_refs.length ? "游戏资料" : "来源尚未确认";
 }
 
 function evidenceSummary(evidence: SearchEvidence): string {
   const text = evidence.text?.trim();
   if (text) return text.length > 260 ? `${text.slice(0, 257)}…` : text;
   if (evidence.structured_fact) {
+    const labels: Record<string, string> = { weight: "重量", fp_cost: "专注值消耗", stamina_cost: "精力消耗", region: "区域", location: "地点" };
     const entries = Object.entries(evidence.structured_fact)
-      .filter(([key]) => !/(path|file|uri|root)/i.test(key))
+      .filter(([key, value]) => key in labels && (typeof value === "string" || typeof value === "number"))
       .slice(0, 3)
-      .map(([key, value]) => `${key}: ${String(value)}`);
+      .map(([key, value]) => `${labels[key]}：${String(value)}`);
     if (entries.length) return entries.join(" · ");
   }
-  return "这条命中由结构化证据支持；当前响应未包含可展示正文。";
+  return "查看词条了解详细数值与获取方式。";
 }
 
 function renderEvidence(evidence: SearchEvidence): HTMLElement {
   const item = element("li", "evidence-snippet");
   const meta = element("div", "evidence-meta");
   meta.append(
-    element("span", "evidence-kind", evidence.evidence_kind || evidence.evidence_type || "evidence"),
+    element("span", "evidence-kind", ({ chunk: "原文", stat: "数值", acquisition: "获取方式", fact: "资料", relation: "关联资料" } as Record<string, string>)[evidence.evidence_type] ?? "资料"),
     element("span", "source-label", sourceLabel(evidence)),
   );
   item.append(meta, element("p", undefined, evidenceSummary(evidence)));
@@ -368,6 +393,8 @@ function renderResultCard(result: SearchResult, weak = false): HTMLElement {
   title.append(link);
   const thumbnail = entryThumbnail(result.image, result.display_name);
   const type = element("span", "entity-type", entityTypeLabel(result.entity_type || "unknown"));
+  const hint = equipmentHintLabel(result.equipment_hint);
+  if (hint) type.textContent += ` · ${hint}`;
   if (thumbnail) {
     heading.classList.add("result-card__heading--illustrated");
     const text = element("div", "result-card__title");
@@ -412,6 +439,7 @@ function renderResponse(
 ): void {
   target.replaceChildren();
   target.setAttribute("aria-busy", "false");
+  const corrections = response.weak_results.length > 0 && response.weak_results.every((result) => result.hit_channels?.includes("fuzzy"));
 
   const meta = element("div", "result-meta");
   const summary = element("div");
@@ -420,7 +448,7 @@ function renderResponse(
     element("h2", undefined, `${response.total} 条结果`),
     element("p", "muted", state.cursor ? "后续结果 · 名称匹配优先" : "名称匹配优先"),
   );
-  const stateTag = element("span", "result-status", response.status === "ok" ? "检索完成" : response.status === "ambiguous" ? "存在歧义" : "无主要结果");
+  const stateTag = element("span", "result-status", response.status === "ok" ? "检索完成" : response.status === "ambiguous" ? "存在歧义" : "未找到");
   meta.append(summary, stateTag);
   target.append(meta);
 
@@ -434,7 +462,7 @@ function renderResponse(
   if (response.groups.length === 0) {
     target.append(createStatePanel({
       kind: "empty",
-      title: response.status === "no_results" ? "没有找到主要结果" : "没有可展示的主要结果",
+      title: response.status === "no_results" ? (corrections ? "没有找到完全匹配的名称" : "未找到匹配词条") : "没有可展示的主要结果",
       message: "尝试减少结构化筛选、切换本体/DLC 范围，或使用实体的中英文名称。",
     }));
   } else {
@@ -460,8 +488,8 @@ function renderResponse(
   if (response.weak_results.length || response.weak_total > 0) {
     const weak = element("section", "weak-results");
     const heading = element("div", "result-group__heading");
-    heading.append(element("h2", undefined, "可能相关"), element("span", "count-badge", String(response.weak_total)));
-    weak.append(heading, element("p", "muted", "这些候选依据较弱，可能并非你要找的词条，请结合原文确认。"));
+    heading.append(element("h2", undefined, corrections ? "你是否想找" : "可能相关"), element("span", "count-badge", String(response.weak_total)));
+    weak.append(heading, element("p", "muted", corrections ? "名称可能输入有误，以下是接近的现有名称，请确认后查看。" : "这些候选依据较弱，可能并非你要找的词条，请结合原文确认。"));
     const grid = element("div", "result-grid");
     for (const result of response.weak_results) grid.append(renderResultCard(result, true));
     weak.append(grid);
@@ -482,10 +510,10 @@ function renderResponse(
 
 function errorState(error: unknown): { title: string; message: string } {
   if (error instanceof ApiClientError) {
-    if (error.kind === "timeout") return { title: "检索超时", message: "服务没有在时限内响应。请稍后重试，当前 URL 状态已保留。" };
-    if (error.kind === "network") return { title: "无法连接服务", message: "请确认本地 API 已启动，然后重试。当前筛选和查询仍保留在 URL 中。" };
+    if (error.kind === "timeout") return { title: "检索超时", message: "请稍后重试，当前检索条件已保留。" };
+    if (error.kind === "network") return { title: "无法连接资料库", message: "请检查网络后重试，当前检索条件已保留。" };
     if (error.code === "cursor_mismatch" || error.code === "invalid_cursor") {
-      return { title: "分页游标已失效", message: "索引或筛选条件可能已变化。请返回第一页重新检索。" };
+      return { title: "下一页暂不可用", message: "资料或筛选条件可能已变化，请返回第一页重新检索。" };
     }
     return { title: "检索请求失败", message: error.message };
   }
@@ -494,12 +522,20 @@ function errorState(error: unknown): { title: string; message: string } {
 
 export function mountSearchPage(container: HTMLElement, options: SearchPageOptions): () => void {
   let state = parseSearchState(options.query);
+  if (options.api.datasetId && options.api.datasetId !== "eldenring") state = { ...state, contentScope: "all" };
   let requestController: AbortController | null = null;
   let requestSequence = 0;
   let disposed = false;
 
   const workspace = element("div", "search-workspace");
   const form = createSearchForm(state);
+  if (options.api.datasetId && options.api.datasetId !== "eldenring") {
+    const scope = form.querySelector<HTMLSelectElement>("[name=content_scope]");
+    if (scope) {
+      scope.value = "all";
+      scope.closest("label")?.remove();
+    }
+  }
   let facetData: CatalogResponse | undefined;
   let facetsPending = false;
   const facetController = new AbortController();

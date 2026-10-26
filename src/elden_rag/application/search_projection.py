@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 import json
+import math
+import re
 from typing import Any
+import unicodedata
+
+from elden_rag.retrieval.query import description_text
 
 
 def evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
@@ -17,6 +22,83 @@ def evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
             str(row.get("target_entity_id") or ""),
         }
     return str(row.get("entity_id") or "") == entity_id
+
+
+def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]]) -> bool:
+    """A category-only overlap cannot establish an unknown described object.
+
+    This is a conservative admission check for heuristic description routes;
+    explicitly resolved names and ordinary semantic detail routes keep their
+    existing contracts. Weak candidates remain available separately.
+    """
+    terms = getattr(plan, "diagnostics", {}).get("description_subject_terms", ())
+    if not terms or str(getattr(plan, "intent_name", "")) != "entity_detail":
+        return True
+    matched = set()
+    required = min(2, len(terms))
+    supported_texts = []
+    for evidence_id in candidate.evidence_ids:
+        row = rows.get(evidence_id, {})
+        if row.get("evidence_type") != "chunk" or not evidence_supports_entity(row, candidate.entity_id):
+            continue
+        text = description_text(unicodedata.normalize("NFKC", str(row.get("text") or "")).casefold())
+        supported_texts.append(text)
+        matched.update(term for term in terms if term in text)
+    if len(matched) < required:
+        return False
+    # A requested summon must identify the summoned subject, rather than
+    # borrowing unrelated shared conditions such as "血量全满" from a talisman.
+    query = str(getattr(plan, "normalized_query", ""))
+    for match in re.finditer(r"召唤([^的，,。；;!?！？]{2,16})", query):
+        subject = match[1]
+        tokens = [subject[i:i+2] for i in range(len(subject)-1)]
+        if not any(token in text for text in supported_texts for token in tokens):
+            return False
+    return True
+
+
+def description_matches(plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]]) -> int:
+    """Count distinct query terms in validated, entity-owned prose only."""
+    terms = getattr(plan, "diagnostics", {}).get("description_match_terms", ())
+    if not terms:
+        return 0
+    texts = [
+        description_text(unicodedata.normalize("NFKC", str(row.get("text") or "")).casefold())
+        for evidence_id in candidate.evidence_ids
+        if (row := rows.get(evidence_id, {})).get("evidence_type") == "chunk"
+        and row.get("content_type") in {"item_description", "dialogue", "world_text", "location"}
+        and evidence_supports_entity(row, candidate.entity_id)
+    ]
+    return sum(any(term in text for text in texts) for term in terms)
+
+
+def _name_match_records(candidate: Any) -> tuple[Mapping[str, Any], ...]:
+    channels = candidate.diagnostics.get("channel_diagnostics", {})
+    records = channels.get("exact", ()) if isinstance(channels, Mapping) else ()
+    if isinstance(records, Mapping):
+        records = (records,)
+    if not isinstance(records, (tuple, list)):
+        return ()
+    return tuple(record for record in records if isinstance(record, Mapping))
+
+
+def is_fuzzy_name_match(candidate: Any) -> bool:
+    records = _name_match_records(candidate)
+    return bool(records) and all(record.get("hit_channel") == "fuzzy" for record in records)
+
+
+def is_credible_name_correction(candidate: Any, config: Any) -> bool:
+    """Only bounded, complete alias-typo matches can be name suggestions."""
+    if config is None or not config.enabled or not is_fuzzy_name_match(candidate):
+        return False
+    for record in _name_match_records(candidate):
+        distance, similarity = record.get("edit_distance"), record.get("similarity")
+        if (type(distance) is int and 1 <= distance <= config.max_edit_distance
+                and type(similarity) in (int, float) and math.isfinite(similarity)
+                and config.min_similarity <= similarity <= 1
+                and record.get("fuzzy_candidate_truncated") is False):
+            return True
+    return False
 
 
 def structured_fact_for_evidence(row: Mapping[str, Any]) -> dict[str, Any] | None:

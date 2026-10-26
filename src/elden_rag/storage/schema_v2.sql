@@ -42,7 +42,7 @@ CREATE TABLE entities (
     identity_id TEXT,
     form_id TEXT,
     identity_primary INTEGER NOT NULL CHECK (identity_primary IN (0, 1)),
-    is_dlc INTEGER NOT NULL CHECK (is_dlc IN (0, 1)),
+    is_dlc INTEGER CHECK (is_dlc IN (0, 1)),
     description TEXT,
     verification_status TEXT NOT NULL,
     source_refs_json TEXT NOT NULL,

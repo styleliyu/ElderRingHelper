@@ -266,8 +266,21 @@ class AnswerService:
         return _model_metadata(self.generator)
 
     def _prepare_existing_bundle(self, bundle: EvidenceBundle) -> EvidenceBundle:
-        """Re-apply an explicit remote/public boundary before model access."""
-
+        """Re-apply ownership and remote/public boundaries before model access."""
+        if getattr(self.search_service, "serving_dataset_id", None) is not None:
+            repository = self.search_service.repository
+            if bundle.build_id != repository.build_id:
+                raise ValueError("evidence bundle belongs to another selected dataset/build")
+            for item in bundle.evidence:
+                row = repository.get_chunk(item.chunk_id) if item.chunk_id else None
+                if row is None or item.text != row["text"] or item.structured_fact is not None:
+                    raise ValueError("external evidence must match the selected source chunk; query for structured facts")
+                if not set((*item.entity_ids, *((item.entity_id,) if item.entity_id else ()))) <= set(row.get("entity_ids", ())):
+                    raise ValueError("external evidence entity ownership mismatch")
+                sources = row["sources"]
+                if any(not any(ref.dataset == source.get("dataset") and ref.file == source.get("file")
+                               and ref.revision == source.get("revision") for source in sources) for ref in item.source_refs):
+                    raise ValueError("external evidence source ownership mismatch")
         public_scope = self.public_only
         if not self.remote and not public_scope:
             return bundle
@@ -316,6 +329,7 @@ class AnswerService:
         )  # type: ignore[assignment]
         bundle = self.bundle_builder.build(
             response,
+            include_weak=False if response.query_plan.get("diagnostics", {}).get("name_suggestions_only") else None,
             query=query,
             build_id=response.build_id,
             data_scope=scope,

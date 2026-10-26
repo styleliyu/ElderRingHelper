@@ -146,7 +146,9 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
     });
     panel.append(header, tabs, content);
     overlay.append(panel);
-    container.append(overlay);
+    // A header trigger may be inside the inert page; keep the dialog outside it.
+    const overlayHost = background?.contains(container) ? background.parentElement : container;
+    (overlayHost ?? container).append(overlay);
     activateTab(tab);
     dismiss.focus({ preventScroll: true });
   }

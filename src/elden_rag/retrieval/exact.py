@@ -81,6 +81,9 @@ class ExactRetriever:
         )
         anchor_kind = str(kwargs.pop("anchor_kind", "entity"))
         anchor_reason = str(kwargs.pop("anchor_reason", "explicit mention anchor"))
+        allow_fuzzy = kwargs.pop("allow_fuzzy", True)
+        if type(allow_fuzzy) is not bool:
+            raise TypeError("allow_fuzzy must be boolean")
         request = coerce_request(request, **kwargs)
         allowed = request.allowed_entity_ids
         if allowed is not None:
@@ -108,7 +111,7 @@ class ExactRetriever:
             and content_scope_allows(match["entity"].get("is_dlc"), request.content_scope)
         ]
         has_exact_match = any(str(match.get("match_kind", "exact")) == "exact" for match in aliases)
-        if not anchor_entity_ids and not has_exact_match and self.fuzzy_config.enabled:
+        if allow_fuzzy and not anchor_entity_ids and not has_exact_match and self.fuzzy_config.enabled:
             if self._fuzzy_index is None:
                 self._fuzzy_index = FuzzyAliasIndex(self.repository, self.fuzzy_config)
             aliases.extend(self._fuzzy_index.find(request))

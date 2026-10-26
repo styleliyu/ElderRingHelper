@@ -366,7 +366,7 @@ class StructuredDataImporter:
                 issues.append(_issue("orphan_reference", "EquipParamGoods", goods_id, "id", "spirit ash entity has no goods row", goods_id))
                 continue
             reference_id = _int(goods.get("refId_default"), -1)
-            group_id = buddy_group_id(reference_id)
+            group_id = self._buddy_group_id(reference_id)
             if group_id is None:
                 issues.append(_issue("sentinel_reference", "EquipParamGoods", goods_id, "refId_default", "unsupported spirit-ash reference namespace", reference_id))
                 continue
@@ -450,6 +450,9 @@ class StructuredDataImporter:
             manifest=manifest,
             counts=counts,
         )
+
+    def _buddy_group_id(self, reference_id: int) -> int | None:
+        return buddy_group_id(reference_id)
 
     def _load_tables(self) -> None:
         if self._tables:

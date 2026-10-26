@@ -63,7 +63,15 @@ class CatalogService:
             CREATE TABLE acquisition(entity_id TEXT, region TEXT, method TEXT);
             CREATE INDEX acquisition_lookup ON acquisition(entity_id,region,method);
         """)
-        entities = list(repository.iter_entities())
+        entities = list(getattr(repository, 'iter_catalog_entities', repository.iter_entities)())
+        aliases_by_entity: dict[str, list[str]] = {}
+        alias_reader = getattr(repository, 'iter_alias_records', None)
+        if alias_reader:
+            for alias in sorted(alias_reader(), key=lambda row: (
+                row['entity_id'], {'name_zh': 0, 'name_en': 1}.get(row['alias_type'], 2),
+                row['alias_type'], row['alias_id'],
+            )):
+                aliases_by_entity.setdefault(alias['entity_id'], []).append(str(alias.get('alias') or ''))
         ids = {e['entity_id'] for e in entities}
         groups: dict[str, list[dict]] = {}
         for e in entities:
@@ -71,8 +79,11 @@ class CatalogService:
         canonical_ids = {}
         self.member_ids: dict[str, tuple[str, ...]] = {}
         self.article_types = {}
+        self.equipment_hints: dict[str, dict] = {}
         for members in groups.values():
-            e = min(members, key=lambda row: (row['entity_type'] != 'character', not row.get('identity_primary'), row['entity_id']))
+            npc_display = str(members[0].get('identity_id') or '').startswith('er:identity:entry:convergence:npc:')
+            e = min(members, key=lambda row: ((not row.get('identity_primary'), row['entity_id']) if npc_display else
+                                            (row['entity_type'] != 'character', not row.get('identity_primary'), row['entity_id'])))
             self.member_ids[e['entity_id']] = tuple(row['entity_id'] for row in members)
             categories = sorted({'ammo' if row.get('subcategory') in {'arrow', 'bolt'} else row['entity_type'] for row in members})
             category = 'ammo' if e.get('subcategory') in {'arrow', 'bolt'} else e['entity_type']
@@ -81,10 +92,13 @@ class CatalogService:
             flags = 0
             for member in members:
                 canonical_ids[member['entity_id']] = e['entity_id']
-                aliases = repository.aliases_for_entity(member['entity_id']) if hasattr(repository, 'aliases_for_entity') else ()
                 names.extend([member.get('name_zh') or '', member.get('name_en') or ''])
-                names.extend(str(a.get('alias') or a.get('alias_text') or '') for a in aliases)
-                flags |= 2 if member.get('is_dlc') else 1
+                if alias_reader:
+                    names.extend(aliases_by_entity.get(member['entity_id'], ()))
+                else:
+                    aliases = repository.aliases_for_entity(member['entity_id']) if hasattr(repository, 'aliases_for_entity') else ()
+                    names.extend(str(a.get('alias') or a.get('alias_text') or '') for a in aliases)
+                flags |= 0 if member.get('is_dlc') is None else 2 if member.get('is_dlc') else 1
             self.db.execute('INSERT INTO entity VALUES(?,?,?,?,?,?)', (
                 e['entity_id'], e.get('name_zh') or e.get('name_en') or e['entity_id'],
                 category, e.get('is_dlc'), '\n'.join(names).casefold(), flags,
@@ -92,7 +106,7 @@ class CatalogService:
             for value in categories:
                 self.db.execute('INSERT INTO facet VALUES(?,?,?)', (e['entity_id'], 'type', value))
         public_only = bool(getattr(repository, 'public_only', False))
-        for row in (() if public_only else repository.iter_acquisitions()):
+        for row in (() if public_only else getattr(repository, 'iter_retrieval_acquisitions', repository.iter_acquisitions)()):
             if row['entity_id'] in ids:
                 self.db.execute('INSERT INTO acquisition VALUES(?,?,?)', (
                     canonical_ids[row['entity_id']], REGION_ALIASES.get(row.get('region'), row.get('region')) or '', row.get('acquisition_type') or '',
@@ -103,10 +117,14 @@ class CatalogService:
         if enrichments and not getattr(repository, 'public_only', False):
             geography = {}
             by_id = {e['entity_id']: e for e in entities}
-            for eid in ids:
-                for section in enrichments(eid):
-                    if section.get('kind') == 'geography':
-                        geography[eid] = (section.get('data') or {}).get('links', [])
+            geography_reader = getattr(repository, 'iter_catalog_geography', None)
+            if geography_reader:
+                geography = {eid: links for eid, links in geography_reader() if eid in ids}
+            else:
+                for eid in ids:
+                    for section in enrichments(eid):
+                        if section.get('kind') == 'geography':
+                            geography[eid] = (section.get('data') or {}).get('links', [])
             def regions_for(eid: str, visited: frozenset[str] = frozenset()) -> set[str]:
                 if eid in visited:
                     return set()
@@ -128,7 +146,7 @@ class CatalogService:
                     method = 'chest' if note.startswith('宝箱；') else 'pickup' if note.startswith('场景宝物；') else ''
                     for region in regions_for(link['entity_id']):
                         self.db.execute('INSERT INTO acquisition VALUES(?,?,?)', (canonical_ids[eid], region, method))
-        reader = getattr(repository, 'iter_detail_records', None)
+        reader = getattr(repository, 'iter_catalog_weapons', None) or getattr(repository, 'iter_detail_records', None)
         if reader and not public_only:
             for row in reader():
                 source_id = row['entity_id']
@@ -136,6 +154,7 @@ class CatalogService:
                     continue
                 eid = canonical_ids[source_id]
                 category = (row.get('base') or {}).get('categories', {}).get('weapon_type')
+                self.equipment_hints[source_id] = {"weapon_type": category, "weight": (row.get("base") or {}).get("weight")}
                 if category is not None:
                     self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (eid, 'weapon_type', str(category)))
                 for variant in (row.get('computed') or {}).get('equipment', {}).get('rows', []):

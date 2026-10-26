@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator, Mapping
+from array import array
 from dataclasses import dataclass
 import hashlib
+import json
+import mmap
+import os
 from pathlib import Path
+import struct
+import sys
+import tempfile
 from typing import Any
 import tomllib
 import unicodedata
@@ -153,6 +161,84 @@ def _delete_signatures(value: str, distance: int, *, limit: int) -> tuple[str, .
     return tuple(sorted(signatures, key=lambda item: (-len(item), item)))
 
 
+class _PackedDeletionBuckets(Mapping[str, tuple[int, ...]]):
+    """Sorted UTF-8 signatures and postings without a Python object per bucket."""
+
+    def __init__(self, buckets: Mapping[str, list[int]]) -> None:
+        self._keys = bytearray()
+        self._key_offsets = array("I", [0])
+        self._postings = array("I")
+        self._posting_offsets = array("I", [0])
+        for key in sorted(buckets):
+            self._keys.extend(key.encode("utf-8"))
+            self._key_offsets.append(len(self._keys))
+            self._postings.extend(buckets[key])
+            self._posting_offsets.append(len(self._postings))
+
+    def __len__(self) -> int:
+        return len(self._key_offsets) - 1
+
+    def write(self, path: Path, binding: dict[str, Any]) -> None:
+        if getattr(self, "_mapped_path", None) == path.resolve():
+            return  # An already verified immutable cache needs no rewrite.
+        buffers = (bytes(self._keys), self._key_offsets.tobytes(), self._postings.tobytes(), self._posting_offsets.tobytes())
+        payload = struct.pack("<4Q", *(len(value) for value in buffers)) + b"".join(buffers)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(payload)
+        try:
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        path.with_suffix(".json").write_text(json.dumps({**binding, "sha256": hashlib.sha256(payload).hexdigest()}), encoding="utf-8")
+
+    @classmethod
+    def read(cls, path: Path, binding: dict[str, Any], record_count: int) -> _PackedDeletionBuckets:
+        metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        if any(metadata.get(key) != value for key, value in binding.items()) or sys.byteorder != "little":
+            raise ValueError("fuzzy index binding differs")
+        with path.open("rb") as handle:
+            payload = memoryview(mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ))
+        if hashlib.sha256(payload).hexdigest() != metadata.get("sha256"):
+            raise ValueError("fuzzy index checksum differs")
+        lengths = struct.unpack_from("<4Q", payload)
+        if sum(lengths) + 32 != len(payload) or any(length % 4 for length in lengths[1:]):
+            raise ValueError("invalid fuzzy index lengths")
+        result = cls.__new__(cls)
+        result._mapped_path = path.resolve()
+        offset = 32
+        for name, size in zip(("_keys", "_key_offsets", "_postings", "_posting_offsets"), lengths):
+            value = payload[offset:offset+size]
+            if name != "_keys":
+                value = value.cast("I")
+            setattr(result, name, value)
+            offset += size
+        for offsets, size in ((result._key_offsets, len(result._keys)), (result._posting_offsets, len(result._postings))):
+            if not offsets or offsets[0] != 0 or offsets[-1] != size or any(b < a for a, b in zip(offsets, offsets[1:])):
+                raise ValueError("invalid fuzzy index offsets")
+        if len(result._key_offsets) != len(result._posting_offsets) or any(value >= record_count for value in result._postings):
+            raise ValueError("invalid fuzzy index postings")
+        return result
+
+    def __iter__(self) -> Iterator[str]:
+        for index in range(len(self)):
+            yield bytes(self._keys[self._key_offsets[index] : self._key_offsets[index + 1]]).decode("utf-8")
+
+    def __getitem__(self, key: str) -> tuple[int, ...]:
+        encoded = key.encode("utf-8")
+        left, right = 0, len(self)
+        while left < right:
+            middle = (left + right) // 2
+            value = bytes(self._keys[self._key_offsets[middle] : self._key_offsets[middle + 1]])
+            if value < encoded:
+                left = middle + 1
+            elif value > encoded:
+                right = middle
+            else:
+                return tuple(self._postings[self._posting_offsets[middle] : self._posting_offsets[middle + 1]])
+        raise KeyError(key)
+
+
 class FuzzyAliasIndex:
     """A SymSpell-style deletion index with hard candidate and bucket bounds."""
 
@@ -160,7 +246,7 @@ class FuzzyAliasIndex:
         self.repository = repository
         self.config = config
         self.records: tuple[dict[str, Any], ...] = ()
-        self.deletions: dict[str, tuple[int, ...]] = {}
+        self.deletions: Mapping[str, tuple[int, ...]] = {}
         self.last_diagnostics: dict[str, Any] = {
             "candidate_count": 0,
             "candidate_truncated": False,
@@ -170,7 +256,7 @@ class FuzzyAliasIndex:
             return
         records: list[dict[str, Any]] = []
         buckets: dict[str, list[int]] = defaultdict(list)
-        bucket_counts: dict[tuple[str, str], int] = defaultdict(int)
+        spellings: dict[str, list[int]] = defaultdict(list)
         for source in repository.iter_alias_records():
             normalized = normalize_fuzzy_text(str(source.get("alias") or ""))
             if len(normalized) < config.min_query_length:
@@ -178,18 +264,53 @@ class FuzzyAliasIndex:
             record = {**source, "fuzzy_normalized_alias": normalized}
             record_index = len(records)
             records.append(record)
+            spellings[normalized].append(record_index)
+        self.records = tuple(records)
+        database = getattr(repository, "database_path", None)
+        manifest = getattr(repository, "manifest", {})
+        self._cache_path = Path(database).parent / "fuzzy-index.bin" if database is not None else None
+        self._cache_binding = {"format": "packed-deletions-v1", "build_id": getattr(repository, "build_id", None),
+            "database_sha256": manifest.get("database_sha256"), "config_sha256": config.sha256,
+            "records": len(records)}
+        if self._cache_path is not None and self._cache_path.with_suffix(".json").is_file():
+            try:
+                self.deletions = _PackedDeletionBuckets.read(self._cache_path, self._cache_binding, len(records))
+                return
+            except (OSError, ValueError, KeyError, struct.error, OverflowError):
+                # An optional acceleration artifact cannot change correctness.
+                # Rebuild from the authoritative read-only aliases on mismatch.
+                pass
+        # Reinforcement/affinity members often share a spelling. Generate its
+        # deletion variants once, retaining every concrete source record.
+        for normalized, record_indexes in spellings.items():
             for signature in _delete_signatures(
                 normalized,
                 config.max_edit_distance,
                 limit=config.max_delete_variants,
             ):
-                bucket = buckets[signature]
-                partition = (signature, str(source.get("entity_id") or ""))
-                if bucket_counts[partition] < config.max_bucket_size:
-                    bucket.append(record_index)
-                    bucket_counts[partition] += 1
-        self.records = tuple(records)
-        self.deletions = {key: tuple(value) for key, value in buckets.items()}
+                buckets[signature].extend(record_indexes)
+        for signature, indexes in buckets.items():
+            # Restore original alias order before applying the original
+            # per-entity cap, including interleaved spellings of one entity.
+            if len(indexes) > 1:
+                indexes.sort()
+            if len(indexes) > config.max_bucket_size:
+                counts: dict[str, int] = defaultdict(int)
+                selected = []
+                for index in indexes:
+                    entity_id = str(records[index].get("entity_id") or "")
+                    if counts[entity_id] < config.max_bucket_size:
+                        selected.append(index)
+                        counts[entity_id] += 1
+                indexes = selected
+            buckets[signature] = indexes
+        self.deletions = _PackedDeletionBuckets(buckets)
+
+    def write_cache(self) -> None:
+        """Explicit offline build step; serving never writes into an index."""
+        if self._cache_path is None or not isinstance(self.deletions, _PackedDeletionBuckets) or sys.byteorder != "little":
+            raise ValueError("packed index requires a repository path and little-endian arrays")
+        self.deletions.write(self._cache_path, self._cache_binding)
 
     def find(self, request: SearchRequest) -> tuple[dict[str, Any], ...]:
         query = normalize_fuzzy_text(request.normalized_query)

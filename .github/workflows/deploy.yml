@@ -48,6 +48,10 @@ jobs:
             tests/rag/test_entry_images.py::test_store_rejects_other_build_external_urls_and_missing_files \
             tests/rag/test_entry_images.py::test_release_excludes_only_unreliable_entities_and_rejects_stale_review \
             tests/test_deployment_state.py \
+            tests/test_inspect_convergence_import.py \
+            tests/test_prepare_source_release.py \
+            tests/test_search_source_dataset.py \
+            tests/test_dataset_routing.py \
             tests/test_detail_compatibility_audit.py \
             tests/test_quest_release.py \
             tests/rag/answering \
@@ -55,11 +59,16 @@ jobs:
             tests/rag/application/test_questline_detail.py \
             tests/rag/application/test_quest_feature_gate.py \
             tests/rag/application/test_catalog.py \
+            tests/rag/application/test_source_search.py \
             tests/rag/interfaces/test_search_scope.py \
             tests/rag/storage/test_scoped_fts.py \
             tests/rag/retrieval/test_vector.py \
             tests/rag/retrieval/test_p21_admission.py::test_numpy_and_flat_qdrant_backends_have_equivalent_filtered_chunks \
             tests/rag/ingest/test_chunking.py \
+            tests/rag/ingest/test_convergence.py \
+            tests/rag/ingest/test_convergence_places.py \
+            tests/rag/ingest/test_convergence_sources.py \
+            tests/rag/ingest/test_convergence_npc_display.py \
             tests/rag/ingest/test_entity_linking.py \
             tests/rag/retrieval/test_embedding.py \
             tests/rag/retrieval/test_fuzzy.py \
@@ -69,6 +78,7 @@ jobs:
             tests/rag/retrieval/test_p21_admission.py::test_evidence_hydrator_rejects_foreign_or_missing_evidence \
             tests/rag/retrieval/test_p21_admission.py::test_prefetched_chunks_avoid_rereads_with_identical_ownership_and_privacy_checks \
             tests/rag/retrieval/test_query_planner.py \
+            tests/rag/retrieval/test_evidence_selection.py \
             tests/rag/retrieval/test_ranking.py \
             tests/rag/retrieval/test_retrievers.py \
             tests/rag/retrieval/test_vector.py \

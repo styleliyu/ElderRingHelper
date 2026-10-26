@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 import re
 from typing import Any
 
@@ -282,8 +283,11 @@ class MentionResolver:
                 str(value["entity_id"]): value["entity"]
                 for value in matches
             }
-            for entity in self._repository.non_primary_form_entities():
-                entity_map.setdefault(str(entity["entity_id"]), entity)
+            compact_query = _compact(normalized_query)
+            for suffix, entities in self._derived_form_entities.items():
+                if suffix in compact_query:
+                    for entity in entities:
+                        entity_map.setdefault(str(entity["entity_id"]), entity)
             resolver = MentionResolver(
                 aliases=aliases,
                 entities=entity_map,
@@ -375,6 +379,18 @@ class MentionResolver:
             confidence=confidence,
             reasons=tuple(dict.fromkeys(reasons)),
         )
+
+    @cached_property
+    def _derived_form_entities(self) -> Mapping[str, tuple[Mapping[str, Any], ...]]:
+        # Repository contents are immutable for this resolver's lifetime.
+        # Cache only the forms with derived suffixes; rebuilding aliases for
+        # thousands of unrelated affinity forms on every request is wasteful.
+        grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for entity in self._repository.non_primary_form_entities():
+            for suffix in _form_suffixes(str(entity.get("name_zh") or "")):
+                if len(suffix) >= self.min_short_alias_length:
+                    grouped[suffix].append(entity)
+        return {key: tuple(values) for key, values in grouped.items()}
 
     def _make_match(
         self,

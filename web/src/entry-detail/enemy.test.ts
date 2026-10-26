@@ -24,6 +24,9 @@ describe("enemy details", () => {
     expect(node.textContent).toContain("尚未核验");
     expect(node.textContent).toContain("不能作为最终实战数值");
     expect(node.textContent).not.toMatch(/npc:123|m15_00|boss_phase_1/);
+    const labels = [...node.querySelectorAll("dt")].map(label => label.textContent);
+    for (const removed of ["词条形态", "周目", "联机", "区域"]) expect(labels).not.toContain(removed);
+    expect(node.querySelector(".mechanic-card dt")?.textContent).toBe("基础血量");
   });
   it("switches one variant at a time using a labelled keyboard control", () => {
     const node = render([stat, { ...stat, variant_id: "npc:124", hp: 321 }]);
@@ -45,13 +48,13 @@ describe("enemy details", () => {
     expect(node.textContent).toContain("不是进入该阶段时的剩余血量");
     select.value = "1";
     select.dispatchEvent(new Event("change"));
-    expect(node.querySelector(".mechanic-card")?.textContent).toContain("第二阶段 · 荷莱·露");
+    expect(select.selectedOptions[0]?.textContent).toBe("第二阶段 · 荷莱·露");
     expect(node.textContent).not.toContain("版本 1.17.1");
   });
-  it("renders sources as text and rejects unknown projections", () => {
+  it("omits removed context strings and rejects unknown projections", () => {
     const node = render([{ ...stat, multiplayer: "<img src=x onerror=alert(1)>" }]);
     expect(node.querySelector("img")).toBeNull();
-    expect(node.textContent).toContain("<img src=x onerror=alert(1)>");
+    expect(node.textContent).not.toContain("<img src=x onerror=alert(1)>");
     expect(render([stat], "future").textContent).not.toContain("0 HP");
   });
 });

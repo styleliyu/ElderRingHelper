@@ -6,7 +6,7 @@ import { mountEntryFeedback } from "./feedback";
 import { mountQuestPlayer } from "../quest-player/view";
 import { semanticFingerprint } from "../quest-player/state";
 import { mountRelationView } from "./relation-view";
-import { hasItemDescription, renderDetailSection, sourceSummary } from "./registry";
+import { hasItemDescription, renderDetailSection, sourceSummary, renderSameNameConfigurations } from "./registry";
 import { entryHash } from "../router";
 import { entryPicture } from "../components/entry-image";
 import { revealQuestStage, restoreQuestPosition, type QuestPosition } from "./quest-navigation";
@@ -43,6 +43,7 @@ function element<K extends keyof HTMLElementTagNameMap>(
 }
 
 const TYPE_LABELS: Record<string, string> = {
+  npc: "人物 / 生物（待分类）",
   weapon: "武器", ammo: "弹药", shield: "盾牌", armor: "防具", talisman: "护符",
   sorcery: "魔法", incantation: "祷告", spell: "法术", character: "人物", creature: "生物",
   boss: "首领", material: "材料", consumable: "消耗品", item: "物品", location: "地点",
@@ -92,6 +93,7 @@ function renderResponse(
   response: EntryDetailResponse,
   player: boolean | null = false,
   fingerprints: Map<DetailSection, string> = new Map(),
+  datasetId = "eldenring",
 ): DetailWidgetRoots {
   container.setAttribute("aria-busy", "false");
   if (response.schema_version !== "entry-detail-v1" || response.status !== "found" || !response.entry) {
@@ -112,7 +114,7 @@ function renderResponse(
   const badges = element("div", "entry-badges");
   badges.append(
     element("span", "detail-tag", TYPE_LABELS[entry.detail_kind] ?? TYPE_LABELS[entry.entity_type] ?? "词条"),
-    element("span", "detail-tag", entry.is_dlc ? "黄金树幽影" : "艾尔登法环"),
+    element("span", "detail-tag", datasetId === "convergence" ? "法魂 Mod" : entry.is_dlc === null ? "本体 / DLC 待确认" : entry.is_dlc ? "黄金树幽影" : "游戏原版"),
   );
   const name = entry.name_zh ?? entry.name_en ?? "未命名词条";
   hero.append(badges, element("h1", undefined, name));
@@ -132,6 +134,9 @@ function renderResponse(
   }
 
   const sections = element("div", "detail-sections");
+  if (response.same_name_configurations && response.same_name_configurations.length > 1) {
+    sections.append(renderSameNameConfigurations(response.same_name_configurations, entry.entity_id));
+  }
   const widgets: DetailWidgetRoots = {};
   const priority: Record<string, number> = { biography: 0, questline: 1, dialogue_archive: 2, geography: 3, evidence: 10 };
   const orderedSections = isCharacter ? [...response.sections].sort((a, b) => (priority[a.kind] ?? 5) - (priority[b.kind] ?? 5)) : response.sections;
@@ -186,7 +191,7 @@ function errorCopy(error: unknown): { title: string; message: string } {
       return { title: "资料条件无法使用", message: "请刷新页面后重试。" };
     }
     if (error.kind === "timeout") return { title: "加载时间过长", message: "资料库没有及时响应，请稍后重试。" };
-    if (error.kind === "network") return { title: "无法连接资料库", message: "请确认本地服务正在运行，然后重试。" };
+    if (error.kind === "network") return { title: "无法连接资料库", message: "请检查网络后重试。" };
   }
   return { title: "详情加载失败", message: "页面已保留当前链接，可以直接重试。" };
 }
@@ -301,7 +306,42 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         } catch { player = null; }
       }
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
-      const widgetRoots = renderResponse(container, response, player, fingerprints);
+      const widgetRoots = renderResponse(container, response, player, fingerprints, options.api.datasetId);
+      if (response.weapon_affinities) {
+        const field = element("label", "field reinforcement-selector weapon-affinity-selector");
+        field.append(element("span", "field__label", "武器质变"));
+        const select = element("select");
+        for (const variant of response.weapon_affinities.variants) {
+          const option = element("option", undefined, variant.label);
+          option.value = variant.entity_id;
+          option.selected = variant.entity_id === response.entry.entity_id;
+          select.append(option);
+        }
+        select.addEventListener("change", () => {
+          const target = new URLSearchParams(pageQuery);
+          target.delete("affinity");
+          target.delete("anchor");
+          const suffix = target.toString();
+          options.navigate(`${entryHash(select.value)}${suffix ? `?${suffix}` : ""}`);
+        });
+        field.append(select);
+        if (response.weapon_affinities.note) field.append(element("p", "muted", response.weapon_affinities.note));
+        container.querySelector(".detail-sections")?.prepend(field);
+      }
+      if (response.reinforcement) {
+        const field = element("label", "field reinforcement-selector");
+        field.append(element("span", "field__label", "骨灰强化等级"));
+        const select = element("select");
+        for (const variant of response.reinforcement.variants) {
+          const option = element("option", undefined, `+${variant.upgrade_level}`);
+          option.value = variant.entity_id;
+          option.selected = variant.entity_id === response.entry.entity_id;
+          select.append(option);
+        }
+        select.addEventListener("change", () => options.navigate(entryHash(select.value)));
+        field.append(select);
+        container.querySelector(".detail-sections")?.prepend(field);
+      }
       renderedResponse = response;
       if (options.returnToQuest) {
         const backToQuest = element("button", "text-link quest-return", "← 返回支线步骤");
@@ -330,7 +370,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
       restoringQuest = false;
       const widgetDisposers: (() => void)[] = [];
-      for (const item of widgetRoots.players ?? []) widgetDisposers.push(mountQuestPlayer(item.root, item.section, response, item.fingerprint));
+      for (const item of widgetRoots.players ?? []) widgetDisposers.push(mountQuestPlayer(item.root, item.section, response, item.fingerprint, options.api.datasetId));
       const feedbackRoot = element("div");
       container.querySelector(".detail-sections")?.append(feedbackRoot);
       widgetDisposers.push(mountEntryFeedback(feedbackRoot, options.api, options.entityId, response.build_id));

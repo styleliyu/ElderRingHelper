@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 import logging
+import json
 import os
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -140,6 +141,7 @@ class IntegrationCapabilities(BaseModel):
     mcp_stdio: bool
     random_entry: bool = False
     entry_feedback: bool = False
+    site_feedback: bool = False
 
 
 class DiagnosticsResponse(BaseModel):
@@ -328,6 +330,9 @@ def create_app(
         [AnswerSessionConfig, SearchService, RetryPolicy], Any
     ]
     | None = None,
+    dataset_id: str = "eldenring",
+    datasets_config_path: Path | str | None = None,
+    detail_output_root: Path | str | None = None,
 ) -> FastAPI:
     """Create an app; an unavailable index remains inspectable via health/version."""
 
@@ -391,13 +396,21 @@ def create_app(
         and runtime_config.profile is Profile.LOCAL_FULL
         and configured_detail.enabled
     ):
-        detail_root = (Path(project_root) / configured_detail.output_root).resolve()
+        detail_root = Path(detail_output_root).resolve() if detail_output_root is not None else (Path(project_root) / configured_detail.output_root).resolve()
         try:
-            detail_repository = DetailReadOnlyRepository.open_current(detail_root)
+            prepared = getattr(service, "quest_projection_repository", None)
+            reuse_detail = (
+                isinstance(prepared, DetailReadOnlyRepository)
+                and prepared.manifest_path == detail_root / "current-manifest.json"
+                and getattr(prepared, "_connection", None) is not None
+                and prepared.manifest == json.loads((detail_root / "current-manifest.json").read_text(encoding="utf-8"))
+            )
+            detail_repository = prepared if reuse_detail else DetailReadOnlyRepository.open_current(detail_root)
             detail_projection_service = SearchService(
                 detail_repository,
+                defer_retrieval=True,
                 profile=Profile.LOCAL_FULL,
-                owns_repository=True,
+                owns_repository=not reuse_detail,
                 quest_enabled=runtime_config.search.quest_enabled,
                 quest_search_enabled=runtime_config.search.quest_search_enabled,
             )
@@ -505,30 +518,29 @@ def create_app(
         catalog_service = CatalogService(catalog_repository_service.repository)
 
     image_store = None
-    image_root = entry_images_root or os.environ.get("ELDEN_RAG_ENTRY_IMAGES_ROOT")
+    image_root = entry_images_root or (os.environ.get("ELDEN_RAG_ENTRY_IMAGES_ROOT") if dataset_id == "eldenring" else None)
     if image_root and service is not None:
         try:
-            image_store = EntryImageStore(image_root, rag_build_id=service.repository.build_id)
+            image_store = EntryImageStore(image_root, rag_build_id=service.repository.build_id,
+                api_prefix="" if dataset_id == "eldenring" else f"/datasets/{dataset_id}")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             logging.getLogger(__name__).warning("Entry images unavailable; continuing with text-only entries")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
-            if app.state.mcp_http_enabled and app.state.mcp_server is not None:
-                # ``streamable_http_app`` creates a per-server manager.  Enter
-                # it here because mounted Starlette applications do not
-                # automatically run their own lifespan under FastAPI.
-                async with app.state.mcp_server.session_manager.run():
-                    yield
-            else:
+            async with AsyncExitStack() as resources:
+                for child in app.state.dataset_apps.values():
+                    await resources.enter_async_context(child.router.lifespan_context(child))
+                if app.state.mcp_http_enabled and app.state.mcp_server is not None:
+                    await resources.enter_async_context(app.state.mcp_server.session_manager.run())
                 yield
         finally:
             if catalog_service is not None:
                 catalog_service.close()
             app.state.answer_sessions.clear()
             active = app.state.search_service
-            if owns_service and active is not None:
+            if (owns_service or getattr(app.state, "dataset_owns_service", False)) and active is not None:
                 active.close()
             if detail_projection_service is not None:
                 detail_projection_service.close()
@@ -541,6 +553,19 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.search_service = service
+    if service is not None:
+        service.serving_dataset_id = dataset_id
+        service.api_prefix = "" if dataset_id == "eldenring" else f"/datasets/{dataset_id}"
+    if detail_projection_service is not None:
+        detail_projection_service.api_prefix = "" if dataset_id == "eldenring" else f"/datasets/{dataset_id}"
+    app.state.dataset_id = dataset_id
+    app.state.dataset_apps = {}
+    app.state.catalog_service = catalog_service
+    @app.middleware("http")
+    async def dataset_identity(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Elden-Dataset", dataset_id)
+        return response
     app.state.answer_runtime = answer_runtime
     app.state.startup_answer_runtime = answer_runtime
     app.state.answer_sessions = answer_session_store or AnswerSessionStore()
@@ -602,7 +627,7 @@ def create_app(
     if feedback_config.enabled:
         root = Path(project_root).resolve()
         protected = [root / name for name in ("web", "src", "data", "config", "schemas", "deploy", "demo", "docs", "tests", ".git")]
-        protected += [Path(output_root).resolve() / "builds", root / detail_config.output_root]
+        protected += [Path(output_root).resolve() / "builds", Path(detail_output_root).resolve() if detail_output_root is not None else root / detail_config.output_root]
         protected += [database.parent for database in Path(output_root).resolve().glob("*/knowledge.sqlite3")]
         for bound_service in (service, detail_projection_service):
             database = getattr(getattr(bound_service, "repository", None), "database_path", None)
@@ -842,6 +867,10 @@ def create_app(
         if catalog_service is None:
             raise HTTPException(status_code=503, detail="词条目录暂不可用")
         response = catalog_service.browse(body)
+        if dataset_id == "convergence":
+            for item in response["items"]:
+                if item["id"] in catalog_service.equipment_hints:
+                    item["equipment_hint"] = catalog_service.equipment_hints[item["id"]]
         if image_store is not None:
             for item in response["items"]:
                 image = image_store.get(item["id"], build_id=catalog_service.build_id)
@@ -878,9 +907,14 @@ def create_app(
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         response = require_facade().search(request)
-        if image_store is not None:
+        if image_store is not None or (dataset_id == "convergence" and catalog_service is not None):
             def decorate(result):
-                return result.model_copy(update={"image": image_store.get(result.entity_id, build_id=response.build_id)})
+                updates = {}
+                if image_store is not None:
+                    updates["image"] = image_store.get(result.entity_id, build_id=response.build_id)
+                if dataset_id == "convergence" and catalog_service is not None:
+                    updates["equipment_hint"] = catalog_service.equipment_hints.get(result.entity_id)
+                return result.model_copy(update=updates)
             response = response.model_copy(update={
                 "groups": [group.model_copy(update={"results": [decorate(result) for result in group.results]}) for group in response.groups],
                 "weak_results": [decorate(result) for result in response.weak_results],
@@ -931,7 +965,7 @@ def create_app(
     @app.middleware("http")
     async def random_no_store(request: Request, call_next: Any) -> Response:
         response = await call_next(request)
-        if request.url.path in {"/v1/entities/random", "/v1/entry-feedback"}:
+        if request.url.path in {"/v1/entities/random", "/v1/entry-feedback", "/v1/site-feedback"}:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -1103,6 +1137,7 @@ def create_app(
                     "mcp_stdio": app.state.mcp_stdio_enabled,
                     "random_entry": effective_random_enabled and effective_detail_enabled,
                     "entry_feedback": feedback_config.enabled and effective_detail_enabled,
+                    "site_feedback": feedback_config.enabled,
                 },
             }
         )
@@ -1140,7 +1175,7 @@ def create_app(
             SESSION_COOKIE_NAME,
             session_id,
             max_age=int(app.state.answer_sessions.absolute_ttl_seconds),
-            path="/v1",
+            path="/v1" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/v1",
             secure=True,
             httponly=True,
             samesite="strict",
@@ -1182,7 +1217,7 @@ def create_app(
         app.state.answer_sessions.delete(request.cookies.get(SESSION_COOKIE_NAME))
         response.delete_cookie(
             SESSION_COOKIE_NAME,
-            path="/v1",
+            path="/v1" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/v1",
             secure=True,
             httponly=True,
             samesite="strict",
@@ -1194,6 +1229,9 @@ def create_app(
     def version() -> VersionResponse:
         return require_facade().version_info()
 
+    if dataset_id == "eldenring":
+        from elden_rag.interfaces.datasets import install_datasets
+        install_datasets(app, datasets_config_path or os.environ.get("ELDEN_RAG_DATASETS_CONFIG"))
     return app
 
 

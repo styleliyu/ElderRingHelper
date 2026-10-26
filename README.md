@@ -2,7 +2,7 @@
 
 面向《艾尔登法环》的本地知识检索与证据问答项目，包含数据构建、完整目录、关键词与混合检索、类型化词条、人物与支线资料、Web、REST、CLI 和只读 MCP 接入。
 
-[当前状态](docs/project/CURRENT-STATE.md) · [文档导航](docs/README.md) · [系统架构](docs/architecture/OVERVIEW.md) · [数据集与人物图讨论](docs/changes/dataset-and-character-graph/DISCUSSION.md)
+[当前状态](docs/project/CURRENT-STATE.md) · [待办](docs/project/BACKLOG.md) · [文档导航](docs/README.md) · [目录说明](docs/project/WORKSPACE.md) · [系统架构](docs/architecture/OVERVIEW.md)
 
 检索质量改善、模式清理和人物图撤页已推送并部署，原发布记录见 [发布记录](docs/changes/retrieval-quality/RELEASE.md)。当前应用版本 `c8b1771`，已合并首页浏览/搜索入口、接通详细范围筛选，并在首页展示随机词条；实现及线上验收见 [首页修正 TASKS](docs/changes/home-search/TASKS.md)。质量对照见 [检索质量 TASKS](docs/changes/retrieval-quality/TASKS.md)，模式清理、人物图分离及范围内召回见 [上一轮 TASKS](docs/changes/dataset-and-character-graph/TASKS.md)，其它事项见 [待办汇总](docs/project/BACKLOG.md)。
 

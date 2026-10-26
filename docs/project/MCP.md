@@ -1,4 +1,6 @@
-# P4 MCP 运行说明
+# MCP 运行说明
+
+更新：2026-10-23。当前仅支持 local-full；阶段验收记录与今日运行方法分开维护。索引及数据根要求见 [Web 启动说明](P6-UI.md#可选静态挂载)。
 
 MCP 入口是只读的，与 REST/CLI 共用 `KnowledgeFacade`。HTTP 使用现有服务的绑定地址，固定挂载在 `/mcp`；stdio 是独立进程入口。两种传输均提供同一组六个工具以及实体详情和详情 schema 资源。
 
@@ -7,6 +9,7 @@ MCP 入口是只读的，与 REST/CLI 共用 `KnowledgeFacade`。HTTP 使用现�
 在仓库根目录启动现有 ASGI 服务：
 
 ```powershell
+$env:ELDEN_RAG_DATA_ROOT = (Resolve-Path .\data).Path
 uv run elden-rag serve --config config/rag/local-full.toml --host 127.0.0.1 --port 8000
 ```
 
@@ -14,7 +17,7 @@ MCP Streamable HTTP 地址为 `http://127.0.0.1:8000/mcp`，旧的 `/v1` API 保
 
 ## stdio
 
-本地 MCP 客户端应启动：
+本地 MCP 客户端应在仓库根目录启动，并向子进程传入实际 `ELDEN_RAG_DATA_ROOT` 和已配套的索引配置：
 
 ```powershell
 uv run elden-rag mcp-stdio --config config/rag/local-full.toml
@@ -33,7 +36,7 @@ http_enabled = true  # 只关闭 HTTP 时设为 false
 stdio_enabled = true # 只关闭 stdio 时设为 false
 ```
 
-将 `enabled = false` 后重启服务即可回滚 MCP；`/v1/health`、搜索、回答和旧实体接口仍可用。HTTP 关闭时，stdio 不受影响；stdio 关闭时，HTTP 不受影响。`public-demo` 仍只使用其发布清单，不会回退到 `ELDEN_RAG_DATA_ROOT` 或本地详情文件。
+将 `enabled = false` 后重启服务即可关闭 MCP；`/v1/health`、搜索、回答和旧实体接口仍按各自运行条件提供。仅关闭 HTTP 不影响 stdio，反之亦然。缺少输入或索引时不回退到合成夹具。
 
 ## 只读资源
 
@@ -42,13 +45,13 @@ stdio_enabled = true # 只关闭 stdio 时设为 false
 
 当前只读工具为 `search_knowledge`、`answer_question`、`get_entry_detail`、`get_service_status`、`get_entry_graph` 和 `get_crafting_links`。资源和工具都会执行统一输出上限；路径、记录标识、异常栈和密钥不会投影到 MCP 响应。
 
-## 新 UI 接入页
+## 与 Web 问答页的关系
 
-启用并构建 P6 UI 后，`/ui/#/integrations` 会从 `/v1/diagnostics` 读取安全的 profile、build 与能力开关，并提供 REST/OpenAPI、Streamable HTTP 和 stdio 配置的复制入口。stdio 示例只使用 `uv` 与仓库相对配置路径；页面不显示本机可执行文件、数据根或凭据。
+`/ui/#/integrations` 当前是证据问答页面，从 `/v1/diagnostics` 读取安全状态并调用 REST `/v1/answer`，不在浏览器里创建 MCP 会话。旧的接入配置复制界面已不适用于当前页面；MCP 客户端按本页 HTTP / stdio 说明接入。
 
-该页面不会在浏览器内创建 MCP 会话或调用工具。`/v1/diagnostics` 只返回布尔能力状态；`mcp_http` 与 `mcp_stdio` 分别反映当前有效开关，索引未就绪时仍可查看安全状态和接入方式。剪贴板权限被拒绝时，页面会选中配置供手动复制。
+`/v1/diagnostics` 的 `capabilities` 提供布尔能力状态，`mcp_http` 与 `mcp_stdio` 分别反映当前有效开关；诊断响应不包含凭据、内部路径或原文。
 
-## P4 阶段门禁
+## P4 阶段门禁（历史）
 
 冻结场景以业务字段比较，忽略 MCP envelope、HTTP 状态码和 CLI 退出码等传输元数据：
 
@@ -61,4 +64,4 @@ stdio_enabled = true # 只关闭 stdio 时设为 false
 
 兼容例外不会被伪装成同一 wire 结果：旧 REST 的非法游标继续返回 `invalid_cursor`，统一业务码为 `invalid_request`；旧 REST/CLI 的未知实体继续返回 HTTP 200/`unknown_entity`，严格 MCP 详情返回 `not_found`。陈旧游标和索引不可用分别统一为 `cursor_mismatch`、`index_not_ready`。
 
-自动化门禁还覆盖 64 KiB MCP 输出上限、回答超时、连续客户端断开、两次新进程式启动/关闭、异常与日志脱敏、只读工具清单、public-demo 本地数据根诱饵，以及关闭 MCP 后旧 REST 继续可用。回滚演练为：把 `[mcp].enabled` 设为 `false` 后重新创建应用，确认 `/mcp` 为 404，同时 `/v1/health`、`/v1/search` 与旧实体接口保持正常；恢复配置即可重新启用，不迁移或修改索引。
+当时门禁覆盖输出上限、超时、断开与重启、异常脱敏、只读工具及旧演示权限诱饵等场景；详见 [P4–P6 执行记录](../changes/p4-mcp-entry-detail-ui/EXECUTION.md)。这些是历史验证，不表示今日仍存在 public-demo 产品模式。当前回归入口为 `tests/rag/interfaces/`；配置回滚不迁移或修改索引。

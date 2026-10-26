@@ -292,10 +292,15 @@ class ChunkBuilder:
             return "tutorial"
         if table.startswith("Loading"):
             return "loading_text"
-        if table in {"locations", "PlaceName.fmg"}:
+        if table in {"locations", "PlaceName.fmg", "PlaceName"}:
             return "location"
-        if table in {"npcs", "bosses", "creatures", "NpcName.fmg"}:
+        if table in {"npcs", "bosses", "creatures", "NpcName.fmg", "NpcName"}:
             return "character_profile"
+        if document.metadata.get("dataset_id") == "convergence":
+            if document.category == "法魂人物参数" and table in {"NpcParam", "EMEVD"}:
+                return "character_profile"
+            if document.category == "法魂地点参数" and table in {"WorldMapPointParam", "BonfireWarpParam"}:
+                return "location"
         if any(token in table for token in ("Goods", "Weapon", "Protector", "Accessory", "Gem", "Arts")) or table in {
             "items", "weapons", "shields", "armors", "talismans", "sorceries", "incantations", "ashes", "spirits", "ammos"
         }:

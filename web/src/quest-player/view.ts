@@ -17,12 +17,13 @@ function choice<T extends string>(label: string, values: readonly (readonly [T, 
 }
 
 /** Only construct allowed DOM. A folded original Wiki is never mounted behind this view. */
-export function mountQuestPlayer(root: HTMLElement, section: DetailSection, response: EntryDetailResponse, fingerprint: string): () => void {
+export function mountQuestPlayer(root: HTMLElement, section: DetailSection, response: EntryDetailResponse, fingerprint: string, dataset = "eldenring"): () => void {
   const quest = section.data as unknown as QuestlineData;
   const ordered = [...quest.stages].sort((a, b) => a.display_order - b.display_order || a.stage_id.localeCompare(b.stage_id));
   let slot = "1", confirmingReset = false, disposed = false;
   const createStore = () => new ProgressStore({ profile: response.profile, quest: quest.quest_id,
-    version: response.data_version || response.build_id || null, fingerprint, slot }, quest);
+    version: response.data_version || response.build_id || null, fingerprint, slot,
+    ...(dataset !== "eldenring" ? { dataset } : {}) }, quest);
   let store = createStore();
   const number = (id: string): number => ordered.findIndex(stage => stage.stage_id === id) + 1;
   const draw = (focusName?: string): void => {

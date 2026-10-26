@@ -1,20 +1,28 @@
 # Linux 服务器部署
 
+> 最新发布（2026-10-26）：法魂 v16 已按用户授权上线，保留原版入口。实际应用快照、独立法魂挂载、单 worker、容器内存/交换空间设置、源站与公网检查及完整恢复点见[法魂发布记录](changes/convergence-import/RELEASE.md)。本次使用私有显式组合文件，后续自动源码部署须先同步代码与挂载配置；下方“保持不上线”和原文包待接入为此前阶段。
+
+> 法魂（2026-10-26）已在本地接入规范词条、基础数值、多数据集切换与问答链路，见[实施记录](changes/convergence-import/IMPLEMENTATION.md)。资料覆盖、真实模型、Linux 容器与组合回滚仍待验收；用户选择暂不配置真实模型，保持不上线。服务器仅做受信连接下的只读 Python 版本核对，未上传、修改或部署；原版 current 保持。
+
 > 最新发布（2026-10-25）：图片功能随应用 `5767546` 已上线，图片版本 `ei-a84fe1a9f66b1962`；独立静态目录、只读挂载与公网桌面/手机验收通过，知识库保持。详见 [词条图片发布记录](changes/entry-images/RELEASE.md)；本页较早版本按其日期读取。
 
-> 2026-10-22：用户已授权应用更新，当前执行与验收见 [发布记录](changes/retrieval-quality/RELEASE.md)。运行仅支持 local-full，数据路径显式配置；本次沿用服务器现有数据与模型，不切换构建。下方按日期保留历史发布记录；不能将历史“最新发布”或无授权表述当作当前状态。
+> 更新：2026-10-23。本页维护部署、挂载与组合回滚方法；最近发布证据统一见 [首页修正任务](changes/home-search/TASKS.md#发布结果)，当前能力见 [当前状态](project/CURRENT-STATE.md)。运行仅支持 local-full。下方旧版本按日期保留，不据历史记录恢复已撤除的模式或重新执行发布。
 
-## 当前发布（2026-10-22）
+## 历史发布（2026-10-23）
 
-应用 `5484667` 通过 [Actions 39725249231](https://github.com/styleliyu/ElderRingHelper/actions/runs/39725249231) 发布，镜像 `elden-rag:local-full`、健康、回环端口与源站有效 TLS 通过。检索 `p1-0d775fe66c5c919f` 和详情 `p5-ec97c0f387025d57` 保持，人物目录页面/API 撤下、普通词条关系保留。恢复点及独立验收见发布记录。本机公网 HTTPS 更新前后仍握手失败。
+应用 `c8b1771` 通过 [Actions 39913755325](https://github.com/styleliyu/ElderRingHelper/actions/runs/39913755325) 发布；源站与公网浏览器验收通过。镜像 `elden-rag:local-full`，RAG `p1-0d775fe66c5c919f` 和 detail `p5-ec97c0f387025d57` 保持。版本、快照、回滚路径及页面检查由首页任务维护，不在本手册重复抄写。
 
-## 最新发布（2026-10-12）
+## 历史发布（2026-10-22）
+
+应用 `5484667` 通过 [Actions 39725249231](https://github.com/styleliyu/ElderRingHelper/actions/runs/39725249231) 发布，镜像 `elden-rag:local-full`、健康、回环端口与源站有效 TLS 通过。人物目录页面/API 撤下、普通词条关系保留。恢复点及独立验收见 [该次发布记录](changes/retrieval-quality/RELEASE.md)。当时本机公网 HTTPS 握手失败；后续访问结论见当前发布。
+
+## 历史发布（2026-10-12）
 
 应用 `3d25d67` 已通过 [Actions 38160877340](https://github.com/styleliyu/ElderRingHelper/actions/runs/38160877340) 部署。私有检索 `p1-db6ca646892d43cc` 与详情 `p5-b88a7d71aeeadff2` 已隔离验证后激活；4553 词条、人物详情、静态资源与源站 HTTPS 通过，混合检索实查无降级。公网仍为备案 HTTP 403 / HTTPS 握手失败。详见 [当前发布记录](project/CURRENT-STATE.md)。
 
 镜像从现有锁文件导出 `onnx` 依赖组；模型不打包进镜像或 Git。服务器 `.env` 将 `ELDEN_RAG_ONNX_MANIFEST` 设为 `/app/artifacts/rag/onnx-runtime/runtime-manifest.json`，资源随只读检索卷挂载，tokenizer 使用相对路径。后续源码部署保留该环境及已选数据目录。公开模式不启用本地向量。
 
-## 最新应用发布（2026-10-03）
+## 历史应用发布（2026-10-03）
 
 应用`10f74767f9d016a3b3e4cae2c714270f74ded07d`已通过[Actions 37127452659](https://github.com/styleliyu/ElderRingHelper/actions/runs/37127452659)部署。后端217项、Web167项、发布审计和隔离Docker回滚验证通过；实机revision、healthy、local-full、回环端口、搜索/人物目录/随机详情、静态资源及源站有效TLS通过。生产检索`p1-d0902c127b0685ea`与详情`p5-e6a815ba6eb75c10`保持。
 

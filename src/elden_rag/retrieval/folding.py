@@ -230,6 +230,7 @@ def fold_candidates(
     allow_name_only: bool = False,
     form_anchor_ids: Iterable[str] = (),
     cross_type_identities: bool = False,
+    prefer_primary_affinities: bool = False,
 ) -> FoldingResult:
     """Fold safe identity/variant rows for display.
 
@@ -269,6 +270,19 @@ def fold_candidates(
     groups: list[DisplayGroup] = []
     for key, bucket in buckets.items():
         bucket.sort(key=candidate_sort_key)
+        if key[:1] == ("identity",) and any(
+            str(metadata[item.entity_id].get("identity_id") or "").startswith("er:identity:entry:convergence:npc:")
+            for item in bucket
+        ):
+            bucket.sort(key=lambda item: (not metadata[item.entity_id].get("identity_primary"), candidate_sort_key(item)))
+        if prefer_primary_affinities and key[:1] == ("identity",) and all(
+            metadata[item.entity_id].get("entity_type") == "weapon"
+            and str(metadata[item.entity_id].get("form_id") or "").startswith("affinity:")
+            for item in bucket
+        ):
+            # Select an admitted base row, with its own evidence. Explicit form
+            # anchors and structured numeric matches retain their boundaries.
+            bucket.sort(key=lambda item: (not metadata[item.entity_id].get("identity_primary"), candidate_sort_key(item)))
         representative = bucket[0]
         variants: list[VariantDisplay] = []
         dlc_values: list[bool] = []

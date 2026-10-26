@@ -57,12 +57,55 @@ def test_description_cannot_cancel_explicit_type_or_structured_filter() -> None:
     assert constrained.filters.stat_field == "fp_cost"
 
 
+@pytest.mark.parametrize("query", [
+    "消耗专注值并释放扇形冲击的碎片是什么",
+    "使用专注值让附近的人恢复血量的道具是哪种",
+    "消耗耐力后持续喷火的装置叫什么",
+])
+def test_resource_cues_inside_identification_descriptions_are_not_numeric_filters(query) -> None:
+    planner = _content_planner()
+    plan = planner.plan(query)
+    assert plan.intent is QueryIntent.ENTITY_DETAIL
+    assert plan.filters.values() == ()
+    constrained = planner.plan(SearchRequest(query, filters={"stat_field": "fp_cost"}))
+    assert constrained.intent is QueryIntent.STRUCTURED_FILTER
+    assert constrained.filters.stat_field == "fp_cost"
+
+
+@pytest.mark.parametrize("query,field", [
+    ("观星者的专注值消耗是什么", "fp_cost"),
+    ("观星者的重量是多少", "weight"),
+    ("观星者的物理攻击力是什么", "damage_types.physical"),
+])
+def test_actual_numeric_properties_keep_their_route(query, field) -> None:
+    plan = _content_planner().plan(query)
+    assert plan.intent is QueryIntent.STRUCTURED_FILTER
+    assert plan.filters.stat_field == field
+
+
 def test_literal_names_and_acquisition_questions_keep_their_routes() -> None:
     planner = _content_planner()
     assert planner.plan("霜月的祷告").intent is QueryIntent.EXACT_ENTITY
-    assert planner.plan("霜月的祷告").entity_types == ("incantation",)
+    # A known full name already identifies the lookup. Its type words must
+    # not exclude another entity sharing that name.
+    assert planner.plan("霜月的祷告").entity_types == ()
     assert planner.plan("旅者的短剑在哪里").intent is QueryIntent.ACQUISITION
     assert planner.plan("回声短剑QX19").intent is QueryIntent.EXACT_ENTITY
+
+
+def test_a_type_word_inside_a_misspelled_english_name_is_not_an_entity_anchor():
+    resolver = MentionResolver(entities={
+        "generic": {"entity_id": "generic", "name_zh": "巨剑", "name_en": "Greatsword", "entity_type": "weapon"},
+    })
+    planner = QueryPlanner(mention_resolver=resolver)
+    plan = planner.plan("Banshed Knight's Greatsword")
+    assert plan.intent is QueryIntent.EXACT_ENTITY
+    assert not plan.entity_anchor_ids and not plan.form_anchor_ids and not plan.identity_anchor_ids
+    assert plan.mention_matches
+    assert planner.plan("Greatsword").entity_anchor_ids == ("generic",)
+    question = planner.plan("What is the Greatsword")
+    assert question.intent is QueryIntent.ENTITY_DETAIL
+    assert question.entity_anchor_ids == ("generic",)
 
 
 def test_dev_golden_intents_are_classified_without_database_access() -> None:

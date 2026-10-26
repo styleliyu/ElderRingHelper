@@ -36,6 +36,22 @@ function mount(query: string, api: SearchApi = resolvedApi()) {
 }
 
 describe("search page", () => {
+  it("shows verified name corrections as suggestions without claiming a match", async () => {
+    const api = apiFrom(async (body) => {
+      const response = fixtureSearchResponse(body);
+      const suggestion = { ...response.groups[0]!.results[0]!, hit_channels: ["fuzzy"] };
+      return { ...response, status: "no_results", total: 0, groups: [], group_totals: {},
+        ordered_result_ids: [], weak_total: 1, weak_results: [suggestion] };
+    });
+    const view = mount("q=moon", api);
+    await tick();
+    expect(view.container.querySelector(".weak-results h2")?.textContent).toBe("你是否想找");
+    expect(view.container.textContent).toContain("没有找到完全匹配的名称");
+    expect(view.container.querySelector(".result-status")?.textContent).toBe("未找到");
+    expect(view.container.querySelector(".result-link")).not.toBeNull();
+    view.dispose();
+  });
+
   it("uses server relevance across types, omits previews and placeholders, and collapses debug fields", async () => {
     const api = apiFrom(async (body) => {
       const response = fixtureSearchResponse(body);
@@ -146,7 +162,7 @@ describe("search page", () => {
     expect(view.container.textContent).not.toContain("实体类型与结构化筛选");
 
     const equipment = [...view.container.querySelectorAll<HTMLLabelElement>(".category-chip")]
-      .find((label) => label.textContent === "装备")!;
+      .find((label) => label.textContent === "武器")!;
     equipment.querySelector<HTMLInputElement>("input")!.click();
     const form = view.container.querySelector<HTMLFormElement>("form")!;
     form.querySelector<HTMLInputElement>("[name=query]")!.value = "月";
@@ -154,7 +170,7 @@ describe("search page", () => {
     await tick();
 
     expect(search).toHaveBeenCalledWith(
-      expect.objectContaining({ entity_types: ["weapon", "shield", "armor", "talisman", "ash_of_war"] }),
+      expect.objectContaining({ entity_types: ["weapon"] }),
       expect.any(AbortSignal),
     );
     expect(view.container.querySelectorAll(".filter-chip").length).toBeGreaterThan(0);
@@ -162,7 +178,7 @@ describe("search page", () => {
   });
 
   it.each([
-    ["无结果", "没有找到主要结果"],
+    ["无结果", "未找到匹配词条"],
     ["歧义", "查询存在多个合理解释"],
     ["弱结果", "可能相关"],
     ["降级", "服务已降级但仍返回结果"],
@@ -175,12 +191,12 @@ describe("search page", () => {
 
   it.each([
     [new ApiClientError("请求超时", "timeout"), "检索超时"],
-    [new ApiClientError("无法连接", "network"), "无法连接服务"],
+    [new ApiClientError("无法连接", "network"), "无法连接资料库"],
   ])("renders transport failures without dropping URL state", async (error, expected) => {
     const view = mount("q=test", apiFrom(async () => { throw error; }));
     await tick();
     expect(view.container.textContent).toContain(expected);
-    expect(view.container.textContent).toContain("URL");
+    expect(view.container.querySelector<HTMLInputElement>('[name="query"]')?.value).toBe("test");
     view.dispose();
   });
 
@@ -207,7 +223,7 @@ describe("search page", () => {
   it("labels local-full evidence without exposing source metadata", async () => {
     const view = mount("q=moon", resolvedApi());
     await tick();
-    expect(view.container.textContent).toContain("本地来源 · 路径受保护");
+    expect(view.container.textContent).toContain("游戏资料");
     expect(view.container.textContent).not.toContain("local_dataset");
     view.dispose();
   });

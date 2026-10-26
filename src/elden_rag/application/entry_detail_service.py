@@ -73,6 +73,12 @@ from elden_rag.domain.entry_detail import (
     QuestTransitionData,
     RelationshipSummaryData,
     RelationshipSummarySection,
+    ReinforcementData,
+    ReinforcementVariant,
+    SameNameConfiguration,
+    EquipmentHint,
+    WeaponAffinities,
+    WeaponAffinityVariant,
     SpellData,
     SpellSection,
     SkillData,
@@ -306,6 +312,7 @@ class EntryDetailService:
                 return "ammo"
             return "weapon"
         if normalized_type in {
+            "npc",
             "shield",
             "armor",
             "talisman",
@@ -391,12 +398,15 @@ class EntryDetailService:
             identity_id=self._safe_text(entity.get("identity_id")),
             form_id=self._safe_text(entity.get("form_id")),
             identity_primary=self._bool_value(entity.get("identity_primary"), False),
-            is_dlc=self._bool_value(entity.get("is_dlc"), False),
+            is_dlc=None if entity.get("is_dlc") is None else self._bool_value(entity.get("is_dlc"), False),
             description=self._safe_text(entity.get("description")),
             verification_status=self._safe_text(entity.get("verification_status")),
         )
 
         stats = self._rows(response.get("stats"))
+        reinforcement = self._reinforcement_data(entity)
+        if reinforcement is not None and request.upgrade_level is None:
+            request = request.model_copy(update={"upgrade_level": reinforcement.selected_level})
         if detail_kind in {"weapon", "ammo", "shield", "armor"}:
             stats = self._equipment_stats(request.entity_id, stats)
         facts = self._rows(response.get("facts"))
@@ -552,10 +562,10 @@ class EntryDetailService:
             build_id = "unbound-build"
         encoded_id = quote(entry.entity_id, safe="")
         links = EntryDetailLinks(
-            self=f"/v1/entries/{encoded_id}/detail",
-            relations=f"/v1/entries/{encoded_id}/relations",
-            crafting=f"/v1/entries/{encoded_id}/crafting",
-            legacy_entity=f"/v1/entities/{encoded_id}",
+            self=f"{getattr(self.search_service, 'api_prefix', '')}/v1/entries/{encoded_id}/detail",
+            relations=f"{getattr(self.search_service, 'api_prefix', '')}/v1/entries/{encoded_id}/relations",
+            crafting=f"{getattr(self.search_service, 'api_prefix', '')}/v1/entries/{encoded_id}/crafting",
+            legacy_entity=f"{getattr(self.search_service, 'api_prefix', '')}/v1/entities/{encoded_id}",
         )
         return EntryDetail(
             build_id=build_id,
@@ -564,7 +574,83 @@ class EntryDetailService:
             entry=entry,
             sections=tuple(sections),
             links=links,
+            reinforcement=reinforcement,
+            weapon_affinities=self._weapon_affinities(entity),
+            same_name_configurations=self._same_name_configurations(entity),
         )
+
+    def _weapon_affinities(self, entity: Mapping[str, Any]) -> WeaponAffinities | None:
+        identity = str(entity.get("identity_id") or "")
+        if self.is_public_profile or not identity.startswith("er:identity:entry:convergence:weapon:"):
+            return None
+        repository = self.search_service.repository
+        members = repository.get_entities_many(repository.identity_member_ids(str(entity["entity_id"])))
+        ordered = sorted(members.values(), key=lambda row: (not row.get("identity_primary"), int(row["entity_id"].rsplit(":",1)[1])))
+        if len(ordered) < 2 or not ordered[0].get("identity_primary"):
+            return None
+        records = repository.detail_records_for_entity(ordered[0]["entity_id"])
+        enabled = any(row.get("computed", {}).get("inputs", {}).get("infusion_enabled") is True for row in records)
+        return WeaponAffinities(canonical_entity_id=ordered[0]["entity_id"],
+            note=None if enabled else "基础武器当前不允许质变；以下仅供查看保留的质变配置，不代表游戏中可以获得或使用。",
+            variants=tuple(WeaponAffinityVariant(entity_id=row["entity_id"],
+                label="普通" if row.get("identity_primary") else str(row["form_id"]).removeprefix("affinity:")) for row in ordered),
+            source_refs=self._sources_for_rows(ordered))
+
+    def _same_name_configurations(self, entity: Mapping[str, Any]) -> tuple[SameNameConfiguration, ...]:
+        if (self.is_public_profile or entity.get("entity_type") not in {"weapon", "shield"}
+                or not any(str(ref.get("source_id", "")).startswith("convergence:") for ref in entity.get("source_refs", ()))):
+            return ()
+        repository = self.search_service.repository
+        reader = getattr(repository, "same_named_entity_ids", None)
+        if not callable(reader):
+            return ()
+        ids = reader(str(entity["entity_id"]))
+        if len(ids) < 2:
+            return ()
+        members = repository.get_entities_many(ids)
+        stats = repository.stats_for_entities(ids)
+        mechanical = getattr(repository, "detail_records_for_entity", None)
+        peers = []
+        for key, member in members.items():
+            rows = self._equipment_stats(key, list(stats.get(key, ())))
+            selected = self._select_stats(EntryDetailRequest(entity_id=key), rows)
+            types = {row.get("base", {}).get("categories", {}).get("weapon_type") for row in mechanical(key)} if callable(mechanical) else set()
+            types.discard(None)
+            stat = self._stat(selected[0]) if selected else None
+            peers.append(SameNameConfiguration(entity_id=key, name=member.get("name_zh") or member.get("name_en") or key,
+                hint=EquipmentHint(weapon_type=next(iter(types)) if len(types) == 1 else None,
+                    weight=stat.weight if stat else None), stat=stat))
+        return tuple(peers)
+
+    def _reinforcement_data(self, entity: Mapping[str, Any]) -> ReinforcementData | None:
+        identity = str(entity.get("identity_id") or "")
+        if self.is_public_profile or entity.get("entity_type") != "spirit_ash" or not identity.startswith("er:identity:entry:convergence:goods:"):
+            return None
+        repository = self.search_service.repository
+        reader = getattr(repository, "identity_member_ids", None)
+        if not callable(reader):
+            return None
+        entity_id = str(entity["entity_id"])
+        members = repository.get_entities_many(reader(entity_id))
+        stats = repository.stats_for_entities(tuple(members))
+        variants, sources, selected = [], [], None
+        for key, member in members.items():
+            match = re.fullmatch(r"reinforcement:(\d+)", str(member.get("form_id") or ""))
+            if not match:
+                return None
+            level = int(match[1])
+            rows = list(stats.get(key, ()))
+            if not rows or any(row.get("upgrade_level") != level for row in rows):
+                return None
+            variants.append(ReinforcementVariant(entity_id=key, upgrade_level=level))
+            sources.extend(rows)
+            if key == entity_id:
+                selected = level
+        if len(variants) < 2 or selected is None:
+            return None
+        variants.sort(key=lambda item: item.upgrade_level)
+        return ReinforcementData(canonical_entity_id=variants[0].entity_id, selected_level=selected,
+            variants=tuple(variants), source_refs=self._sources_for_rows(sources))
 
     def _selected_section_kinds(
         self,
@@ -707,7 +793,7 @@ class EntryDetailService:
                     name_en=self._safe_text(skill.get("name_en")),
                     description=self._safe_text(skill.get("description")),
                     classification=(
-                        self._safe_text(skill.get("subcategory")) or "unresolved"
+                        self._safe_text(skill.get("subcategory")) if skill.get("subcategory") in {"dedicated", "shared", "unresolved"} else "unresolved"
                     ),
                     binding_kind=self._safe_text(skill.get("binding_kind")),
                     is_primary=self._bool_value(skill.get("is_primary"), entity_type == "skill"),

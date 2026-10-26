@@ -73,6 +73,44 @@ def test_store_rejects_other_build_external_urls_and_missing_files(tmp_path):
         EntryImageStore(tmp_path, rag_build_id="p1-test")
 
 
+def test_shared_frozen_image_metadata_still_validates_each_entry(tmp_path):
+    image_release(tmp_path, "p1-test")
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    first = next(iter(manifest["entries"]))
+    manifest["entries"]["another"] = manifest["entries"][first].copy()
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    store = EntryImageStore(tmp_path, rag_build_id="p1-test", api_prefix="/datasets/convergence")
+    assert store.images[first] is store.images["another"]
+    assert store.images[first].detail.url.startswith("/datasets/convergence/")
+    manifest["entries"]["another"]["unexpected"] = True
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError):
+        EntryImageStore(tmp_path, rag_build_id="p1-test")
+
+
+def test_dataset_images_are_scoped_and_do_not_share_root_routes(tmp_path):
+    root_images, mod_images = tmp_path / "original", tmp_path / "mod"
+    root_images.mkdir()
+    mod_images.mkdir()
+    with ReadOnlyRepository.open_manifest(ROOT / "tests/fixtures/synthetic_release/release-manifest.json") as repository:
+        original = image_release(root_images, repository.build_id)
+        image_release(mod_images, repository.build_id)
+        (mod_images / VERSION / "detail/10000.webp").write_bytes(b"different mod image")
+        parent = create_app(SearchService(repository), entry_images_root=root_images, mcp_enabled=False)
+        child = create_app(SearchService(repository), dataset_id="convergence", entry_images_root=mod_images,
+                           ui_enabled=False, mcp_enabled=False)
+        parent.mount("/datasets/convergence", child)
+        with TestClient(parent) as client:
+            mod_image = child.state.entry_images.get("er:weapon:9060000", build_id=repository.build_id)
+            assert mod_image.detail.url == "/datasets/convergence" + original["detail"]["url"]
+            assert client.get(original["detail"]["url"]).content == b"test transport bytes"
+            assert client.get(mod_image.detail.url).content == b"different mod image"
+            assert client.get(mod_image.detail.url.replace(VERSION, "ei-0000000000000000")).status_code == 404
+            assert parent.state.entry_images.get("er:weapon:9060000", build_id=repository.build_id).detail.url == original["detail"]["url"]
+    with pytest.raises(ValueError, match="prefix"):
+        EntryImageStore(mod_images, rag_build_id="p1-test", api_prefix="/datasets/../original")
+
+
 def test_api_uses_same_binding_across_queries_catalog_and_detail(tmp_path):
     with ReadOnlyRepository.open_current(ROOT / "artifacts/rag") as repository:
         expected = image_release(tmp_path, repository.build_id)

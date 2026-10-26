@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from elden_rag.config import FeedbackConfig
-from elden_rag.domain.entry_feedback import EntryFeedback
+from elden_rag.domain.entry_feedback import EntryFeedback, SiteFeedback
 from elden_rag.storage.feedback_repository import FeedbackError, FeedbackRepository
 
 
@@ -81,6 +81,17 @@ def create_feedback_router(config: FeedbackConfig, repository: FeedbackRepositor
                          "name": "Idempotency-Key", "in": "header", "required": True,
                          "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{16,128}$"}}]})
     async def submit(request: Request) -> JSONResponse:
+        return await submit_feedback(request, EntryFeedback)
+
+    @router.post("/v1/site-feedback", status_code=201, response_model=FeedbackReceipt,
+                 openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
+                     "schema": SiteFeedback.model_json_schema()}}}, "parameters": [{
+                         "name": "Idempotency-Key", "in": "header", "required": True,
+                         "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{16,128}$"}}]})
+    async def submit_site(request: Request) -> JSONResponse:
+        return await submit_feedback(request, SiteFeedback)
+
+    async def submit_feedback(request: Request, model: type[EntryFeedback] | type[SiteFeedback]) -> JSONResponse:
         try:
             if not config.enabled:
                 raise FeedbackError(404, "feedback_disabled")
@@ -107,7 +118,7 @@ def create_feedback_router(config: FeedbackConfig, repository: FeedbackRepositor
                     raise FeedbackError(413, "feedback_body_too_large")
                 raw.extend(chunk)
             try:
-                payload = EntryFeedback.model_validate(json.loads(raw))
+                payload = model.model_validate(json.loads(raw))
             except (ValueError, UnicodeError, ValidationError, RecursionError):
                 raise FeedbackError(422, "invalid_feedback") from None
             client = _client_address(request, config)
@@ -117,7 +128,7 @@ def create_feedback_router(config: FeedbackConfig, repository: FeedbackRepositor
                     replay = repository.replay(payload, key, current_profile())
                     if replay is not None:
                         return replay, False
-                profile = validate_entry(payload)
+                profile = (current_profile() if current_profile is not None else "local-full") if isinstance(payload, SiteFeedback) else validate_entry(payload)
                 return repository.submit(payload, key, client, profile)
 
             receipt, created = await run_in_threadpool(persist)

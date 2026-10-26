@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from functools import lru_cache
 from collections.abc import Mapping
 from types import MappingProxyType
 from pathlib import Path
@@ -17,6 +18,7 @@ from elden_rag.retrieval.base import (
     coerce_request,
     content_scope_allows,
     normalize_query,
+    numeric_bounds_allow,
 )
 from elden_rag.retrieval.ranking import RankingConfig, load_ranking_config
 from elden_rag.storage.repository import ReadOnlyRepository
@@ -92,10 +94,12 @@ def _stat_value(row: Mapping[str, Any], field: str) -> Any:
     return value.get(child) if isinstance(value, Mapping) else None
 
 
+@lru_cache(maxsize=8192)
 def _norm(value: Any) -> str:
     return normalize_query(str(value)) if value is not None else ""
 
 
+@lru_cache(maxsize=8192)
 def _compact(value: Any) -> str:
     """Remove punctuation for entity anchors embedded in natural questions."""
 
@@ -220,9 +224,18 @@ class StructuredRetriever:
             else repository.iter_entities()
         )
         self._entities = {row["entity_id"]: row for row in entity_rows}
-        self._aliases: dict[str, list[str]] = defaultdict(list)
-        for row in repository.iter_alias_records():
-            self._aliases[row["entity_id"]].append(_norm(row["alias"]))
+        aliases: dict[str, list[str]] = defaultdict(list)
+        for row in getattr(repository, "iter_retrieval_aliases", repository.iter_alias_records)():
+            aliases[row["entity_id"]].append(_norm(row["alias"]))
+        self._anchor_values = {
+            entity_id: tuple(
+                (value, _compact(value))
+                for value in dict.fromkeys((
+                    _norm(entity.get("name_zh")), _norm(entity.get("name_en")),
+                    *aliases.get(entity_id, ()),
+                )) if len(_compact(value)) >= 2
+            ) for entity_id, entity in self._entities.items()
+        }
         # The repository is immutable.  Decode structured rows once so every
         # warm query does not re-run thousands of SQLite row conversions.
         self._facts = tuple(
@@ -240,6 +253,12 @@ class StructuredRetriever:
             if hasattr(repository, "iter_retrieval_stats")
             else repository.iter_stats()
         )
+        self._entity_index_tokens = {
+            entity_id: frozenset(token for value in (
+                entity.get("name_zh"), entity.get("name_en"), *aliases.get(entity_id, ()),
+            ) for token in _index_tokens(value))
+            for entity_id, entity in self._entities.items()
+        }
         self._row_indexes = {
             "facts": self._build_row_index(self._facts),
             "acquisitions": self._build_row_index(self._acquisitions),
@@ -273,6 +292,7 @@ class StructuredRetriever:
         # multi-character CJK n-grams or meaningful Latin tokens are used;
         # single-character CJK keys are too common to identify an entity.
         self._entity_anchor_index = self._build_entity_anchor_index()
+        del self._entity_index_tokens
         self._index_stats = {
             name: {
                 "rows": len(rows),
@@ -298,6 +318,19 @@ class StructuredRetriever:
             }
         )
 
+    def eligible_numeric_entities(self, request: SearchRequest) -> frozenset[str]:
+        """Apply numeric bounds before any channel's candidate budget."""
+        field = request.filters.stat_field
+        if field not in self._stat_field_index or field == "requirements":
+            raise ValueError("numeric bounds require a supported scalar stat_field")
+        contexts = allowed_stat_contexts(request.stat_context)
+        return frozenset(
+            row["entity_id"] for index in self._stat_field_index[field]
+            for row in (self._stats[index],)
+            if row.get("context") in contexts and self._eligible(request, row["entity_id"]) is not None
+            and numeric_bounds_allow(row, request.filters)
+        )
+
     def retrieve(self, request: SearchRequest | str, **kwargs: Any) -> tuple[Candidate, ...]:
         association_only = kwargs.pop("association_only", False)
         if type(association_only) is not bool:
@@ -316,7 +349,10 @@ class StructuredRetriever:
             self._consider_stat(request, row, aggregates)
 
         candidates: list[Candidate] = []
-        for entity_id, aggregate in aggregates.items():
+        # Only materialize the requested winners. Broad numeric filters can
+        # match thousands of rows, whose diagnostic objects are never used.
+        selected = sorted(aggregates.items(), key=lambda item: (-item[1]["score"], item[0]))[:request.limit]
+        for entity_id, aggregate in selected:
             evidence_ids = tuple(dict.fromkeys(aggregate["evidence_ids"]))[: self.evidence_limit]
             rows = tuple(dict.fromkeys(aggregate["rows"]))[: self.evidence_limit]
             candidates.append(
@@ -372,13 +408,14 @@ class StructuredRetriever:
             entity_id = str(row.get("entity_id") or "")
             if entity_id:
                 by_entity[entity_id].add(index)
-            values = list(_index_row_values(row))
-            values.extend(self._aliases.get(entity_id, ()))
-            entity = self._entities.get(entity_id, {})
-            values.extend((entity.get("name_zh"), entity.get("name_en")))
-            for value in values:
+            for value in _index_row_values(row):
                 for token in _index_tokens(value):
                     by_token[token].add(index)
+        # Names/aliases are constant for every row owned by an entity. Join
+        # their postings once instead of retokenizing each name per source row.
+        for entity_id, indices in by_entity.items():
+            for token in self._entity_index_tokens.get(entity_id, ()):
+                by_token[token].update(indices)
         return MappingProxyType(
             {
                 "by_token": MappingProxyType(
@@ -405,16 +442,10 @@ class StructuredRetriever:
 
     def _build_entity_anchor_index(self) -> Mapping[str, tuple[str, ...]]:
         by_token: dict[str, set[str]] = defaultdict(set)
-        for entity_id, entity in self._entities.items():
-            values = (
-                entity.get("name_zh"),
-                entity.get("name_en"),
-                *self._aliases.get(entity_id, ()),
-            )
-            for value in values:
-                for token in _index_tokens(value):
-                    if self._is_entity_anchor_token(token):
-                        by_token[token].add(str(entity_id))
+        for entity_id, tokens in self._entity_index_tokens.items():
+            for token in tokens:
+                if self._is_entity_anchor_token(token):
+                    by_token[token].add(str(entity_id))
         return MappingProxyType(
             {key: tuple(sorted(values)) for key, values in by_token.items()}
         )
@@ -607,15 +638,9 @@ class StructuredRetriever:
 
     def _entity_anchor(self, entity_id: str, query: str) -> str | None:
         compact_query = _compact(query)
-        values = [
-            _norm(self._entities[entity_id].get("name_zh")),
-            _norm(self._entities[entity_id].get("name_en")),
-            *self._aliases.get(entity_id, ()),
-        ]
         matches = [
-            value
-            for value in values
-            if len(_compact(value)) >= 2 and _compact(value) in compact_query
+            value for value, compact in self._anchor_values[entity_id]
+            if compact in compact_query
         ]
         return max(matches, key=lambda value: (len(value), value)) if matches else None
 
@@ -818,7 +843,7 @@ class StructuredRetriever:
                     return
         query = request.normalized_query
         anchor = self._entity_anchor(entity_id, query)
-        query_stat = any(_norm(cue) in query for cue in _STAT_CUES)
+        query_stat = bool(field) or any(_norm(cue) in query for cue in _STAT_CUES)
         # A bare numeric cue such as "重量" has no safe entity scope.  It is
         # intentionally not a wildcard over every stat row.
         if not anchor and not field:

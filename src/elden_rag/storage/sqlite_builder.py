@@ -596,7 +596,7 @@ class SQLiteBuilder:
             entity.identity_id,
             entity.form_id,
             int(entity.identity_primary),
-            int(entity.is_dlc),
+            _int_bool(entity.is_dlc),
             entity.description,
             entity.verification_status,
             _json(entity.source_refs),

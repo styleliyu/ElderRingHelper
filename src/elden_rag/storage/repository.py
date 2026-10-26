@@ -7,6 +7,7 @@ import json
 import sqlite3
 import unicodedata
 from collections.abc import Iterable, Mapping
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import quote
@@ -241,6 +242,18 @@ class ReadOnlyRepository:
         identity = str((entity or {}).get('identity_id') or '')
         if self.public_only or not identity.startswith('er:identity:entry:') or not entity.get('identity_primary'):
             return (entity_id,)
+        if identity.startswith(('er:identity:entry:convergence:weapon:', 'er:identity:entry:convergence:npc:')):
+            # The article groups navigation, while stats, acquisitions and
+            # active skills must describe only the selected affinity record.
+            return (entity_id,)
+        return self.identity_member_ids(entity_id)
+
+    def identity_member_ids(self, entity_id: str) -> tuple[str, ...]:
+        """Read an explicit article identity from either a primary or concrete member."""
+        entity = self.get_entity(entity_id)
+        identity = str((entity or {}).get('identity_id') or '')
+        if self.public_only or not identity.startswith('er:identity:entry:'):
+            return (entity_id,)
         return tuple(row[0] for row in self._connection.execute(
             'SELECT entity_id FROM entities WHERE build_id=? AND identity_id=? AND entity_type=? ORDER BY entity_id',
             (self.build_id, identity, entity['entity_type']),
@@ -249,10 +262,10 @@ class ReadOnlyRepository:
     def get_evidence(self, evidence_id: str) -> dict[str, Any] | None:
         """Resolve a stable evidence or structured-row ID for response projection."""
 
-        chunk_predicate = "(evidence_id = ? OR chunk_id = ?)"
-        if self.public_only:
-            chunk_predicate += " AND publicly_releasable = 1"
-        chunk = self._one("chunks", chunk_predicate, (evidence_id, evidence_id))
+        visibility = " AND publicly_releasable = 1" if self.public_only else ""
+        chunk = self._one("chunks", "evidence_id = ?" + visibility, (evidence_id,))
+        if chunk is None:
+            chunk = self._one("chunks", "chunk_id = ?" + visibility, (evidence_id,))
         if chunk is not None:
             return {"evidence_type": "chunk", **chunk}
         for table, key, evidence_type in (
@@ -279,15 +292,16 @@ class ReadOnlyRepository:
         chunk_rows: dict[str, dict[str, Any]] = {}
         structured_rows: dict[str, dict[str, Any]] = {}
         for batch in self._batches(ids):
-            placeholders = ",".join("?" for _ in batch)
-            predicate = (
-                f"(evidence_id IN ({placeholders}) OR chunk_id IN ({placeholders}))"
-            )
-            if self.public_only:
-                predicate += " AND publicly_releasable = 1"
+            requested = json.dumps(batch)
+            visibility = " AND c.publicly_releasable = 1" if self.public_only else ""
+            # OR makes SQLite choose the build-only index and scan every
+            # chunk. Each branch below uses its unique ID index instead.
             rows = self._connection.execute(
-                f"SELECT * FROM chunks WHERE build_id = ? AND {predicate}",
-                (self.build_id, *batch, *batch),
+                f"SELECT c.* FROM json_each(?) AS requested CROSS JOIN chunks AS c "
+                f"WHERE c.evidence_id = requested.value AND c.build_id = ?{visibility} "
+                f"UNION ALL SELECT c.* FROM json_each(?) AS requested CROSS JOIN chunks AS c "
+                f"WHERE c.chunk_id = requested.value AND c.build_id = ?{visibility}",
+                (requested, self.build_id, requested, self.build_id),
             ).fetchall()
             for row in rows:
                 value = {"evidence_type": "chunk", **self._decode_row("chunks", row)}
@@ -301,10 +315,10 @@ class ReadOnlyRepository:
             ("relations", "relationship_id", "relation"),
         ):
             for batch in self._batches(ids):
-                placeholders = ",".join("?" for _ in batch)
                 rows = self._connection.execute(
-                    f"SELECT * FROM {table} WHERE build_id = ? AND {key} IN ({placeholders})",
-                    (self.build_id, *batch),
+                    f"SELECT record.* FROM json_each(?) AS requested CROSS JOIN {table} AS record "
+                    f"WHERE record.{key} = requested.value AND record.build_id = ?",
+                    (json.dumps(batch), self.build_id),
                 ).fetchall()
                 for row in rows:
                     value = {"evidence_type": evidence_type, **self._decode_row(table, row)}
@@ -399,77 +413,40 @@ class ReadOnlyRepository:
         )
         if not normalized:
             return ()
-        scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope, allowed_entity_ids)
-        rows = self._connection.execute(
-            f"""
-            SELECT e.*,
-                   CASE
-                     WHEN replace(e.name_zh_normalized, ' ', '') = ? THEN 'name_zh'
-                     WHEN replace(e.name_en_normalized, ' ', '') = ? THEN 'name_en'
-                     WHEN instr(replace(e.name_zh_normalized, ' ', ''), ?) > 0 THEN 'name_zh'
-                     ELSE 'name_en'
-                   END AS matched_name_type,
-                   CASE
-                     WHEN replace(e.name_zh_normalized, ' ', '') = ?
-                       OR replace(e.name_en_normalized, ' ', '') = ? THEN 'exact'
-                     WHEN instr(replace(e.name_zh_normalized, ' ', ''), ?) = 1
-                       OR instr(replace(e.name_en_normalized, ' ', ''), ?) = 1 THEN 'prefix'
-                     ELSE 'contains'
-                   END AS name_match_kind
-            FROM entities AS e
-            WHERE e.build_id = ?
-              AND (
-                instr(replace(e.name_zh_normalized, ' ', ''), ?) > 0
-                OR instr(replace(e.name_en_normalized, ' ', ''), ?) > 0
-              )
-              AND (? = 0 OR e.subcategory NOT IN ('arrow', 'bolt'))
-              {scope_sql}
-            ORDER BY
-              CASE name_match_kind WHEN 'exact' THEN 0 WHEN 'prefix' THEN 1 ELSE 2 END,
-              CASE matched_name_type WHEN 'name_zh' THEN 0 ELSE 1 END,
-              min(
-                CASE WHEN instr(replace(e.name_zh_normalized, ' ', ''), ?) > 0
-                  THEN length(replace(e.name_zh_normalized, ' ', '')) ELSE 100000 END,
-                CASE WHEN instr(replace(e.name_en_normalized, ' ', ''), ?) > 0
-                  THEN length(replace(e.name_en_normalized, ' ', '')) ELSE 100000 END
-              ),
-              e.entity_id
-            LIMIT ?
-            """,
-            (
-                normalized,
-                normalized,
-                normalized,
-                normalized,
-                normalized,
-                normalized,
-                normalized,
-                self.build_id,
-                normalized,
-                normalized,
-                int(self.public_only),
-                *scope_parameters,
-                normalized,
-                normalized,
-                limit,
-            ),
-        ).fetchall()
-        result: list[dict[str, Any]] = []
-        for row in rows:
-            entity = self._redact_entity(self._decode_row("entities", row))
-            if entity is None:
+        self._entity_scope_sql(entity_types, content_scope, allowed_entity_ids)
+        ranked = []
+        for entity_id, zh, en, entity_type, is_dlc in self._name_contains_rows:
+            if allowed_entity_ids is not None and entity_id not in allowed_entity_ids:
                 continue
-            alias_type = str(row["matched_name_type"])
-            result.append(
-                {
-                    "entity_id": str(row["entity_id"]),
-                    "alias": str(row[alias_type] or ""),
-                    "alias_type": alias_type,
-                    "match_kind": str(row["name_match_kind"]),
-                    "entity": entity,
-                }
-            )
-        return tuple(result)
+            if entity_types and entity_type not in entity_types:
+                continue
+            if content_scope != "all" and is_dlc != int(content_scope == "dlc"):
+                continue
+            if normalized not in zh and normalized not in en:
+                continue
+            alias_type = ("name_zh" if zh == normalized else "name_en" if en == normalized
+                          else "name_zh" if normalized in zh else "name_en")
+            kind = ("exact" if normalized in (zh, en) else "prefix"
+                    if zh.startswith(normalized) or en.startswith(normalized) else "contains")
+            length = min(len(value) if normalized in value else 100000 for value in (zh, en))
+            ranked.append((("exact", "prefix", "contains").index(kind),
+                           alias_type != "name_zh", length, entity_id, alias_type, kind))
+        selected = sorted(ranked)[:limit]
+        entities = self.get_entities_many(row[3] for row in selected)
+        return tuple({"entity_id": entity_id, "alias": str(entities[entity_id].get(alias_type) or ""),
+                      "alias_type": alias_type, "match_kind": kind,
+                      "entity": {**entities[entity_id], "matched_name_type": alias_type, "name_match_kind": kind}}
+                     for _, _, _, entity_id, alias_type, kind in selected if entity_id in entities)
+
+    @cached_property
+    def _name_contains_rows(self) -> tuple[tuple[Any, ...], ...]:
+        rows = self._connection.execute(
+            "SELECT entity_id, name_zh_normalized, name_en_normalized, entity_type, is_dlc "
+            "FROM entities WHERE build_id=? AND (?=0 OR subcategory NOT IN ('arrow', 'bolt'))",
+            (self.build_id, int(self.public_only)),
+        )
+        return tuple((row[0], str(row[1] or "").replace(" ", ""),
+                      str(row[2] or "").replace(" ", ""), row[3], row[4]) for row in rows)
 
     def find_alias_mentions(
         self,
@@ -477,7 +454,7 @@ class ReadOnlyRepository:
         *,
         limit: int = 1000,
     ) -> tuple[dict[str, Any], ...]:
-        """Return aliases contained in one query without materializing the alias table."""
+        """Keep compact alias keys, decoding entity metadata only for actual matches."""
 
         self._validate_limit(limit)
         normalized = "".join(
@@ -485,11 +462,16 @@ class ReadOnlyRepository:
         )
         if not normalized:
             return ()
+        alias_ids = tuple(alias_id for compact, alias_id in self._alias_mention_keys if compact in normalized)[:limit]
+        if not alias_ids:
+            return ()
+        placeholders = ",".join("?" for _ in alias_ids)
         rows = self._connection.execute(
-            """
+            f"""
             SELECT a.entity_id AS matched_entity_id,
                    a.alias AS matched_alias,
                    a.alias_type AS matched_alias_type,
+                   a.normalized_alias,
                    e.entity_id,
                    e.identity_id,
                    e.form_id,
@@ -499,17 +481,14 @@ class ReadOnlyRepository:
             FROM aliases AS a
             JOIN entities AS e ON e.entity_id = a.entity_id
             WHERE a.build_id = ?
-              AND length(replace(a.normalized_alias, ' ', '')) >= 2
-              AND instr(?, replace(a.normalized_alias, ' ', '')) > 0
-              AND (? = 0 OR e.subcategory NOT IN ('arrow', 'bolt'))
+              AND a.alias_id IN ({placeholders})
             ORDER BY length(replace(a.normalized_alias, ' ', '')) DESC,
                      a.normalized_alias,
                      a.alias_type,
                      a.entity_id,
                      a.alias_id
-            LIMIT ?
             """,
-            (self.build_id, normalized, int(self.public_only), limit),
+            (self.build_id, *alias_ids),
         ).fetchall()
         return tuple(
             {
@@ -528,6 +507,20 @@ class ReadOnlyRepository:
             for row in rows
         )
 
+    @cached_property
+    def _alias_mention_keys(self) -> tuple[tuple[str, str], ...]:
+        rows = self._connection.execute(
+            """
+            SELECT a.normalized_alias, a.alias_id
+            FROM aliases AS a JOIN entities AS e ON e.entity_id = a.entity_id
+            WHERE a.build_id = ? AND length(replace(a.normalized_alias, ' ', '')) >= 2
+              AND (? = 0 OR e.subcategory NOT IN ('arrow', 'bolt'))
+            ORDER BY length(replace(a.normalized_alias, ' ', '')) DESC,
+                     a.normalized_alias, a.alias_type, a.entity_id, a.alias_id
+            """, (self.build_id, int(self.public_only)),
+        )
+        return tuple((str(row[0]).replace(" ", ""), str(row[1])) for row in rows)
+
     def non_primary_form_entities(self) -> tuple[dict[str, Any], ...]:
         """Return compact metadata needed for derived form suffix mentions."""
 
@@ -536,6 +529,7 @@ class ReadOnlyRepository:
             SELECT entity_id, identity_id, form_id, identity_primary, name_zh, name_en
             FROM entities
             WHERE build_id = ? AND form_id IS NOT NULL AND identity_primary = 0
+              AND form_id NOT LIKE 'affinity:%'
             ORDER BY entity_id
             """,
             (self.build_id,),
@@ -617,6 +611,18 @@ class ReadOnlyRepository:
             if value is not None:
                 yield value
 
+    def iter_retrieval_aliases(self) -> Iterator[dict[str, Any]]:
+        """Reuse the structured channel's alias pass for mention lookup keys."""
+        keys = []
+        for row in self.iter_alias_records():
+            normalized = str(row["normalized_alias"])
+            compact = normalized.replace(" ", "")
+            if len(compact) >= 2:
+                keys.append((compact, str(row["alias_id"]), normalized, row["alias_type"], row["entity_id"]))
+            yield row
+        keys.sort(key=lambda row: (-len(row[0]), row[2], row[3], row[4], row[1]))
+        self.__dict__["_alias_mention_keys"] = tuple((row[0], row[1]) for row in keys)
+
     def random_entry_candidates(
         self, *, entity_type: str | None = None, scope: str = "all",
         exclude_entity_id: str | None = None, public_only: bool = False,
@@ -649,6 +655,7 @@ class ReadOnlyRepository:
         rows = self._connection.execute(
             """
             SELECT entity_id, game_id, entity_type, subcategory, name_zh, name_en,
+                   name_zh_normalized, name_en_normalized,
                    identity_id, form_id, identity_primary, is_dlc
             FROM entities
             WHERE build_id = ?
@@ -657,11 +664,27 @@ class ReadOnlyRepository:
             """,
             (self.build_id, int(self.public_only)),
         )
+        name_rows = []
         for row in rows:
             value = dict(row)
+            name_rows.append((value["entity_id"], str(value.pop("name_zh_normalized") or "").replace(" ", ""),
+                              str(value.pop("name_en_normalized") or "").replace(" ", ""), value["entity_type"], value["is_dlc"]))
             value["identity_primary"] = bool(value["identity_primary"])
             value["is_dlc"] = bool(value["is_dlc"])
             yield value
+        self.__dict__["_name_contains_rows"] = tuple(name_rows)
+
+    def iter_catalog_entities(self) -> Iterator[dict[str, Any]]:
+        """Catalog metadata without loading proprietary source/description JSON."""
+        if self.public_only:
+            yield from self.iter_entities()
+            return
+        for row in self._connection.execute(
+            "SELECT entity_id, entity_type, subcategory, name_zh, name_en, "
+            "identity_id, identity_primary, is_dlc FROM entities WHERE build_id=? ORDER BY entity_id",
+            (self.build_id,),
+        ):
+            yield dict(row)
 
     def iter_retrieval_facts(self) -> Iterator[dict[str, Any]]:
         """Yield only fact columns consumed by StructuredRetriever."""
@@ -1314,6 +1337,18 @@ class ReadOnlyRepository:
         if len(result) > 10000:
             raise ValueError("batch ID count must not exceed 10000")
         return result
+
+    def same_named_entity_ids(self, entity_id: str) -> tuple[str, ...]:
+        entity = self.get_entity(entity_id)
+        if self.public_only or not entity or entity.get("entity_type") not in {"weapon", "shield"}:
+            return ()
+        name = entity.get("name_zh") or entity.get("name_en")
+        if not name:
+            return ()
+        field = "name_zh" if entity.get("name_zh") else "name_en"
+        return tuple(row[0] for row in self._connection.execute(
+            f"SELECT entity_id FROM entities WHERE build_id=? AND entity_type=? AND {field}=? ORDER BY entity_id LIMIT 50",
+            (self.build_id, entity["entity_type"], name)))
 
     @staticmethod
     def _batches(values: tuple[str, ...], size: int = 400) -> Iterator[tuple[str, ...]]:

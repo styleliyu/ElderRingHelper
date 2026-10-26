@@ -46,6 +46,7 @@ DetailDataContext: TypeAlias = Literal["shared", "pve", "pvp"]
 DetailContextValue: TypeAlias = DetailDataContext
 
 DetailKind: TypeAlias = Literal[
+    "npc",
     "weapon",
     "ammo",
     "shield",
@@ -194,7 +195,7 @@ class EntryIdentity(DetailModel):
     identity_id: str | None = None
     form_id: str | None = None
     identity_primary: bool = False
-    is_dlc: bool = False
+    is_dlc: bool | None = False
     description: str | None = None
     verification_status: str | None = None
     availability: AvailabilityStatus = "available"
@@ -895,6 +896,51 @@ EntryContext = DetailContext
 EntrySource = DetailSourceRef
 
 
+class EquipmentHint(DetailModel):
+    weapon_type: int | None = None
+    weight: float | None = None
+
+
+class WeaponAffinityVariant(DetailModel):
+    entity_id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+
+
+class WeaponAffinities(DetailModel):
+    canonical_entity_id: str = Field(min_length=1)
+    note: str | None = None
+    variants: tuple[WeaponAffinityVariant, ...] = Field(min_length=2)
+    source_refs: tuple[DetailSourceRef, ...] = Field(min_length=1)
+
+
+class SameNameConfiguration(DetailModel):
+    entity_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    hint: EquipmentHint
+    stat: DetailStat | None = None
+
+
+class ReinforcementVariant(DetailModel):
+    entity_id: str = Field(min_length=1)
+    upgrade_level: int = Field(ge=0)
+
+
+class ReinforcementData(DetailModel):
+    canonical_entity_id: str = Field(min_length=1)
+    selected_level: int = Field(ge=0)
+    variants: tuple[ReinforcementVariant, ...] = Field(min_length=2)
+    source_refs: tuple[DetailSourceRef, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_ordered_unique_levels(self) -> "ReinforcementData":
+        levels = [item.upgrade_level for item in self.variants]
+        if levels != list(range(len(levels))) or len({item.entity_id for item in self.variants}) != len(levels):
+            raise ValueError("reinforcement variants must be a complete ordered chain")
+        if self.canonical_entity_id != self.variants[0].entity_id or self.selected_level not in levels:
+            raise ValueError("reinforcement selection is not a member of the chain")
+        return self
+
+
 class EntryDetail(DetailModel):
     """Stable typed detail envelope for one known entity."""
 
@@ -907,6 +953,9 @@ class EntryDetail(DetailModel):
     sections: tuple[EntryDetailSection, ...] = Field(min_length=1, max_length=32)
     links: EntryDetailLinks
     image: EntryImage | None = None
+    reinforcement: ReinforcementData | None = None
+    weapon_affinities: WeaponAffinities | None = None
+    same_name_configurations: tuple[SameNameConfiguration, ...] = ()
 
 
 # The design document uses both names in its diagrams; keep the response name

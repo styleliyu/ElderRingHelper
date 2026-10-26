@@ -12,11 +12,27 @@ describe("application shell", () => {
     const root = document.createElement("div");
     document.body.append(root);
     const dispose = createApp(root, { api });
+    expect(root.textContent).not.toMatch(/旧版 Demo|资料留在你的设备上|只读 · 本地优先/);
+    expect(root.querySelector(".site-header .settings-orb")).not.toBeNull();
     expect(root.querySelector(".hero .random-exploration button")?.textContent).toBe("随机词条");
     root.querySelector<HTMLButtonElement>(".random-exploration button")!.click();
     await vi.waitFor(() => expect(window.location.hash).toMatch(/^#\/entry\//));
     expect(random.mock.calls[0]![0]).toBeUndefined();
     await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")).not.toBeNull());
+    dispose();
+  });
+  it("keeps a header settings dialog outside the inert page and restores its trigger", () => {
+    window.history.replaceState(null, "", "#/search");
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
+    const trigger = root.querySelector<HTMLButtonElement>(".settings-orb")!;
+    trigger.focus(); trigger.click();
+    const dialog = root.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.closest(".app-shell")).toBeNull();
+    expect(root.querySelector<HTMLElement>(".app-shell")!.inert).toBe(true);
+    dialog.querySelector<HTMLButtonElement>(".settings-drawer__header button")!.click();
+    expect(document.activeElement).toBe(trigger);
+    expect(root.querySelector<HTMLElement>(".app-shell")!.inert).toBe(false);
     dispose();
   });
   it("keeps a disabled homepage random entry visible with an explanation", async () => {
@@ -156,7 +172,7 @@ describe("application shell", () => {
     const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
 
     expect(root.querySelector("nav")?.getAttribute("aria-label")).toBe("主导航");
-    expect([...root.querySelectorAll(".site-nav a")].map((link) => link.textContent)).toEqual(["搜索", "问答"]);
+    expect([...root.querySelectorAll(".site-nav a")].map((link) => link.textContent)).toEqual(["搜索", "问答", "反馈"]);
     expect(root.querySelector(".random-exploration button")?.textContent).toBe("随机词条");
     expect(root.querySelector(".settings-orb")).not.toBeNull();
     expect(root.querySelectorAll("[data-state]")).toHaveLength(5);

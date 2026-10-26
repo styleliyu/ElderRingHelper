@@ -1,0 +1,189 @@
+"""Low-cost, explicit Convergence references; unresolved conditions stay unknown."""
+from __future__ import annotations
+
+import base64
+from collections import defaultdict
+import json
+import html
+from pathlib import Path
+import re
+import struct
+from typing import Callable, Any
+
+from elden_rag.domain.p0 import Acquisition, SourceRef
+
+LOT_TYPES = {1: "goods", 2: "weapon", 3: "protector", 4: "accessory", 5: "gem"}
+SHOP_TYPES = {0: "weapon", 1: "protector", 2: "accessory", 3: "goods", 4: "gem"}
+
+
+def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisition], list[dict]]:
+    """Bind explicit item/location lines in the Mod's own class guides.
+
+    The source is an in-game guide, not verification of script execution.
+    Ambiguous item names, set names and unspecified merchants remain unresolved.
+    """
+    by_name = defaultdict(list)
+    locations = set()
+    for entity in entities:
+        if entity.entity_type == "location":
+            locations.add(entity.name_zh)
+        elif entity.entity_type not in {"npc", "boss", "creature", "character", "skill"} and entity.name_zh:
+            by_name[entity.name_zh].append(entity)
+    result, issues = [], []
+    for doc in documents:
+        if not (doc.id.endswith(":GoodsCaption") and doc.title.startswith("说明：")
+                and doc.title.endswith(("之路", "的武器"))):
+            continue
+        for index, line in enumerate(doc.text.splitlines()):
+            match = re.search(r'<font\b[^>]*>([^<>]+)</font>\s*[-－—]\s*(.+)', line, re.IGNORECASE)
+            if not match:
+                continue
+            name, instruction = (html.unescape(re.sub(r"<[^>]+>", "", value)).strip() for value in match.groups())
+            candidates = by_name.get(name, ())
+            primary = [row for row in candidates if row.identity_primary]
+            if len(candidates) > 1 and len(primary) == 1 and all(
+                row.identity_id == primary[0].identity_id for row in candidates
+            ):
+                candidates = primary
+            if len(candidates) != 1:
+                issues.append({"kind": "guide_item_unresolved", "document_id": doc.id, "line": index,
+                               "name": name, "candidate_count": len(candidates)})
+                continue
+            entity = candidates[0]
+            source = doc.source
+            ref = SourceRef(source_id=f"{doc.id}:line:{index}", kind="fact",
+                path=source.url or f"local://convergence/{source.file}", revision=source.revision,
+                captured_at="2026-10-26", game_version="convergence-3.0.2.0",
+                license=source.license or "专有游戏与 Mod 原文", usage_restrictions="local-full")
+            location = instruction if instruction in locations else None
+            # Bind only an explicitly named location, never a substring guessed
+            # from a boss/merchant name. The rest stays as the original condition.
+            place = re.match(r"于(.+?)击败", instruction)
+            if place and place[1] in locations:
+                location = place[1]
+            kind = "merchant" if "购买" in instruction else "unknown"
+            key = f"{doc.id}:line:{index}"
+            result.append(Acquisition(schema_version=1, acquisition_id=key, entity_id=entity.entity_id,
+                region=None, location=location, acquisition_type=kind, source_entity=None,
+                requirements=None, prerequisites=({"summary_zh": f"Mod 内说明：{instruction}。完整路线和实际触发条件尚未核验。",
+                    "mapping_status": "in_game_guide", "document_id": doc.id},),
+                earliest_stage=None, is_repeatable=None, local_param_row_id=str(source.record_ids[0]),
+                source_flag_id=None, source_record_id=key, source_tags=("convergence_in_game_guide",),
+                verification_status="pending_region", source_refs=(ref,)))
+    return result, issues
+
+
+def collect_assets(root: Path, asset_ref: Callable[[Path, str], SourceRef]) -> tuple[list[dict], dict, dict]:
+    treasures, placements, bosses = [], defaultdict(list), defaultdict(list)
+    for path in sorted((root / "decoded-assets/map/MapStudio").glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))["data"]
+        for index, enemy in enumerate(data["Parts"].get("Enemies", ())):
+            placements[str(enemy["NPCParamID"])].append({
+                "talk_id": enemy.get("TalkID"),
+                "humanoid":enemy.get("ModelName")=="c0000" and isinstance(enemy.get("CharaInitID"),int) and enemy["CharaInitID"]>=0,
+                "ref": asset_ref(path, f"enemy:{index}")})
+        for index, treasure in enumerate(data["Events"].get("Treasures", ())):
+            if treasure.get("ItemLotID", -1) <= 0:
+                continue
+            treasures.append({"lot": str(treasure["ItemLotID"]), "ref": asset_ref(path, f"treasure:{index}")})
+    for path in sorted((root / "decoded-assets/event").glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))["data"]
+        for event in data["Events"]:
+            for index, command in enumerate(event["Instructions"]):
+                if command["Bank"] != 2003 or command["ID"] != 11:
+                    continue
+                raw = base64.b64decode(command["ArgData"]["data"], validate=True)
+                # Parameterised bytes cannot establish a literal healthbar name.
+                if len(raw) < 16 or raw[0] != 1 or any(
+                    p["InstructionIndex"] == index and p["ByteCount"] > 0
+                    and p["TargetStartByte"] < 16 and p["TargetStartByte"] + p["ByteCount"] > 0
+                    for p in event.get("Parameters", ())
+                ):
+                    continue
+                name_id = struct.unpack_from("<i", raw, 12)[0]
+                if name_id > 0:
+                    bosses[str(name_id)].append(asset_ref(path, f"event:{event['ID']}:instruction:{index}"))
+    return treasures, dict(placements), dict(bosses)
+
+
+def npc_bindings(table: Any, placements: dict, bosses: dict) -> dict[str, dict]:
+    by_name = defaultdict(list)
+    for key, row in table.rows.items():
+        if row.values.get("nameId", -1) > 0:
+            by_name[str(row.values["nameId"])].append(row)
+    result = {}
+    for name_id in by_name.keys() | bosses.keys():
+        rows = by_name[name_id]
+        kind, reason = None, "名称引用已绑定；人物/敌人分类证据不足。"
+        refs = list(bosses.get(name_id, ()))
+        if refs:
+            kind, reason = "boss", "游戏事件为该名称配置首领血条；触发条件与战斗阶段尚未核验。"
+        elif rows and all(row.values.get("npcType") == 1 for row in rows):
+            kind, reason = "boss", "同一名称的已绑定 NPC 参数均标记为首领类型。"
+        elif rows and all(row.values.get("npcType") == 0 and row.values.get("teamType") in {6, 7} for row in rows):
+            kind, reason = "creature", "同一名称的已绑定参数均为普通类型，且使用敌对队伍配置。"
+        elif rows and all(row.values.get("npcType") == 0 and row.values.get("teamType") in {0, 8, 9} for row in rows):
+            active = [place for row in rows for place in placements.get(row.record_id, ())]
+            if active and all(place.get("humanoid") and isinstance(place["talk_id"], int) and place["talk_id"] > 0 for place in active):
+                kind, reason = "character", "对应地图实例均有对话、人形模型及角色初始化引用；剧情和阵营尚未核验。"
+                refs.extend(place["ref"] for place in active)
+        result[name_id] = {"kind": kind, "reason": reason, "rows": rows, "asset_refs": refs}
+    return result
+
+
+def acquisition_records(entities: list, tables: dict, treasures: list, param_ref: Callable) -> tuple[list[Acquisition], list[dict]]:
+    catalog = {e.entity_id: e for e in entities}
+    result, issues = [], []
+    def record(key, target, kind, row_id, refs, summary, requirements=None, source=None):
+        result.append(Acquisition(schema_version=1, acquisition_id=key, entity_id=target,
+            region=None, location=None, acquisition_type=kind, source_entity=source,
+            requirements=tuple(requirements) if requirements else None,
+            prerequisites=({"summary_zh": summary, "mapping_status": "unmapped"},),
+            earliest_stage=None, is_repeatable=None, local_param_row_id=row_id,
+            source_flag_id=None, source_record_id=key, source_tags=("convergence_parameter_configuration",),
+            verification_status="pending_region", source_refs=tuple(refs)))
+    def lot(lot_id, table_name, key, refs, summary, source=None):
+        row = tables[table_name].rows.get(lot_id)
+        if row is None:
+            issues.append({"kind":"acquisition_lot_unresolved", "table":table_name,"id":lot_id,"source":key})
+            return
+        for slot in range(1, 9):
+            suffix = f"{slot:02}"
+            prefix = LOT_TYPES.get(row.values.get("lotItemCategory" + suffix))
+            target = f"er:{prefix}:{row.values.get('lotItemId' + suffix)}"
+            count, weight = row.values.get("lotItemNum" + suffix), row.values.get("lotItemBasePoint" + suffix)
+            if prefix is None or not isinstance(count, int) or count <= 0 or not isinstance(weight, int) or weight <= 0:
+                continue
+            if target not in catalog:
+                issues.append({"kind":"acquisition_item_unresolved", "entity_id":target,"source":key})
+                continue
+            record(f"{key}:{slot}",target,"enemy_drop" if source else "unknown",lot_id,
+                [*refs,param_ref(table_name,lot_id)],summary,
+                [{"summary_zh":f"该掉落槽位配置数量 {count}；实际概率、条件和连续掉落行尚未核验。"}],source)
+    # A treasure event establishes a pickup configuration, but the raw InChest
+    # values and event conditions do not establish an unconditional chest path.
+    for entry in treasures:
+        ref=entry["ref"]
+        lot(entry["lot"],"ItemLotParam_map",f"{ref.source_id}:lot:{entry['lot']}",[ref],
+            "地图中配置了物品拾取记录；具体位置、宝箱类型、开放条件与路线尚未核验。")
+    for key, row in tables["NpcParam"].rows.items():
+        source = f"er:npc:{row.values.get('nameId')}"
+        if source not in catalog:
+            continue
+        for field, table_name in (("itemLotId_map","ItemLotParam_map"),("itemLotId_enemy","ItemLotParam_enemy")):
+            lot_id = row.values.get(field, -1)
+            if not isinstance(lot_id,int) or lot_id <= 0:
+                continue
+            lot(str(lot_id),table_name,f"convergence:drop:{key}:{field}",[param_ref("NpcParam",key)],
+                f"来源：{catalog[source].name_zh or catalog[source].name_en}。NPC 参数配置了掉落引用；实际实例、触发条件和概率尚未核验。",source)
+    for key, row in tables["ShopLineupParam"].rows.items():
+        prefix=SHOP_TYPES.get(row.values.get("equipType"))
+        target=f"er:{prefix}:{row.values.get('equipId')}"
+        if target not in catalog or row.values.get("setNum",0) <= 0 or row.values.get("sellQuantity",0) == 0:
+            continue
+        requirements=[]
+        if row.values.get("costType")==0 and isinstance(row.values.get("value"),int) and row.values["value"]>=0:
+            requirements.append({"summary_zh":f"配置基础标价 {row.values['value']} 卢恩；价格修正和交换材料尚未核验。"})
+        record(f"convergence:shop:{key}",target,"merchant",key,[param_ref("ShopLineupParam",key)],
+            "商店条目配置；尚未确认实际开放的商店、人物、地点和交易条件。",requirements)
+    return result, issues

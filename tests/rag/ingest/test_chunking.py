@@ -101,6 +101,25 @@ def test_content_types_are_driven_by_source_semantics() -> None:
     }
 
 
+def test_convergence_source_types_keep_names_and_bound_profiles_out_of_other() -> None:
+    for table, category, expected in (
+        ("NpcName", "法魂词条", "character_profile"),
+        ("PlaceName", "法魂词条", "location"),
+        ("NpcParam", "法魂人物参数", "character_profile"),
+        ("EMEVD", "法魂人物参数", "character_profile"),
+        ("WorldMapPointParam", "法魂地点参数", "location"),
+        ("BonfireWarpParam", "法魂地点参数", "location"),
+        ("UnrelatedParam", "法魂人物参数", "other"),
+        ("EMEVD", "未核验脚本", "other"),
+    ):
+        doc = _document("mod-source", table=table).model_copy(update={
+            "category": category, "metadata": {"dataset_id": "convergence"},
+        })
+        assert ChunkBuilder._content_type(doc) == expected
+    foreign = doc.model_copy(update={"category": "法魂人物参数", "metadata": {"dataset_id": "other"}})
+    assert ChunkBuilder._content_type(foreign) == "other"
+
+
 def test_item_description_stays_atomic() -> None:
     text = "物品标题\n\n" + "一段完整描述。" * 50
     document = _document("item:atomic", table="GoodsName.fmg+GoodsCaption.fmg", text=text)

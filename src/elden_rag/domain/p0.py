@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 EntityType = Literal[
+    "npc",
     "character",
     "creature",
     "boss",
@@ -460,9 +461,10 @@ class Entity(StrictModel):
     form_aliases: tuple[str, ...] = ()
     evidence_aliases: tuple[str, ...] = ()
     evidence_document_ids: tuple[str, ...] = ()
-    is_dlc: bool
+    is_dlc: bool | None
     description: str | None
     verification_status: Literal[
+        "verified_source_record_identity",
         "verified_by_game_id",
         "verified_by_game_id_and_manual_mapping",
         "verified_game_text_identity_without_standalone_npc_id",

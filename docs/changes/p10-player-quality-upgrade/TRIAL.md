@@ -10,7 +10,7 @@ P1-T1记录入口保留。2026-09-26已收到首轮14项真实反馈并归档为
 
 ## 2. 打开当前本地应用
 
-从仓库根目录按 [README](../../../README.md#p4p6-接口详情与-web-ui) 的方式运行已有应用：
+从仓库根目录按 [Web 运行说明](../../project/P6-UI.md) 的方式运行已有应用：
 
 ```powershell
 $env:ELDEN_RAG_DATA_ROOT = (Resolve-Path .\data).Path

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from typing import Any
+from pathlib import Path
+from elden_rag.storage import ReadOnlyRepository
 
 from elden_rag.application import SearchService
 
@@ -13,16 +15,34 @@ from elden_rag.retrieval import (
 )
 
 
-def test_unknown_compound_name_keeps_partial_text_only_in_weak_results() -> None:
+def test_unknown_compound_name_does_not_suggest_unsupported_partial_text() -> None:
     repository = FakeRepository()
     repository.get_evidence = lambda evidence_id: None
     service = SearchService(repository)
     partial = service.search(SearchRequest("黑刀未知装置"))
     assert partial.status == "no_results"
     assert partial.total == 0
-    assert [result.entity_id for result in partial.weak_results] == ["er:weapon:black-knife"]
+    assert partial.weak_total == 0
+    assert partial.weak_results == []
     exact = service.search(SearchRequest("黑刀"))
     assert exact.ordered_result_ids == ["er:weapon:black-knife"]
+
+
+def test_numeric_boundary_applies_to_exact_names_and_safe_contexts():
+    repository = FakeRepository()
+    retriever = StructuredRetriever(repository)
+    request = SearchRequest("重量", filters={"stat_field": "weight", "stat_max": 2})
+    assert retriever.eligible_numeric_entities(request) == frozenset({"er:item:flame"})
+    assert not retriever.eligible_numeric_entities(SearchRequest("重量", stat_context="pvp", filters=request.filters))
+    # An equality name hit cannot bypass a numeric condition it cannot prove.
+    fixture = Path(__file__).resolve().parents[3] / "tests/fixtures/synthetic_release/release-manifest.json"
+    with ReadOnlyRepository.open_manifest(fixture) as real:
+        service = SearchService(real)
+        entity = next(real.iter_entities())
+        name = entity.get("name_zh") or entity["name_en"]
+        assert service.search(SearchRequest(name)).total > 0
+        result = service.search(SearchRequest(name, filters={"stat_field": "weight", "stat_max": -1}))
+        assert result.total == 0 and result.weak_total == 0
 
 
 class FakeRepository:
