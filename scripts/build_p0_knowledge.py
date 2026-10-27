@@ -166,17 +166,20 @@ def load_fmg_file(path: Path) -> dict[str, str]:
 
 
 def load_layered_fmg(directory: Path) -> tuple[dict[str, dict[str, str]], dict[str, set[str]]]:
+    from elden_rag.ingest.convergence import read_text_directory
+
     tables: dict[str, dict[str, str]] = {}
     dlc_ids: dict[str, set[str]] = {}
-    for base_path in sorted(directory.glob("*.fmg.xml")):
-        if base_path.name.endswith(("_dlc01.fmg.xml", "_dlc02.fmg.xml")):
-            continue
-        table = base_path.name.removesuffix(".xml")
-        base = load_fmg_file(base_path)
-        dlc_path = directory / f"{table.removesuffix('.fmg')}_dlc01.fmg.xml"
-        dlc = load_fmg_file(dlc_path)
-        tables[table] = {**base, **dlc}
-        dlc_ids[table] = set(dlc) - set(base)
+    resolved, issues = read_text_directory(directory, directory)
+    if issues:
+        raise ValueError(f'conflicting FMG records: {issues[:3]}')
+    for (family, record_id), row in resolved.items():
+        value = clean_text(row.text)
+        if value and value.casefold() not in {'dummy', 'dlc dummy'}:
+            tables.setdefault(family + '.fmg', {})[record_id] = value
+    for table in tables:
+        base = load_fmg_file(directory / (table + '.xml'))
+        dlc_ids[table] = {key for key in tables[table] if key not in base}
     return tables, dlc_ids
 
 
@@ -892,10 +895,14 @@ def build_entities(config: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[s
     }
     params["SpEffectParam"] = load_param(LOCAL_REGULATION_BND / "SpEffectParam.param.xml")
     entities: list[dict[str, Any]] = []
-    magic_ids = set(params["Magic"])
+    magic_ids = {
+        key for key, row in params["Magic"].items()
+        if int(row.get("ezStateBehaviorType", "-1")) in {0, 1}
+        and int(params["EquipParamGoods"].get(key, {}).get("goodsType", "-1")) in {5, 16, 17, 18}
+    }
 
     for record_id, row in params["Magic"].items():
-        if record_id not in zh.get("GoodsName.fmg", {}):
+        if record_id not in magic_ids or record_id not in zh.get("GoodsName.fmg", {}):
             continue
         behavior_type = int(row.get("ezStateBehaviorType", "-1"))
         entity_type = "sorcery" if behavior_type == 0 else "incantation" if behavior_type == 1 else "item"
@@ -925,7 +932,7 @@ def build_entities(config: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[s
         if not name or record_id in magic_ids or UPGRADE_SUFFIX_RE.search(name):
             continue
         goods_type = int(row.get("goodsType", "-1"))
-        if goods_type == 7:
+        if goods_type in {7, 8}:
             entity_type = "spirit_ash"
         elif goods_type in {2, 14}:
             entity_type = "material"

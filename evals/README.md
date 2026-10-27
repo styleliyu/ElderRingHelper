@@ -4,7 +4,7 @@
 
 P10工程回归与本页旧阶段的冻结验收分别记录，不能用历史确定性Provider的通过率替代真实模型质量。当前开发反馈来自已曝光会话，未形成独立保留集，`independent_evaluation=incomplete`；P6职责整理只重放`evals/p1/dev.jsonl`和既有P10工程案例，不重跑旧一次性acceptance。
 
-`benchmark-answer-live --plan <本地计划> --run-id <新ID>`默认零联网检查；显式execute需要完整计划、许可、凭据与预算。不可覆盖run保存源码/配置/提示/Bundle哈希、每次请求的费用预留和实际返回usage；失败与未知用量单列，resume不重发已有结果。`review-answer-run`要求人工检查全部answer及claims，审阅绑定哈希；支持率、引用率、完整答案率与未审核/失败分别计数。[完整命令](../docs/changes/p10-player-quality-upgrade/P5-MODEL.md)及[总验收边界](../docs/changes/p10-player-quality-upgrade/P6-AUDIT.md)。
+`benchmark-answer-live --plan <本地计划> --run-id <新ID>`默认零联网检查；显式execute需要完整计划、许可、凭据与预算。不可覆盖run保存源码/配置/提示/Bundle哈希、每次请求的费用预留和实际返回usage；失败与未知用量单列，resume不重发已有结果。`review-answer-run`要求人工检查全部answer及claims，审阅绑定哈希；支持率、引用率、完整答案率与未审核/失败分别计数。[完整命令](../docs/archive/changes/p10-player-quality-upgrade/P5-MODEL.md)及[总验收边界](../docs/archive/changes/p10-player-quality-upgrade/P6-AUDIT.md)。
 
 本地原问、证据、答案和审阅在Git忽略的`artifacts/rag/p10/`，不作为公共数据提交。本轮真实模型请求仍为0；准备计划、离线替身或模型辅助分析均不算人工语义通过。
 

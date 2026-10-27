@@ -891,29 +891,40 @@ def create_app(
     def search(body: SearchBody) -> SearchResponse:
         try:
             request = body.to_domain()
-            needs_catalogue = bool(body.catalog_filters.model_fields_set) or "ammo" in body.entity_types
+            needs_catalogue = bool(body.catalog_filters.model_fields_set) or "ammo" in body.entity_types or body.require_all_terms
             if needs_catalogue or (body.entity_types and catalog_service is not None):
                 if catalog_service is None:
                     raise HTTPException(status_code=503, detail="范围筛选暂不可用")
                 selected = CatalogQuery(
                     **body.catalog_filters.model_dump(),
                     types=body.entity_types, scope=body.content_scope,
+                    query=body.query, require_all_terms=body.require_all_terms,
                 )
+                allowed_ids = catalog_service.eligible_entity_ids(selected)
+                native_types = tuple("weapon" if t == "ammo" else t for t in selected.selected_types)
+                if native_types and service is not None and isinstance(service.repository, ReadOnlyRepository) and allowed_ids:
+                    native_types = service.repository.entity_types_for_ids(allowed_ids)
                 request = replace(
                     request,
-                    entity_types=tuple("weapon" if t == "ammo" else t for t in selected.selected_types),
-                    allowed_entity_ids=catalog_service.eligible_entity_ids(selected),
+                    entity_types=native_types,
+                    allowed_entity_ids=allowed_ids,
                 )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         response = require_facade().search(request)
-        if image_store is not None or (dataset_id == "convergence" and catalog_service is not None):
+        if image_store is not None or catalog_service is not None:
             def decorate(result):
                 updates = {}
+                article_id = catalog_service.article_links.get(result.entity_id) if catalog_service is not None else None
+                if catalog_service is not None:
+                    updates['name_en'] = catalog_service.article_names_en.get(article_id or result.entity_id)
+                if article_id:
+                    updates['article_entity_id'] = article_id
+                    updates['article_name'] = catalog_service.article_names[article_id]
                 if image_store is not None:
-                    updates["image"] = image_store.get(result.entity_id, build_id=response.build_id)
+                    updates["image"] = image_store.get(article_id or result.entity_id, build_id=response.build_id)
                 if dataset_id == "convergence" and catalog_service is not None:
-                    updates["equipment_hint"] = catalog_service.equipment_hints.get(result.entity_id)
+                    updates["equipment_hint"] = catalog_service.equipment_hints.get(article_id or result.entity_id)
                 return result.model_copy(update=updates)
             response = response.model_copy(update={
                 "groups": [group.model_copy(update={"results": [decorate(result) for result in group.results]}) for group in response.groups],

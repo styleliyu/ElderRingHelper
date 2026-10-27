@@ -6,13 +6,15 @@ import { ENTITY_TYPES, CATALOG_FILTER_KEYS, type SearchState } from "./state";
 interface Option { value: string; count: number; label?:string }
 export interface CatalogResponse {
   total: number; offset: number; limit: number;
-  items: { id: string; name: string; type: string; types?:string[]; dlc: number | null; image?: EntryImage | null; equipment_hint?: EquipmentHint | null }[];
+  items: { id: string; name: string; name_en?: string | null; type: string; types?:string[]; dlc: number | null; image?: EntryImage | null; equipment_hint?: EquipmentHint | null }[];
   facets: Record<string, Option[]>;
+  numeric_fields?: Record<string, string[]>;
+  category_labels?: Record<string, string>;
 }
 const WEAPONS: Record<string, string> = {
   1:"短剑",3:"直剑",5:"大剑",7:"特大剑",9:"曲剑",11:"大曲剑",13:"刀",14:"双头剑",15:"刺剑",16:"重刺剑",
   17:"斧",19:"大斧",21:"锤",23:"大锤",24:"连枷",25:"矛",28:"大矛",29:"戟",31:"镰刀",35:"拳头",37:"钩爪",
-  39:"软鞭",41:"特大武器",50:"小弓",51:"长弓",53:"大弓",55:"弩",56:"弩炮",57:"手杖",61:"圣印记",87:"火把",
+  39:"软鞭",41:"特大武器",50:"小弓",51:"长弓",53:"大弓",55:"弩",56:"弩炮",57:"法杖",61:"圣印记",65:"小盾",67:"中盾",69:"大盾",81:"箭",83:"大箭",85:"弩箭",86:"弩炮箭",87:"火把",90:"突刺盾",
   88:"格斗术",89:"调香瓶",91:"投掷剑",92:"反手剑",93:"轻大剑",94:"大刀",95:"兽爪",
 };
 export function weaponTypeLabel(value: number | null | undefined): string | undefined {
@@ -23,6 +25,7 @@ export function equipmentHintLabel(hint: EquipmentHint | null | undefined): stri
   return [weaponTypeLabel(hint.weapon_type), typeof hint.weight === "number" && hint.weight >= 0 ? `重量 ${hint.weight}` : ""].filter(Boolean).join(" · ");
 }
 const LABELS: Record<string,string> = {
+  head: "头部", body: "身体", arms: "手部", legs: "腿部",
   ...Object.fromEntries(ENTITY_TYPES), ammo:"箭与弩箭", skill:"战技", bleed:"出血", frost:"冻伤", poison:"中毒", scarlet_rot:"猩红腐败",
   sleep:"睡眠", madness:"发狂", death_blight:"死亡", boss_reward:"首领奖励", chest:"宝箱", crafting:"制作", enemy_drop:"敌人掉落",
   merchant:"购买", pickup:"拾取", quest_reward:"支线奖励", remembrance_exchange:"追忆兑换", unknown:"其他获取方式",
@@ -62,7 +65,7 @@ export function syncCatalogFilterVisibility(host: HTMLElement, types: string[], 
 export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, state: SearchState): void {
   host.replaceChildren();
   for (const [key, title] of [["weapon_types", "武器类型"], ["effects", "武器固有效果"],
-    ["factions", "人物阵营"], ["regions", "获得区域"], ["acquisition_types", "获取方式"]] as const) {
+    ["factions", "已知阵营"], ["armor_slots", "防具部位"], ["place_regions", "所在区域"]] as const) {
     const selected = state.catalogFilters?.[key] ?? [];
     const available = [...(data.facets[key] ?? [])];
     // Selected conditions remain removable even if a later build lacks the facet.
@@ -70,8 +73,10 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
     if (!available.length) continue;
     if (key === "weapon_types") available.sort((a, b) => Number(a.value) - Number(b.value));
     const group = node("details");
-    if (key === "weapon_types" || key === "effects") group.dataset.facetTypes = "weapon";
+    if (key === "weapon_types" || key === "effects") group.dataset.facetTypes = "weapon,shield,ammo";
     if (key === "factions") group.dataset.facetTypes = "character,creature,boss";
+    if (key === "armor_slots") group.dataset.facetTypes = "armor";
+    if (key === "place_regions") group.dataset.facetTypes = "location";
     group.open = selected.length > 0;
     group.append(node("summary", title));
     const choices = node("div");
@@ -90,9 +95,56 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
     group.append(choices);
     host.append(group);
   }
+  const subcategories = (data.facets.subcategories ?? []).filter(option => option.value.startsWith("items."));
+  for (const value of state.catalogFilters?.subcategories ?? []) {
+    if (!subcategories.some(option => option.value === value)) subcategories.push({ value, count: 0 });
+  }
+  if (subcategories.length && state.entityTypes.some(type => ["item", "material", "consumable"].includes(type))) {
+    const group = node("section"); group.className = "item-category-tree";
+    group.append(node("h3", "物品类别"));
+    const selected = state.catalogFilters?.subcategories ?? [];
+    const labels = data.category_labels ?? {};
+    const renderLevel = (parent: string, target: HTMLElement): void => {
+      const prefixes = [...new Set(subcategories.filter(option => option.value.startsWith(parent + "."))
+        .map(option => option.value.split(".").slice(0, parent.split(".").length + 1).join(".")))];
+      for (const path of prefixes) {
+        const row = node("div"); const label = node("label"); const input = node("input");
+        input.type = "checkbox"; input.name = "subcategories"; input.value = path;
+        input.checked = selected.some(value => value === path || value.startsWith(path + "."));
+        // A selected descendant already restricts this branch; do not also submit its ancestor.
+        if (selected.some(value => value.startsWith(path + "."))) input.name = "subcategory_parent";
+        input.dataset.label = labels[path] ?? subcategories.find(option => option.value === path)?.label ?? path;
+        label.append(input, node("span", input.dataset.label)); row.append(label);
+        const children = node("div"); children.className = "item-category-children"; children.hidden = !input.checked;
+        input.addEventListener("change", () => {
+          input.name = "subcategories";
+          if (!input.checked) for (const child of children.querySelectorAll<HTMLInputElement>("input")) child.checked = false;
+          children.hidden = !input.checked;
+          for (const ancestor of host.querySelectorAll<HTMLInputElement>("input[name=subcategories]")) {
+            if (ancestor !== input && path.startsWith(ancestor.value + ".")) ancestor.name = "subcategory_parent";
+          }
+          if (!input.checked) {
+            for (const ancestor of host.querySelectorAll<HTMLInputElement>("input[name=subcategory_parent]")) {
+              const nested = ancestor.closest("div")?.querySelector(".item-category-children");
+              if (!nested?.querySelector("input[name=subcategories]:checked")) ancestor.name = "subcategories";
+            }
+          }
+        });
+        // Only the next level exists until this branch is opened.
+        const hasChildren = subcategories.some(option => option.value.startsWith(path + "."));
+        if (hasChildren) {
+          if (input.checked) renderLevel(path, children);
+          input.addEventListener("change", () => { if (input.checked && !children.childElementCount) renderLevel(path, children); });
+          row.append(children);
+        }
+        target.append(row);
+      }
+    };
+    renderLevel("items", group); host.append(group);
+  }
   if (data.facets.effects?.length || state.catalogFilters?.effects?.length) {
     const label = node("label", "同时具备所有已选效果");
-    label.dataset.facetTypes = "weapon";
+    label.dataset.facetTypes = "weapon,shield,ammo";
     const check = node("input");
     check.type = "checkbox";
     check.name = "effect_match";
@@ -128,7 +180,13 @@ export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, p
     if (thumbnail) li.append(thumbnail);
     const text = node("div");
     text.className = "catalog-result-text";
-    text.append(link, node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／")));
+    const names = node("div"); names.className = "catalog-result-name";
+    names.append(link);
+    if (item.name_en?.trim() && item.name_en.trim() !== item.name.trim()) {
+      const english = node("small", item.name_en); english.className = "result-name-en"; english.lang = "en";
+      names.append(english);
+    }
+    text.append(names, node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／")));
     const hint = equipmentHintLabel(item.equipment_hint);
     if (hint) text.append(node("span", hint));
     li.append(text);
@@ -148,5 +206,27 @@ export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, p
     button.onclick = () => page(offset);
     pagination.append(button);
   }
+  const pageCount = Math.max(1, Math.ceil(data.total / data.limit));
+  const currentPage = Math.floor(data.offset / data.limit) + 1;
+  const status = node("span", `第 ${currentPage} 页，共 ${pageCount} 页`);
+  status.className = "catalog-page-status";
+  const jump = node("label", "跳至"); jump.className = "catalog-page-jump";
+  const pageNumber = node("input"); pageNumber.type = "number"; pageNumber.inputMode = "numeric";
+  pageNumber.min = "1"; pageNumber.max = String(pageCount); pageNumber.step = "1";
+  pageNumber.value = String(currentPage); pageNumber.required = true;
+  pageNumber.setAttribute("aria-label", "跳转页码");
+  const go = node("button", "跳转"); go.type = "button"; go.className = "button button--quiet";
+  const goToPage = (): void => {
+    if (!pageNumber.reportValidity()) return;
+    const offset = (pageNumber.valueAsNumber - 1) * data.limit;
+    if (offset !== data.offset) page(offset);
+  };
+  go.onclick = goToPage;
+  pageNumber.addEventListener("keydown", event => {
+    if (event.key === "Enter") { event.preventDefault(); goToPage(); }
+  });
+  pageNumber.disabled = go.disabled = data.total === 0;
+  jump.append(pageNumber, node("span", "页"));
+  pagination.append(status, jump, go);
   host.append(pagination);
 }

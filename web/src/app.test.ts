@@ -5,6 +5,27 @@ import { createApp } from "./app";
 import type { AnsweringSettingsResponse } from "./api/types";
 
 describe("application shell", () => {
+  it("keeps the detail route on dataset switch and never reuses a same-ID foreign entry", async () => {
+    window.history.replaceState(null, "", "#/entry/er%3Aweapon%3Adark-moon-greatsword");
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets: [
+      { id: "eldenring", label: "游戏原版", available: true }, { id: "convergence", label: "法魂 Mod", available: true },
+    ] });
+    const detail = vi.spyOn(api, "entryDetail");
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")).not.toBeNull());
+    const calls = detail.mock.calls.length;
+    const selector = root.querySelector<HTMLSelectElement>('[aria-label="选择资料集"]')!;
+    selector.value = "convergence"; selector.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(window.location.hash).toContain("#/entry/");
+    expect(root.textContent).toContain("此数据集没有对应词条");
+    expect(detail).toHaveBeenCalledTimes(calls);
+    expect(root.querySelector(".entry-heading")).toBeNull();
+    [...root.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "切回原数据集")!.click();
+    await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")).not.toBeNull());
+    dispose(); window.history.replaceState(null, "", "#/search");
+  });
   it("offers random exploration directly on the homepage and opens the returned entry", async () => {
     window.history.replaceState(null, "", "#/search");
     const api = new ApiClient({ mode: "fixture" });
@@ -13,8 +34,8 @@ describe("application shell", () => {
     document.body.append(root);
     const dispose = createApp(root, { api });
     expect(root.textContent).not.toMatch(/旧版 Demo|资料留在你的设备上|只读 · 本地优先/);
-    expect(root.querySelector(".site-header .settings-orb")).not.toBeNull();
-    expect(root.querySelector(".hero .random-exploration button")?.textContent).toBe("随机词条");
+    expect(root.querySelector(".auxiliary-tools .settings-orb")).not.toBeNull();
+    expect(root.querySelector(".auxiliary-tools .random-exploration button")?.textContent).toBe("随机词条");
     root.querySelector<HTMLButtonElement>(".random-exploration button")!.click();
     await vi.waitFor(() => expect(window.location.hash).toMatch(/^#\/entry\//));
     expect(random.mock.calls[0]![0]).toBeUndefined();
@@ -59,8 +80,8 @@ describe("application shell", () => {
     await vi.waitFor(() => expect(root.querySelector(".search-results h2")?.textContent).toBe("共 4553 个词条"));
     expect(root.querySelector(".explorer-controls")).toBeNull();
     expect(root.querySelectorAll("form")).toHaveLength(1);
-    const input = root.querySelector<HTMLInputElement>('[name=entity_type][value=weapon]')!;
-    input.checked = true;input.dispatchEvent(new Event("change"));
+    const input = root.querySelector<HTMLInputElement>('[name=category][value=weapons]')!;
+    input.click();
     root.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(root.querySelector(".search-results h2")?.textContent).toBe("共 406 个词条"));
     expect(window.location.hash).toContain("type=weapon");
@@ -161,7 +182,7 @@ describe("application shell", () => {
     await vi.waitFor(() => expect(root.querySelector(".result-link")).not.toBeNull());
     expect(search).toHaveBeenCalledTimes(1);
     expect(document.activeElement?.id).toBe(link.id);
-    expect(root.querySelector<HTMLInputElement>("[name=entity_type][value=weapon]")?.checked).toBe(true);
+    expect(root.querySelector<HTMLInputElement>("[name=category][value=weapons]")?.checked).toBe(true);
     expect(scroll).toHaveBeenCalled();
     dispose(); scroll.mockRestore();
   });
@@ -172,7 +193,7 @@ describe("application shell", () => {
     const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
 
     expect(root.querySelector("nav")?.getAttribute("aria-label")).toBe("主导航");
-    expect([...root.querySelectorAll(".site-nav a")].map((link) => link.textContent)).toEqual(["搜索", "问答", "反馈"]);
+    expect([...root.querySelectorAll(".site-nav a")].map((link) => link.textContent)).toEqual(["搜索", "问答"]);
     expect(root.querySelector(".random-exploration button")?.textContent).toBe("随机词条");
     expect(root.querySelector(".settings-orb")).not.toBeNull();
     expect(root.querySelectorAll("[data-state]")).toHaveLength(5);

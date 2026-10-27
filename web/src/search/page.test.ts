@@ -87,7 +87,7 @@ describe("search page", () => {
     await tick();
 
     expect(view.container.querySelector<HTMLInputElement>("[name=query]")?.value).toBe("暗月");
-    expect(view.container.querySelector<HTMLInputElement>("[name=entity_type][value=weapon]")?.checked).toBe(true);
+    expect(view.container.querySelector<HTMLInputElement>("[name=category][value=weapons]")?.checked).toBe(true);
     expect(view.container.querySelector<HTMLSelectElement>("[name=content_scope]")?.value).toBe("dlc");
     expect(view.container.querySelector(".result-link")?.getAttribute("href")).toBe(
       "#/entry/er%3Aweapon%3Adark-moon-greatsword",
@@ -155,10 +155,10 @@ describe("search page", () => {
   it("groups filters by player task and synchronizes common category chips", async () => {
     const search = vi.fn(async (body: SearchRequest) => fixtureSearchResponse(body));
     const view = mount("", apiFrom(search));
-    expect(view.container.textContent).toContain("常用分类");
-    expect(view.container.textContent).toContain("在哪里 / 如何获得");
-    expect(view.container.textContent).toContain("按数值筛选");
-    expect(view.container.textContent).toContain("高级匹配");
+    expect(view.container.querySelectorAll('[name=category]:checked')).toHaveLength(1);
+    expect(view.container.textContent).not.toContain("在哪里 / 如何获得");
+    expect(view.container.textContent).toContain("数值条件");
+    expect(view.container.textContent).not.toContain("高级匹配");
     expect(view.container.textContent).not.toContain("实体类型与结构化筛选");
 
     const equipment = [...view.container.querySelectorAll<HTMLLabelElement>(".category-chip")]
@@ -170,7 +170,7 @@ describe("search page", () => {
     await tick();
 
     expect(search).toHaveBeenCalledWith(
-      expect.objectContaining({ entity_types: ["weapon"] }),
+      expect.objectContaining({ entity_types: ["weapon", "shield", "ammo"] }),
       expect.any(AbortSignal),
     );
     expect(view.container.querySelectorAll(".filter-chip").length).toBeGreaterThan(0);

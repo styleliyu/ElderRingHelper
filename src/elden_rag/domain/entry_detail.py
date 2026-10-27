@@ -941,6 +941,15 @@ class ReinforcementData(DetailModel):
         return self
 
 
+class RemembranceReward(DetailModel):
+    entity_id: str = Field(min_length=1)
+    name_zh: str | None = None
+    name_en: str | None = None
+    requirements: dict[str, Any] | tuple[Any, ...] | None = None
+    source_refs: tuple[DetailSourceRef, ...] = ()
+    note: str | None = None
+
+
 class EntryDetail(DetailModel):
     """Stable typed detail envelope for one known entity."""
 
@@ -956,6 +965,7 @@ class EntryDetail(DetailModel):
     reinforcement: ReinforcementData | None = None
     weapon_affinities: WeaponAffinities | None = None
     same_name_configurations: tuple[SameNameConfiguration, ...] = ()
+    remembrance_rewards: tuple[RemembranceReward, ...] = ()
 
 
 # The design document uses both names in its diagrams; keep the response name

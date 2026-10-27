@@ -121,6 +121,7 @@ class ResultView(_Model):
     entity_id: str
     entity_type: str
     display_name: str
+    name_en: str | None = None
     score: float
     channels: list[str]
     matched_fields: list[str]
@@ -133,6 +134,8 @@ class ResultView(_Model):
     preview: ResultPreview | None = None
     image: EntryImage | None = None
     equipment_hint: dict[str, int | float | None] | None = None
+    article_entity_id: str | None = None
+    article_name: str | None = None
 
 
 class ResultGroup(_Model):
@@ -1032,6 +1035,13 @@ class SearchService:
                 candidate.entity_id: self.repository.get_entity(candidate.entity_id)
                 for candidate in all_candidates
             }
+        display_repository = self.quest_projection_repository
+        if self.player_results_enabled and display_repository is not self.repository:
+            display_entities = display_repository.get_entities_many(entity_ids)
+            for entity_id, display in display_entities.items():
+                if entity_id in entities and entities[entity_id] is not None:
+                    entities[entity_id] = {**entities[entity_id], **{key: display[key] for key in
+                        ('entity_type', 'subcategory', 'identity_id', 'identity_primary', 'form_id') if key in display}}
         if self.player_results_enabled:
             # Reuse verified equality aliases and entity names, never body text.
             exact_ids = {
@@ -1076,6 +1086,10 @@ class SearchService:
             form_anchor_ids=form_boundary_ids,
             cross_type_identities=self.player_results_enabled,
         )
+        main_group_ids = {group.group_id for group in folded.groups}
+        weak_folded = replace(weak_folded, groups=tuple(
+            group for group in weak_folded.groups if group.group_id not in main_group_ids
+        ))
         grouped: dict[str, tuple[Any, ...]] = folded.by_type()
         if self.player_results_enabled:
             grouped = {"__main__": folded.groups}

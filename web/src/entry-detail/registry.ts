@@ -1,6 +1,5 @@
 import type {
   DetailSection,
-  DetailSourceReference,
   DetailStat,
   EnemyStat,
   DropRelationData,
@@ -275,7 +274,6 @@ const ACQUISITION_LABELS: Record<string, string> = {
 function acquisitionConditions(card: HTMLElement, label: string, value: unknown): void {
   const items = Array.isArray(value) ? value : value == null ? [] : [value];
   if (!items.length || items.every((item) => record(item) && !Object.keys(record(item)!).length)) {
-    card.append(element("p", "muted", `${label}：尚未核验`));
     return;
   }
   const list = element("ul", "acquisition-conditions");
@@ -285,22 +283,36 @@ function acquisitionConditions(card: HTMLElement, label: string, value: unknown)
       ? text(mapping.summary_zh) ?? text(mapping.summary) ?? text(mapping.description) ?? text(mapping.text)
       : text(item);
     const line = element("li");
-    if (summary) line.textContent = summary;
-    else {
+    if (summary) {
+      line.textContent = summary;
+      const target = text(mapping?.entity_id);
+      if (target) { const link = element("a", "text-link", "查看词条"); link.href = entryHash(target); line.append(" ", link); }
+      list.append(line);
+    } else if (typeof item === "boolean" || typeof item === "number" || mapping && Object.values(mapping).some(value => typeof value === "number" || typeof value === "boolean")) {
       const disclosure = element("details");
       disclosure.append(element("summary", undefined, "查看条件原始记录"),
         element("pre", "acquisition-condition-record", JSON.stringify(item, null, 2)));
-      line.append(disclosure);
+      line.append(disclosure); list.append(line);
     }
-    list.append(line);
   }
-  card.append(element("h4", undefined, label), list);
+  if (list.childElementCount) card.append(element("h4", undefined, label), list);
+}
+
+function usefulAcquisition(item: Record<string, unknown>): boolean {
+  const conditions = [...records(item.prerequisites), ...records(item.requirements), ...(record(item.requirements) ? [record(item.requirements)!] : [])];
+  const summaries = [...conditions.map(row => text(row.summary_zh) ?? text(row.summary) ?? ""),
+    ...[item.prerequisites, item.requirements].flatMap(value => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [])];
+  if (summaries.some(summary => /商店条目配置；尚未确认|未绑定商店|未确认实际开放的商店/.test(summary))) return false;
+  return Boolean(text(item.location) || text(item.location_zh) || text(item.region) || text(item.source_entity_id)
+    || summaries.some(summary => summary && !/^(?:配置基础标价.*|尚未核验|未确认|unmapped)$/i.test(summary))
+    || conditions.some(row => typeof row.entity_id === "string" || Object.values(row).some(value => typeof value === "number" || typeof value === "boolean"))
+    || (Array.isArray(item.prerequisites) && item.prerequisites.some(value => typeof value === "number" || typeof value === "boolean")));
 }
 
 function acquisition(section: DetailSection): HTMLElement {
   const shell = sectionShell("如何获得", section);
   if (section.availability !== "available" && section.availability !== "partial") return shell;
-  const items = records(section.data?.records);
+  const items = records(section.data?.records).filter(usefulAcquisition);
   if (!items.length) {
     shell.append(element("p", "muted", "暂未收录可靠的获取方式。"));
     return shell;
@@ -317,7 +329,6 @@ function acquisition(section: DetailSection): HTMLElement {
       ?? (containsHan(originalLocation) ? originalLocation : null);
     const location = [region, localizedLocation].filter(Boolean).join(" · ");
     if (location) card.append(element("p", undefined, location));
-    if (!originalLocation && !localizedLocation) card.append(element("p", "muted", "具体地点：尚未核验"));
     if (originalLocation && originalLocation !== localizedLocation) {
       const original = element("details", "acquisition-original");
       original.append(
@@ -330,22 +341,10 @@ function acquisition(section: DetailSection): HTMLElement {
     if (stage) card.append(element("p", "muted", `最早阶段：${stage}`));
     acquisitionConditions(card, "前置条件", item.prerequisites);
     acquisitionConditions(card, "其他要求", item.requirements);
-    const gameVersion = text(item.game_version);
+    const gameVersion = text(item.game_version) ?? records(item.source_refs).map(source => text(source.game_version)).find(Boolean);
     if (gameVersion) card.append(element("p", "muted", `适用版本：${displayGameVersion(gameVersion)}`));
     if (item.is_repeatable === true) card.append(element("span", "detail-tag", "可重复获得"));
     if (item.is_repeatable === false) card.append(element("span", "detail-tag", "不可重复获得"));
-    const sources = records(item.source_refs);
-    if (sources.length) {
-      const disclosure = element("details", "acquisition-sources");
-      disclosure.append(element("summary", undefined, "查看此获取方式的依据"));
-      for (const source of sources) {
-        const labels = sourceSummary([source as unknown as DetailSourceReference]);
-        const version = text(source.game_version);
-        if (version) labels.push(`游戏版本 ${version}`);
-        disclosure.append(element("p", "muted", labels.join(" · ")));
-      }
-      card.append(disclosure);
-    }
     list.append(card);
   }
   shell.append(list);
@@ -427,6 +426,9 @@ function evidence(section: DetailSection): HTMLElement {
           && candidate.evidence_kind === item.evidence_kind
           && evidenceOwner(candidate) === ownerId
           && candidate.game_version === item.game_version
+          && (!item.series_id || candidate.series_id === item.series_id)
+          && JSON.stringify([...(candidate.variant_labels ?? [])].map(value => value.normalize('NFKC')).sort())
+            === JSON.stringify([...(item.variant_labels ?? [])].map(value => value.normalize('NFKC')).sort())
           && candidate.upgrade_level === item.upgrade_level
           && (candidateIndex === index || candidate.language !== item.language))
       : [{ candidate: item, candidateIndex: index }];
@@ -546,29 +548,35 @@ function renderSkillCard(item: SkillRecord, badge?: string): HTMLElement {
   return card;
 }
 
-function skill(section: DetailSection): HTMLElement {
+function noSkill(item: { name_zh?: unknown; name_en?: unknown } | null | undefined): boolean {
+  return item?.name_zh === "无战技" || item?.name_en === "No Skill";
+}
+
+function skill(section: DetailSection, entry: EntryIdentity): HTMLElement {
   const shell = sectionShell("战技", section);
   if (section.availability !== "available") return shell;
   const items = (Array.isArray(section.data?.records) ? section.data.records : []) as SkillRecord[];
   const slot = record(section.data?.active_slot) as WeaponSkillSlot | null;
   if (slot) {
     const active = element("section", "skill-slot");
-    if (slot.active_skill) active.append(renderSkillCard(slot.active_skill, "默认生效"));
-    else active.append(element("p", "muted", "当前没有可确认的默认战技。"));
-    if (slot.state === "unresolved") {
+    const hiddenDefault = ["weapon", "shield", "ammo"].includes(entry.detail_kind) && noSkill(slot.active_skill);
+    if (slot.active_skill && !hiddenDefault) active.append(renderSkillCard(slot.active_skill, "默认生效"));
+    else if (!hiddenDefault) active.append(element("p", "muted", "当前没有可确认的默认战技。"));
+    if (!hiddenDefault && slot.state === "unresolved") {
       active.append(element("p", "detail-availability detail-availability--unavailable", "战技兼容类别尚未解析，未推测候选。"));
-    } else if (!slot.is_replaceable) {
+    } else if (!hiddenDefault && !slot.is_replaceable) {
       active.append(element("p", "muted", "此武器的默认战技不可替换。"));
     }
-    shell.append(active);
-    if (slot.compatible_candidates.length) {
+    if (active.childElementCount) shell.append(active);
+    const replacements = slot.compatible_candidates.filter(item => !hiddenDefault || !noSkill(item));
+    if (replacements.length) {
       const candidates = element("section", "skill-candidates");
       candidates.append(
-        element("h3", undefined, `兼容候选（${slot.compatible_candidates.length}）`),
+        element("h3", undefined, `兼容候选（${replacements.length}）`),
         element("p", "muted", "以下战技可替换默认槽位；候选不表示已经同时装备。"),
       );
       const list = element("div", "skill-list");
-      for (const item of slot.compatible_candidates) list.append(renderSkillCard(item, "可替换候选"));
+      for (const item of replacements) list.append(renderSkillCard(item, "可替换候选"));
       candidates.append(list);
       shell.append(candidates);
     }
@@ -915,20 +923,6 @@ function unknown(section: DetailSection): HTMLElement {
   return shell;
 }
 
-function enrichmentSources(shell: HTMLElement, section: DetailSection): void {
-  for (const source of section.source_refs) {
-    if (!source.url) continue;
-    try {
-      const url = new URL(source.url);
-      if (url.protocol !== "https:") continue;
-      const link = element("a", "detail-source-link", "查看整理来源");
-      link.href = url.href;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      shell.append(link);
-    } catch { /* Invalid source URLs are not links. */ }
-  }
-}
 
 function dialogueArchive(section: DetailSection): HTMLElement {
   const shell = sectionShell("人物对白", section);
@@ -969,7 +963,6 @@ function biography(section: DetailSection): HTMLElement {
     }
     shell.append(details);
   }
-  enrichmentSources(shell, section);
   return shell;
 }
 
@@ -1018,7 +1011,6 @@ function geography(section: DetailSection): HTMLElement {
     details.append(list);
     shell.append(details);
   }
-  enrichmentSources(shell, section);
   return shell;
 }
 
@@ -1030,10 +1022,10 @@ export function renderSameNameConfigurations(peers: SameNameConfiguration[], sel
   const list = element("ul", "configuration-peers");
   for (const peer of peers) {
     const item = element("li");
-    const link = element("a", "text-link", weaponTypeLabel(peer.hint.weapon_type) ?? peer.name);
+    const link = element("a", "text-link", peer.name);
     link.href = entryHash(peer.entity_id);
     if (peer.entity_id === selected) { link.setAttribute("aria-current", "page"); link.textContent += "（当前）"; }
-    item.append(link, element("span", "muted", peer.hint.weight == null ? "重量待核验" : `重量 ${peer.hint.weight}`));
+    item.append(link, element("span", "muted", [weaponTypeLabel(peer.hint.weapon_type), peer.hint.weight == null ? "" : `重量 ${peer.hint.weight}`].filter(Boolean).join(" · ")));
     const values = peer.stat?.attack_power ?? peer.stat?.damage_types;
     const attack = values ? Object.entries(values).filter(([key]) => key in MECHANIC_LABELS)
       .map(([key, value]) => `${MECHANIC_LABELS[key]} ${typeof value === "number" ? Math.floor(value) : "待核验"}`).join(" / ") : "待核验";
@@ -1082,14 +1074,27 @@ export function renderDetailSection(section: DetailSection, entry: EntryIdentity
   return disclosure;
 }
 
-export function sourceSummary(sources: DetailSourceReference[]): string[] {
-  const labels = new Set<string>();
-  for (const source of sources) {
-    if (source.kind === "opinion") labels.add("社区整理");
-    else if (source.url) labels.add("公开资料");
-    else labels.add("游戏资料");
-    if (source.license) labels.add(`许可：${source.license}`);
-    if (source.usage_restrictions) labels.add("使用范围受限");
+export function hasDetailContent(section: DetailSection, entry: EntryIdentity): boolean {
+  if (["no_data", "not_applicable", "empty"].includes(section.availability)) return false;
+  if (!["available", "partial"].includes(section.availability)) return true;
+  const data = section.data;
+  if (!data) return false;
+  if (section.kind === "acquisition") return records(data.records).some(usefulAcquisition);
+  if (section.kind === "geography") return [data.links, data.positions, data.map_images].some(value => Array.isArray(value) && value.length > 0) || Boolean(data.map_image);
+  if (section.kind === "material") return Boolean(text(data.category) && !["material", "item", "consumable"].includes(String(data.category)));
+  if (section.kind === "location") return Boolean(text(data.description));
+  if (section.kind === "dialogue_archive") return records(data.conversations).some(row => text(row.scene_title) && !row.guide_stage_id);
+  if (section.kind === "skill" && ["weapon", "shield", "ammo"].includes(entry.detail_kind)) {
+    const active = record(record(data.active_slot)?.active_skill);
+    if (noSkill(active)) return records(record(data.active_slot)?.compatible_candidates).some(item => !noSkill(item));
   }
-  return [...labels];
+  const ignored = new Set(["source_refs", "context", "available_contexts", "equipment_type", "spell_type", "coverage_note", "category"]);
+  const actual = (value: unknown): boolean => {
+    if (typeof value === "number") return Number.isFinite(value);
+    if (typeof value === "string") return Boolean(value.trim());
+    if (Array.isArray(value)) return value.some(actual);
+    const object = record(value);
+    return Boolean(object && Object.entries(object).some(([key, child]) => !ignored.has(key) && actual(child)));
+  };
+  return actual(data);
 }

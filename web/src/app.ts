@@ -141,6 +141,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   const searchCache = new SearchCache();
   let lastSearchHash = "#/search";
   let lastSearchPosition: SearchPosition | null = null;
+  const datasetSearchPositions = new Map<string, { hash: string; position: SearchPosition | null }>();
   let renderedKey = "";
   let navigationId = typeof history.state?.p10Navigation === "number" ? history.state.p10Navigation : 0;
   const oldScrollRestoration = history.scrollRestoration;
@@ -154,6 +155,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   const render = (): void => {
     const dataset = new URLSearchParams(location.search).get("dataset") ?? "eldenring";
     if (typeof api.setDataset === "function" && api.datasetId !== dataset) {
+      datasetSearchPositions.set(api.datasetId, { hash: lastSearchHash, position: lastSearchPosition });
       disposePage?.(); disposeRandom?.();
       settings.dispose(); settingsHost.replaceChildren(); settingsListeners.clear();
       try { api.setDataset(dataset); } catch {
@@ -162,7 +164,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         return;
       }
       searchCache.clear();
-      lastSearchHash = "#/search"; lastSearchPosition = null;
+      const savedSearch = datasetSearchPositions.get(dataset);
+      lastSearchHash = savedSearch?.hash ?? "#/search"; lastSearchPosition = savedSearch?.position ?? null;
       settings = makeSettings();
     }
     const key = `${location.search}|${location.hash}|${history.state?.p10Navigation ?? ""}`;
@@ -180,6 +183,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     root.replaceChildren();
 
     const shell = element("div", "app-shell");
+    if (route.kind === "search") shell.classList.add("app-shell--search");
     const header = element("header", "site-header");
     const brand = element("a", "brand");
     brand.href = "#/search";
@@ -191,14 +195,19 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     nav.append(
       navLink("#/search", "搜索", route.kind === "search"),
       navLink("#/integrations", "问答", route.kind === "integrations"),
-      navLink("#/feedback", "反馈", route.kind === "feedback"),
     );
 
     const service = element("span", "service-chip", "检查服务…");
     service.dataset.status = "loading";
     header.append(brand, nav, service);
     const datasetHost = element("div", "dataset-selector-host");
-    header.append(datasetHost, settingsHost);
+    const tools = element("nav", "auxiliary-tools");
+    tools.setAttribute("aria-label", "辅助功能");
+    const datasetMenu = element("details", "dataset-menu");
+    datasetMenu.append(element("summary", "auxiliary-button", "数据集"), datasetHost);
+    const exploration = element("div", "random-exploration");
+    const feedback = element("a", "auxiliary-button", "反馈"); feedback.href = "#/feedback";
+    tools.append(datasetMenu, exploration, feedback, settingsHost);
     updateDatasetSelector(datasetHost);
 
     const main = element("main", "main-content");
@@ -215,34 +224,19 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       element("p", "lede", title.lede),
     );
 
-    if (route.kind === "entry" || route.kind === "search") {
-      if (route.kind === "entry") {
-        hero.replaceChildren();
-        hero.classList.add("hero--entry");
-      }
-      const exploration = element("div", "random-exploration");
-      disposeRandom = mountRandomEntry(exploration, api, route.kind === "entry" ? route.entityId : undefined, (id) => {
-        history.pushState({ p10Navigation: ++navigationId }, "",
-          `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
-        render();
-        root.querySelector<HTMLElement>("#main-content")?.focus();
-      });
-      hero.append(exploration);
-      void api.diagnostics().then((diagnostics) => {
-        if (disposed || !exploration.isConnected) return;
-        if (diagnostics.capabilities.random_entry === false) {
-          if (route.kind === "entry") {
-            exploration.hidden = true;
-            disposeRandom?.();
-          } else {
-            const button = exploration.querySelector("button");
-            if (button) button.disabled = true;
-            const status = exploration.querySelector('[role="status"]');
-            if (status) status.textContent = "随机探索暂未启用。";
-          }
-        }
-      }).catch(() => { /* The button reports API errors when clicked. */ });
+    if (route.kind === "entry") {
+      hero.replaceChildren(); hero.classList.add("hero--entry");
     }
+    disposeRandom = mountRandomEntry(exploration, api, route.kind === "entry" ? route.entityId : undefined, (id) => {
+      history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
+      render(); root.querySelector<HTMLElement>("#main-content")?.focus();
+    });
+    void api.diagnostics().then(diagnostics => {
+      if (disposed || !exploration.isConnected || diagnostics.capabilities.random_entry !== false) return;
+      const button = exploration.querySelector("button"); if (button) button.disabled = true;
+      const status = exploration.querySelector('[role="status"]'); if (status) status.textContent = "随机探索暂未启用。";
+      if (route.kind === "entry") exploration.hidden = true;
+    }).catch(() => { /* A clicked random button reports connectivity errors. */ });
 
     const content = element("section", "content-panel");
     content.setAttribute("aria-label", "页面内容");
@@ -266,6 +260,13 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         },
       });
       if (route.query.get("fixture") === "states") renderStateFixtures(content);
+    } else if (route.kind === "entry" && history.state?.p10EntryDataset && history.state.p10EntryDataset !== dataset) {
+      const panel = createStatePanel({ kind: "empty", title: "此数据集没有对应词条",
+        message: "两套资料没有可靠的对应关系。你可以浏览当前数据集，或切回原数据集继续阅读。",
+        action: { label: "浏览当前数据集", href: "#/search" } });
+      const back = element("button", "button button--secondary", "切回原数据集"); back.type = "button";
+      back.onclick = () => switchDataset(history.state.p10EntryDataset);
+      panel.append(back); content.append(panel);
     } else if (route.kind === "entry") {
       let entryUrl = location.hash;
       disposePage = mountEntryDetailPage(content, {
@@ -324,7 +325,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     main.append(hero, content);
 
     shell.append(header, main);
-    root.append(shell);
+    root.append(shell, tools);
     if (route.kind === "integrations" && route.query.get("settings") === "1") settings.open("api");
 
     void api.health().then(
@@ -340,6 +341,16 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       },
     );
   };
+
+  function switchDataset(value: string): void {
+    const route = resolveRoute(location.hash).route;
+    const query = new URLSearchParams(location.search);
+    if (value === "eldenring") query.delete("dataset"); else query.set("dataset", value);
+    const suffix = query.size ? `?${query}` : "";
+    const origin = route.kind === "entry" ? history.state?.p10EntryDataset ?? api.datasetId ?? "eldenring" : undefined;
+    history.pushState({ p10Navigation: ++navigationId, ...(origin ? { p10EntryDataset: origin } : {}) }, "", `${location.pathname}${suffix}${location.hash}`);
+    render();
+  }
 
   let datasetChoices: { id: string; label: string; available: boolean }[] = [];
   function updateDatasetSelector(host: HTMLElement): void {
@@ -358,13 +369,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       option.selected = choice.id === (api.datasetId ?? "eldenring");
       select.append(option);
     }
-    select.addEventListener("change", () => {
-      const query = new URLSearchParams(location.search);
-      if (select.value === "eldenring") query.delete("dataset"); else query.set("dataset", select.value);
-      const suffix = query.size ? `?${query}` : "";
-      history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${suffix}#/search`);
-      render();
-    });
+    select.addEventListener("change", () => switchDataset(select.value));
     label.append(select); host.append(label);
   }
 

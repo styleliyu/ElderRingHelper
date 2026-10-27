@@ -139,6 +139,10 @@ export interface SearchRequest {
   filters?: Record<string, string | number | null | undefined>;
   cursor?: string | null;
   catalog_filters?: {
+    numeric_conditions?: NumericCondition[];
+    subcategories?: string[];
+    armor_slots?: string[];
+    place_regions?: string[];
     weapon_types?: string[];
     effects?: string[];
     effect_match?: "any" | "all";
@@ -146,6 +150,13 @@ export interface SearchRequest {
     acquisition_types?: string[];
     factions?: string[];
   };
+}
+
+export interface NumericCondition {
+  field: string;
+  operator: "gt" | "lt" | "eq" | "between";
+  value: number;
+  upper?: number;
 }
 
 export interface SourceReference {
@@ -177,6 +188,9 @@ export interface SameNameConfiguration {
 }
 
 export interface SearchResult {
+  name_en?: string | null;
+  article_entity_id?: string | null;
+  article_name?: string | null;
   equipment_hint?: EquipmentHint | null;
   image?: EntryImage | null;
   preview?: { text: string; evidence_ids: string[]; kind: "description" | "effect" | "context" } | null;
@@ -546,6 +560,8 @@ export interface EntryDetailResponse {
     source_refs: DetailSourceReference[];
   } | null;
   same_name_configurations?: SameNameConfiguration[];
+  remembrance_rewards?: { entity_id: string; name_zh?: string | null; name_en?: string | null;
+    requirements?: unknown; source_refs: DetailSourceReference[]; note?: string | null }[];
   reinforcement?: {
     canonical_entity_id: string;
     selected_level: number;

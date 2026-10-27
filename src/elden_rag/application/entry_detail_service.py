@@ -16,6 +16,8 @@ import unicodedata
 from typing import Any, ClassVar
 from urllib.parse import quote
 
+from elden_rag.domain.text_sources import native_text_prefix
+
 from elden_rag.domain.entry_detail import (
     BiographySection,
     DialogueArchiveSection,
@@ -76,6 +78,7 @@ from elden_rag.domain.entry_detail import (
     ReinforcementData,
     ReinforcementVariant,
     SameNameConfiguration,
+    RemembranceReward,
     EquipmentHint,
     WeaponAffinities,
     WeaponAffinityVariant,
@@ -577,6 +580,7 @@ class EntryDetailService:
             reinforcement=reinforcement,
             weapon_affinities=self._weapon_affinities(entity),
             same_name_configurations=self._same_name_configurations(entity),
+            remembrance_rewards=self._remembrance_rewards(request.entity_id),
         )
 
     def _weapon_affinities(self, entity: Mapping[str, Any]) -> WeaponAffinities | None:
@@ -595,6 +599,26 @@ class EntryDetailService:
             variants=tuple(WeaponAffinityVariant(entity_id=row["entity_id"],
                 label="普通" if row.get("identity_primary") else str(row["form_id"]).removeprefix("affinity:")) for row in ordered),
             source_refs=self._sources_for_rows(ordered))
+
+    def _remembrance_rewards(self, entity_id: str) -> tuple[RemembranceReward, ...]:
+        repository = self.search_service.repository
+        reader = getattr(repository, 'remembrance_rewards', None)
+        if self.is_public_profile or reader is None:
+            return ()
+        rows = reader(entity_id)
+        rewards = []
+        seen = set()
+        for row in rows:
+            target = repository.get_entity(row['entity_id'])
+            if target is None or target['entity_id'] in seen:
+                continue
+            seen.add(target['entity_id'])
+            rewards.append(RemembranceReward(entity_id=target['entity_id'],
+                name_zh=target.get('name_zh'), name_en=target.get('name_en'),
+                requirements=self._structured_value(row, 'requirements'), source_refs=self._sources_for_rows((row,)),
+                note='来自法魂自身的交换材料配置；实际商店开放和触发条件尚未核验。'
+                if 'convergence_parameter_configuration' in (row.get('source_tags') or ()) else None))
+        return tuple(rewards)
 
     def _same_name_configurations(self, entity: Mapping[str, Any]) -> tuple[SameNameConfiguration, ...]:
         if (self.is_public_profile or entity.get("entity_type") not in {"weapon", "shield"}
@@ -1737,6 +1761,16 @@ class EntryDetailService:
         items = self._deduplicate_evidence_items(
             tuple(self._evidence_item(row, entry) for row in rows)
         )
+        repository = getattr(self.search_service, "repository", None)
+        owner_ids = {item.related_entities[0].entity_id for item in items if item.related_entities}
+        identities = {}
+        if repository is not None and hasattr(repository, "get_entity"):
+            for owner_id in owner_ids:
+                entity = repository.get_entity(owner_id) or {}
+                identity = str(entity.get("identity_id") or "")
+                if identity.startswith("er:identity:entry:"):
+                    identities[owner_id] = identity
+        items = self._merge_display_evidence(items, identities)
         items = tuple(
             sorted(
                 items,
@@ -2005,7 +2039,7 @@ class EntryDetailService:
         raw_sources = () if self.is_public_profile else self._source_refs(row)
         text = self._safe_text(row.get("text"))
         related = self._evidence_related_entities(row, entry)
-        owner = self._evidence_owner(text, related)
+        owner = self._source_evidence_owner(row) or self._evidence_owner(text, related)
         if owner is not None:
             owner = owner.model_copy(
                 update={
@@ -2050,6 +2084,12 @@ class EntryDetailService:
             title += "（英文）"
         structured_fact = self._safe_mapping(row.get("structured_fact"))
         upgrade_level = (structured_fact or {}).get("upgrade_level", row.get("upgrade_level"))
+        series_tables = sorted({re.sub(r'_dlc0[12]$', '', part.removesuffix('.fmg'))
+                                for source in self._raw_source_mappings(row)
+                                if native_text_prefix(str(source.get('table') or ''))
+                                for part in str(source['table']).split('+')})
+        series_prefixes = {native_text_prefix(table) for table in series_tables}
+        series_key = ('bundle:' + next(iter(series_prefixes))) if len(series_tables) > 1 and len(series_prefixes) == 1 else 'text:' + '|'.join(series_tables)
         return EvidenceItem(
             evidence_id=evidence_id,
             evidence_type=evidence_type,
@@ -2075,7 +2115,7 @@ class EntryDetailService:
                 else self._safe_text(row.get("entity_id")) if evidence_type != "chunk"
                 else None
             ),
-            series_id=self._safe_text(row.get("series_id")),
+            series_id=self._safe_text(row.get("series_id")) or (series_key if series_tables else None),
             upgrade_level=upgrade_level if type(upgrade_level) is int else None,
         )
 
@@ -2125,6 +2165,21 @@ class EntryDetailService:
                 )
             )
         return tuple(result)
+
+    def _source_evidence_owner(self, row: Mapping[str, Any]) -> EvidenceRelatedEntity | None:
+        ids = set()
+        for source in self._raw_source_mappings(row):
+            prefix = native_text_prefix(str(source.get('table') or ''))
+            if prefix:
+                ids.update(f'er:{prefix}:{key}' for key in source.get('record_ids', ()) if str(key).isdigit())
+        repository = getattr(self.search_service, 'repository', None)
+        if len(ids) != 1 or repository is None or not hasattr(repository, 'get_entity'):
+            return None
+        entity = repository.get_entity(next(iter(ids)))
+        if entity is None:
+            return None
+        return EvidenceRelatedEntity(entity_id=entity['entity_id'], entity_type=entity.get('entity_type'),
+                                     name_zh=entity.get('name_zh'), name_en=entity.get('name_en'), role='证据所属词条')
 
     @classmethod
     def _evidence_owner(
@@ -2258,6 +2313,20 @@ class EntryDetailService:
         )
         if "TalkMsg" in tables:
             return "对话片段"
+        if any(marker in tables for marker in ('EquipParam', 'ReinforceParam', 'SpEffectParam', 'NpcParam')) and not any(
+            native_text_prefix(str(source.get('table') or '')) for source in cls._raw_source_mappings(row)
+        ):
+            return '数值资料'
+        if owner is not None and owner.entity_type in cls._ITEM_LIKE_TYPES and any(
+            native_text_prefix(str(source.get('table') or ''))
+            for source in cls._raw_source_mappings(row)
+        ):
+            return "物品说明"
+        if owner is not None and owner.entity_type == 'character' and any(
+            native_text_prefix(str(source.get('table') or '')) == 'npc'
+            for source in cls._raw_source_mappings(row)
+        ):
+            return '人物说明'
         if any(
             marker in tables
             for marker in (
@@ -2334,6 +2403,59 @@ class EntryDetailService:
         return ()
 
     @classmethod
+    def _display_prose_body(cls, item: EvidenceItem, owner: EvidenceRelatedEntity, *, same_source: bool = False) -> str:
+        lines = (item.text or '').strip().splitlines()
+        names = {name.strip() for name in (owner.name_zh, owner.name_en) if name}
+        heading = lines[0].strip() if lines else ''
+        proven_heading = heading in names or bool(item.variant_labels) and any(
+            re.fullmatch(re.escape(name) + r'\s*[+＋][0-9０-９]+', heading) for name in names)
+        if same_source and owner.entity_type in {'weapon', 'shield'}:
+            proven_heading |= any(heading == label + name for label in item.variant_labels for name in names)
+        if len(lines) > 1 and proven_heading:
+            lines = lines[1:]
+        return ' '.join(unicodedata.normalize('NFKC', '\n'.join(lines)).split())
+
+    @classmethod
+    def _merge_display_evidence(
+        cls, items: tuple[EvidenceItem, ...], identities: Mapping[str, str],
+    ) -> tuple[EvidenceItem, ...]:
+        """Collapse identical prose inside an explicit identity, keeping sources.
+
+        Numeric facts and dialogue retain their full contexts. Only a proven
+        owner's exact heading may be removed when comparing prose bodies.
+        """
+        result: list[EvidenceItem] = []
+        indexes: dict[tuple[str, ...], int] = {}
+        for item in items:
+            owner = item.related_entities[0] if item.related_entities else None
+            if (item.complete_text or item.evidence_type != "chunk" or item.structured_fact
+                    or item.evidence_kind not in {"物品说明", "人物说明", "游戏内文本"}
+                    or owner is None or owner.role not in {"当前词条", "证据所属词条"}):
+                result.append(item)
+                continue
+            body = cls._display_prose_body(item, owner)
+            if not body:
+                result.append(item)
+                continue
+            identity = owner.entity_id if owner.entity_type in {'character', 'boss', 'creature', 'npc'} else identities.get(owner.entity_id, owner.entity_id)
+            key = (identity, item.language,
+                   item.evidence_kind or "", item.game_version or "", body)
+            if key not in indexes:
+                indexes[key] = len(result); result.append(item); continue
+            index = indexes[key]
+            current = result[index]
+            representative = item if owner.role == '当前词条' and current.related_entities[0].role != '当前词条' else current
+            levels = tuple(f"强化 +{value}" for value in (current.upgrade_level, item.upgrade_level) if value is not None)
+            result[index] = representative.model_copy(update={
+                "source_refs": tuple(dict.fromkeys((*current.source_refs, *item.source_refs))),
+                "variant_labels": tuple(dict.fromkeys((*current.variant_labels, *item.variant_labels, *levels))),
+                "related_entities": tuple(dict.fromkeys((*representative.related_entities, *current.related_entities, *item.related_entities))),
+                "upgrade_level": current.upgrade_level if current.upgrade_level == item.upgrade_level else None,
+                "merged_evidence_count": current.merged_evidence_count + item.merged_evidence_count,
+            })
+        return tuple(result)
+
+    @classmethod
     def _deduplicate_evidence_items(
         cls, items: tuple[EvidenceItem, ...]
     ) -> tuple[EvidenceItem, ...]:
@@ -2370,11 +2492,7 @@ class EntryDetailService:
         owner = item.related_entities[0] if item.related_entities else None
         if owner is None or owner.role not in {"当前词条", "证据所属词条"}:
             return None
-        lines = [line.strip() for line in (item.text or "").splitlines() if line.strip()]
-        if not lines:
-            return None
-        body = " ".join(lines[1:] if len(lines) > 1 else lines)
-        body_key = cls._alias_key(body)
+        body_key = cls._display_prose_body(item, owner, same_source=True)
         if not body_key:
             return None
         return (
@@ -2566,6 +2684,12 @@ class EntryDetailService:
         if value is None:
             return None
         source_id = cls._safe_text(value.get("source_id"))
+        if not source_id and value.get("dataset") and value.get("file"):
+            # Chunk provenance uses the original document-source schema, not
+            # the P0 source_ref schema. Keep every language/table/record anchor.
+            records = value.get("record_ids") or ()
+            source_id = ':'.join((str(value['dataset']), str(value['file']),
+                                  str(value.get('table') or ''), ','.join(map(str, records))))
         if not source_id:
             return None
         kind = cls._text(value.get("kind"))

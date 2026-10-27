@@ -11,9 +11,11 @@ import struct
 from typing import Callable, Any
 
 from elden_rag.domain.p0 import Acquisition, SourceRef
+from elden_rag.domain.item_categories import item_category
 
 LOT_TYPES = {1: "goods", 2: "weapon", 3: "protector", 4: "accessory", 5: "gem"}
 SHOP_TYPES = {0: "weapon", 1: "protector", 2: "accessory", 3: "goods", 4: "gem"}
+MATERIAL_TYPES = {0: "weapon", 1: "protector", 2: "accessory", 4: "goods", 8: "gem"}
 
 
 def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisition], list[dict]]:
@@ -182,8 +184,38 @@ def acquisition_records(entities: list, tables: dict, treasures: list, param_ref
         if target not in catalog or row.values.get("setNum",0) <= 0 or row.values.get("sellQuantity",0) == 0:
             continue
         requirements=[]
+        refs = [param_ref('ShopLineupParam', key)]
+        material_id = str(row.values.get('mtrlId', -1))
+        material_table = tables.get('EquipMtrlSetParam')
+        material = material_table.rows.get(material_id) if material_table else None
+        exchange = []
+        valid_material = material is not None
+        if material is not None:
+            for slot in range(1, 7):
+                suffix = f'{slot:02}'
+                item_id = material.values.get('materialId' + suffix, -1)
+                if item_id == -1:
+                    continue
+                prefix = MATERIAL_TYPES.get(material.values.get('materialCate' + suffix))
+                eid = f'er:{prefix}:{item_id}'
+                quantity = material.values.get('itemNum' + suffix)
+                if eid not in catalog or type(quantity) is not int or quantity <= 0:
+                    valid_material = False
+                    break
+                item = catalog[eid]
+                exchange.append({'entity_id': eid, 'quantity': quantity,
+                    'summary_zh': f'交换材料：{item.name_zh or item.name_en} × {quantity}',
+                    'evidence_id': f'EquipMtrlSetParam:{material_id}:{slot}'})
+        if valid_material and exchange:
+            requirements.extend(exchange)
+            refs.append(param_ref('EquipMtrlSetParam', material_id))
+        elif material is not None:
+            issues.append({'kind': 'shop_material_unresolved', 'shop_id': key, 'material_id': material_id})
         if row.values.get("costType")==0 and isinstance(row.values.get("value"),int) and row.values["value"]>=0:
             requirements.append({"summary_zh":f"配置基础标价 {row.values['value']} 卢恩；价格修正和交换材料尚未核验。"})
-        record(f"convergence:shop:{key}",target,"merchant",key,[param_ref("ShopLineupParam",key)],
-            "商店条目配置；尚未确认实际开放的商店、人物、地点和交易条件。",requirements)
+        remembrance = bool(valid_material and exchange and all(
+            item_category(catalog[item['entity_id']].model_dump()) == 'items.remembrances' for item in exchange))
+        record(f"convergence:shop:{key}", target, 'remembrance_exchange' if remembrance else 'merchant', key, refs,
+            '参数记录了这些物品的交换材料；实际开放的商店、地点和触发条件尚未核验。' if remembrance else
+            "商店条目配置；尚未确认实际开放的商店、人物、地点和交易条件。", requirements)
     return result, issues

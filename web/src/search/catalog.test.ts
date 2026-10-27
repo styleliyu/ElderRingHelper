@@ -2,14 +2,17 @@ import { describe, expect, it, vi } from "vitest";
 import { mountSearchPage } from "./page";
 import { fixtureSearchResponse } from "../api/fixtures";
 import { parseSearchState, searchHash } from "./state";
+import type { CatalogResponse } from "./catalog";
+import type { ApiClient } from "../api/client";
 
-const response = { total: 61, offset: 0, limit: 30,
+const response: CatalogResponse = { total: 61, offset: 0, limit: 30,
   items: [{ id: "er:weapon:1", name: "测试武器", type: "weapon", dlc: 0 }],
   facets: { types: [{ value: "weapon", count: 406 }], effects: [{ value: "bleed", count: 61 }],
     regions: [{ value: "Caelid", count: 24 }] } };
 
 function mount(query = "", data = response) {
   const root = document.createElement("div");
+  document.body.append(root);
   const api = { catalog: vi.fn().mockResolvedValue(data), search: vi.fn().mockImplementation(async body => fixtureSearchResponse(body)) };
   const navigate = vi.fn();
   const dispose = mountSearchPage(root, { api, query: new URLSearchParams(query), navigate, currentUrl: () => "" });
@@ -17,7 +20,93 @@ function mount(query = "", data = response) {
 }
 
 describe("unified browsing and search", () => {
-  it("opens facets for selected categories and clears inapplicable conditions when deselected", async () => {
+  it("retains the scrolled weapon list and focused choice while results update", async () => {
+    const data = { ...response, facets: { ...response.facets, weapon_types: Array.from({ length: 40 }, (_, i) => ({ value: String(i + 1), count: 1 })) } };
+    const view = mount("category=weapons&type=weapon", data);
+    await vi.waitFor(() => expect(view.root.querySelector('[name=weapon_types]')).not.toBeNull());
+    const panel = view.root.querySelector<HTMLElement>('.search-filters')!;
+    const options = view.root.querySelector<HTMLElement>('[name=weapon_types]')!.closest('.catalog-options')!;
+    const choice = options.querySelector<HTMLInputElement>('input[value="40"]')!;
+    panel.scrollTop = 180; options.scrollTop = 240; choice.focus(); choice.click();
+    await vi.waitFor(() => expect(view.api.catalog).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(view.root.querySelector('.search-results')?.getAttribute('aria-busy')).toBe('false'));
+    expect(view.root.querySelector('[name=weapon_types][value="40"]')).toBe(choice);
+    expect(choice.checked).toBe(true);
+    expect(document.activeElement).toBe(choice);
+    expect(options.scrollTop).toBe(240);
+    expect(panel.scrollTop).toBe(180);
+    view.dispose();
+  });
+
+  it("jumps within the selected range and rejects out-of-range or fractional pages", async () => {
+    const view = mount('type=weapon&effects=bleed&scope=base');
+    await vi.waitFor(() => expect(view.root.querySelector('.catalog-page-jump input')).not.toBeNull());
+    view.api.catalog.mockImplementation(async body => ({ ...response, offset: body.offset }));
+    const jump = (): HTMLInputElement => view.root.querySelector('.catalog-page-jump input')!;
+    const go = (): HTMLButtonElement => [...view.root.querySelectorAll<HTMLButtonElement>('.catalog-pagination button')].find(button => button.textContent === '跳转')!;
+    const before = view.api.catalog.mock.calls.length;
+    for (const value of ['0', '4', '1.5', '']) { jump().value = value; go().click(); }
+    expect(view.api.catalog).toHaveBeenCalledTimes(before);
+    jump().value = '3'; go().click();
+    await vi.waitFor(() => expect(view.root.querySelector('.catalog-page-status')?.textContent).toBe('第 3 页，共 3 页'));
+    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ offset: 60, effects: ['bleed'], scope: 'base', types: ['weapon'] });
+    jump().value = '2'; jump().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await vi.waitFor(() => expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ offset: 30 }));
+    view.dispose();
+  });
+  it("cancels old category requests immediately and ignores stale errors and completion", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const requests: { signal: AbortSignal; resolve: (data: unknown) => void; reject: (error: Error) => void }[] = [];
+    const api = { catalog: vi.fn((_body, signal) => new Promise((resolve, reject) => requests.push({ signal, resolve, reject }))), search: vi.fn() };
+    const dispose = mountSearchPage(root, { api: api as unknown as ApiClient, query: new URLSearchParams(), navigate: vi.fn(), currentUrl: () => "" });
+    root.querySelector<HTMLInputElement>('[name=category][value=weapons]')!.click();
+    expect(requests).toHaveLength(2);
+    expect(requests[0]!.signal.aborted).toBe(true);
+    expect(requests[1]!.signal.aborted).toBe(false);
+    requests[1]!.resolve({ ...response, total: 7 });
+    await vi.waitFor(() => expect(root.querySelector(".search-results h2")?.textContent).toBe("共 7 个词条"));
+    requests[0]!.reject(new Error("stale"));
+    await Promise.resolve();
+    expect(root.querySelector(".search-results h2")?.textContent).toBe("共 7 个词条");
+    expect(root.querySelector(".search-results")?.getAttribute("aria-busy")).toBe("false");
+    dispose();
+  });
+
+  it("debounces complete numeric rows and leaves unsubmitted search words alone", async () => {
+    const view = mount("", { ...response, numeric_fields: { weapon: ["requirements.strength", "weight"] } } as typeof response);
+    await vi.waitFor(() => expect(view.root.querySelector(".catalog-results")).not.toBeNull());
+    view.root.querySelector<HTMLInputElement>('[name=category][value=weapons]')!.click();
+    await vi.waitFor(() => expect(view.root.querySelector(".numeric-shortcuts button")).not.toBeNull());
+    const shortcuts = [...view.root.querySelectorAll<HTMLButtonElement>(".numeric-shortcuts button")];
+    expect(shortcuts.map(button => button.textContent)).toEqual(["力量需求", "重量"]);
+    view.root.querySelector<HTMLInputElement>('[name=query]')!.value = "还没提交";
+    shortcuts[0]!.click();
+    const input = view.root.querySelector<HTMLInputElement>('[name=numeric_value]')!;
+    input.value = "10"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    const before = view.api.catalog.mock.calls.length;
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(view.api.catalog).toHaveBeenCalledTimes(before);
+    await vi.waitFor(() => expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ query: "", numeric_conditions: [
+      { field: "requirements.strength", operator: "gt", value: 10 },
+    ] }));
+    expect(view.api.search).not.toHaveBeenCalled();
+    view.dispose();
+  });
+
+  it("opens only the next item category and filters a selected parent before the leaf", async () => {
+    const data = { ...response, facets: { subcategories: [{ value: "items.crafting.animals", count: 4 }] },
+      category_labels: { "items.crafting": "制作材料", "items.crafting.animals": "动物素材" } };
+    const view = mount("", data as unknown as typeof response);
+    await vi.waitFor(() => expect(view.root.querySelector(".catalog-results")).not.toBeNull());
+    view.root.querySelector<HTMLInputElement>('[name=category][value=items]')!.click();
+    expect(view.root.querySelector('[value="items.crafting.animals"]')).toBeNull();
+    view.root.querySelector<HTMLInputElement>('[value="items.crafting"]')!.click();
+    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ subcategories: ["items.crafting"] });
+    expect(view.root.querySelector('[value="items.crafting.animals"]')).not.toBeNull();
+    view.dispose();
+  });
+  it("selects one category, refreshes immediately and removes the previous category's facets", async () => {
     const data = { ...response, facets: { ...response.facets,
       weapon_types: [{ value: "5", count: 20 }], factions: [{ value: "ranni", label: "菈妮一方", count: 5 }] } };
     const view = mount("", data);
@@ -28,58 +117,58 @@ describe("unified browsing and search", () => {
     const faction = form.querySelector<HTMLInputElement>("[name=factions]")!;
     expect(weaponTypes.closest("details")!.hidden).toBe(true);
     expect(faction.closest("details")!.hidden).toBe(true);
-    const weapon = form.querySelector<HTMLInputElement>('[data-entity-types="weapon"]')!;
+    const weapon = form.querySelector<HTMLInputElement>('[name=category][value=weapons]')!;
     weapon.click();
-    expect(weaponTypes.closest("details")!.open).toBe(true);
-    expect(weaponTypes.closest("details")!.hidden).toBe(false);
-    expect(faction.closest("details")!.hidden).toBe(true);
+    expect(form.querySelector("[name=weapon_types]")!.closest("details")!.open).toBe(true);
+    expect(form.querySelector("[name=weapon_types]")!.closest("details")!.hidden).toBe(false);
+    expect(form.querySelector("[name=factions]")!.closest("details")!.hidden).toBe(true);
     const effect = form.querySelector<HTMLInputElement>("[name=effects]")!;
     effect.click();
     expect(view.root.textContent).toContain("出血 ×");
-    form.querySelector<HTMLInputElement>('[data-entity-types="character"]')!.click();
-    expect(faction.closest("details")!.hidden).toBe(false);
-    expect(faction.closest("details")!.open).toBe(true);
-    faction.click();
-    weapon.click();
-    expect(effect.checked).toBe(false);
-    expect(effect.disabled).toBe(true);
+    form.querySelector<HTMLInputElement>('[name=category][value=characters]')!.click();
+    expect(form.querySelector("[name=factions]")!.closest("details")!.hidden).toBe(false);
+    expect(form.querySelector("[name=factions]")!.closest("details")!.open).toBe(true);
+    form.querySelector<HTMLInputElement>("[name=factions]")!.click();
+    expect(form.querySelector<HTMLInputElement>("[name=effects]")!.checked).toBe(false);
+    expect(form.querySelector<HTMLInputElement>("[name=effects]")!.disabled).toBe(true);
+    expect(form.querySelectorAll('[name=category]:checked')).toHaveLength(1);
     expect(view.root.querySelector(".selected-filters")!.textContent).not.toContain("出血");
-    form.dispatchEvent(new Event("submit", { cancelable: true }));
-    await vi.waitFor(() => expect(view.api.catalog).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ factions: ["ranni"] }));
     expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ types: ["character"], factions: ["ranni"] });
     expect(view.api.catalog.mock.calls.at(-1)![0]).not.toHaveProperty("effects");
     form.reset();
-    expect(form.querySelector<HTMLInputElement>('[data-entity-types="character"]')!.checked).toBe(false);
+    expect(form.querySelector<HTMLInputElement>('[name=category][value=characters]')!.checked).toBe(false);
     expect(form.querySelector<HTMLInputElement>("[name=factions]")!.closest("details")!.hidden).toBe(true);
     view.dispose();
     view.root.remove();
   });
 
   it("lists the complete range without a keyword and keeps one search form", async () => {
-    const view = mount("types=weapon&scope=base");
+    const view = mount("types=weapon&scope=base", { ...response, items: [{ ...response.items[0]!, name_en: "Test Weapon" }] });
     await vi.waitFor(() => expect(view.root.textContent).toContain("共 61 个词条"));
     expect(view.api.catalog.mock.calls[0]![0]).toMatchObject({ query: "", types: ["weapon"], scope: "base" });
     expect(view.api.search).not.toHaveBeenCalled();
     expect(view.root.querySelectorAll("form")).toHaveLength(1);
     expect(view.root.querySelector(".catalog-results a")?.getAttribute("href")).toContain("er%3Aweapon%3A1");
+    expect(view.root.querySelector('.catalog-result-name .result-name-en')?.textContent).toBe('Test Weapon');
     view.dispose();
   });
 
   it("keeps detailed scope when adding and clearing a keyword, and resets the page", async () => {
-    const view = mount("type=weapon&effects=bleed&regions=Caelid&offset=30");
+    const view = mount("type=weapon&effects=bleed&offset=30");
     await vi.waitFor(() => expect(view.root.querySelector(".catalog-results")).not.toBeNull());
     const form = view.root.querySelector("form")!;
     const input = form.querySelector<HTMLInputElement>("[name=query]")!;
     input.value = "出血的刀";
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(view.api.search).toHaveBeenCalledTimes(1));
-    expect(view.api.search.mock.calls[0]![0]).toMatchObject({ query: "出血的刀", entity_types: ["weapon"],
-      catalog_filters: { effects: ["bleed"], regions: ["Caelid"] } });
+    expect(view.api.search.mock.calls[0]![0]).toMatchObject({ query: "出血的刀", entity_types: ["weapon", "shield", "ammo"],
+      catalog_filters: { effects: ["bleed"] } });
     expect(view.navigate.mock.calls.at(-1)![0]).not.toContain("offset=");
     input.value = "";
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(view.api.catalog).toHaveBeenCalledTimes(2));
-    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ query: "", types: ["weapon"], effects: ["bleed"], regions: ["Caelid"], offset: 0 });
+    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ query: "", types: ["weapon", "shield", "ammo"], effects: ["bleed"], offset: 0 });
     view.dispose();
   });
 

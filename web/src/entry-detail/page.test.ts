@@ -93,8 +93,7 @@ describe("entry detail page", () => {
     await rendered(container);
     const kinds = [...container.querySelectorAll(".detail-sections > [data-section-kind]")].map(node => node.getAttribute("data-section-kind"));
     expect(kinds[0]).toBe("biography");
-    expect(kinds.indexOf("questline")).toBeLessThan(kinds.indexOf("dialogue_archive"));
-    expect(container.querySelector<HTMLDetailsElement>("[data-section-kind=dialogue_archive]")?.open).toBe(false);
+    expect(container.querySelector("[data-section-kind=dialogue_archive]")).toBeNull();
     expect(container.querySelector("[data-section-kind=dialogue_archive] input")).toBeNull();
     expect(container.textContent).not.toContain("内部说明");
     const relationDisclosure = container.querySelector('[data-widget="relations"]')?.parentElement;
@@ -385,7 +384,8 @@ describe("entry detail page", () => {
     const api = { entryDetail: vi.fn().mockResolvedValue(response) } as unknown as ApiClient;
     const { container, dispose } = mount(api, "er:character:ranni");
     await rendered(container);
-    expect(container.querySelector('[data-section-kind="questline"]')?.textContent).toContain(copy);
+    if (availability === "empty") expect(container.querySelector('[data-section-kind="questline"]')).toBeNull();
+    else expect(container.querySelector('[data-section-kind="questline"]')?.textContent).toContain(copy);
     dispose();
   });
 

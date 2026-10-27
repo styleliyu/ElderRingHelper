@@ -1,6 +1,50 @@
 from elden_rag.application.catalog import CatalogQuery, CatalogService
 
 
+def test_multiple_numeric_conditions_share_one_row_and_keep_strict_endpoints():
+    class NumericRepository(Repository):
+        def iter_stats(self):
+            for weight, strength, context in [(5, 20, 'shared'), (10, 5, 'pve')]:
+                yield {'entity_id': 'w1', 'context': context, 'weight': weight,
+                       'requirements': {'strength': strength}}
+            yield {'entity_id': 'w2', 'context': 'shared', 'weight': 0, 'requirements': {'strength': 10}}
+    service = CatalogService(NumericRepository())
+    def browse(*conditions):
+        return service.browse(CatalogQuery(numeric_conditions=list(conditions)))['total']
+    assert browse({'field': 'weight', 'operator': 'gt', 'value': 5}) == 1
+    assert browse({'field': 'weight', 'operator': 'lt', 'value': 5}) == 1
+    assert browse({'field': 'weight', 'operator': 'eq', 'value': 0}) == 1
+    assert browse({'field': 'weight', 'operator': 'between', 'value': 5, 'upper': 10}) == 1
+    # Separate rows satisfy each condition, but neither satisfies both.
+    assert browse({'field': 'weight', 'operator': 'gt', 'value': 5},
+                  {'field': 'requirements.strength', 'operator': 'gt', 'value': 10}) == 0
+
+
+def test_all_words_match_one_identity_names_aliases_and_description_before_paging():
+    class Descriptions(Repository):
+        def iter_entities(self):
+            yield {'entity_id': 'w1', 'entity_type': 'weapon', 'name_zh': '月剑', 'description': '恢复专注值'}
+            yield {'entity_id': 'w2', 'entity_type': 'weapon', 'name_zh': '月刀', 'description': '恢复血量'}
+        def aliases_for_entity(self, eid):
+            return [{'alias': 'Moon Sword'}] if eid == 'w1' else []
+    service = CatalogService(Descriptions())
+    result = service.browse(CatalogQuery(query='月 专注值', require_all_terms=True, limit=1))
+    assert [item['id'] for item in result['items']] == ['w1']
+    assert service.eligible_entity_ids(CatalogQuery(query='Moon 专注值', require_all_terms=True)) == frozenset({'w1'})
+    assert service.eligible_entity_ids(CatalogQuery(query='月 不存在', require_all_terms=True)) == frozenset()
+
+
+def test_item_categories_require_the_items_own_usage_evidence():
+    from elden_rag.domain.item_categories import item_category
+    def category(name, description):
+        return item_category({'entity_type': 'item', 'name_zh': name, 'description': description})
+    assert category('圣杯露滴', '能够提升圣杯瓶的恢复量。') == 'items.growth.flasks'
+    assert category('结晶露滴', '能在调配灵药时混合。') == 'items.tears'
+    assert category('微光野兽卢恩', '使用后能学会野兽祷告。') == 'items.spell_runes'
+    assert category('遗物', '可进行遗物精炼。') == 'items.relics'
+    assert category('骨灰名字的石头', '用途尚不明确。') == 'items.unresolved'
+
+
 class Repository:
     build_id = 'test'
 

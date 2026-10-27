@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { DetailSection, EntryIdentity } from "../api/types";
-import { renderDetailSection, renderQuestStage, renderSameNameConfigurations } from "./registry";
+import { hasDetailContent, renderDetailSection, renderQuestStage, renderSameNameConfigurations } from "./registry";
 import type { QuestStageData } from "../api/types";
 
 const entry = {
@@ -22,7 +22,8 @@ describe("entry enrichments", () => {
       {entity_id:"er:weapon:2",name:"同名之刃",hint:{weapon_type:5,weight:3.5},stat:{attack_power:{physical:142},requirements:{strength:17}}},
     ],"er:weapon:1");
     const rows = [...root.querySelectorAll("li")];
-    expect(rows[0]?.textContent).toContain("双头剑（当前）");
+    expect(rows[0]?.querySelector("a")?.textContent).toBe("同名之刃（当前）");
+    expect(rows[0]?.textContent).toContain("双头剑");
     expect(rows[0]?.textContent).toContain("重量 0");
     expect(rows[0]?.textContent).toContain("物理 0");
     expect(rows[0]?.textContent).not.toContain("142");
@@ -167,10 +168,8 @@ describe("acquisition conditions", () => {
     ] }, "acquisition");
     data.availability = "partial";
     const node = renderDetailSection(data, entry);
-    expect(node.textContent).toContain("前置条件：尚未核验");
-    expect(node.textContent).toContain("其他要求：尚未核验");
-    expect(node.textContent).toContain("具体地点：尚未核验");
-    expect(node.textContent).toContain("不可重复获得");
+    expect(hasDetailContent(data, entry)).toBe(false);
+    expect(node.textContent).not.toMatch(/前置条件：尚未核验|其他要求：尚未核验|具体地点：尚未核验/u);
     expect(node.textContent).not.toMatch(/无法获得|无前置条件|每周目一次/u);
   });
 
@@ -283,6 +282,19 @@ describe("drop relation detail section", () => {
 
 
 describe("equipment numeric projection", () => {
+  it("hides an empty default skill while retaining real replacements and the standalone skill", () => {
+    const empty = { entity_id: "er:skill:0", canonical_target: "er:skill:0", name_zh: "无战技", name_en: "No Skill", linked_weapons: [], reference_values: [], source_refs: [] };
+    const real = { ...empty, entity_id: "er:skill:100", canonical_target: "er:skill:100", name_zh: "格挡", name_en: "Parry" };
+    const weapon = { ...entry, entity_type: "shield", detail_kind: "shield" };
+    const data = section({ active_slot: { active_skill: empty, state: "resolved", is_replaceable: true, compatible_candidates: [empty, real] } }, "skill");
+    expect(hasDetailContent(data, weapon)).toBe(true);
+    const node = renderDetailSection(data, weapon);
+    expect(node.textContent).toContain("格挡");
+    expect(node.textContent).toContain("兼容候选（1）");
+    expect(node.textContent).not.toMatch(/无战技|No Skill|默认生效/u);
+    expect(hasDetailContent(section({ active_slot: { active_skill: empty, compatible_candidates: [] } }, "skill"), weapon)).toBe(false);
+    expect(renderDetailSection(section({ records: [empty] }, "skill"), entry).textContent).toContain("无战技");
+  });
   it("separates armor defence, percentages, resistance and poise", () => {
     const node = renderDetailSection(section({ stats: [{
       projection_version: "p10-equipment-v1", game_version: "1.17.1", weight: 0,

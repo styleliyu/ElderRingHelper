@@ -80,6 +80,41 @@ def test_evidence_dedup_preserves_cross_source_and_numeric_contexts() -> None:
     assert {item.evidence_id for item in result} == {"first", "second", "third", "fourth"}
 
 
+def test_display_prose_merge_retains_sources_and_different_bodies_and_dialogue():
+    from elden_rag.domain.entry_detail import DetailSourceRef
+    first = EvidenceItem(evidence_id='a', evidence_type='chunk', text='约西\n相同说明。', language='zh',
+        evidence_kind='物品说明', upgrade_level=0, source_refs=(DetailSourceRef(source_id='a'),),
+        related_entities=(EvidenceRelatedEntity(entity_id='er:goods:0', name_zh='约西', role='当前词条'),))
+    second = first.model_copy(update={'evidence_id': 'b', 'text': '约西+1\n相同说明。', 'upgrade_level': 1,
+        'source_refs': (DetailSourceRef(source_id='b'),),
+        'related_entities': (EvidenceRelatedEntity(entity_id='er:goods:1', name_zh='约西+1', role='证据所属词条'),)})
+    different = first.model_copy(update={'evidence_id': 'c', 'text': '约西\n购买后才显示的秘密。'})
+    dialogue = first.model_copy(update={'evidence_id': 'd', 'complete_text': True})
+    result = EntryDetailService._merge_display_evidence((first, second, different, dialogue), {'er:goods:0': 'identity', 'er:goods:1': 'identity'})
+    assert len(result) == 3
+    assert {source.source_id for source in result[0].source_refs} == {'a', 'b'}
+    assert result[0].merged_evidence_count == 2
+    assert result[0].upgrade_level is None
+    assert {'强化 +0', '强化 +1'} <= set(result[0].variant_labels)
+
+
+@pytest.mark.parametrize('entity_type', ['weapon', 'armor', 'spirit_ash', 'item', 'talisman'])
+def test_display_dedup_is_shared_by_all_item_types_and_keeps_language_and_identity(entity_type):
+    from elden_rag.domain.entry_detail import DetailSourceRef
+    def item(eid, language, source):
+        return EvidenceItem(evidence_id=source, evidence_type='chunk', text='Same prose 20.', language=language,
+            evidence_kind='物品说明', source_refs=(DetailSourceRef(source_id=source),),
+            related_entities=(EvidenceRelatedEntity(entity_id=eid, entity_type=entity_type, name_zh='同名', role='当前词条'),))
+    values = (item('er:goods:1', 'en', 'a'), item('er:goods:1', 'en', 'b'),
+              item('er:goods:2', 'en', 'c'), item('er:goods:1', 'zh', 'd'))
+    merged = EntryDetailService._merge_display_evidence(values, {})
+    assert len(merged) == 3
+    assert merged[0].merged_evidence_count == 2
+    assert len(merged[0].source_refs) == 2
+    different = values[0].model_copy(update={'evidence_id': 'e', 'text': 'Same prose 21.'})
+    assert len(EntryDetailService._merge_display_evidence((*values, different), {})) == 4
+
+
 def _response(
     entity_type: str,
     *,

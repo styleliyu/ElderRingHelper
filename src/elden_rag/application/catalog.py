@@ -6,10 +6,14 @@ No proprietary source is opened beyond the repository selected by the caller.
 from __future__ import annotations
 
 import sqlite3
+import json
 from threading import RLock
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from elden_rag.application.catalog_conditions import NumericCondition, STAT_FIELDS, scalar, numeric_sql
+from elden_rag.retrieval.base import normalize_query
+from elden_rag.domain.item_categories import item_category, ITEM_CATEGORY_LABELS
 
 REGION_ALIASES = {
     'Liurnia of the Lakes': 'Liurnia', '湖之利耶尼亚': 'Liurnia',
@@ -28,6 +32,10 @@ class CatalogFilters(BaseModel):
     regions: list[str] = Field(default_factory=list, max_length=100)
     acquisition_types: list[str] = Field(default_factory=list, max_length=20)
     factions: list[str] = Field(default_factory=list, max_length=50)
+    subcategories: list[str] = Field(default_factory=list, max_length=50)
+    armor_slots: list[str] = Field(default_factory=list, max_length=4)
+    place_regions: list[str] = Field(default_factory=list, max_length=100)
+    numeric_conditions: list[NumericCondition] = Field(default_factory=list, max_length=20)
 
 
 class CatalogQuery(CatalogFilters):
@@ -36,6 +44,7 @@ class CatalogQuery(CatalogFilters):
     scope: Literal["all", "base", "dlc"] = "all"
     offset: int = Field(default=0, ge=0, le=1000000)
     limit: int = Field(default=30, ge=1, le=100)
+    require_all_terms: bool = False
 
     @property
     def selected_types(self) -> tuple[str, ...]:
@@ -53,6 +62,7 @@ class CatalogService:
         self.build_id = repository.build_id
         self.lock = RLock()
         self.faction_labels: dict[str, str] = {}
+        self.region_labels: dict[str, str] = {}
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -62,6 +72,10 @@ class CatalogService:
             CREATE INDEX facet_lookup ON facet(kind,value,entity_id);
             CREATE TABLE acquisition(entity_id TEXT, region TEXT, method TEXT);
             CREATE INDEX acquisition_lookup ON acquisition(entity_id,region,method);
+            CREATE TABLE numeric_row(entity_id TEXT, context TEXT, payload TEXT);
+            CREATE INDEX numeric_entity ON numeric_row(entity_id,context);
+            CREATE TABLE member(id TEXT PRIMARY KEY, canonical_id TEXT, type TEXT, dlc INTEGER, text TEXT);
+            CREATE INDEX member_canonical ON member(canonical_id);
         """)
         entities = list(getattr(repository, 'iter_catalog_entities', repository.iter_entities)())
         aliases_by_entity: dict[str, list[str]] = {}
@@ -77,6 +91,9 @@ class CatalogService:
         for e in entities:
             groups.setdefault(e.get('identity_id') or e['entity_id'], []).append(e)
         canonical_ids = {}
+        self.article_links: dict[str, str] = {}
+        self.article_names: dict[str, str] = {}
+        self.article_names_en: dict[str, str | None] = {}
         self.member_ids: dict[str, tuple[str, ...]] = {}
         self.article_types = {}
         self.equipment_hints: dict[str, dict] = {}
@@ -85,6 +102,11 @@ class CatalogService:
             e = min(members, key=lambda row: ((not row.get('identity_primary'), row['entity_id']) if npc_display else
                                             (row['entity_type'] != 'character', not row.get('identity_primary'), row['entity_id'])))
             self.member_ids[e['entity_id']] = tuple(row['entity_id'] for row in members)
+            self.article_names[e['entity_id']] = e.get('name_zh') or e.get('name_en') or e['entity_id']
+            self.article_names_en[e['entity_id']] = e.get('name_en')
+            if str(e.get('identity_id') or '').startswith('er:identity:entry:'):
+                for member in members:
+                    self.article_links[member['entity_id']] = e['entity_id']
             categories = sorted({'ammo' if row.get('subcategory') in {'arrow', 'bolt'} else row['entity_type'] for row in members})
             category = 'ammo' if e.get('subcategory') in {'arrow', 'bolt'} else e['entity_type']
             self.article_types[e['entity_id']] = categories
@@ -97,8 +119,23 @@ class CatalogService:
                     names.extend(aliases_by_entity.get(member['entity_id'], ()))
                 else:
                     aliases = repository.aliases_for_entity(member['entity_id']) if hasattr(repository, 'aliases_for_entity') else ()
-                    names.extend(str(a.get('alias') or a.get('alias_text') or '') for a in aliases)
+                    aliases_by_entity[member['entity_id']] = [str(a.get('alias') or a.get('alias_text') or '') for a in aliases]
+                    names.extend(aliases_by_entity[member['entity_id']])
                 flags |= 0 if member.get('is_dlc') is None else 2 if member.get('is_dlc') else 1
+                member_names = [member.get('name_zh') or '', member.get('name_en') or '',
+                                *aliases_by_entity.get(member['entity_id'], ())]
+                description = member.get('description')
+                if description is None and hasattr(repository, 'get_entity'):
+                    full = repository.get_entity(member['entity_id'])
+                    description = (full or {}).get('description')
+                self.db.execute('INSERT INTO member VALUES(?,?,?,?,?)', (
+                    member['entity_id'], e['entity_id'], member['entity_type'], member.get('is_dlc'),
+                    normalize_query('\n'.join([*member_names, description or ''])),
+                ))
+                subcategory = item_category({**member, 'description': description}) or member.get('subcategory')
+                if subcategory:
+                    self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)',
+                                    (e['entity_id'], 'subcategory', subcategory))
             self.db.execute('INSERT INTO entity VALUES(?,?,?,?,?,?)', (
                 e['entity_id'], e.get('name_zh') or e.get('name_en') or e['entity_id'],
                 category, e.get('is_dlc'), '\n'.join(names).casefold(), flags,
@@ -106,6 +143,29 @@ class CatalogService:
             for value in categories:
                 self.db.execute('INSERT INTO facet VALUES(?,?,?)', (e['entity_id'], 'type', value))
         public_only = bool(getattr(repository, 'public_only', False))
+        description_reader = getattr(repository, 'iter_catalog_descriptions', None)
+        if description_reader and not public_only:
+            for owner, text in description_reader():
+                self.db.execute('UPDATE member SET text=text || char(10) || ? WHERE id=?', (normalize_query(text), owner))
+        self.numeric_fields: dict[str, set[str]] = {}
+        by_id = {e['entity_id']: e for e in entities}
+        equipment_numeric_ids: set[str] = set()
+
+        def add_numeric(row: dict[str, Any]) -> None:
+            eid = row['entity_id']
+            if eid not in ids or row.get('context') not in ('shared', 'pve'):
+                return
+            if (str(by_id[eid].get('identity_id') or '').startswith('er:identity:entry:convergence:weapon:')
+                    and canonical_ids[eid] != eid):
+                return
+            if row.get('affinity') not in (None, 'standard') or row.get('upgrade_level') not in (None, 0):
+                return
+            values = {field: scalar(row, field) for field in STAT_FIELDS}
+            values = {key: value for key, value in values.items() if value is not None}
+            if not values:
+                return
+            self.db.execute('INSERT INTO numeric_row VALUES(?,?,?)', (eid, row['context'], json.dumps(values)))
+            self.numeric_fields.setdefault(by_id[eid]['entity_type'], set()).update(values)
         for row in (() if public_only else getattr(repository, 'iter_retrieval_acquisitions', repository.iter_acquisitions)()):
             if row['entity_id'] in ids:
                 self.db.execute('INSERT INTO acquisition VALUES(?,?,?)', (
@@ -133,12 +193,20 @@ class CatalogService:
                     if link.get('relation') != 'region':
                         continue
                     parent = link['entity_id']
-                    name = by_id.get(parent, {}).get('name_en')
+                    region = by_id.get(parent, {})
+                    if region.get('entity_type') != 'location':
+                        continue
+                    name = region.get('name_en') or region.get('name_zh')
                     if name:
-                        result.add(REGION_ALIASES.get(name, name))
+                        value = REGION_ALIASES.get(name, name)
+                        result.add(value)
+                        self.region_labels[value] = region.get('name_zh') or name
                     result.update(regions_for(parent, visited | {eid}))
                 return result
             for eid, links in geography.items():
+                if by_id.get(eid, {}).get('entity_type') == 'location':
+                    for region in regions_for(eid):
+                        self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (canonical_ids[eid], 'place_region', region))
                 for link in links:
                     if link.get('relation') != 'location':
                         continue
@@ -150,20 +218,36 @@ class CatalogService:
         if reader and not public_only:
             for row in reader():
                 source_id = row['entity_id']
-                if source_id not in ids or row['detail_kind'] != 'weapon':
+                if source_id not in ids or row['detail_kind'] not in ('weapon', 'shield', 'ammo'):
                     continue
                 eid = canonical_ids[source_id]
                 category = (row.get('base') or {}).get('categories', {}).get('weapon_type')
                 self.equipment_hints[source_id] = {"weapon_type": category, "weight": (row.get("base") or {}).get("weight")}
-                if category is not None:
+                if category is not None and source_id == eid:
                     self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (eid, 'weapon_type', str(category)))
                 for variant in (row.get('computed') or {}).get('equipment', {}).get('rows', []):
-                    if variant.get('affinity') != 'standard' or variant.get('upgrade_level') != 0:
+                    if row.get('context'):
+                        add_numeric({**variant, 'entity_id': source_id, 'context': row['context']})
+                        equipment_numeric_ids.add(source_id)
+                    if source_id != eid or variant.get('affinity') not in (None, 'standard') or variant.get('upgrade_level') != 0:
                         continue
                     for effect, amount in variant.get('status_buildup', {}).items():
                         if isinstance(amount, (int, float)) and amount > 0:
                             self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (eid, 'effect', effect))
+        stat_reader = getattr(repository, 'iter_stats', None)
+        if stat_reader and not public_only:
+            for row in stat_reader():
+                eid = row['entity_id']
+                if eid not in equipment_numeric_ids:
+                    add_numeric(row)
         faction_reader = getattr(repository, 'iter_character_factions', None)
+        subtype_reader = getattr(repository, 'iter_catalog_armor_slots', None)
+        if subtype_reader and not public_only:
+            for row in subtype_reader():
+                if row['entity_id'] in ids:
+                    for slot, equipped in row['slots'].items():
+                        if equipped is True:
+                            self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (canonical_ids[row['entity_id']], 'armor_slot', slot))
         if faction_reader and not public_only:
             for row in faction_reader():
                 if row['entity_id'] in ids:
@@ -190,16 +274,46 @@ class CatalogService:
         if request.scope != 'all':
             clauses.append('(e.scope_flags & ?)<>0')
             args.append(2 if request.scope == 'dlc' else 1)
-        if request.query.strip():
+        if request.query.strip() and not request.require_all_terms:
             clauses.append('instr(e.names,?)>0')
             args.append(request.query.strip().casefold())
+        if request.query.strip() and request.require_all_terms and not request.numeric_conditions:
+            terms = normalize_query(request.query).split()
+            text_checks = ' AND '.join('instr(m.text,?)>0' for _ in terms)
+            args.extend(terms)
+            if request.scope != 'all':
+                text_checks += ' AND m.dlc=?'
+                args.append(1 if request.scope == 'dlc' else 0)
+            clauses.append('EXISTS(SELECT 1 FROM member m WHERE m.canonical_id=e.id AND ' + text_checks + ')')
+        if request.subcategories:
+            choices = ' OR '.join("(f.value=? OR instr(f.value,? || '.')=1)" for _ in request.subcategories)
+            clauses.append("EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='subcategory' AND (" + choices + '))')
+            for value in request.subcategories:
+                args.extend((value, value))
+        if request.numeric_conditions:
+            checks, numeric_args = numeric_sql(request.numeric_conditions)
+            args.extend(numeric_args)
+            member_scope = ''
+            if request.scope != 'all':
+                member_scope = ' AND m.dlc=?'
+                args.append(1 if request.scope == 'dlc' else 0)
+            if request.query.strip() and request.require_all_terms:
+                terms = normalize_query(request.query).split()
+                member_scope += ''.join(' AND instr(m.text,?)>0' for _ in terms)
+                args.extend(terms)
+            clauses.append('EXISTS(SELECT 1 FROM member m JOIN numeric_row n ON n.entity_id=m.id '
+                           'WHERE m.canonical_id=e.id AND ' + checks + member_scope + ')')
+        for kind, values in [('armor_slot', request.armor_slots), ('place_region', request.place_regions)]:
+            if values:
+                predicate = selected('f.value', values)
+                clauses.append("EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='" + kind + "' AND " + predicate + ')')
         for kind, values in [('weapon_type', request.weapon_types), ('effect', request.effects)]:
             groups = [[v] for v in values] if kind == 'effect' and request.effect_match == 'all' else [values]
             for group in groups:
                 if group:
                     predicate = selected('f.value', group)
                     # Weapon-specific facets apply to the weapon branch of a cross-category union.
-                    clauses.append("(e.type<>'weapon' OR EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='" + kind + "' AND " + predicate + '))')
+                    clauses.append("(e.type NOT IN ('weapon','shield','ammo') OR EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='" + kind + "' AND " + predicate + '))')
         if request.factions:
             predicate = selected('f.value', request.factions)
             clauses.append("(e.type NOT IN ('character','boss','creature') OR EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='faction' AND " + predicate + '))')
@@ -215,7 +329,23 @@ class CatalogService:
 
     def eligible_entity_ids(self, request: CatalogQuery) -> frozenset[str]:
         """Resolve the entire selected range, without a page or Top-K budget."""
-        where, args = self._predicates(request.model_copy(update={"query": ""}))
+        where, args = self._predicates(request.model_copy(update={"query": request.query if request.require_all_terms else ""}))
+        if request.numeric_conditions or request.require_all_terms:
+            member_checks = []
+            if request.numeric_conditions:
+                checks, numeric_args = numeric_sql(request.numeric_conditions)
+                member_checks.append('EXISTS(SELECT 1 FROM numeric_row n WHERE n.entity_id=m.id AND ' + checks + ')')
+                args.extend(numeric_args)
+            if request.require_all_terms:
+                terms = normalize_query(request.query).split()
+                member_checks.extend('instr(m.text,?)>0' for _ in terms)
+                args.extend(terms)
+            if request.scope != 'all':
+                member_checks.append('m.dlc=?'); args.append(1 if request.scope == 'dlc' else 0)
+            suffix = (' AND ' if where else ' WHERE ') + ' AND '.join(member_checks) if member_checks else ''
+            with self.lock:
+                return frozenset(row[0] for row in self.db.execute(
+                    'SELECT m.id FROM member m JOIN entity e ON e.id=m.canonical_id' + where + suffix, args))
         with self.lock:
             rows = self.db.execute('SELECT id FROM entity e' + where, args).fetchall()
         return frozenset(member for row in rows for member in self.member_ids[row['id']])
@@ -232,11 +362,21 @@ class CatalogService:
                 'regions': self._options("SELECT region,count(DISTINCT entity_id) FROM acquisition WHERE region<>'' GROUP BY region"),
                 'acquisition_types': self._options("SELECT method,count(DISTINCT entity_id) FROM acquisition WHERE method NOT IN ('','unknown') GROUP BY method"),
                 'factions': self._options("SELECT value,count(*) FROM facet WHERE kind='faction' GROUP BY value"),
+                'subcategories': self._options("SELECT value,count(*) FROM facet WHERE kind='subcategory' GROUP BY value"),
+                'armor_slots': self._options("SELECT value,count(*) FROM facet WHERE kind='armor_slot' GROUP BY value"),
+                'place_regions': self._options("SELECT value,count(*) FROM facet WHERE kind='place_region' GROUP BY value"),
             }
             for option in facets['factions']:
                 option['label'] = self.faction_labels.get(option['value'], option['value'])
+            for option in facets['subcategories']:
+                option['label'] = ITEM_CATEGORY_LABELS.get(option['value'].removeprefix('items.'), option['value'])
+            for option in facets['place_regions']:
+                option['label'] = self.region_labels.get(option['value'], option['value'])
         return {'build_id': self.build_id, 'total': total, 'offset': request.offset, 'limit': request.limit,
-                'items': [{**dict(r), 'types': self.article_types[r['id']]} for r in rows], 'facets': facets}
+                'items': [{**dict(r), 'name_en': self.article_names_en[r['id']], 'types': self.article_types[r['id']]} for r in rows], 'facets': facets,
+                'numeric_fields': {kind: [field for field in STAT_FIELDS if field in fields]
+                                   for kind, fields in self.numeric_fields.items()},
+                'category_labels': {'items.' + key: value for key, value in ITEM_CATEGORY_LABELS.items()}}
 
     def _options(self, sql: str) -> list[dict[str, Any]]:
         return [{'value': r[0], 'count': r[1]} for r in self.db.execute(sql)]

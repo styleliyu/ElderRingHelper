@@ -188,6 +188,18 @@ class ReadOnlyRepository:
         value = self._one("entities", "entity_id = ?", (entity_id,))
         return self._redact_entity(value)
 
+    def remembrance_rewards(self, entity_id: str) -> tuple[dict[str, Any], ...]:
+        """Reverse only explicit exchange-material references in this dataset."""
+        if self.public_only:
+            return ()
+        rows = self._connection.execute(
+            "SELECT DISTINCT a.* FROM acquisitions a, json_each(a.requirements_json) r "
+            "WHERE a.build_id=? AND a.acquisition_type='remembrance_exchange' "
+            "AND json_extract(r.value,'$.entity_id')=? ORDER BY a.entity_id,a.acquisition_id",
+            (self.build_id, entity_id),
+        )
+        return tuple(self._decode_row('acquisitions', row) for row in rows)
+
     def get_entities_many(self, entity_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         """Resolve a bounded set of entities with one query per SQL batch."""
 
@@ -208,6 +220,16 @@ class ReadOnlyRepository:
                 if value is not None:
                     result[str(value["entity_id"])] = value
         return {entity_id: result[entity_id] for entity_id in ids if entity_id in result}
+
+    def entity_types_for_ids(self, entity_ids: Iterable[str]) -> tuple[str, ...]:
+        """Native retrieval types for an already resolved display range."""
+        values = set()
+        for batch in self._batches(self._normalise_id_batch(entity_ids)):
+            placeholders = ','.join('?' for _ in batch)
+            values.update(row[0] for row in self._connection.execute(
+                f'SELECT DISTINCT entity_type FROM entities WHERE build_id=? AND entity_id IN ({placeholders})',
+                (self.build_id, *batch)))
+        return tuple(sorted(values))
 
     def aliases_for_entity(self, entity_id: str) -> tuple[dict[str, Any], ...]:
         """Return the stable display aliases used by an entity detail view."""
@@ -670,7 +692,7 @@ class ReadOnlyRepository:
             name_rows.append((value["entity_id"], str(value.pop("name_zh_normalized") or "").replace(" ", ""),
                               str(value.pop("name_en_normalized") or "").replace(" ", ""), value["entity_type"], value["is_dlc"]))
             value["identity_primary"] = bool(value["identity_primary"])
-            value["is_dlc"] = bool(value["is_dlc"])
+            value["is_dlc"] = None if value["is_dlc"] is None else bool(value["is_dlc"])
             yield value
         self.__dict__["_name_contains_rows"] = tuple(name_rows)
 
@@ -681,7 +703,7 @@ class ReadOnlyRepository:
             return
         for row in self._connection.execute(
             "SELECT entity_id, entity_type, subcategory, name_zh, name_en, "
-            "identity_id, identity_primary, is_dlc FROM entities WHERE build_id=? ORDER BY entity_id",
+            "identity_id, identity_primary, is_dlc, description FROM entities WHERE build_id=? ORDER BY entity_id",
             (self.build_id,),
         ):
             yield dict(row)
@@ -1232,6 +1254,28 @@ class ReadOnlyRepository:
             parameters += (limit,)
         for row in self._connection.execute(sql, parameters):
             yield self._decode_row("chunks", row)
+
+    def iter_catalog_descriptions(self) -> Iterator[tuple[str, str]]:
+        """English descriptions with explicit owners, excluding name mentions."""
+        from elden_rag.domain.text_sources import native_text_prefix
+
+        if self.public_only:
+            return
+        for row in self._connection.execute(
+            "SELECT c.text,c.sources_json,(SELECT group_concat(ce.entity_id) FROM chunk_entities ce "
+            "WHERE ce.build_id=c.build_id AND ce.chunk_id=c.chunk_id AND ce.method IN "
+            "('reviewed_document_anchor','explicit_entry_owner')) AS owners FROM chunks c "
+            "WHERE c.build_id=? AND c.language='en' AND c.content_type='item_description'", (self.build_id,),
+        ):
+            owners = set(str(row['owners']).split(',')) if row['owners'] else set()
+            if not owners:
+                for source in json.loads(row['sources_json']):
+                    prefix = native_text_prefix(str(source.get('table') or ''))
+                    ids = source.get('record_ids') or ()
+                    if prefix and len(ids) == 1 and str(ids[0]).isdigit():
+                        owners.add(f'er:{prefix}:{ids[0]}')
+            for owner in owners:
+                yield owner, row['text']
 
     def counts(self) -> dict[str, int]:
         tables = (

@@ -1,4 +1,4 @@
-import type { SearchRequest } from "../api/types";
+import type { SearchRequest, NumericCondition } from "../api/types";
 
 export const ENTITY_TYPES = [
   ["weapon", "武器"],
@@ -24,7 +24,7 @@ export const ENTITY_TYPES = [
 export type ContentScope = "all" | "base" | "dlc";
 export type StatContext = "any" | "default_pve" | "shared" | "pve" | "pvp";
 
-export const CATALOG_FILTER_KEYS = ["weapon_types", "effects", "regions", "acquisition_types", "factions"] as const;
+export const CATALOG_FILTER_KEYS = ["weapon_types", "effects", "regions", "acquisition_types", "factions", "subcategories", "armor_slots", "place_regions"] as const;
 
 export interface StructuredSearchFilters {
   theme?: string;
@@ -48,6 +48,7 @@ export interface SearchState {
   cursor?: string;
   catalogFilters?: NonNullable<SearchRequest["catalog_filters"]>;
   offset?: number;
+  category?: string;
 }
 
 const FILTER_TEXT_KEYS = [
@@ -85,6 +86,16 @@ export function parseSearchState(params: URLSearchParams): SearchState {
 
   const catalogFilters: NonNullable<SearchState["catalogFilters"]> = {};
   const offset = finiteNumber(params.get("offset"));
+  const conditions: NumericCondition[] = [];
+  for (const encoded of params.getAll("numeric")) {
+    try {
+      const row = JSON.parse(encoded) as NumericCondition;
+      if (typeof row.field === "string" && ["gt", "lt", "eq", "between"].includes(row.operator)
+        && typeof row.value === "number" && Number.isFinite(row.value)
+        && (row.operator !== "between" || (typeof row.upper === "number" && Number.isFinite(row.upper)))) conditions.push(row);
+    } catch { /* An incomplete shared condition is not submitted. */ }
+  }
+  if (conditions.length) catalogFilters.numeric_conditions = conditions;
   for (const key of CATALOG_FILTER_KEYS) {
     const values = [...new Set(params.getAll(key).filter(Boolean))].sort();
     if (values.length) catalogFilters[key] = values;
@@ -101,6 +112,7 @@ export function parseSearchState(params: URLSearchParams): SearchState {
     ),
     requireAllTerms: params.get("all") === "1",
     filters,
+    category: params.get("category") || undefined,
     cursor: params.get("cursor")?.trim() || undefined,
     ...(Object.keys(catalogFilters).length ? { catalogFilters } : {}),
     ...(offset !== undefined && offset > 0 && !params.get("q")?.trim()
@@ -116,6 +128,8 @@ export function serializeSearchState(state: SearchState): URLSearchParams {
   if (state.contentScope !== "all") params.set("scope", state.contentScope);
   if (state.statContext !== "any") params.set("context", state.statContext);
   if (state.requireAllTerms) params.set("all", "1");
+  if (state.category && state.category !== "all") params.set("category", state.category);
+  for (const condition of state.catalogFilters?.numeric_conditions ?? []) params.append("numeric", JSON.stringify(condition));
   for (const key of FILTER_TEXT_KEYS) {
     const value = state.filters[key]?.trim();
     if (value) params.set(key, value);

@@ -1,6 +1,6 @@
 # 艾尔登法环可解释检索与 RAG 系统执行台账
 
-> 历史阶段文档（2026-10-21 整理）：P1–P3 阶段执行证据；正文中的“当前/下一任务”停留在当时，不是本轮任务。 先读 [当前状态](CURRENT-STATE.md) 与 [讨论边界](../changes/dataset-and-character-graph/DISCUSSION.md)。
+> 历史阶段文档（2026-10-21 整理）：P1–P3 阶段执行证据；正文中的“当前/下一任务”停留在当时，不是本轮任务。 先读 [当前状态](CURRENT-STATE.md) 与 [讨论边界](../archive/changes/dataset-and-character-graph/DISCUSSION.md)。
 
 - 执行状态：待用户验收
 - 设计文档：`DESIGN.md`
@@ -65,7 +65,7 @@
 - 设计引用：REQ-003、REQ-004、DEC-009、DEC-012、INV-002、INV-003、INV-005、INV-006
 - 最小上下文包：
   - 基线：P1-T1 完成工作树与执行证据。
-  - 必读代码与证据：[初始设计输入历史](HISTORY-THROUGH-2026-10-12.md) 的代表查询、`tests/test_search_p0_knowledge.py` 的既有行为、`data/p0/quality_report.json` 的分类统计、DESIGN 7.1。
+  - 必读代码与证据：[初始设计输入历史](../archive/project/HISTORY-THROUGH-2026-10-12.md) 的代表查询、`tests/test_search_p0_knowledge.py` 的既有行为、`data/p0/quality_report.json` 的分类统计、DESIGN 7.1。
   - 按需读取条件：标注某查询时只读取该查询对应的实体、关系和少量原文；禁止为了标注加载完整语料到上下文。
   - 禁止扩大：不固定大模型措辞，不用验收集调参，不把关系查询比例扩大为系统中心。
 - 影响组件：`schemas/rag/golden-set.schema.json`、`evals/p1/dev.jsonl`、`evals/p1/acceptance.jsonl`、`evals/README.md`、`src/elden_rag/evaluation/metrics.py`、`tests/rag/evaluation/`。

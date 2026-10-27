@@ -323,6 +323,15 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         ):
             yield row[0], (json.loads(row[1]).get("data") or {}).get("links", [])
 
+    def iter_catalog_armor_slots(self):
+        if self.public_only:
+            return
+        for row in self._connection.execute(
+            "SELECT entity_id,json_extract(base_json,'$.slots') FROM detail_records "
+            "WHERE build_id=? AND detail_kind='armor'", (self.build_id,),
+        ):
+            yield {'entity_id': row[0], 'slots': json.loads(row[1] or '{}')}
+
     def iter_catalog_weapons(self):
         """Read only the fields and base variant used by catalog facets."""
         if self.public_only:
@@ -330,18 +339,19 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         for row in self._connection.execute(
             """
             SELECT entity_id,
+                   detail_kind, context,
                    json_extract(base_json, '$.categories.weapon_type') AS weapon_type,
                    json_extract(base_json, '$.weight') AS weight,
                    (SELECT json_group_array(json(v.value))
                     FROM json_each(d.computed_json, '$.equipment.rows') AS v
-                    WHERE json_extract(v.value, '$.affinity')='standard'
+                    WHERE (json_extract(v.value, '$.affinity')='standard' OR json_extract(v.value, '$.affinity') IS NULL)
                       AND json_extract(v.value, '$.upgrade_level')=0) AS equipment_rows
-            FROM detail_records AS d WHERE build_id=? AND detail_kind='weapon'
+            FROM detail_records AS d WHERE build_id=? AND detail_kind IN ('weapon','shield','ammo')
             ORDER BY detail_record_id
             """,
             (self.build_id,),
         ):
-            yield {"entity_id": row["entity_id"], "detail_kind": "weapon",
+            yield {"entity_id": row["entity_id"], "detail_kind": row["detail_kind"], "context": row["context"],
                    "base": {"categories": {"weapon_type": row["weapon_type"]}, "weight": row["weight"]},
                    "computed": {"equipment": {"rows": json.loads(row["equipment_rows"])}}}
 

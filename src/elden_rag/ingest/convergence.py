@@ -29,6 +29,7 @@ from elden_rag.ingest.convergence_places import collect_place_bindings, place_en
 from elden_rag.ingest.convergence_affinities import affinity_groups
 from elden_rag.ingest.convergence_sources import collect_assets, npc_bindings, acquisition_records, guide_acquisitions
 from elden_rag.ingest.convergence_npc_display import merge_npc_display
+from elden_rag.domain.item_categories import item_category
 
 
 DATASET = "convergence"
@@ -73,9 +74,13 @@ class TextRow:
 
 
 def read_texts(root: Path, language: str) -> tuple[dict[tuple[str, str], TextRow], list[dict[str, Any]]]:
+    return read_text_directory(root / 'decoded/msg' / language, root / 'decoded')
+
+
+def read_text_directory(directory: Path, relative_to: Path) -> tuple[dict[tuple[str, str], TextRow], list[dict[str, Any]]]:
     candidates: dict[tuple[str, str], dict[int, list[TextRow]]] = defaultdict(lambda: defaultdict(list))
     issues = []
-    for path in sorted((root / "decoded/msg" / language).rglob("*.fmg.xml")):
+    for path in sorted(directory.rglob("*.fmg.xml")):
         table = path.name.removesuffix(".fmg.xml")
         match = re.fullmatch(r"(.+?)(?:_dlc0([12]))?", table)
         family, layer = match[1], int(match[2] or 0)
@@ -84,7 +89,7 @@ def read_texts(root: Path, language: str) -> tuple[dict[tuple[str, str], TextRow
             if text == "%null%":
                 text = None
             row = TextRow(family, node.attrib["id"], text,
-                          path.relative_to(root / "decoded").as_posix(), index, layer)
+                          path.relative_to(relative_to).as_posix(), index, layer)
             candidates[(family, row.record_id)][layer].append(row)
     resolved = {}
     for key, layers in sorted(candidates.items()):
@@ -206,7 +211,7 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
     }
     tables = {name: read_param(parameter_root, name) for name in {row[1] for row in families.values() if row[1]}
               | {"Magic", "ReinforceParamWeapon", "BonfireWarpParam", "WorldMapPointParam", "BonfireWarpSubCategoryParam",
-                 "NpcParam", "ItemLotParam_map", "ShopLineupParam"}}
+                 "NpcParam", "ItemLotParam_map", "ShopLineupParam", "EquipMtrlSetParam", "GestureParam"}}
     tables["ItemLotParam_enemy"] = read_param(parameter_root, "ItemLotParam_enemy", duplicate_issues=issues)
     named_goods = {key[1] for key, value in chinese.items() if key[0] == "GoodsName"
                    and display_text(value.text or "").casefold() not in EMPTY_NAMES
@@ -231,7 +236,8 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
             text_hashes[file] = sha256(raw_root / "decoded" / file)
         return text_hashes[file]
     def reference(row: TextRow) -> SourceRef:
-        return SourceRef(source_id=f"convergence:{row.table}:{row.record_id}:{row.layer}", kind="fact",
+        language_suffix = ":en" if "engus/" in row.source_file else ""
+        return SourceRef(source_id=f"convergence:{row.table}:{row.record_id}:{row.layer}{language_suffix}", kind="fact",
             path=f"local://convergence/{row.source_file}#row={row.row_index}", revision="sha256:" + text_hash(row.source_file),
             captured_at="2026-10-25", game_version=f"convergence-{VERSION}",
             license="专有游戏与 Mod 原文", usage_restrictions="local-full")
@@ -252,6 +258,10 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
             license="专有游戏与 Mod 地图和事件", usage_restrictions="local-full")
     treasures, placements, healthbars = collect_assets(raw_root, asset_ref)
     npc_links = npc_bindings(tables["NpcParam"], placements, healthbars)
+    gestures = defaultdict(list)
+    for key, row in tables['GestureParam'].rows.items():
+        if isinstance(row.values.get('itemId'), int) and row.values['itemId'] >= 0:
+            gestures[str(row.values['itemId'])].append(key)
     for family, (prefix, param_name, default_kind) in families.items():
         record_ids = sorted({key[1] for key in chinese if key[0] == family + "Name"}, key=int)
         for record_id in record_ids:
@@ -276,7 +286,10 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
                     subcategory = "arrow" if values.get("wepType") in {81, 83} else "bolt"
             if family == "Goods":
                 magic = tables["Magic"].rows.get(record_id)
-                if magic and magic.values.get("ezStateBehaviorType") in {0, 1}:
+                # Named Goods rows can collide with unrelated Magic IDs (8000
+                # is a stonesword key). These spell categories are from this
+                # Mod's own Goods/Magic rows, including its extended schools.
+                if magic and magic.values.get("ezStateBehaviorType") in {0, 1} and values.get('goodsType') in {None, 5, 16, 17, 18}:
                     kind = "sorcery" if magic.values["ezStateBehaviorType"] == 0 else "incantation"
                     game_id = f"Goods:{record_id}"
                     values = magic.values
@@ -299,9 +312,18 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
             description = "\n\n".join(display_text(row.text) for row in body_rows if row.text.strip().casefold() not in EMPTY_NAMES) or None
             en = english.get((family + "Name", record_id))
             name_en = display_text(en.text) if en and en.text and en.text.strip().casefold() not in EMPTY_NAMES else None
-            refs = [reference(title), *(reference(row) for row in body_rows)]
+            english_rows = [english[key] for suffix in ("Name", "Caption", "Info", "Info2", "Effect", "Dialog")
+                            if (key := (family + suffix, record_id)) in english
+                            and english[key].text and english[key].text.strip().casefold() not in EMPTY_NAMES]
+            refs = [reference(title), *(reference(row) for row in (*body_rows, *english_rows))]
+            if family == 'Goods' and record_id in gestures:
+                subcategory = 'items.gestures'
+                refs.extend(map_parameter_ref('GestureParam', key) for key in gestures[record_id])
             document_id = f"convergence:entry:{prefix}:{record_id}"
-            fragment_ids = tuple(f"{document_id}:{row.table}" for row in (title, *body_rows))
+            fragment_ids = (*tuple(f"{document_id}:{row.table}" for row in (title, *body_rows)),
+                            *tuple(f"{document_id}:{row.table}:en" for row in english_rows))
+            subcategory = item_category({"entity_type": kind, "subcategory": subcategory,
+                                         "name_zh": name, "description": description}) or subcategory
             chain = reinforcement.get(record_id) if family == "Goods" and kind == "spirit_ash" else None
             entity = Entity(schema_version=1, entity_id=entity_id, game_id=game_id, entity_type=kind,
                 subcategory=subcategory, name_zh=name, name_en=name_en, aliases=(), is_dlc=None,
@@ -315,6 +337,14 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
             for fragment in (title, *body_rows):
                 documents.append(TextDocument(schema_version=1, id=f"{document_id}:{fragment.table}", category="法魂词条", subcategory=kind,
                     language="zh-CN", title=name, text=fragment.text,
+                    metadata={"dataset_id": DATASET, "package_version": VERSION, "source_layer": fragment.layer,
+                              "content_scope": "unresolved", "publicly_releasable": False},
+                    source={"dataset": DATASET, "file": fragment.source_file, "license": "专有游戏与 Mod 内容",
+                            "record_ids": [record_id], "repository_url": None, "revision": "sha256:" + text_hash(fragment.source_file),
+                            "table": fragment.table, "url": f"local://convergence/{fragment.source_file}#row={fragment.row_index}"}))
+            for fragment in english_rows:
+                documents.append(TextDocument(schema_version=1, id=f"{document_id}:{fragment.table}:en", category="法魂词条", subcategory=kind,
+                    language="en", title=name_en or name, text=fragment.text,
                     metadata={"dataset_id": DATASET, "package_version": VERSION, "source_layer": fragment.layer,
                               "content_scope": "unresolved", "publicly_releasable": False},
                     source={"dataset": DATASET, "file": fragment.source_file, "license": "专有游戏与 Mod 内容",
@@ -419,7 +449,7 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
         refs = {ref.source_id:ref for row in sample for ref in row.source_refs}
         first = next(iter(refs.values()))
         doc_id = f"convergence:entry:{entity_id.removeprefix('er:')}:acquisition:{acquisition_type}"
-        labels = {"merchant":"购买线索","enemy_drop":"NPC 掉落线索","unknown":"获取线索"}
+        labels = {"merchant":"购买线索","enemy_drop":"NPC 掉落线索","unknown":"获取线索", "remembrance_exchange":"追忆兑换配置"}
         snippets = list(dict.fromkeys(condition["summary_zh"] for row in sample for condition in (*row.prerequisites,*(row.requirements or ()))))
         documents.append(TextDocument(schema_version=1,id=doc_id,category="法魂获取配置",subcategory=entity.entity_type,
             language="zh-CN",title=entity.name_zh or entity.name_en or entity.entity_id,

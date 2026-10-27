@@ -41,7 +41,7 @@ def param_file(root, table, defaults, rows):
 
 def source_tree(root):
     names = set(PARAM_IMPORT_WHITELIST) | set(STRUCTURED_FIELD_WHITELIST) | {"EquipParamGem", "SwordArtsParam", "EquipParamGoods", "Magic", "BonfireWarpSubCategoryParam",
-        "NpcParam", "ItemLotParam_map", "ItemLotParam_enemy", "ShopLineupParam"}
+        "NpcParam", "ItemLotParam_map", "ItemLotParam_enemy", "ShopLineupParam", "EquipMtrlSetParam", "GestureParam"}
     for name in names:
         param_file(root, name, {}, [])
     param_file(root, "EquipParamWeapon", {"weight": 0.0, "attackBasePhysics": 0, "reinforceTypeId": 0,
@@ -97,6 +97,21 @@ def test_normalized_entries_keep_exact_source_anchors_and_do_not_invent_dlc_or_p
     assert first.computed["equipment"]["rows"][0]["attack_power"]["physical"] == 0
     assert {row["affinity"] for row in first.computed["equipment"]["rows"]} == {None}
     assert all(ref["record_id"] != "1000100" for row in first.computed["equipment"]["rows"] for ref in row["source_refs"])
+
+
+def test_goods_magic_id_collision_and_gesture_use_own_parameter_bindings(tmp_path):
+    root = source_tree(tmp_path / 'source')
+    text_file(root, 'GoodsName', [(8000, '石剑钥匙'), (9000, '魔法'), (10000, '动作')])
+    text_file(root, 'GoodsCaption', [(8000, '能解开小恶魔像的封印'), (9000, '形成魔力光弹')])
+    param_file(root, 'EquipParamGoods', {'goodsType': 1}, [{'id': 8000}, {'id': 9000, 'goodsType': 16}, {'id': 10000}])
+    param_file(root, 'Magic', {'ezStateBehaviorType': 0}, [{'id': 8000}, {'id': 9000}])
+    param_file(root, 'GestureParam', {'itemId': -1}, [{'id': 42, 'itemId': 10000}])
+    output = tmp_path / 'candidate'
+    normalize(root, output)
+    rows = {row['entity_id']: row for row in map(json.loads, (output / 'data/p0/entities.jsonl').read_text(encoding='utf-8').splitlines())}
+    assert rows['er:goods:8000']['entity_type'] == 'item'
+    assert rows['er:goods:9000']['entity_type'] == 'sorcery'
+    assert rows['er:goods:10000']['subcategory'] == 'items.gestures'
 
 
 def test_duplicate_parameters_and_foreign_source_manifests_fail_closed(tmp_path):

@@ -1,6 +1,6 @@
 # P2.5 Hybrid Repair 执行记录
 
-> 2026-10-12 后续状态：用户已授权启用，新增独立 `config/rag/hybrid-serving.toml` 并接通 local-full 服务启动，当前数据本地评测通过；尚未部署服务器。下文记录历史实验，实验配置和报告保持冻结。当前实施见 [目录与运行接入](../p10-player-quality-upgrade/CATALOG-IMPLEMENTATION.md)。
+> 2026-10-12 后续状态：用户已授权启用，新增独立 `config/rag/hybrid-serving.toml` 并接通 local-full 服务启动，当前数据本地评测通过；尚未部署服务器。下文记录历史实验，实验配置和报告保持冻结。当前实施见 [目录与运行接入](../../archive/changes/p10-player-quality-upgrade/CATALOG-IMPLEMENTATION.md)。
 
 ## 当前状态
 

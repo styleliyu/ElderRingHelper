@@ -109,6 +109,20 @@ def test_mod_affinities_need_consistent_origins_matching_type_and_actual_modifie
     assert affinity_groups(read_param(tmp_path/"decoded/regulation-bin","EquipParamWeapon"),names,[])["1000100"]==( "1000000","龙人")
 
 
+def test_exchange_requires_complete_material_references_and_own_remembrance_text(tmp_path):
+    source_tree(tmp_path)
+    param_file(tmp_path, 'ShopLineupParam', {'equipType': 0, 'equipId': 1, 'setNum': 1, 'sellQuantity': -1, 'costType': 1, 'mtrlId': 50}, [{'id': 10}, {'id': 11, 'mtrlId': 51}])
+    param_file(tmp_path, 'EquipMtrlSetParam', {'materialId01': 2, 'materialCate01': 4, 'itemNum01': 1, 'materialId02': -1}, [{'id': 50}, {'id': 51, 'materialId02': 999}])
+    tables = {name: read_param(tmp_path/'decoded/regulation-bin', name) for name in ('ShopLineupParam', 'EquipMtrlSetParam', 'NpcParam', 'ItemLotParam_map', 'ItemLotParam_enemy')}
+    source = entity('er:goods:2').model_copy(update={'name_zh': '君王的追忆', 'description': '能从解指的恩雅处获得力量。'})
+    rows, issues = acquisition_records([entity('er:weapon:1', 'weapon'), source], tables, [], ref)
+    exchange = next(row for row in rows if row.acquisition_type == 'remembrance_exchange')
+    assert exchange.requirements[0]['entity_id'] == source.entity_id
+    assert '尚未核验' in exchange.prerequisites[0]['summary_zh']
+    assert len([row for row in rows if row.acquisition_type == 'remembrance_exchange']) == 1
+    assert any(row['kind'] == 'shop_material_unresolved' for row in issues)
+
+
 def test_normalization_binds_npc_sources_and_affinity_identity_without_inventing_game_id(tmp_path):
     from elden_rag.storage import DetailReadOnlyRepository
     from elden_rag.application import SearchService

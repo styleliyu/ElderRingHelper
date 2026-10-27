@@ -6,7 +6,7 @@ import { mountEntryFeedback } from "./feedback";
 import { mountQuestPlayer } from "../quest-player/view";
 import { semanticFingerprint } from "../quest-player/state";
 import { mountRelationView } from "./relation-view";
-import { hasItemDescription, renderDetailSection, sourceSummary, renderSameNameConfigurations } from "./registry";
+import { hasItemDescription, hasDetailContent, renderDetailSection, renderSameNameConfigurations } from "./registry";
 import { entryHash } from "../router";
 import { entryPicture } from "../components/entry-image";
 import { revealQuestStage, restoreQuestPosition, type QuestPosition } from "./quest-navigation";
@@ -74,20 +74,6 @@ function displayAliases(entry: EntryIdentity): string[] {
   });
 }
 
-function collectSources(sections: DetailSection[]): string[] {
-  const sources = sections.flatMap((section) => [
-    ...section.source_refs,
-    ...(Array.isArray(section.data?.items)
-      ? section.data.items.flatMap((item) => {
-        const row = item !== null && typeof item === "object" ? item as Record<string, unknown> : {};
-        return Array.isArray(row.source_refs) ? row.source_refs : [];
-      })
-      : []),
-  ]);
-  return sourceSummary(sources.filter((source): source is DetailSection["source_refs"][number] =>
-    source !== null && typeof source === "object" && typeof (source as { source_id?: unknown }).source_id === "string"));
-}
-
 function renderResponse(
   container: HTMLElement,
   response: EntryDetailResponse,
@@ -134,6 +120,19 @@ function renderResponse(
   }
 
   const sections = element("div", "detail-sections");
+  if (response.remembrance_rewards?.length) {
+    const exchange = element("section", "detail-section remembrance-rewards");
+    exchange.append(element("h2", undefined, "追忆兑换记录"));
+    const list = element("ul");
+    for (const reward of response.remembrance_rewards) {
+      const item = element("li"); const link = element("a", "text-link", reward.name_zh ?? reward.name_en ?? reward.entity_id);
+      link.href = entryHash(reward.entity_id); item.append(link);
+      if (reward.name_en && reward.name_zh) item.append(element("span", "entry-name-en", ` ${reward.name_en}`));
+      if (reward.note) item.append(element('p', 'muted', reward.note));
+      list.append(item);
+    }
+    exchange.append(list); sections.append(exchange);
+  }
   if (response.same_name_configurations && response.same_name_configurations.length > 1) {
     sections.append(renderSameNameConfigurations(response.same_name_configurations, entry.entity_id));
   }
@@ -142,6 +141,7 @@ function renderResponse(
   const orderedSections = isCharacter ? [...response.sections].sort((a, b) => (priority[a.kind] ?? 5) - (priority[b.kind] ?? 5)) : response.sections;
   const deferredEvidence: HTMLElement[] = [];
   for (const section of orderedSections) {
+    if (!hasDetailContent(section, entry)) continue;
     if (section.kind === "relationship_summary") continue;
     if (section.kind === "overview" && !hasItemDescription(section, entry)) continue;
     if (player !== false && section.kind === "evidence") continue;
@@ -168,15 +168,6 @@ function renderResponse(
   }
 
   sections.append(...deferredEvidence);
-  const sourceLabels = collectSources(response.sections.filter(section => player === false || !["questline", "evidence"].includes(section.kind)));
-  if (sourceLabels.length) {
-    const provenance = element("aside", "source-summary");
-    provenance.append(element("h2", undefined, "资料来源"));
-    const tags = element("div", "detail-tag-list");
-    for (const label of sourceLabels) tags.append(element("span", "detail-tag", label));
-    provenance.append(tags);
-    sections.append(provenance);
-  }
   content.append(back, hero, sections);
   container.replaceChildren(content);
   return widgets;
