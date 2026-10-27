@@ -1,11 +1,12 @@
 # 历史档案
 
-这里保存已结束阶段的独立设计、实施、发布和资料调查。旧文中的“当前”“下一步”“不上线”等只对当时阶段有效；今日情况看[当前状态](../project/CURRENT-STATE.md)，下一轮看[执行计划](../plans/UI-EXECUTION-20261027.md)。
+这里保存已结束阶段的独立设计、实施、发布和资料调查。旧文中的“当前”“下一步”“不上线”等只对当时阶段有效；今日情况看[当前状态](../project/CURRENT-STATE.md)，下一步方向看[总待办](../project/BACKLOG.md)。
 
 ## 按问题查找
 
 | 要追溯什么 | 记录 |
 |---|---|
+| 2026-10-27 页面、分类、整体去重与发布 | [本轮交付](changes/ui-execution-20261027/EXECUTION.md)，最终线上组合及恢复点见 7.7 |
 | 最近初版发布、反馈与首次访问 | [2026-10-26 初版](changes/convergence-import/SEARCH-FEEDBACK-20261026.md) |
 | 法魂 v17、描述检索与资料缺口 | [后续改进](changes/convergence-import/PLAYER-SEARCH-FOLLOWUP.md)、[检索修复](changes/convergence-import/SEARCH-REPAIR-20261026.md) |
 | 法魂导入、来源提取与规范接入 | [法魂专题](changes/convergence-import/)、[实施记录](changes/convergence-import/IMPLEMENTATION.md) |

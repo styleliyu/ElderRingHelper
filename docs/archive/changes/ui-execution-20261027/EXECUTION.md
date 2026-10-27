@@ -1,8 +1,8 @@
-# 页面、分类与词条展示执行计划
+# 页面、分类与词条展示执行及交付记录
 
-更新：2026-10-27。状态：**本轮本地验收完成；已授权整理文档、推送 GitHub 并发布到服务器，执行中**。
+更新：2026-10-27。状态：**本轮轻量专项验收、文档整理、GitHub 推送和服务器发布完成；保留明确的来源缺口**。
 
-本文件集中维护本轮讨论确认的要求、决定理由与执行安排；[总待办](../project/BACKLOG.md)只供用户查看方向，不重复承担实施步骤。原独立讨论摘要已合并到本文件；用户先要求“本轮讨论并入执行计划，开始执行”，随后确认本轮收尾并明确授权整理文档、推送 GitHub 和服务器。此前各节的“未发布／未授权发布”为对应阶段的历史状态，后续发布结果见 7.7。本轮不涉及检索优化等尚未讨论的硬问题，验证采用用户要求的“弱测试”，具体按第七节的轻量专项执行。
+本文件集中维护本轮讨论确认的要求、决定理由与执行安排；[总待办](../../../project/BACKLOG.md)只供用户查看方向，不重复承担实施步骤。原独立讨论摘要已合并到本文件；用户先要求“本轮讨论并入执行计划，开始执行”，随后确认本轮收尾并明确授权整理文档、推送 GitHub 和服务器。此前各节的“未发布／未授权发布”为对应阶段的历史状态，后续发布结果见 7.7。本轮不涉及检索优化等尚未讨论的硬问题，验证采用用户要求的“弱测试”，具体按第七节的轻量专项执行。
 
 ## 一、目标、范围与共同约束
 
@@ -322,6 +322,8 @@
 
 ### 7.4 继续执行结果与最终本地候选
 
+本节为本地阶段结果；服务器发布使用 7.7 中从线上实际基线保留既有内容后生成的配套候选。
+
 用户要求继续完成“其余内容”（原消息“区域内容”已澄清）。以下剩余工作已在本地完成，范围和发布边界不变：
 
 | 部分 | 实际完成与依据 |
@@ -382,11 +384,17 @@
 
 发布原版配对为 `p1-2143a61b16e00add` / `p5-c5ac77ce7c4d35a1`；19,690 条向量全部从本轮已配套候选复用，额外编码 0 条。法魂继续使用 7.4 的最终配对。图片沿用线上两套实际图集，再绑定本轮构建，不用本机旧图集覆盖线上更新。GitHub 自动部署与私有双数据集组合衔接仍未处理，本次提交使用 `[skip ci]`，沿用 SSH 发布和已有组合恢复方式。
 
-发布执行中；实际发布结果随后补入本节。
+发布完成：`ui-execution-20261027-acd18aab4040`，功能源码提交 `acd18aa` 已推送 GitHub main；本记录的文档收尾提交随后同步。镜像 `sha256:c7ad39bbe7e155a2bc2aa72ea692250144481d2d7f906298d418bdb89ed1cb77`，上一版组合恢复点 `release-_zj2o3nv`。原版使用上述从线上基线保留内容的新配对；法魂配对为 `p1-5204a8b80993dc4b` / `p5-34ab6e8b354cd4b2`。原版图集保留线上 `ei-a84fe1a9f66b1962`，法魂保留 `ei-0e77c3cdfa59f0d7`，仅更新构建绑定。私有数据库、原文、向量、模型、图集、运行配置及反馈没有进入 Git。
+
+第一次切换因新建资料根目录在私有 umask 下成为 0700，应用用户无法读取法魂配置，自动恢复上一版。只将本轮新资料根目录修正为 0755，使用同一应用用户确认读取成功；第二次发布通过。原资料和反馈目录、其他服务、Nginx、模型、依赖及资源限制未改动。
+
+服务器实际服务 31 项检查通过：两套检索／详情构建绑定、混合检索无降级、完整目录相邻页无重复 ID、自身英文全词条件、钥匙分类与英文、双语原文、明确兑换及未知条件提示、图片命名空间和既有反馈能力。没有发送测试反馈或调用生成模型。公网 Edge 1440×1000 与 390×844 视口确认筛选位于中心框外、搜索与结果对齐、全词控件收紧、四入口竖排、列表英文可见、手机筛选窗开合及无横向溢出；公网两套健康接口返回本轮构建。不是手机真机或全库验收。
+
+用户提出的本轮任务按约定轻量范围交付完成。本记录归档到 `docs/archive/changes/ui-execution-20261027/`；当前状态与总待办只保留现状及真实未完成项。源码和文档使用普通提交与快进推送，主动跳过尚未适配私有组合的旧自动部署。后续发布仍应遵守部署手册中的实际组合与恢复方式。
 
 ## 八、暂缓、远期及交接入口
 
-- 检索质量／性能等硬问题继续保留在 [BACKLOG.md 第二部分](../project/BACKLOG.md#二检索质量与首次访问)，不是本轮已讨论完或已经解决的内容。
+- 检索质量／性能等硬问题继续保留在 [BACKLOG.md 第二部分](../../../project/BACKLOG.md#二检索质量与首次访问)，不是本轮已讨论完或已经解决的内容。
 - 明确暂缓：生成问答、种族／个体体系、人物图、原版／Mod 对照、新数据集等，见总待办第五部分。
 - 远期外观：浏览器左右中部的大切换键、各数据集专属艺术背景；近期四辅助入口不承担这些新样式。
 - 按需核查：现有自动发布与私有运行组合、组件版本、网络覆盖；不因计划收尾自动开展排查、部署或停用其他业务。
@@ -395,12 +403,12 @@
 
 | 要做的事 | 直接入口 |
 |---|---|
-| 当前状态和总范围 | [CURRENT-STATE.md](../project/CURRENT-STATE.md)、[BACKLOG.md](../project/BACKLOG.md)、本计划 |
+| 当前状态和总范围 | [CURRENT-STATE.md](../../../project/CURRENT-STATE.md)、[BACKLOG.md](../../../project/BACKLOG.md)、本计划 |
 | 页面与条件状态 | web/src/search/page.ts、catalog.ts、state.ts，web/src/styles.css |
 | 共用外壳与四辅助入口 | web/src/app.ts、components/random-entry.ts、feedback/、settings/floating.ts，src/elden_rag/interfaces/datasets.py |
 | 分类、范围和数值支持 | src/elden_rag/ingest/convergence.py、application/catalog.py、interfaces/api.py；原版投影按当前来源读取 |
 | 身份、质变和多分类 | ingest/convergence_affinities.py、convergence_npc_display.py、retrieval/folding.py、application/search_service.py |
 | 详情、原文归并与来源 | application/entry_detail_service.py，web/src/entry-detail/page.ts、registry.ts、evidence-order.ts |
-| 当前数据与既有证据 | [初版发布](../archive/changes/convergence-import/SEARCH-FEEDBACK-20261026.md)、[强化排查](../archive/changes/convergence-import/DUPLICATE-AUDIT.md)、[NPC 展示整理](../archive/changes/convergence-import/NPC-DISPLAY-MERGE.md)、[v17 后续记录](../archive/changes/convergence-import/PLAYER-SEARCH-FOLLOWUP.md) |
+| 当前数据与既有证据 | [初版发布](../convergence-import/SEARCH-FEEDBACK-20261026.md)、[强化排查](../convergence-import/DUPLICATE-AUDIT.md)、[NPC 展示整理](../convergence-import/NPC-DISPLAY-MERGE.md)、[v17 后续记录](../convergence-import/PLAYER-SEARCH-FOLLOWUP.md) |
 
-本轮从原版配套库与法魂 v17 出发，核对原始参数与两套自身 FMG，最终使用 7.4 的本地新候选。没有实时核验服务器，也没有逐条核验全部分类。后续按实际使用的构建读取，历史数量不冒充新覆盖率。
+本轮从原版配套库与法魂 v17 出发，核对原始参数与两套自身 FMG；本地结果见 7.4，最终线上基线核对、配对及发布见 7.7。没有逐条核验全部分类，历史数量不冒充新覆盖率。

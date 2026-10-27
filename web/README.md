@@ -1,6 +1,6 @@
 # Elden RAG Web
 
-> 2026-10-27：当前仅支持 local-full，已有统一浏览／搜索、原版／法魂切换、随机词条及全站反馈。独立人物图撤出 main，保留在 `codex/character-graph`；普通词条关系保留。现状与验证边界见[当前状态](../docs/project/CURRENT-STATE.md)，下一轮布局与筛选见[执行计划](../docs/plans/UI-EXECUTION-20261027.md)，尚未开始功能实施。
+> 2026-10-27：当前仅支持 local-full，已有统一浏览／搜索、原版／法魂切换、随机词条及全站反馈。独立人物图撤出 main，保留在 `codex/character-graph`；普通词条关系保留。现状与验证边界见[当前状态](../docs/project/CURRENT-STATE.md)，下一轮布局与筛选见[执行计划](../docs/archive/changes/ui-execution-20261027/EXECUTION.md)，尚未开始功能实施。
 
 前端使用无框架 Vite + TypeScript。2026-09-27 按用户要求改为深炭色、暗金强调和参考站原图背景，替代此前暖色纸面主题；背景图来源见 [assets/README.md](src/assets/README.md)。搜索结果不再显示预览简介或空简介占位，保留名称、类型和折叠依据。浏览器仅访问 REST `/v1`，不实现 MCP 客户端；旧演示启动器已撤除，合成资料仅供测试。
 

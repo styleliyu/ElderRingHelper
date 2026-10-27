@@ -2,7 +2,7 @@
 
 面向《艾尔登法环》的本地知识检索与证据问答项目，包含数据构建、完整目录、关键词与混合检索、类型化词条、人物与支线资料、Web、REST、CLI 和只读 MCP 接入。
 
-[当前状态](docs/project/CURRENT-STATE.md) · [待办](docs/project/BACKLOG.md) · [本轮执行计划](docs/plans/UI-EXECUTION-20261027.md) · [文档导航](docs/README.md)
+[当前状态](docs/project/CURRENT-STATE.md) · [待办](docs/project/BACKLOG.md) · [最近交付](docs/archive/changes/ui-execution-20261027/EXECUTION.md) · [文档导航](docs/README.md)
 
 已有完整目录、范围内检索、词条详情与图片、原版／法魂数据集切换、随机词条及全站反馈。最近发布和实际限制统一见[当前状态](docs/project/CURRENT-STATE.md)；下一轮页面、分类与重复展示的执行计划已确认，功能尚未开始，不在首页重复维护版本流水账。
 
