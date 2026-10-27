@@ -18,6 +18,7 @@
 | 检索质量、模式清理与人物图分离 | [质量专题](changes/retrieval-quality/)、[清理与分离](changes/dataset-and-character-graph/TASKS.md) |
 | 早期 MCP／详情 UI、结构化关系及支线 | [P4](changes/p4-mcp-entry-detail-ui/)、[P6](changes/p6-test-feedback-optimization/)、[P7](changes/p7-structured-data-skill-relations/)、[P8](changes/p8-data-search-answer-optimization/)、[P9](changes/p9-character-questlines/) |
 | 初始设计输入、旧状态与演示图 | [截至 2026-10-12 的历史](project/HISTORY-THROUGH-2026-10-12.md)、[旧演示图](architecture/demo-public.png) |
+| 早期 P0 字段、来源与分类规则 | [P0 数据模型](project/P0-DATA-MODEL.md)；阶段数量与旧构建方法不当作今日完整运行说明 |
 | 2026-09-14 P1 检索与性能阶段结果 | [P1 冻结基线](project/P1-BASELINE.md)；仅描述当时构建，2026-10-27 已从当前项目文档目录归档 |
 | 历次部署与面板配置操作 | [部署历史](DEPLOYMENT-HISTORY.md) |
 | 2026-10-23 目录及缓存整理 | [整理记录](changes/project-maintenance/TASKS.md)；项目外归档位置仍由该记录维护 |

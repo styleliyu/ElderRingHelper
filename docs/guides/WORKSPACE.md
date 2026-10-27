@@ -31,15 +31,21 @@
 | `data/` | 本地来源与整理输入，不发布、不当作缓存删除 |
 | `artifacts/rag/`、`artifacts/detail-v2/` | 构建、manifest、模型、向量与发布／恢复记录；可重建不等于可直接删除 |
 | `artifacts/feedback/` | 私有反馈，不并入事实库、不按临时文件清理 |
-| `artifacts/rag/content-completion-20261012/candidate-final/` | 原版本地预览使用的配套候选，不等同于默认 current 或服务器挂载 |
-| `artifacts/rag/convergence-canonical-20261026-v17/` | 本轮只读调查所用法魂候选，后续使用时仍按实际注册与配对读取 |
+| `artifacts/rag/content-completion-20261012/candidate-final/` | 历史原版配对输入，仍被旧预览／评测引用，不是最近发布配对 |
+| `artifacts/rag/convergence-canonical-20261026-v17/` | 法魂历史导入候选及来源追溯，不等同于最近 serving 配对 |
 | `artifacts/rag/home-search-20261023/helpers/` | 历史预览及检查脚本，不是生产工具 |
-| `artifacts/rag/description-search-release-20261028/` | 本轮发布原版配对候选、打包／发布工具与最终检查，私有内容保持忽略 |
+| `artifacts/rag/home-search-20261023/` | 首页阶段的日志、浏览器记录与截图，原先散落在 `artifacts/rag/` 根部的同名前缀文件已移入 |
+| `artifacts/rag/convergence-application-20261025/build-logs/` | 法魂早期构建、向量及相关检查日志，已从 `artifacts/rag/` 根部归拢 |
+| `artifacts/rag/description-search-release-20261028/original/` | 最近发布的原版配对：RAG `p1-33ba7701d98424ca`／详情 `p5-6b5ce6044b4a8a0f`；上级保留发布工具及检查 |
+| `artifacts/rag/ui-execution-20261027/convergence-complete/` | 最近发布沿用的法魂配对：RAG `p1-5204a8b80993dc4b`／详情 `p5-34ab6e8b354cd4b2` |
 | `artifacts/rag/description-search-20261027/development/` | 本轮开发脚本、截图和测量记录；旧测试配对留在上级，临时浏览器资料和缓存已清理 |
+| `artifacts/rag/_archive/` | 已停用浏览器资料与散落历史文件；本次只是归位，没有释放相应磁盘空间 |
 | `logs/` | 运行记录；按用途判断是否仍需要，不批量删除来源不明的文件 |
 | `.venv/`、`web/node_modules/` | 当前依赖环境，不当普通缓存移走 |
 | `tools/`、`.codegraph/` | 本地解包工具与代码索引，本轮不清理 |
 
 默认检索与详情 current 可能来自不同阶段；运行或构建按实际配对读取，不能为启动方便覆盖指针。服务器使用自己的显式挂载组合，本地文档移动不会改变它。
 
-普通可再生成缓存按实际需要清理，不默认另建备份或清单。已有来源、用户反馈、不可变构建及恢复依赖应分别判断。2026-10-23 项目外缓存归档与恢复位置见[旧整理记录](../archive/changes/project-maintenance/TASKS.md)，本轮没有重新移动那些文件。
+2026-10-28 补充整理将 28 个散落日志／截图／报告归入专题或历史区，其中两个无专题归属的旧文件放在 `_archive/loose-history/`；5 个未运行的 UI 浏览器目录归入 `_archive/browser-profiles-20261028/ui-execution-20261027/`。数据库、模型、图片集、依赖环境、反馈和 current 指针未移动。根部 P3 阶段报告保留，部分仍由评测复现说明引用；日期较旧不等于可以删除。
+
+普通缓存按实际需要处理，不默认另建备份或清单。上次自动审批未允许删除的少量缓存继续保留；它们不影响目录归位。2026-10-23 项目外缓存归档位置见[旧整理记录](../archive/changes/project-maintenance/TASKS.md)，本次没有重排那些文件。

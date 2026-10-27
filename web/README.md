@@ -1,19 +1,21 @@
 # Elden RAG Web
 
-> 2026-10-27：当前仅支持 local-full，已有统一浏览／搜索、原版／法魂切换、随机词条及全站反馈。独立人物图撤出 main，保留在 `codex/character-graph`；普通词条关系保留。现状与验证边界见[当前状态](../docs/project/CURRENT-STATE.md)，下一轮布局与筛选见[执行计划](../docs/archive/changes/ui-execution-20261027/EXECUTION.md)，尚未开始功能实施。
+更新：2026-10-28。本页维护前端开发、设置与组件边界。实际发布和限制见[当前状态](../docs/project/CURRENT-STATE.md)，页面行为见[Web 运行手册](../docs/guides/WEB.md)，历史实现见[交付档案](../docs/archive/README.md)。
 
-前端使用无框架 Vite + TypeScript。2026-09-27 按用户要求改为深炭色、暗金强调和参考站原图背景，替代此前暖色纸面主题；背景图来源见 [assets/README.md](src/assets/README.md)。搜索结果不再显示预览简介或空简介占位，保留名称、类型和折叠依据。浏览器仅访问 REST `/v1`，不实现 MCP 客户端；旧演示启动器已撤除，合成资料仅供测试。
+前端使用无框架 Vite + TypeScript，采用深炭色、暗金强调和原图背景；图片来源见[素材说明](src/assets/README.md)。浏览与搜索复用标准词条行，匹配配置作为折叠补充；搜索不另建原文卡片。浏览器访问 REST，不实现 MCP 客户端；合成资料仅供测试。
 
-主导航保留“搜索、问答”，全站右下角的设置悬浮球打开设置面板。常规设置支持深色/浅色/跟随系统、标准/大字、减少动画与平滑滚动、Enter 或 Ctrl/⌘+Enter 发送问答，修改立即生效；Shift+Enter 换行，输入法选字不发送。偏好仅保存到当前浏览器的 `elden-rag:preferences:v1`，存储受限时提示临时生效；恢复常规默认只删除该键。随机词条位于首页标题说明下方、搜索框上方，详情页入口也保留。搜索页面只有一份表单，留空关键词浏览完整范围；输入关键词后在同一范围内检索，武器类型、效果、阵营等筛选保留。旧 `#/characters` 进入未找到页面，可从导航返回搜索。
+主导航保留“搜索、问答”，右下角竖排提供数据集、随机词条、反馈、设置。桌面筛选位于左侧，手机通过弹窗操作；浏览使用页码，搜索结果原地追加，返回详情前的列表状态可恢复。旧 `#/characters` 进入未找到页面。
 
-“API 与模型”继续使用现有本机 DeepSeek 配置、连接测试和清除接口；配置缺失或服务未就绪时不接收密钥。密钥不进入偏好存储。问答内打开/关闭设置或启用/清除 API 配置会保留当前对话；旧 `#/settings` 与 `#/integrations?settings=1` 链接仍可打开 API 设置。面板支持遮罩/Esc 关闭、焦点循环与返回，窄屏面板可滚动。
+常规设置支持深色／浅色／跟随系统、标准／大字、减少动画与平滑滚动、Enter 或 Ctrl/⌘+Enter 发送问答，修改立即生效；Shift+Enter 换行，输入法选字不发送。偏好仅保存到当前浏览器的 `elden-rag:preferences:v1`，存储受限时提示临时生效；恢复常规默认只删除该键。
+
+“API 与模型”使用现有临时 DeepSeek 会话、连接测试和清除接口；配置缺失或服务未就绪时不接收密钥。密钥不进入偏好或文件存储。问答内打开／关闭设置或启用／清除 API 配置会保留当前对话；旧 `#/settings` 与 `#/integrations?settings=1` 链接仍可打开 API 设置。面板支持遮罩／Esc 关闭、焦点循环与返回，窄屏面板可滚动。生成问答开发和真实质量验收继续暂缓，不因界面存在就视为已验收。
 
 ## 本地运行
 
 先启动 FastAPI（默认 `127.0.0.1:8000`），再运行：
 
 ```powershell
-npm --prefix web install
+npm --prefix web ci
 npm --prefix web run dev
 ```
 
@@ -26,7 +28,7 @@ $env:VITE_API_MODE = "fixture"
 npm --prefix web run dev
 ```
 
-打开 `#/search?fixture=states` 可检查加载、空、错误与受限状态矩阵。稳定路由为 `#/search`、`#/entry/{encoded_entity_id}` 和 `#/integrations`；旧 `#entity/{id}` 会原位重定向到新详情路由。
+打开 `#/search?fixture=states` 可检查加载、空、错误与受限状态矩阵。稳定路由为 `#/search`、`#/entry/{encoded_entity_id}`、`#/integrations` 和 `#/feedback`；旧 `#/entity/{id}` 会原位重定向到新详情路由。
 
 ## 验证与发布边界
 
@@ -42,7 +44,7 @@ npm --prefix web run verify
 
 词条修正提交由后端独立`[feedback].enabled`控制，默认关闭，能力缺失时隐藏。启用后详情底部可填写自由意见和参考链接，保存成功给出回执，失败保留页内内容并支持幂等重试；切页后不保存草稿。意见仅进入私有反馈库，离线审核不会自动修改知识事实。配置、限额、管理命令与回滚见[P4-FEEDBACK.md](../docs/archive/changes/p10-player-quality-upgrade/P4-FEEDBACK.md)。
 
-全站反馈已通过页头入口交付，与词条修正共用私有收件和额度，不要求绑定当前词条。接口及已有验证见[初版交付记录](../docs/archive/changes/convergence-import/SEARCH-FEEDBACK-20261026.md)；右下角四个辅助入口的改版仍按本轮计划实施。
+全站反馈从右下角“反馈”进入独立页面，与词条修正共用私有收件和额度，不要求绑定当前词条。接口及收件边界见[初版交付记录](../docs/archive/changes/convergence-import/SEARCH-FEEDBACK-20261026.md)；线上反馈目录保持私有，不随文档整理迁移。
 
 
 ### 本地手动进度与提示等级

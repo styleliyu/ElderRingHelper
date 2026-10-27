@@ -1,6 +1,6 @@
 # P5 schema v2 构建、审计与回滚
 
-> 更新：2026-10-23。本页维护详情投影的构建与激活方法，P5 金样本/表计数按该阶段输入读取，不作为当前内容覆盖率。当前只支持 local-full，离线合成审计不再是可启动的 public-demo 模式。实际运行输入及绑定先查 [工作区说明](WORKSPACE.md)，线上整版恢复见 [部署手册](../deployment-linux.md)。
+> 更新：2026-10-28。本页维护详情投影的构建与激活方法，P5 金样本／表计数按该阶段输入读取，不作为当前内容覆盖率。当前只支持 local-full；实际运行输入及绑定先查[数据层](DATA-MODEL.md)和[工作区说明](WORKSPACE.md)，线上整版恢复见[部署手册](../deployment-linux.md)。
 
 schema v2 是独立的详情投影，默认发布到 `artifacts/detail-v2/`；现有 RAG/schema v1 仍位于 `artifacts/rag/`。构建器不会原位修改或删除 v1 build，也不会把机械、配方或关系数据写回 `documents.jsonl`、chunks 或向量索引。
 
@@ -40,14 +40,14 @@ uv run elden-rag activate-detail-v2 --build p5-0123456789abcdef
 
 命令会重新校验数据库、build manifest 和质量报告，然后原子替换 v2 的 current manifest。已经打开的只读仓储仍绑定原 build；新请求进程或新仓储实例才读取切换后的 current manifest，避免单次运行中混用 build。
 
-## 回滚到 schema v1
+## 关闭独立详情服务
 
-回滚不改写数据库，按以下顺序执行：
+schema v1 的检索与旧实体读取仍保留，但关闭详情不等于恢复整站历史版本，也不会重新启用 Demo。需要整版回滚时使用部署手册中的既有运行组合；只停用详情时按实际需要操作：
 
-1. 在本地配置副本中设置 `[detail].enabled = false`，关闭新增 `/v1/entries/...` 三个 REST 端点。
-2. 设置 `[ui].enabled = false` 移除可选 `/ui` 静态挂载，再设置 `[mcp].enabled = false` 关闭 MCP HTTP 与 stdio；旧 Demo 不受这两个开关影响。
-3. 重启服务并显式使用 `--output-root artifacts/rag`。该目录的 `current-manifest.json` 始终保留 schema v1，旧 `/v1/search`、`/v1/answer`、`/v1/entities/{id}` 和旧 Demo 继续工作。
-4. 验证 `/v1/health`、搜索和旧实体详情为 200，新详情路径与 `/mcp` 为 404。
+1. 在本地配置副本中设置 `[detail].enabled = false`，关闭详情相关 `/v1/entries/...` 路由。
+2. 如需同时停用 Web 或 MCP，分别关闭 `[ui].enabled`／`default_entry` 或 `[mcp].enabled`。这些开关不是停用详情的必需步骤。
+3. 使用原已选定且配套的 schema v1 检索根重启。旧实体读取和检索按现有资源提供；问答还取决于 Provider 与会话配置，不因关闭详情自动可用。
+4. 检查实际停用的入口与保留接口，不通过删除数据库或覆盖 current 指针模拟回滚。
 
 恢复时重新启用开关，并让详情服务使用已审计的 `artifacts/detail-v2/current-manifest.json`。不要让 schema v1 通过兼容分支冒充 v2，也不要删除任一旧 build；需要回到较早 v2 build 时使用 `activate-detail-v2` 指定其 ID。
 

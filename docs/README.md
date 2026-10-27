@@ -16,7 +16,7 @@
 | 系统结构与数据流 | [架构](architecture/OVERVIEW.md) |
 | 本地运行与页面入口 | [Web 运行](guides/WEB.md)、[前端说明](../web/README.md) |
 | 项目目录与本地资料 | [工作区说明](guides/WORKSPACE.md) |
-| 数据事实层与详情构建 | [数据模型](guides/DATA-MODEL.md)、[详情构建](guides/DETAIL-BUILD.md) |
+| 当前数据层与构建入口 | [数据层](guides/DATA-MODEL.md)、[详情构建](guides/DETAIL-BUILD.md)；早期 P0 规则从数据手册的归档入口追溯 |
 | 本地解包工具 | [WitchyBND 与 SoulsFormats](guides/UNPACKING.md) |
 | MCP 接入 | [MCP](guides/MCP.md) |
 | Linux 部署与恢复 | [部署手册](deployment-linux.md) |
