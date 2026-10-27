@@ -1,6 +1,6 @@
 # 工作区目录与保留规则
 
-更新：2026-10-27。应用现状看[当前状态](../project/CURRENT-STATE.md)，本文只说明目录用途与清理边界。
+更新：2026-10-28。应用现状看[当前状态](../project/CURRENT-STATE.md)，本文只说明目录用途与清理边界。
 
 ## 代码与文档
 
@@ -34,6 +34,8 @@
 | `artifacts/rag/content-completion-20261012/candidate-final/` | 原版本地预览使用的配套候选，不等同于默认 current 或服务器挂载 |
 | `artifacts/rag/convergence-canonical-20261026-v17/` | 本轮只读调查所用法魂候选，后续使用时仍按实际注册与配对读取 |
 | `artifacts/rag/home-search-20261023/helpers/` | 历史预览及检查脚本，不是生产工具 |
+| `artifacts/rag/description-search-release-20261028/` | 本轮发布原版配对候选、打包／发布工具与最终检查，私有内容保持忽略 |
+| `artifacts/rag/description-search-20261027/development/` | 本轮开发脚本、截图和测量记录；旧测试配对留在上级，临时浏览器资料和缓存已清理 |
 | `logs/` | 运行记录；按用途判断是否仍需要，不批量删除来源不明的文件 |
 | `.venv/`、`web/node_modules/` | 当前依赖环境，不当普通缓存移走 |
 | `tools/`、`.codegraph/` | 本地解包工具与代码索引，本轮不清理 |
