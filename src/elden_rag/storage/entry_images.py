@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 
@@ -33,6 +34,7 @@ class EntryImageStore:
         self.files: dict[str, Path] = {}
         prefix = f"/media/entry-images/{self.version}/"
         asset_root = self.root / self.version
+        directories: dict[str, tuple[Path, dict[str, os.DirEntry]]] = {}
         for image in self.images.values():
             for variant in (image, *image.alternatives):
                 for resource in (variant.thumbnail, variant.detail):
@@ -41,8 +43,24 @@ class EntryImageStore:
                     relative = resource.url.removeprefix(prefix)
                     if relative in self.files:
                         continue
-                    path = (asset_root / relative).resolve()
-                    if not path.is_relative_to(asset_root) or not path.is_file():
+                    kind, filename = relative.split('/')
+                    if kind not in directories:
+                        directory = (asset_root / kind).resolve()
+                        if not directory.is_relative_to(asset_root):
+                            raise ValueError("listed image is missing or escapes the release")
+                        try:
+                            with os.scandir(directory) as entries:
+                                directories[kind] = (directory, {entry.name: entry for entry in entries})
+                        except OSError as exc:
+                            raise ValueError("listed image is missing or escapes the release") from exc
+                    directory, entries = directories[kind]
+                    entry = entries.get(filename)
+                    if entry is None or not entry.is_file():
+                        raise ValueError("listed image is missing or escapes the release")
+                    # Regular files use the directory listing's metadata.
+                    # Only symlinks need a per-file target resolution.
+                    path = (directory / filename).resolve() if entry.is_symlink() else directory / filename
+                    if not path.is_relative_to(asset_root):
                         raise ValueError("listed image is missing or escapes the release")
                     self.files[relative] = path
         if api_prefix:

@@ -95,6 +95,9 @@ class SearchRequestInput(_FacadeModel):
     require_all_terms: StrictBool = False
     filters: dict[str, Any] = Field(default_factory=dict)
     cursor: StrictStr | None = None
+    automatic_conditions: StrictBool = True
+    ignored_conditions: tuple[StrictStr, ...] = Field(default=(), max_length=30)
+    retain_results: StrictBool = False
 
     @field_validator("query")
     @classmethod
@@ -130,6 +133,9 @@ class SearchRequestInput(_FacadeModel):
             require_all_terms=self.require_all_terms,
             filters=StructuredFilters.from_mapping(self.filters),
             cursor=self.cursor,
+            automatic_conditions=self.automatic_conditions,
+            ignored_conditions=self.ignored_conditions,
+            retain_results=self.retain_results,
         )
 
     @classmethod
@@ -145,6 +151,9 @@ class SearchRequestInput(_FacadeModel):
                 "require_all_terms": request.require_all_terms,
                 "filters": dict(request.filters.values()),
                 "cursor": request.cursor,
+                "automatic_conditions": request.automatic_conditions,
+                "ignored_conditions": request.ignored_conditions,
+                "retain_results": request.retain_results,
             }
         )
 

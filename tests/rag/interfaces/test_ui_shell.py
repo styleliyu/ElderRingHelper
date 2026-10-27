@@ -162,6 +162,7 @@ def test_missing_ui_build_never_breaks_rest(
         "mcp_stdio": False,
         "random_entry": True,
         "entry_feedback": False,
+        "site_feedback": False,
     }
     assert str(tmp_path) not in diagnostics.text
 

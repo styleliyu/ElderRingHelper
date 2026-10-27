@@ -49,6 +49,8 @@ export interface SearchState {
   catalogFilters?: NonNullable<SearchRequest["catalog_filters"]>;
   offset?: number;
   category?: string;
+  automaticConditions?: boolean;
+  ignoredConditions?: string[];
 }
 
 const FILTER_TEXT_KEYS = [
@@ -114,6 +116,8 @@ export function parseSearchState(params: URLSearchParams): SearchState {
     filters,
     category: params.get("category") || undefined,
     cursor: params.get("cursor")?.trim() || undefined,
+    ...(params.get("auto") === "0" ? { automaticConditions: false } : {}),
+    ...(params.has("ignore") ? { ignoredConditions: params.getAll("ignore") } : {}),
     ...(Object.keys(catalogFilters).length ? { catalogFilters } : {}),
     ...(offset !== undefined && offset > 0 && !params.get("q")?.trim()
       ? { offset: Math.min(1_000_000, Math.floor(offset)) } : {}),
@@ -137,6 +141,8 @@ export function serializeSearchState(state: SearchState): URLSearchParams {
   if (state.filters.stat_min !== undefined) params.set("stat_min", String(state.filters.stat_min));
   if (state.filters.stat_max !== undefined) params.set("stat_max", String(state.filters.stat_max));
   if (state.cursor) params.set("cursor", state.cursor);
+  if (state.automaticConditions === false) params.set("auto", "0");
+  for (const value of state.ignoredConditions ?? []) params.append("ignore", value);
   for (const key of CATALOG_FILTER_KEYS) for (const value of [...new Set(state.catalogFilters?.[key] ?? [])].sort()) params.append(key, value);
   if (state.catalogFilters?.effect_match === "all") params.set("effect_match", "all");
   if (state.offset) params.set("offset", String(state.offset));
@@ -151,12 +157,15 @@ export function searchHash(state: SearchState): string {
 export function toSearchRequest(state: SearchState): SearchRequest {
   return {
     query: state.query.trim(),
+    retain_results: true,
     entity_types: state.entityTypes,
     content_scope: state.contentScope,
     stat_context: state.statContext,
     require_all_terms: state.requireAllTerms,
     filters: { ...state.filters },
     cursor: state.cursor ?? null,
+    ...(state.automaticConditions === false ? { automatic_conditions: false } : {}),
+    ...(state.ignoredConditions?.length ? { ignored_conditions: state.ignoredConditions } : {}),
     ...(state.catalogFilters ? { catalog_filters: state.catalogFilters } : {}),
   };
 }

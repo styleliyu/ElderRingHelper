@@ -1,0 +1,61 @@
+from pathlib import Path
+import json
+from unittest.mock import Mock
+
+from elden_rag.retrieval import SearchRequest
+from elden_rag.retrieval.conditions import NumericPredicate
+from elden_rag.retrieval.structured import StructuredRetriever
+from elden_rag.storage import ReadOnlyRepository
+
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_prepared_structured_rows_preserve_candidates_and_unknown_values(tmp_path, monkeypatch):
+    with ReadOnlyRepository.open_manifest(ROOT / 'tests/fixtures/synthetic_release/release-manifest.json') as repository:
+        repository.database_path = tmp_path / 'knowledge.sqlite3'
+        eid = 'demo:weapon:ember-blade'
+        monkeypatch.setattr(repository, 'iter_retrieval_stats', lambda: iter([
+            {'stat_id': 'missing', 'entity_id': eid, 'context': 'shared', 'weight': 2, 'status_buildup': None},
+            {'stat_id': 'zero', 'entity_id': eid, 'context': 'pve', 'weight': 4, 'status_buildup': {'bleed': 0}},
+        ]))
+        first = StructuredRetriever(repository)
+        queries = [SearchRequest('Ember'), SearchRequest('fire'), SearchRequest('重量', filters={'stat_field': 'weight'})]
+        candidates = [first.retrieve(query) for query in queries]
+        condition = SearchRequest('weight', numeric_conditions=(NumericPredicate('weight', 'lt', 3),))
+        branches = ((NumericPredicate('status_buildup.bleed', 'eq', 0),),)
+        assert first.matching_configurations(condition, branches) == {}
+        first.write_projection()
+        monkeypatch.setattr(repository, 'iter_retrieval_entities', Mock(side_effect=AssertionError('must not rebuild')))
+        loaded = StructuredRetriever(repository)
+        assert loaded.prepared
+        assert [loaded.retrieve(query) for query in queries] == candidates
+        assert loaded.index_stats == first.index_stats
+        assert loaded.matching_configurations(condition, branches) == {}
+        assert loaded.matching_configurations(SearchRequest('weight'), branches)[eid][0]['stat_id'] == 'zero'
+
+
+def test_structured_projection_rejects_changed_source_or_rules(tmp_path):
+    with ReadOnlyRepository.open_manifest(ROOT / 'tests/fixtures/synthetic_release/release-manifest.json') as repository:
+        repository.database_path = tmp_path / 'knowledge.sqlite3'
+        first = StructuredRetriever(repository)
+        path = first.write_projection()
+        for key, value in [('database_sha256', 'another-source'), ('rules', 'another-rule-version')]:
+            payload = json.loads(path.read_text(encoding='utf-8'))
+            original = payload['binding'][key]
+            payload['binding'][key] = value
+            path.write_text(json.dumps(payload), encoding='utf-8')
+            assert not StructuredRetriever(repository).prepared
+            payload['binding'][key] = original
+            path.write_text(json.dumps(payload), encoding='utf-8')
+
+
+def test_lean_index_keeps_matches_from_own_fact_evidence(monkeypatch):
+    with ReadOnlyRepository.open_manifest(ROOT / 'tests/fixtures/synthetic_release/release-manifest.json') as repository:
+        monkeypatch.setattr(repository, 'iter_retrieval_facts', lambda: iter([{
+            'fact_id': 'own-fact', 'entity_id': 'demo:weapon:ember-blade', 'fact_type': 'theme_tag',
+            'theme': 'mist', 'subtype': '', 'relation': '', 'include_in_build': True,
+            'evidence': '这件武器带有灼热之息',
+        }]))
+        results = StructuredRetriever(repository, use_prepared=False).retrieve(SearchRequest('灼热之息'))
+        assert any(c.entity_id == 'demo:weapon:ember-blade' and 'theme.evidence' in c.matched_fields for c in results)

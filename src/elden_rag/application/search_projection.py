@@ -24,28 +24,40 @@ def evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
     return str(row.get("entity_id") or "") == entity_id
 
 
-def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]]) -> bool:
+def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], entity=None) -> tuple[str, ...]:
+    texts = []
+    names = {unicodedata.normalize('NFKC', str((entity or {}).get(key) or '')).casefold() for key in ('name_zh', 'name_en')} - {''}
+    for evidence_id in candidate.evidence_ids:
+        row = rows.get(evidence_id, {})
+        if row.get('evidence_type') != 'chunk' or not evidence_supports_entity(row, candidate.entity_id):
+            continue
+        if row.get('content_type') not in {None, 'item_description', 'dialogue', 'world_text', 'location'}:
+            continue
+        text = unicodedata.normalize('NFKC', str(row.get('text') or '')).casefold()
+        if row.get('content_type') == 'item_description' and names:
+            title = unicodedata.normalize('NFKC', str(row.get('title') or '')).casefold()
+            own_description = unicodedata.normalize('NFKC', str((entity or {}).get('description') or '')).casefold()
+            if title not in names and not (own_description and own_description in text):
+                continue
+        texts.append(description_text(text))
+    return tuple(texts)
+
+
+def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]], *, entity=None) -> bool:
     """A category-only overlap cannot establish an unknown described object.
 
     This is a conservative admission check for heuristic description routes;
     explicitly resolved names and ordinary semantic detail routes keep their
-    existing contracts. Weak candidates remain available separately.
+    existing contracts. A leading semantic match can be a full paraphrase.
     """
     terms = getattr(plan, "diagnostics", {}).get("description_subject_terms", ())
     if not terms or str(getattr(plan, "intent_name", "")) != "entity_detail":
         return True
     matched = set()
     required = min(2, len(terms))
-    supported_texts = []
-    for evidence_id in candidate.evidence_ids:
-        row = rows.get(evidence_id, {})
-        if row.get("evidence_type") != "chunk" or not evidence_supports_entity(row, candidate.entity_id):
-            continue
-        text = description_text(unicodedata.normalize("NFKC", str(row.get("text") or "")).casefold())
-        supported_texts.append(text)
+    supported_texts = _description_texts(candidate, rows, entity)
+    for text in supported_texts:
         matched.update(term for term in terms if term in text)
-    if len(matched) < required:
-        return False
     # A requested summon must identify the summoned subject, rather than
     # borrowing unrelated shared conditions such as "血量全满" from a talisman.
     query = str(getattr(plan, "normalized_query", ""))
@@ -54,22 +66,58 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
         tokens = [subject[i:i+2] for i in range(len(subject)-1)]
         if not any(token in text for text in supported_texts for token in tokens):
             return False
-    return True
+    for match in re.finditer(r'(?:抵抗|释放)([^的，,。；;!?！？ ]{2,12})', query):
+        subject = match[1]
+        if not any(subject[i:i+2] in text for i in range(len(subject)-1) for text in supported_texts):
+            return False
+    # Reducing the cost of blocking is the opposite role from attacking an
+    # enemy who blocks. Shared "防御/精力" terms cannot establish that effect.
+    if re.search(r'(?:举盾|持盾|格挡|挡住|盾挡|防御).{0,24}(?:精力|体力|消耗)', query):
+        intros = ('\n\n'.join(text.split('\n\n')[:2]) for text in supported_texts)
+        if any(re.search(r'对(?:于)?防御(?:的)?敌人|attacks? against (?:enemies|blockers)', text) for text in intros):
+            return False
+    # Literal overlap cannot be mandatory for a paraphrase: the semantic
+    # channel may find owned prose using completely different words.
+    channels = getattr(candidate, 'diagnostics', {}).get('channel_diagnostics', {})
+    vectors = channels.get('vector', ()) if isinstance(channels, Mapping) else ()
+    if isinstance(vectors, Mapping):
+        vectors = (vectors,)
+    semantic_leader = any(0 < int(record.get('vector_rank', 10000)) <= 5 for record in vectors)
+    subject_characters = {c for term in terms for c in term if '\u3400' <= c <= '\u9fff'} - set('让从远处来到身边前后之时但自一这种某个可以能会是的有关于并且与及不没无对用上中下把所被成和地得了着过')
+    shared_characters = {c for c in subject_characters if any(c in text for text in supported_texts)}
+    relation_supported = description_relation_matches(plan, candidate, rows, entity=entity) > 0
+    return len(matched) >= required or bool(supported_texts and (semantic_leader or (shared_characters and relation_supported)))
 
 
-def description_matches(plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]]) -> int:
+def description_matches(plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]], *, entity=None) -> int:
     """Count distinct query terms in validated, entity-owned prose only."""
     terms = getattr(plan, "diagnostics", {}).get("description_match_terms", ())
     if not terms:
         return 0
-    texts = [
-        description_text(unicodedata.normalize("NFKC", str(row.get("text") or "")).casefold())
-        for evidence_id in candidate.evidence_ids
-        if (row := rows.get(evidence_id, {})).get("evidence_type") == "chunk"
-        and row.get("content_type") in {"item_description", "dialogue", "world_text", "location"}
-        and evidence_supports_entity(row, candidate.entity_id)
-    ]
+    texts = _description_texts(candidate, rows, entity)
     return sum(any(term in text for text in texts) for term in terms)
+
+
+def description_relation_matches(plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]], *, entity=None) -> int:
+    """Reward an explicitly requested effect relation in owned introductory prose."""
+    query = description_text(str(getattr(plan, 'request', None).query if getattr(plan, 'request', None) else plan.normalized_query))
+    texts = tuple('\n\n'.join(text.split('\n\n')[:2]) for text in _description_texts(candidate, rows, entity))
+    relations = (
+        (r'武器.{0,8}(?:附|缠绕)|附魔', r'武器.{0,8}(?:附|缠绕)|附魔'),
+        (r'抵抗|减轻受到|防御|减伤', r'减轻|减伤|抵抗|防御|防护'),
+        (r'翻滚.{0,6}(?:后|之后).*(?:攻击|威力|伤害)', r'(?:翻滚|后跃).{0,20}(?:攻击|威力|伤害)'),
+        (r'恢复专注值', r'恢复专注值'),
+        (r'恢复血量', r'恢复血量'),
+        (r'拟态成', r'拟态成'),
+        (r'抛出|扔出|投掷', r'投掷|射向|抛出|扔出'),
+        (r'(?:看见|看到|显示|显现).{0,24}记号', r'(?:看见|看到|显示|显现).{0,24}记号'),
+        (r'(?:举盾|持盾|格挡|挡住|盾挡|防御).{0,24}(?:精力|体力|消耗)',
+         r'防御强度|防御(?:时|中).{0,12}(?:精力|体力)|guarding ability|guard stamina'),
+    )
+    if re.search(r'武器.{0,8}(?:附|缠绕)|附魔', query) and re.search(r'火|焰', query):
+        texts = tuple(text for text in texts if re.search(r'火|焰', text))
+    return sum(bool(re.search(wanted, query)) and any(re.search(support, text) for text in texts)
+               for wanted, support in relations)
 
 
 def _name_match_records(candidate: Any) -> tuple[Mapping[str, Any], ...]:

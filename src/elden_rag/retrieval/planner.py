@@ -8,12 +8,13 @@ responsibilities belong to later P1 tasks.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import re
 import math
 from typing import Any
 
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters
+from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
 from elden_rag.retrieval.intent import (
     IntentClassifier,
     IntentDecision,
@@ -39,6 +40,8 @@ _DESCRIPTION_GENERIC = (
     "法术", "装备", "道具", "物品", "材料", "碎片", "饰品", "招式", "首领", "生物",
     "名字", "名称", "属于", "是什么", "叫什么", "哪一种", "是哪种", "哪种", "哪把", "什么",
     "的", "是", "能", "会", "可以", "了", "这种", "一个", "一种", "那种", "不存在", "存在",
+    "有关", "相关", "回到", "丢掉", "身上", "远处", "身边", "让我", "用来", "之后", "之前",
+    "从", "在", "给", "与", "既", "又", "时", "后", "用", "重新",
 )
 _SUBJECT_TOKENIZER = LexicalCandidate("description-subject-v1", "description subject", "bigram")
 _DESCRIPTION_TARGET_TYPES = {
@@ -179,7 +182,7 @@ class QueryPlan:
     def status(self) -> str:
         if self.intent is QueryIntent.EMPTY:
             return "empty"
-        if self.intent is QueryIntent.AMBIGUOUS:
+        if self.is_ambiguous:
             return "ambiguous"
         if self.fallback:
             return "fallback"
@@ -187,7 +190,7 @@ class QueryPlan:
 
     @property
     def is_ambiguous(self) -> bool:
-        return self.intent is QueryIntent.AMBIGUOUS
+        return self.intent is QueryIntent.AMBIGUOUS or bool(self.diagnostics.get('query_conditions', {}).get('issues'))
 
     @property
     def is_empty(self) -> bool:
@@ -324,6 +327,15 @@ class QueryPlanner:
             if self.mention_resolver is not None
             else None
         )
+        if resolution is not None:
+            retracted = tuple(re.finditer(r'(?:不是|并非).*?而是', normalized))
+            kept = tuple(m for m in resolution.mentions if not any(m.start < span.end() and m.end > span.start() for span in retracted))
+            if kept != resolution.mentions:
+                resolution = replace(resolution, mentions=kept,
+                    entity_anchor_ids=tuple(dict.fromkeys(eid for m in kept for eid in m.entity_ids)),
+                    identity_anchor_ids=tuple(dict.fromkeys(eid for m in kept for eid in m.identity_ids)),
+                    form_anchor_ids=tuple(dict.fromkeys(eid for m in kept for eid in m.form_ids)),
+                    confidence='high' if kept else 'none', reasons=tuple(m.reason for m in kept))
         mentions = resolution.mentions if resolution is not None else ()
         # Proper names are not filter instructions (for example 腐败 in a
         # boss name). Parse only the surrounding question for inferred fields.
@@ -332,16 +344,34 @@ class QueryPlanner:
             context = context[:mention.start] + " " + context[mention.end:]
         context = normalize_user_query(context)
         full_name = any(match.start == 0 and match.end == len(normalized) for match in mentions)
+        conditions = parse_conditions(
+            context,
+            enabled=not full_name and (request.automatic_conditions if isinstance(request, SearchRequest) else True),
+            ignored=request.ignored_conditions if isinstance(request, SearchRequest) else (),
+        )
         classification_question = bool(mentions and re.search(
             r"分类|类别|类型|种类|属于哪类|哪一类", context,
         ) and re.search(r"依据|什么|哪|是否|[?？]", context)
             and not re.search(r"有哪些|有什么|列出|所有|推荐", context))
         parsed_filters, parsed_scope, parsed_context = self._parse_structured(context)
+        if isinstance(request, SearchRequest):
+            if not request.automatic_conditions or 'scope' in request.ignored_conditions:
+                parsed_scope = None
+            if not request.automatic_conditions or 'context' in request.ignored_conditions:
+                parsed_context = None
+        applied = list(conditions.applied)
+        if parsed_scope and parsed_scope != 'all':
+            applied.append({'id': 'scope', 'label': 'DLC' if parsed_scope == 'dlc' else '本体'})
+        if parsed_context and parsed_context != 'any':
+            applied.append({'id': 'context', 'label': parsed_context})
+        conditions = replace(conditions, applied=tuple(applied))
+        if conditions.has_condition_syntax:
+            parsed_filters = StructuredFilters(**{**dict(parsed_filters.values()), 'stat_min': None, 'stat_max': None})
         combined_filters = _merge_filters(explicit_filters, parsed_filters)
         inferred_types = () if classification_question else self._infer_entity_types(context)
         final_types = tuple(sorted(set(explicit_types) or set(inferred_types)))
-        final_scope = explicit_scope or parsed_scope or "all"
-        final_context = explicit_context or parsed_context or "any"
+        final_scope = (parsed_scope if explicit_scope in (None, 'all') else explicit_scope) or 'all'
+        final_context = (parsed_context if explicit_context in (None, 'any') else explicit_context) or 'any'
 
         decision = self.classifier.classify(
             normalized,
@@ -368,6 +398,12 @@ class QueryPlanner:
         # requested object. Only metadata-free lexical inference is softened;
         # caller-provided filters and types remain authoritative.
         descriptive = self._is_description(normalized, decision, resolution)
+        if not full_name and self.mention_resolver is not None and re.search(r'有关|相关|用来|用于|抵抗|释放|恢复|轻一点|死亡|黑焰', normalized):
+            descriptive = True
+        if conditions.has_condition_syntax:
+            # Explicit comparisons constrain rows; the remaining sentence still
+            # supplies the semantic query, independent of the legacy intent.
+            descriptive = True
         if descriptive and not explicit_filters.values():
             if not explicit_types:
                 final_types = ()
@@ -388,6 +424,32 @@ class QueryPlanner:
                 target = re.search(r"的[^的 ]{0,8}(战灰|傀儡)(?: |$)", normalized)
             if target and not explicit_types:
                 final_types = _DESCRIPTION_TARGET_TYPES[target[1]]
+        if conditions.entity_types:
+            final_types = tuple(sorted(set(explicit_types) & set(conditions.entity_types))) if explicit_types else conditions.entity_types
+        condition_issues = list(conditions.issues)
+        if parsed_scope and explicit_scope not in (None, 'all', parsed_scope):
+            condition_issues.append('输入中的本体／DLC条件与手动范围冲突，请调整其中一项。')
+        if parsed_context and explicit_context not in (None, 'any', parsed_context):
+            condition_issues.append('输入中的数值语境与手动选择冲突，请调整其中一项。')
+        if conditions.entity_types and explicit_types and not final_types:
+            condition_issues.append("输入中的类别与手动选择的类别冲突，请调整其中一项。")
+        if conditions.has_condition_syntax:
+            combined_filters = explicit_filters
+            # Keep names and the relation-bearing residual phrase intact.
+            retrieval_query = _description_numbers(description_text(conditions.description))
+            for mention in mentions:
+                retrieval_query = retrieval_query + ' ' + mention.normalized_text
+            retrieval_query = normalize_user_query(retrieval_query) or normalized
+        if not (request.automatic_conditions if isinstance(request, SearchRequest) else True):
+            combined_filters = explicit_filters
+            if not explicit_types:
+                final_types = ()
+        if isinstance(request, SearchRequest) and 'type' in request.ignored_conditions:
+            final_types = explicit_types
+        if conditions.disjunction and conditions.branches and not condition_issues:
+            descriptive = True
+        if conditions.branches and only_condition_target(conditions.description) and not mentions:
+            decision = IntentDecision(QueryIntent.STRUCTURED_FILTER, normalized, decision.matched_rules, decision.reasons)
         planned_request = SearchRequest(
             retrieval_query,
             entity_types=final_types,
@@ -399,6 +461,17 @@ class QueryPlanner:
             limit_per_group=(request.limit_per_group if isinstance(request, SearchRequest) else 10),
             cursor=(request.cursor if isinstance(request, SearchRequest) else None),
             allowed_entity_ids=(request.allowed_entity_ids if isinstance(request, SearchRequest) else None),
+            numeric_conditions=(request.numeric_conditions if isinstance(request, SearchRequest) else ()),
+            condition_branches=(request.condition_branches if isinstance(request, SearchRequest) else ()),
+            automatic_conditions=(request.automatic_conditions if isinstance(request, SearchRequest) else True),
+            ignored_conditions=(request.ignored_conditions if isinstance(request, SearchRequest) else ()),
+            scope_binding=(request.scope_binding if isinstance(request, SearchRequest) else None),
+            retain_results=(request.retain_results if isinstance(request, SearchRequest) else False),
+            manual_weapon_types=(request.manual_weapon_types if isinstance(request, SearchRequest) else ()),
+            semantic_queries=tuple(dict.fromkeys(
+                part.strip() for part in re.split(r'躲开|避免|以便|因此|却|但是|但|同时|并且|之后', retrieval_query)[:2]
+                if len(part.strip()) >= 4 and part.strip() != retrieval_query
+            )) if descriptive else (),
         )
         keywords, anchor = self._keywords_and_anchor(retrieval_query, decision, combined_filters)
         if full_name and not explicit_filters.values():
@@ -407,6 +480,11 @@ class QueryPlanner:
             keywords = tuple(dict.fromkeys(match.normalized_text for match in mentions))
             anchor = " ".join(keywords)
         coverage = self._coverage_plan(retrieval_query, decision.intent, keywords)
+        if descriptive and not classification_question:
+            # Do not discard relational words or split a description into
+            # independent OR passes after extracting its explicit conditions.
+            keywords = split_query_terms(retrieval_query)
+            coverage = (CoveragePass(keywords, retrieval_query, False, len(keywords), "description"),)
         relationship_enabled = decision.intent is QueryIntent.RELATIONSHIP or explicit_filters.relation is not None
         channels = self._CHANNELS_BY_INTENT[decision.intent]
         if descriptive and decision.intent is QueryIntent.ENTITY_DETAIL and not explicit_filters.values():
@@ -428,6 +506,7 @@ class QueryPlanner:
             "classification_question": classification_question,
             "partial_english_name": partial_english_name,
             "description_rewrites": retrieval_query if retrieval_query != normalized else None,
+            "query_conditions": {**conditions.as_dict(), "issues": condition_issues},
         }
         if resolution is not None:
             diagnostics["mention_resolution"] = resolution.as_dict()
@@ -494,6 +573,8 @@ class QueryPlanner:
         # a result type. Keep mixed-script identifiers on the literal route.
         relative_clause = bool(re.search(r"[\u3400-\u9fff]{2,}的[\u3400-\u9fff]+", query))
         if decision.intent is QueryIntent.STRUCTURED_FILTER:
+            if re.search(r'(?:有哪些|有什么|列出|所有).*(?:类型|类别|分类)', query):
+                return False
             # A resource/stat word inside an effect description is not a
             # request for that numeric field: "消耗专注值…的道具是什么".
             identification = re.search(
@@ -504,10 +585,15 @@ class QueryPlanner:
                 # actual numeric comparisons continue through structured filters.
                 if re.search(r"小于|大于|低于|高于|不超过|至少|至多|[<>≤≥]", query):
                     return False
-                noun = re.search(r"(?:后|时|能|会|让).*的([^的，,。!?！？]{1,16})$", query)
                 properties = (*self.rules.terms_for("stat"), *(
                     term for terms in self.rules.table("stat_fields").values() for term in terms
                 ))
+                if relative_clause:
+                    target = re.split(r'的', query)[-1].strip('?？。 ')
+                    target = re.sub(r'(?:是)?(?:多少|什么)$', '', target)
+                    if target and not any(target.endswith(normalize_user_query(term)) for term in properties):
+                        return True
+                noun = re.search(r"(?:后|时|能|会|让).*的([^的，,。!?！？]{1,16})$", query)
                 return bool((noun and not any(noun[1].endswith(normalize_user_query(term)) for term in properties))
                             or re.search(r"(?:后|时|能|会|让).*(?:护符|盾牌|大盾|武器|道具|祷告|魔法|骨灰)$", query))
             target = identification[1]

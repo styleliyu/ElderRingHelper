@@ -59,6 +59,14 @@ def filter_hash(value: Any) -> str:
             "require_all_terms",
             "filters",
             "limit_per_group",
+            "limit",
+            "numeric_conditions",
+            "condition_branches",
+            "automatic_conditions",
+            "ignored_conditions",
+            "scope_binding",
+            "retain_results",
+            "manual_weapon_types",
         ):
             if hasattr(value, name):
                 payload[name] = getattr(value, name)

@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from collections.abc import Iterable
-from typing import Any
+from collections.abc import Iterable, Sequence
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from elden_rag.retrieval.conditions import NumericPredicate
 
 from elden_rag.storage.repository import ReadOnlyRepository, RepositoryVersionError
 
@@ -354,6 +357,76 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             yield {"entity_id": row["entity_id"], "detail_kind": row["detail_kind"], "context": row["context"],
                    "base": {"categories": {"weapon_type": row["weapon_type"]}, "weight": row["weight"]},
                    "computed": {"equipment": {"rows": json.loads(row["equipment_rows"])}}}
+
+    def matching_equipment_configurations(
+        self, *, branches: Sequence[Sequence[NumericPredicate]], manual: Sequence[NumericPredicate],
+        entity_ids: frozenset[str], contexts: frozenset[str], include_configurations: bool = True,
+    ) -> tuple[dict[str, tuple[dict[str, Any], ...]], frozenset[str]]:
+        """Filter the stored complete configurations without retaining a second numeric index."""
+        if self.public_only:
+            return {}, frozenset()
+        from elden_rag.retrieval.conditions import FIELD_LABELS
+
+        def predicate_sql(predicate: NumericPredicate) -> tuple[str, list[Any]]:
+            if predicate.field not in FIELD_LABELS:
+                raise ValueError('unsupported numeric field')
+            path = '$.' + predicate.field
+            if predicate.operator == 'between':
+                return "json_type(v.value,?) IN ('integer','real') AND json_extract(v.value,?) BETWEEN ? AND ?", [path, path, predicate.value, predicate.upper]
+            operator = {'gt': '>', 'lt': '<', 'eq': '='}[predicate.operator]
+            return "json_type(v.value,?) IN ('integer','real') AND json_extract(v.value,?)" + operator + '?', [path, path, predicate.value]
+
+        args = [self.build_id, json.dumps(sorted(entity_ids)), json.dumps(sorted(contexts))]
+        checks = []
+        for predicate in manual:
+            check, params = predicate_sql(predicate)
+            checks.append('(' + check + ')')
+            args.extend(params)
+        alternatives = []
+        for branch in branches:
+            parts = []
+            for predicate in branch:
+                check, params = predicate_sql(predicate)
+                parts.append('(' + check + ')')
+                args.extend(params)
+            alternatives.append('(' + ' AND '.join(parts) + ')')
+        if alternatives:
+            checks.append('(' + ' OR '.join(alternatives) + ')')
+        where = ' AND ' + ' AND '.join(checks) if checks else ''
+        equipment_ids = frozenset(row[0] for row in self._connection.execute(
+            "SELECT DISTINCT entity_id FROM detail_records WHERE build_id=? AND detail_kind IN ('weapon','shield','ammo')",
+            (self.build_id,),
+        ))
+        matches: dict[str, list[dict[str, Any]]] = {}
+        columns = 'd.entity_id,d.context,v.value' if include_configurations else 'DISTINCT d.entity_id'
+        for row in self._connection.execute(
+            'SELECT ' + columns + " FROM detail_records d, json_each(d.computed_json,'$.equipment.rows') v "
+            "WHERE d.build_id=? AND d.entity_id IN (SELECT value FROM json_each(?)) "
+            "AND d.context IN (SELECT value FROM json_each(?)) AND d.detail_kind IN ('weapon','shield','ammo')" + where,
+            args,
+        ):
+            if not include_configurations:
+                matches[row[0]] = []
+                continue
+            configs = matches.setdefault(row[0], [])
+            if len(configs) >= 8:
+                continue
+            values = json.loads(row[2])
+            hits = [i for i, branch in enumerate(branches) if all(p.matches(values) for p in branch)]
+            if len(configs) < 8:
+                configs.append({'context': row[1], 'affinity': values.get('affinity'),
+                                'upgrade_level': values.get('upgrade_level'), 'branches': hits,
+                                'values': {key: values.get(key) for key in ('weight','requirements','fp_cost','stamina_cost','status_buildup')}})
+        return {eid: tuple(rows) for eid, rows in matches.items()}, equipment_ids
+
+    def eligible_weapon_types(self, weapon_types: Sequence[int]) -> frozenset[str]:
+        if self.public_only:
+            return frozenset()
+        return frozenset(row[0] for row in self._connection.execute(
+            "SELECT entity_id FROM detail_records WHERE build_id=? AND detail_kind IN ('weapon','shield','ammo') "
+            "AND json_extract(base_json,'$.categories.weapon_type') IN (SELECT value FROM json_each(?))",
+            (self.build_id, json.dumps(list(weapon_types))),
+        ))
 
     def counts(self) -> dict[str, int]:
         counts = super().counts()

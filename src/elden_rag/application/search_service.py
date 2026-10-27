@@ -21,6 +21,7 @@ from elden_rag import __version__
 from elden_rag.application.search_projection import (
     description_has_subject_support,
     description_matches,
+    description_relation_matches,
     is_credible_name_correction,
     is_fuzzy_name_match,
     evidence_supports_entity as _evidence_supports_entity,
@@ -32,6 +33,7 @@ from elden_rag.application.search_projection import (
     structured_fact_for_evidence as _structured_fact_for_evidence,
 )
 from elden_rag.application.search_timing import SearchTiming as _SearchTiming
+from elden_rag.application.search_results import SearchResults, player_sort_key, annotate_same_names
 from elden_rag.config import Profile, load_config, resolve_data_access
 from elden_rag.domain.entry_images import EntryImage
 from elden_rag.retrieval import (
@@ -46,6 +48,8 @@ from elden_rag.retrieval import (
     paginate_groups,
 )
 from elden_rag.retrieval.base import Candidate
+from elden_rag.retrieval.base import allowed_stat_contexts
+from elden_rag.retrieval.conditions import NumericPredicate, conditions_conflict, only_condition_target
 from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator
 from elden_rag.retrieval.hybrid import HybridConfig, HybridEngine, vector_route_allowed
 from elden_rag.retrieval.vector import VectorRetriever
@@ -136,6 +140,8 @@ class ResultView(_Model):
     equipment_hint: dict[str, int | float | None] | None = None
     article_entity_id: str | None = None
     article_name: str | None = None
+    matching_configurations: list[dict[str, Any]] = Field(default_factory=list)
+    same_name_hint: str | None = None
 
 
 class ResultGroup(_Model):
@@ -161,6 +167,8 @@ class SearchResponse(_Model):
     channel_latency_ms: dict[str, float] = Field(default_factory=dict)
     degraded_reason: str | None = None
     ordered_result_ids: list[str] | None = None
+    query_conditions: dict[str, Any] = Field(default_factory=dict)
+    result_scope: str = "本批有限排序结果，不代表全库命中总数。"
 
 
 class EntityResponse(_Model):
@@ -222,6 +230,7 @@ class SearchService:
         if profile is not Profile.LOCAL_FULL:
             raise ValueError("only local-full is supported")
         self.repository = repository
+        self.search_results = SearchResults()
         self.player_results_enabled = player_results_enabled
         self.quest_projection_repository = quest_projection_repository or repository
         self.profile = profile
@@ -405,6 +414,7 @@ class SearchService:
         return self.repository.build_id
 
     def close(self) -> None:
+        self.search_results.clear()
         if self._owns_vector_retriever and self.vector_retriever is not None:
             store = getattr(self.vector_retriever, "store", None)
             if store is not None and hasattr(store, "close"):
@@ -454,16 +464,40 @@ class SearchService:
         *,
         evidence_contract: EvidenceContract | None = None,
     ) -> SearchResponse:
+        if request.cursor and request.retain_results and self.player_results_enabled and evidence_contract is None:
+            return self._resume_search(request)
         timing = _SearchTiming(self.detailed_timing)
         planning_started = timing.begin()
         plan = self.planner.plan(request)
         timing.end("planning", planning_started)
-        if plan.is_empty or request.allowed_entity_ids == frozenset():
+        conditions = dict(plan.diagnostics.get('query_conditions') or {})
+        automatic_branches = tuple(tuple(NumericPredicate(**p) for p in branch) for branch in conditions.get('branches', ()))
+        branches = tuple((*automatic, *manual) for automatic in (automatic_branches or ((),))
+                         for manual in (request.condition_branches or ((),))) if automatic_branches or request.condition_branches else ()
+        if conditions_conflict(request.numeric_conditions, branches):
+            conditions['issues'] = [*conditions.get('issues', []), '数值或排除条件互相冲突，请调整输入或手动条件。']
+            plan = replace(plan, diagnostics={**plan.diagnostics, 'query_conditions': conditions})
+        if conditions.get('weapon_types'):
+            weapon_types = conditions['weapon_types']
+            matcher = getattr(self.quest_projection_repository, 'eligible_weapon_types', None)
+            if request.manual_weapon_types and not set(request.manual_weapon_types).intersection(weapon_types):
+                conditions['issues'] = [*conditions.get('issues', []), '输入中的武器类型与手动选择冲突，请调整其中一项。']
+            elif not callable(matcher):
+                conditions['issues'] = [*conditions.get('issues', []), '当前资料无法可靠核对该武器类型，请撤销自动条件或改写类别。']
+            elif plan.request is not None:
+                eligible = matcher(weapon_types)
+                if plan.request.allowed_entity_ids is not None:
+                    eligible &= plan.request.allowed_entity_ids
+                plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible))
+        if conditions.get('issues'):
+            plan = replace(plan, diagnostics={**plan.diagnostics, 'query_conditions': conditions})
+        if plan.is_empty or (plan.request is not None and plan.request.allowed_entity_ids == frozenset()) or conditions.get('issues'):
             projection_started = timing.begin()
             query_plan = self._plan_dict(plan.as_dict())
             response = SearchResponse(
                 build_id=self.build_id,
-                status="no_results",
+                status="ambiguous" if conditions.get('issues') else "no_results",
+                query_conditions=conditions,
                 request=self._request_dict(request),
                 query_plan=query_plan,
                 total=0,
@@ -488,10 +522,42 @@ class SearchService:
             self._attach_timing(response.query_plan, timing)
             return response
         assert plan.request is not None
-        if plan.filters.stat_min is not None or plan.filters.stat_max is not None:
+        matching_configurations = {}
+        if branches or request.numeric_conditions:
+            matching_configurations = self.retrievers['structured'].matching_configurations(plan.request, branches)
+            detail_matcher = getattr(self.quest_projection_repository, 'matching_equipment_configurations', None)
+            if callable(detail_matcher):
+                eligible_ids = self.retrievers['structured'].eligible_entity_ids(plan.request)
+                manual = list(request.numeric_conditions)
+                if plan.filters.stat_min is not None:
+                    manual.append(NumericPredicate(plan.filters.stat_field, 'between', plan.filters.stat_min, plan.filters.stat_max if plan.filters.stat_max is not None else 1e308))
+                elif plan.filters.stat_max is not None:
+                    manual.append(NumericPredicate(plan.filters.stat_field, 'between', -1e308, plan.filters.stat_max))
+                equipment_matches, equipment_ids = detail_matcher(branches=branches, manual=manual,
+                    entity_ids=eligible_ids, contexts=allowed_stat_contexts(plan.stat_context))
+                matching_configurations = {eid: rows for eid, rows in matching_configurations.items() if eid not in equipment_ids}
+                matching_configurations.update(equipment_matches)
+            manual_branch_count = len(request.condition_branches) or 1
+            matching_configurations = {eid: tuple({**row,
+                'branches': sorted({i // manual_branch_count for i in row['branches']}) if automatic_branches else [],
+                'manual_branches': sorted({i % manual_branch_count for i in row['branches']}) if request.condition_branches else [],
+            } for row in rows) for eid, rows in matching_configurations.items()}
+            eligible = frozenset(matching_configurations)
+            plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
+                           diagnostics={**plan.diagnostics, 'numeric_eligible_count': len(eligible)})
+            if not eligible:
+                conditions['notices'] = ['未找到在同一配置上有完整数值资料且符合全部条件的词条；缺值按未知处理，不代表不存在。']
+                response = SearchResponse(build_id=self.build_id, status='no_results', request=self._request_dict(request),
+                    query_plan=self._plan_dict(plan.as_dict()), query_conditions=conditions,
+                    total=0, group_totals={}, groups=[], weak_total=0, weak_results=[])
+                self._attach_timing(response.query_plan, timing)
+                return response
+        elif plan.filters.stat_min is not None or plan.filters.stat_max is not None:
             eligible = self.retrievers["structured"].eligible_numeric_entities(plan.request)
             plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
                            diagnostics={**plan.diagnostics, "numeric_eligible_count": len(eligible)})
+        retained_limit = 80 if self.player_results_enabled and plan.diagnostics.get('descriptive_context') else request.limit
+        plan = replace(plan, request=replace(plan.request, limit=max(request.limit, retained_limit)))
         # A form anchor is a result boundary for ordinary entity queries, but
         # a relationship answer necessarily contains the other endpoint too.
         # Applying the form-only filter to a relationship route used to drop
@@ -501,6 +567,26 @@ class SearchService:
         )
         p1_started = timing.begin()
         raw: dict[str, list[Candidate]] = defaultdict(list)
+        numeric_only = bool(branches or request.numeric_conditions) and only_condition_target(str(conditions.get('description') or '')) and not plan.entity_anchor_ids and not plan.form_anchor_ids
+        if numeric_only:
+            identities = defaultdict(list)
+            for eid in matching_configurations:
+                metadata = self.retrievers['structured'].entity_metadata(eid)
+                identities[metadata.get('identity_id') or eid].append(eid)
+            for members in list(identities.values())[:retained_limit]:
+                eid = min(members, key=lambda member: not self.retrievers['structured'].entity_metadata(member).get('identity_primary'))
+                own_configs = matching_configurations[eid]
+                configs = tuple(dict(row, entity_id=member,
+                    entity_name=self.retrievers['structured'].entity_metadata(member).get('name_zh'))
+                    for member in members for row in matching_configurations[member])[:8]
+                matching_configurations[eid] = configs
+                raw['structured'].append(Candidate(
+                    eid, 'structured', ('numeric_conditions',), 1.0,
+                    (own_configs[0]['stat_id'],) if own_configs[0].get('stat_id') else (), self.build_id,
+                    reasons=('同一有据配置满足本次全部条件',),
+                    diagnostics={'entity_type': self.retrievers['structured'].entity_metadata(eid).get('entity_type', 'unknown'),
+                                 'admission_class': 'hard_anchor'},
+                ))
         quest_projection_count = 0
         p25_relation_supplement = bool(
             self.hybrid_engine is not None
@@ -543,10 +629,10 @@ class SearchService:
                 )
                 for step in passes
             ]
-        channels = plan.channels
+        channels = () if numeric_only else plan.channels
         if relation_candidates:
             channels = ()
-        elif plan.intent.value == "multi_keyword":
+        elif plan.intent.value == "multi_keyword" and not numeric_only and not plan.diagnostics.get('descriptive_context'):
             # Multi-keyword intersection is ranked from lexical term coverage.
             # Structured rows describe one field at a time and add broad theme
             # noise while repeating a full table scan for every fallback pass.
@@ -825,7 +911,7 @@ class SearchService:
                     "hard_anchor_competitive",
                     "hard_anchor_rrf",
                 }
-                vector_allowed = vector_route_allowed(plan, self.hybrid_engine.config) and (
+                vector_allowed = not numeric_only and vector_route_allowed(plan, self.hybrid_engine.config) and (
                     p22_admission or not bool(raw["exact"])
                 )
                 if vector_allowed:
@@ -834,6 +920,7 @@ class SearchService:
                         self.hybrid_engine.config.location_entity_type_post_filter
                         and plan.intent.value == "location"
                         and not plan.diagnostics.get("explicit_entity_types", False)
+                        and not conditions.get('entity_types')
                     )
                     vector_retrieve_kwargs: dict[str, Any] = {}
                     retrieve_callable = getattr(self.vector_retriever, "retrieve", None)
@@ -915,7 +1002,19 @@ class SearchService:
             for channel, values in raw.items():
                 raw[channel] = [c for c in values if c.entity_id in request.allowed_entity_ids]
         if self.hybrid_engine is not None:
-            fusion = self.hybrid_engine.fuse(
+            if plan.diagnostics.get('descriptive_context') and not numeric_only:
+                raw = {channel: [replace(c, diagnostics={**c.diagnostics, 'admission_class': 'competitive'})
+                                 for c in candidates] for channel, candidates in raw.items()}
+            # Description support and player ranking must see the bounded
+            # retrieved union before the final identity budget cuts it down.
+            # Otherwise a lexical match below RRF's output limit never gets
+            # its owned prose checked, even when almost all earlier hits fail.
+            fusion_limit = (max(retained_limit, len({c.entity_id for candidates in raw.values() for c in candidates}))
+                            if self.player_results_enabled and plan.diagnostics.get('descriptive_context') and not numeric_only
+                            else retained_limit)
+            engine = (HybridEngine(replace(self.hybrid_engine.config, output_k=fusion_limit, fetch_k=max(retained_limit, self.hybrid_engine.config.fetch_k)))
+                      if fusion_limit > self.hybrid_engine.config.output_k else self.hybrid_engine)
+            fusion = engine.fuse(
                 raw,
                 query=plan.normalized_query,
                 query_terms=plan.keywords,
@@ -999,21 +1098,21 @@ class SearchService:
             timing.ensure_sub("evidence_hydration", name)
         folding_started = timing.begin()
         unsupported_descriptions = ()
-        if hydration is not None:
-            unsupported_descriptions = tuple(candidate for candidate in main_candidates if not description_has_subject_support(
+        if hydration is not None and plan.diagnostics.get('descriptive_context'):
+            unsupported_descriptions = tuple(candidate for candidate in main_candidates if not numeric_only and not description_has_subject_support(
                 plan, candidate, hydration.evidence_rows_by_id,
+                entity=self.retrievers['structured'].entity_metadata(candidate.entity_id),
             ))
             unsupported_ids = {candidate.entity_id for candidate in unsupported_descriptions}
             main_candidates = tuple(candidate for candidate in main_candidates if candidate.entity_id not in unsupported_ids)
-            weak_candidates = (*weak_candidates, *(
-                replace(candidate, reasons=(*candidate.reasons, "现有原文仅命中类别，尚不能支持所述对象"),
-                        diagnostics={**candidate.diagnostics, "admission_class": "weak", "admission_reason": "description subject unsupported"})
-                for candidate in unsupported_descriptions
-            ))
+            if plan.diagnostics.get('descriptive_context'):
+                weak_candidates = tuple(candidate for candidate in weak_candidates if description_has_subject_support(
+                    plan, candidate, hydration.evidence_rows_by_id,
+                    entity=self.retrievers['structured'].entity_metadata(candidate.entity_id)))
         if plan.request.allowed_entity_ids is not None:
             main_candidates = tuple(c for c in main_candidates if c.entity_id in plan.request.allowed_entity_ids)
             weak_candidates = tuple(c for c in weak_candidates if c.entity_id in plan.request.allowed_entity_ids)
-        name_suggestions_only = plan.intent.value in {"exact_entity", "ambiguous", "entity_detail"}
+        name_suggestions_only = plan.intent.value in {"exact_entity", "ambiguous", "entity_detail"} and not plan.diagnostics.get('descriptive_context')
         suppressed_weak_count = 0
         if name_suggestions_only:
             corrections = tuple(candidate for candidate in main_candidates if is_fuzzy_name_match(candidate))
@@ -1051,6 +1150,9 @@ class SearchService:
             query_key = unicodedata.normalize("NFKC", request.normalized_query).casefold()
             numeric_terms = tuple(dict.fromkeys(re.findall(r"\d+(?:\.\d+)?(?:%|秒|点)",
                 str(plan.diagnostics.get("description_rewrites") or plan.normalized_query)))) if plan.diagnostics.get("descriptive_context") else ()
+            description_counts = {candidate.entity_id: description_matches(plan, candidate, hydration.evidence_rows_by_id,
+                entity=entities.get(candidate.entity_id)) for candidate in main_candidates} if hydration is not None else {}
+            max_description_matches = max(description_counts.values(), default=0) or 1
 
             def player_rank(candidate: Any) -> Any:
                 entity = entities.get(candidate.entity_id) or {}
@@ -1062,10 +1164,18 @@ class SearchService:
                     2 if query_key and any(query_key in name for name in names) else 1
                 )
                 # Keep the established order within each player-facing tier.
+                matches = description_counts.get(candidate.entity_id, 0)
+                coverage = matches / max_description_matches
+                ranks = candidate.diagnostics.get('channel_ranks', {})
+                description_score = (0.5 / (5 + ranks.get('vector', 10000))
+                    + 0.3 / (5 + ranks.get('bm25', 10000)) + 0.2 * coverage
+                ) if plan.diagnostics.get('descriptive_context') else 0
+                if hydration is not None and plan.diagnostics.get('descriptive_context'):
+                    description_score += 0.15 * description_relation_matches(plan, candidate, hydration.evidence_rows_by_id, entity=entity)
                 return replace(candidate, diagnostics={
                     **candidate.diagnostics, "player_name_tier": tier,
-                    "player_description_matches": description_matches(plan, candidate, hydration.evidence_rows_by_id)
-                    if hydration is not None else 0,
+                    "player_description_matches": matches,
+                    "player_description_score": description_score,
                     "player_description_numeric_matches": sum(
                         any(re.search(r"(?<![\d.])" + re.escape(term), str((hydration.evidence_rows_by_id.get(eid) or {}).get("text") or ""))
                             for eid in candidate.evidence_ids) for term in numeric_terms
@@ -1086,10 +1196,14 @@ class SearchService:
             form_anchor_ids=form_boundary_ids,
             cross_type_identities=self.player_results_enabled,
         )
+        folded = replace(folded, groups=annotate_same_names(folded.groups, entities))
         main_group_ids = {group.group_id for group in folded.groups}
         weak_folded = replace(weak_folded, groups=tuple(
             group for group in weak_folded.groups if group.group_id not in main_group_ids
         ))
+        if self.player_results_enabled and plan.diagnostics.get('descriptive_context') and not numeric_only:
+            folded = replace(folded, groups=tuple(sorted(folded.groups, key=player_sort_key)[:retained_limit]))
+            weak_folded = replace(weak_folded, groups=tuple(sorted(weak_folded.groups, key=player_sort_key)[:retained_limit]))
         grouped: dict[str, tuple[Any, ...]] = folded.by_type()
         if self.player_results_enabled:
             grouped = {"__main__": folded.groups}
@@ -1101,18 +1215,10 @@ class SearchService:
             cursor=request.cursor,
             build_id=self.build_id,
             filter_hash_value=(
-                filter_hash({"request": filter_hash(request), "ranking": "p10-description-targets-v3"})
+                filter_hash({"request": filter_hash(request), "ranking": "p10-description-targets-v4"})
                 if self.player_results_enabled else filter_hash(request)
             ),
-            key=(
-                lambda item: (-max(
-                    variant.candidate.diagnostics.get("player_name_tier", 1)
-                    for variant in item.variants
-                ), -max(variant.candidate.diagnostics.get("player_description_numeric_matches", 0)
-                        for variant in item.variants), -max(
-                            variant.candidate.diagnostics.get("player_description_matches", 0)
-                            for variant in item.variants), *item.representative.sort_key, item.group_id)
-            ) if self.player_results_enabled else None,
+            key=player_sort_key if self.player_results_enabled else None,
         )
         timing.end("folding_and_pagination", folding_started)
         result_groups: list[ResultGroup] = []
@@ -1179,6 +1285,7 @@ class SearchService:
                         and self.hybrid_engine.config.location_entity_type_post_filter
                         and plan.intent.value == "location"
                         and not plan.diagnostics.get("explicit_entity_types", False)
+                        and not conditions.get('entity_types')
                     )
                     else "pre_filter"
                 ),
@@ -1212,6 +1319,7 @@ class SearchService:
             weak_total=weak_folded.total,
             weak_results=weak_results,
             next_cursor=page.next_cursor,
+            query_conditions=conditions,
             ordered_result_ids=(
                 [item.entity_id for item in page.groups["__main__"].items]
                 if self.player_results_enabled else None
@@ -1221,11 +1329,57 @@ class SearchService:
             channel_latency_ms=channel_latency_ms,
             degraded_reason=degraded_reason,
         )
+        if matching_configurations:
+            for group in response.groups:
+                for result in group.results:
+                    rows = [dict(row, entity_id=row.get('entity_id') or v['entity_id']) for v in result.variants
+                            for row in matching_configurations.get(v['entity_id'], ())]
+                    result.matching_configurations = rows[:8]
+        if request.retain_results and self.player_results_enabled and evidence_contract is None and response.next_cursor:
+            response.next_cursor = self.search_results.retain(
+                main=sorted(folded.groups, key=player_sort_key), weak=sorted(weak_folded.groups, key=player_sort_key),
+                configurations=matching_configurations, template=response, version=self._results_version(),
+                fingerprint=filter_hash(request), limit=request.limit_per_group,
+            )
+            if response.next_cursor is None:
+                response.query_conditions = {**response.query_conditions, 'retention_unavailable': True,
+                    'notices': [*response.query_conditions.get('notices', []), '本次排序结果超过临时保留容量，后续批次未保留；请缩小范围重新搜索。']}
         # Delay timing finalization until the response object exists so the
         # measured projection stage includes model validation/construction.
         timing.end("response_projection", projection_started)
         self._attach_timing(response.query_plan, timing)
         return response
+
+    def _results_version(self) -> str:
+        return '|'.join((self.build_id, self.quest_projection_repository.build_id,
+                         str(getattr(self, 'serving_dataset_id', ''))))
+
+    def _resume_search(self, request: SearchRequest) -> SearchResponse:
+        entry, main, weak, cursor = self.search_results.page(request.cursor, version=self._results_version(),
+            fingerprint=filter_hash(request), limit=request.limit_per_group)
+        groups = (*main, *weak)
+        ids = tuple(dict.fromkeys(eid for group in groups for eid in group.variant_entity_ids))
+        entities = self.repository.get_entities_many(ids)
+        evidence_ids = tuple(dict.fromkeys(eid for group in groups for eid in group.evidence_ids))
+        evidence_map, _ = self._projection_evidence_map(evidence_ids, hydration=None)
+
+        def project(group):
+            result = self._project_result(group, evidence_map=evidence_map, entity=entities.get(group.entity_id))
+            result.matching_configurations = [dict(row, entity_id=row.get('entity_id') or v.entity_id) for v in group.variants
+                for row in entry.configurations.get(v.entity_id, ())][:8]
+            return result
+
+        by_type = defaultdict(list)
+        for group in main:
+            by_type[group.entity_type].append(project(group))
+        return entry.template.model_copy(update={
+            'request': self._request_dict(request),
+            'groups': [ResultGroup(name=kind, total=entry.template.group_totals.get(kind, len(rows)), results=rows)
+                       for kind, rows in by_type.items()],
+            'weak_results': [project(group) for group in weak],
+            'ordered_result_ids': [group.entity_id for group in main], 'next_cursor': cursor,
+            'channel_latency_ms': {},
+        }, deep=True)
 
     def _quest_projection_candidates(self, plan: Any) -> tuple[Candidate, ...]:
         """Read the bounded quest projection without entering the old indexes."""
@@ -1718,6 +1872,8 @@ class SearchService:
             if key not in seen_source_refs:
                 seen_source_refs.add(key)
                 source_refs.append(source_ref)
+        preview = self._result_preview(entity, projected_evidence, evidence_map or {})
+        same_name_hint = (preview.text.split('\n')[0][:120] if preview is not None and group.diagnostics.get('same_name_difference') else None)
         return ResultView(
             group_id=group.group_id,
             entity_id=group.entity_id,
@@ -1732,7 +1888,8 @@ class SearchService:
             canonical_key=group.group_id,
             hit_channels=hit_channels,
             source_refs=source_refs,
-            preview=self._result_preview(entity, projected_evidence, evidence_map or {}),
+            preview=preview,
+            same_name_hint=same_name_hint,
         )
 
     @staticmethod
@@ -2053,6 +2210,9 @@ class SearchService:
             "require_all_terms": request.require_all_terms,
             "filters": dict(request.filters.values()),
             "cursor": request.cursor,
+            "automatic_conditions": request.automatic_conditions,
+            "ignored_conditions": list(request.ignored_conditions),
+            "retain_results": request.retain_results,
         }
 
     @staticmethod

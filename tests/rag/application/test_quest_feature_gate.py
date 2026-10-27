@@ -29,6 +29,7 @@ def test_master_gate_controls_projection_and_answer_retrieval(enabled, attach):
         public_only=False,
         quest_search_enabled=True,
         search_quest_projection=Mock(return_value=()),
+        get_entities_many=Mock(return_value={}),
     )
     with ReadOnlyRepository.open_manifest(ROOT / "tests/fixtures/synthetic_release/release-manifest.json") as repository:
         service = SearchService(

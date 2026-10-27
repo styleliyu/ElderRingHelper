@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import hashlib
+import json
+import logging
+import os
+import tempfile
 from functools import lru_cache
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from pathlib import Path
 import re
@@ -22,9 +27,12 @@ from elden_rag.retrieval.base import (
 )
 from elden_rag.retrieval.ranking import RankingConfig, load_ranking_config
 from elden_rag.storage.repository import ReadOnlyRepository
+from elden_rag.retrieval.conditions import NumericPredicate
 
 
 _ROOT = Path(__file__).resolve().parents[3]
+_PROJECTION_FIELDS = ('_entities', '_anchor_values', '_facts', '_acquisitions', '_stats', '_row_indexes',
+                      '_stat_field_index', '_acquisition_field_indexes', '_entity_anchor_index', '_index_stats')
 _CJK_OR_WORD = re.compile(r"[^\w\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002FA1F]+", re.UNICODE)
 
 _THEME_TERMS: dict[str, frozenset[str]] = {
@@ -210,6 +218,7 @@ class StructuredRetriever:
         ranking_config: RankingConfig | None = None,
         ranking_config_path: Path | str | None = None,
         evidence_limit: int = 12,
+        use_prepared: bool = True,
     ) -> None:
         if evidence_limit < 1 or evidence_limit > 10000:
             raise ValueError("evidence_limit must be between 1 and 10000")
@@ -218,6 +227,9 @@ class StructuredRetriever:
             ranking_config_path or _ROOT / "config" / "rag" / "ranking.toml"
         )
         self.evidence_limit = evidence_limit
+        self.prepared = False
+        if use_prepared and self._open_prepared():
+            return
         entity_rows = (
             repository.iter_retrieval_entities()
             if hasattr(repository, "iter_retrieval_entities")
@@ -253,16 +265,19 @@ class StructuredRetriever:
             if hasattr(repository, "iter_retrieval_stats")
             else repository.iter_stats()
         )
+        # Repeated field values only need tokenizing once during construction.
+        # The bounded cache is local: it does not remain resident for queries.
+        index_tokens = lru_cache(maxsize=8192, typed=True)(_index_tokens)
         self._entity_index_tokens = {
             entity_id: frozenset(token for value in (
                 entity.get("name_zh"), entity.get("name_en"), *aliases.get(entity_id, ()),
-            ) for token in _index_tokens(value))
+            ) for token in index_tokens(value))
             for entity_id, entity in self._entities.items()
         }
         self._row_indexes = {
-            "facts": self._build_row_index(self._facts),
-            "acquisitions": self._build_row_index(self._acquisitions),
-            "stats": self._build_row_index(self._stats),
+            "facts": self._build_row_index(self._facts, tokenize=index_tokens),
+            "acquisitions": self._build_row_index(self._acquisitions, tokenize=index_tokens),
+            "stats": self._build_row_index(self._stats, tokenize=index_tokens),
         }
         self._stat_field_index = MappingProxyType(
             {
@@ -285,12 +300,12 @@ class StructuredRetriever:
         # common CJK bigram.  Keep field-specific immutable indexes for the
         # metadata dimensions that can narrow an acquisition association.
         self._acquisition_field_indexes = {
-            field: self._build_field_index(self._acquisitions, field)
+            field: self._build_field_index(self._acquisitions, field, tokenize=index_tokens)
             for field in ("region", "location", "acquisition_type")
         }
-        # Entity names and aliases are a second safe narrowing key.  Only
-        # multi-character CJK n-grams or meaningful Latin tokens are used;
-        # single-character CJK keys are too common to identify an entity.
+        # Share name postings across row kinds instead of copying every alias
+        # onto every fact, acquisition and stat row. Association narrowing
+        # still excludes overly broad single-character/short Latin tokens.
         self._entity_anchor_index = self._build_entity_anchor_index()
         del self._entity_index_tokens
         self._index_stats = {
@@ -318,6 +333,68 @@ class StructuredRetriever:
             }
         )
 
+    def _projection_path(self) -> Path | None:
+        database = getattr(self.repository, 'database_path', None)
+        return Path(database).with_name('structured-search.json') if database is not None else None
+
+    def _projection_binding(self) -> dict[str, Any]:
+        rules = ''.join(path.read_text(encoding='utf-8') for path in (Path(__file__), Path(__file__).with_name('base.py')))
+        return {'version': 1, 'build_id': self.repository.build_id,
+                'database_sha256': getattr(self.repository, 'manifest', {}).get('database_sha256'),
+                'public_only': bool(getattr(self.repository, 'public_only', False)),
+                'rules': hashlib.sha256(rules.encode('utf-8')).hexdigest()}
+
+    def _open_prepared(self) -> bool:
+        path = self._projection_path()
+        if path is None or not path.is_file():
+            return False
+        try:
+            payload = json.loads(path.read_text(encoding='utf-8'))
+            if payload.get('binding') != self._projection_binding():
+                logging.getLogger(__name__).info('Prepared structured search version changed; rebuilding from the selected repository')
+                return False
+            data = payload['data']
+            if set(data) != set(_PROJECTION_FIELDS):
+                raise ValueError('incomplete structured search projection')
+            self._entities = data['_entities']
+            self._anchor_values = {key: tuple(tuple(pair) for pair in value) for key, value in data['_anchor_values'].items()}
+            self._facts, self._acquisitions, self._stats = (tuple(data[key]) for key in ('_facts', '_acquisitions', '_stats'))
+            def postings(value):
+                return MappingProxyType({key: tuple(rows) for key, rows in value.items()})
+            self._row_indexes = {name: MappingProxyType({kind: postings(values) for kind, values in index.items()})
+                                 for name, index in data['_row_indexes'].items()}
+            self._stat_field_index = postings(data['_stat_field_index'])
+            self._acquisition_field_indexes = {key: postings(value) for key, value in data['_acquisition_field_indexes'].items()}
+            self._entity_anchor_index = postings(data['_entity_anchor_index'])
+            self._index_stats = data['_index_stats']
+            self.prepared = True
+            return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            logging.getLogger(__name__).warning('Prepared structured search is invalid; rebuilding from the selected repository')
+            return False
+
+    def write_projection(self) -> Path:
+        """Prepare immutable row/name postings as part of dataset construction."""
+        path = self._projection_path()
+        if path is None:
+            raise ValueError('structured search preparation requires a selected repository file')
+        if self.prepared:
+            return path
+        def mapping(value):
+            if isinstance(value, Mapping):
+                return dict(value)
+            raise TypeError(f'unsupported structured projection value: {type(value).__name__}')
+        payload = {'binding': self._projection_binding(), 'data': {key: getattr(self, key) for key in _PROJECTION_FIELDS}}
+        fd, temporary = tempfile.mkstemp(prefix='.structured-', suffix='.json', dir=path.parent)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                json.dump(payload, handle, ensure_ascii=False, separators=(',', ':'), default=mapping, allow_nan=False)
+            os.replace(temporary, path)
+        finally:
+            if Path(temporary).exists():
+                Path(temporary).unlink()
+        return path
+
     def eligible_numeric_entities(self, request: SearchRequest) -> frozenset[str]:
         """Apply numeric bounds before any channel's candidate budget."""
         field = request.filters.stat_field
@@ -330,6 +407,35 @@ class StructuredRetriever:
             if row.get("context") in contexts and self._eligible(request, row["entity_id"]) is not None
             and numeric_bounds_allow(row, request.filters)
         )
+
+    def matching_configurations(
+        self, request: SearchRequest, branches: tuple[tuple[NumericPredicate, ...], ...],
+    ) -> dict[str, tuple[dict[str, Any], ...]]:
+        """Every conjunction is evaluated on one source row, never joined across forms."""
+        contexts = allowed_stat_contexts(request.stat_context)
+        matches: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for row in self._stats:
+            eid = row['entity_id']
+            if row.get('context') not in contexts or self._eligible(request, eid) is None:
+                continue
+            if not all(p.matches(row) for p in request.numeric_conditions) or not numeric_bounds_allow(row, request.filters):
+                continue
+            hit_branches = [i for i, branch in enumerate(branches) if all(p.matches(row) for p in branch)]
+            if branches and not hit_branches:
+                continue
+            matches[eid].append({
+                'stat_id': row['stat_id'], 'context': row.get('context'),
+                'affinity': row.get('affinity'), 'upgrade_level': row.get('upgrade_level'),
+                'branches': hit_branches,
+                'values': {key: row.get(key) for key in ('weight', 'requirements', 'fp_cost', 'stamina_cost', 'status_buildup')},
+            })
+        return {eid: tuple(rows) for eid, rows in matches.items()}
+
+    def entity_metadata(self, entity_id: str) -> Mapping[str, Any]:
+        return self._entities.get(entity_id, {})
+
+    def eligible_entity_ids(self, request: SearchRequest) -> frozenset[str]:
+        return frozenset(eid for eid in self._entities if self._eligible(request, eid) is not None)
 
     def retrieve(self, request: SearchRequest | str, **kwargs: Any) -> tuple[Candidate, ...]:
         association_only = kwargs.pop("association_only", False)
@@ -401,6 +507,7 @@ class StructuredRetriever:
     def _build_row_index(
         self,
         rows: tuple[Mapping[str, Any], ...],
+        *, tokenize: Callable[[Any], tuple[str, ...]] = _index_tokens,
     ) -> Mapping[str, Mapping[str, tuple[int, ...]]]:
         by_token: dict[str, set[int]] = defaultdict(set)
         by_entity: dict[str, set[int]] = defaultdict(set)
@@ -409,13 +516,8 @@ class StructuredRetriever:
             if entity_id:
                 by_entity[entity_id].add(index)
             for value in _index_row_values(row):
-                for token in _index_tokens(value):
+                for token in tokenize(value):
                     by_token[token].add(index)
-        # Names/aliases are constant for every row owned by an entity. Join
-        # their postings once instead of retokenizing each name per source row.
-        for entity_id, indices in by_entity.items():
-            for token in self._entity_index_tokens.get(entity_id, ()):
-                by_token[token].update(indices)
         return MappingProxyType(
             {
                 "by_token": MappingProxyType(
@@ -431,10 +533,11 @@ class StructuredRetriever:
         self,
         rows: tuple[Mapping[str, Any], ...],
         field: str,
+        *, tokenize: Callable[[Any], tuple[str, ...]] = _index_tokens,
     ) -> Mapping[str, tuple[int, ...]]:
         by_token: dict[str, set[int]] = defaultdict(set)
         for index, row in enumerate(rows):
-            for token in _index_tokens(row.get(field)):
+            for token in tokenize(row.get(field)):
                 by_token[token].add(index)
         return MappingProxyType(
             {key: tuple(sorted(values)) for key, values in by_token.items()}
@@ -444,8 +547,7 @@ class StructuredRetriever:
         by_token: dict[str, set[str]] = defaultdict(set)
         for entity_id, tokens in self._entity_index_tokens.items():
             for token in tokens:
-                if self._is_entity_anchor_token(token):
-                    by_token[token].add(str(entity_id))
+                by_token[token].add(str(entity_id))
         return MappingProxyType(
             {key: tuple(sorted(values)) for key, values in by_token.items()}
         )
@@ -562,7 +664,10 @@ class StructuredRetriever:
         query_tokens: set[str] = set()
         for value in _query_expansions(request):
             query_tokens.update(_index_tokens(value))
-        entity_ids: set[str] = set()
+        entity_ids: set[str] = {
+            entity_id for token in query_tokens
+            for entity_id in self._entity_anchor_index.get(token, ())
+        }
         row_sets: dict[str, set[int]] = {}
         rows_by_name = {
             "facts": self._facts,

@@ -138,6 +138,9 @@ export interface SearchRequest {
   require_all_terms?: boolean;
   filters?: Record<string, string | number | null | undefined>;
   cursor?: string | null;
+  automatic_conditions?: boolean;
+  ignored_conditions?: string[];
+  retain_results?: boolean;
   catalog_filters?: {
     numeric_conditions?: NumericCondition[];
     subcategories?: string[];
@@ -188,6 +191,9 @@ export interface SameNameConfiguration {
 }
 
 export interface SearchResult {
+  same_name_hint?: string | null;
+  matching_configurations?: { context?: string; affinity?: string; upgrade_level?: number;
+    entity_name?: string; branches?: number[]; values?: Record<string, unknown> }[];
   name_en?: string | null;
   article_entity_id?: string | null;
   article_name?: string | null;
@@ -216,6 +222,8 @@ export interface SearchGroup {
 }
 
 export interface SearchResponse {
+  query_conditions?: { applied?: { id: string; label: string }[]; issues?: string[]; notices?: string[]; disjunction?: boolean; retention_unavailable?: boolean };
+  result_scope?: string;
   ordered_result_ids?: string[] | null;
   schema_version: string;
   build_id: string;

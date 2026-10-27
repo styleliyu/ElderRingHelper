@@ -5,13 +5,21 @@ No proprietary source is opened beyond the repository selected by the caller.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 import json
+import hashlib
+import logging
+import os
+from pathlib import Path
+import tempfile
 from threading import RLock
 from typing import Any, Literal
+from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
 from elden_rag.application.catalog_conditions import NumericCondition, STAT_FIELDS, scalar, numeric_sql
+from elden_rag.retrieval.conditions import NumericPredicate, FIELD_LABELS
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.domain.item_categories import item_category, ITEM_CATEGORY_LABELS
 
@@ -22,6 +30,17 @@ REGION_ALIASES = {
     'Crumbling Farum Azula': 'Farum Azula', '逐渐崩毁的法姆·亚兹拉': 'Farum Azula',
     '逐渐崩毁的法姆亚兹拉': 'Farum Azula',
 }
+
+_PROJECTION_FIELDS = ('faction_labels', 'region_labels', 'article_links', 'article_names',
+                      'article_names_en', 'member_ids', 'article_types', 'equipment_hints', 'numeric_fields')
+
+
+def _projection_rules() -> str:
+    # These files define the persisted catalog's columns, categorization and
+    # numeric projection. A changed rule must never reuse an older catalog.
+    paths = (Path(__file__), Path(__file__).with_name('catalog_conditions.py'),
+             Path(__file__).parents[1] / 'domain/item_categories.py')
+    return hashlib.sha256(''.join(path.read_text(encoding='utf-8') for path in paths).encode('utf-8')).hexdigest()
 
 
 class CatalogFilters(BaseModel):
@@ -58,24 +77,23 @@ class CatalogQuery(CatalogFilters):
 
 
 class CatalogService:
-    def __init__(self, repository: Any) -> None:
+    def __init__(self, repository: Any, *, use_prepared: bool = True) -> None:
+        self.repository = repository
         self.build_id = repository.build_id
         self.lock = RLock()
+        self.prepared = False
+        if use_prepared and self._open_prepared():
+            return
         self.faction_labels: dict[str, str] = {}
         self.region_labels: dict[str, str] = {}
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
             CREATE TABLE entity(id TEXT PRIMARY KEY, name TEXT, type TEXT, dlc INTEGER, names TEXT, scope_flags INTEGER);
-            CREATE INDEX entity_type ON entity(type,dlc,name,id);
             CREATE TABLE facet(entity_id TEXT, kind TEXT, value TEXT, PRIMARY KEY(entity_id,kind,value));
-            CREATE INDEX facet_lookup ON facet(kind,value,entity_id);
             CREATE TABLE acquisition(entity_id TEXT, region TEXT, method TEXT);
-            CREATE INDEX acquisition_lookup ON acquisition(entity_id,region,method);
             CREATE TABLE numeric_row(entity_id TEXT, context TEXT, payload TEXT);
-            CREATE INDEX numeric_entity ON numeric_row(entity_id,context);
             CREATE TABLE member(id TEXT PRIMARY KEY, canonical_id TEXT, type TEXT, dlc INTEGER, text TEXT);
-            CREATE INDEX member_canonical ON member(canonical_id);
         """)
         entities = list(getattr(repository, 'iter_catalog_entities', repository.iter_entities)())
         aliases_by_entity: dict[str, list[str]] = {}
@@ -125,7 +143,7 @@ class CatalogService:
                 member_names = [member.get('name_zh') or '', member.get('name_en') or '',
                                 *aliases_by_entity.get(member['entity_id'], ())]
                 description = member.get('description')
-                if description is None and hasattr(repository, 'get_entity'):
+                if 'description' not in member and hasattr(repository, 'get_entity'):
                     full = repository.get_entity(member['entity_id'])
                     description = (full or {}).get('description')
                 self.db.execute('INSERT INTO member VALUES(?,?,?,?,?)', (
@@ -254,13 +272,106 @@ class CatalogService:
                     self.faction_labels[row['faction_id']] = row['label']
                     self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)',
                                     (canonical_ids[row['entity_id']], 'faction', row['faction_id']))
+        self.db.executescript("""
+            CREATE INDEX entity_type ON entity(type,dlc,name,id);
+            CREATE INDEX facet_lookup ON facet(kind,value,entity_id);
+            CREATE INDEX acquisition_lookup ON acquisition(entity_id,region,method);
+            CREATE INDEX numeric_entity ON numeric_row(entity_id,context);
+            CREATE INDEX member_canonical ON member(canonical_id);
+        """)
         self.db.commit()
         self.db.execute('PRAGMA query_only=ON')
+
+    def _projection_path(self) -> Path | None:
+        database = getattr(self.repository, 'database_path', None)
+        return Path(database).with_name('catalog.sqlite3') if database is not None else None
+
+    def _projection_binding(self) -> dict[str, Any]:
+        return {'version': 1, 'build_id': self.build_id,
+                'database_sha256': getattr(self.repository, 'manifest', {}).get('database_sha256'),
+                'public_only': bool(getattr(self.repository, 'public_only', False)), 'rules': _projection_rules()}
+
+    def _open_prepared(self) -> bool:
+        path = self._projection_path()
+        if path is None or not path.is_file():
+            return False
+        db = None
+        try:
+            db = sqlite3.connect('file:' + quote(path.as_posix(), safe='/:%') + '?mode=ro', uri=True, check_same_thread=False)
+            row = db.execute('SELECT payload FROM catalog_projection').fetchone()
+            payload = json.loads(row[0]) if row else {}
+            if payload.get('binding') != self._projection_binding():
+                db.close()
+                logging.getLogger(__name__).info('Prepared catalog version changed; rebuilding from the selected repository')
+                return False
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            if not {'entity', 'facet', 'acquisition', 'numeric_row', 'member'} <= tables:
+                raise ValueError('incomplete catalog projection')
+            metadata = payload['metadata']
+            if set(metadata) != set(_PROJECTION_FIELDS) or not all(isinstance(v, dict) for v in metadata.values()):
+                raise ValueError('invalid catalog projection metadata')
+            for field in _PROJECTION_FIELDS:
+                setattr(self, field, metadata[field])
+            self.member_ids = {key: tuple(value) for key, value in self.member_ids.items()}
+            self.numeric_fields = {key: set(value) for key, value in self.numeric_fields.items()}
+            db.row_factory = sqlite3.Row
+            db.execute('PRAGMA query_only=ON')
+            self.db, self.prepared = db, True
+            return True
+        except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
+            if db is not None:
+                db.close()
+            logging.getLogger(__name__).warning('Prepared catalog is invalid; rebuilding from the selected repository')
+            return False
+
+    def write_projection(self) -> Path:
+        """Prepare this derived read-only catalog outside service startup."""
+        path = self._projection_path()
+        if path is None:
+            raise ValueError('catalog preparation requires a selected repository file')
+        if path.resolve() == Path(self.repository.database_path).resolve():
+            raise ValueError('catalog projection cannot overwrite the source repository')
+        if self.prepared:
+            return path
+        metadata = {field: getattr(self, field) for field in _PROJECTION_FIELDS}
+        metadata['numeric_fields'] = {key: sorted(value) for key, value in self.numeric_fields.items()}
+        payload = json.dumps({'binding': self._projection_binding(), 'metadata': metadata}, ensure_ascii=False)
+        fd, temporary = tempfile.mkstemp(prefix='.catalog-', suffix='.sqlite3', dir=path.parent)
+        os.close(fd)
+        try:
+            with closing(sqlite3.connect(temporary)) as destination:
+                self.db.backup(destination)
+                destination.execute('CREATE TABLE IF NOT EXISTS catalog_projection(payload TEXT NOT NULL)')
+                destination.execute('DELETE FROM catalog_projection')
+                destination.execute('INSERT INTO catalog_projection VALUES(?)', (payload,))
+                destination.commit()
+            os.replace(temporary, path)
+        finally:
+            if Path(temporary).exists():
+                Path(temporary).unlink()
+        return path
 
     def close(self) -> None:
         self.db.close()
 
-    def _predicates(self, request: CatalogQuery) -> tuple[str, list[Any]]:
+    def _numeric_ids(self, request: CatalogQuery) -> frozenset[str]:
+        checks, args = numeric_sql(request.numeric_conditions)
+        with self.lock:
+            matches = {row[0] for row in self.db.execute('SELECT entity_id FROM numeric_row n WHERE ' + checks, args)}
+        matcher = getattr(self.repository, 'matching_equipment_configurations', None)
+        if callable(matcher):
+            effects = tuple(NumericPredicate('status_buildup.' + effect, 'gt', 0) for effect in request.effects
+                            if 'status_buildup.' + effect in FIELD_LABELS)
+            branches = (effects,) if request.effect_match == 'all' else tuple((p,) for p in effects)
+            manual = tuple(NumericPredicate(**row.model_dump()) for row in request.numeric_conditions)
+            sourced, equipment_ids = matcher(branches=branches, manual=manual,
+                entity_ids=frozenset(eid for ids in self.member_ids.values() for eid in ids),
+                contexts=frozenset(('shared', 'pve')), include_configurations=False)
+            matches.difference_update(equipment_ids)
+            matches.update(sourced)
+        return frozenset(matches)
+
+    def _predicates(self, request: CatalogQuery, *, numeric_ids: frozenset[str] | None = None) -> tuple[str, list[Any]]:
         clauses, args = [], []
 
         def selected(column: str, values: list[str]) -> str:
@@ -291,8 +402,9 @@ class CatalogService:
             for value in request.subcategories:
                 args.extend((value, value))
         if request.numeric_conditions:
-            checks, numeric_args = numeric_sql(request.numeric_conditions)
-            args.extend(numeric_args)
+            if numeric_ids is None:
+                numeric_ids = self._numeric_ids(request)
+            args.append(json.dumps(sorted(numeric_ids)))
             member_scope = ''
             if request.scope != 'all':
                 member_scope = ' AND m.dlc=?'
@@ -301,8 +413,8 @@ class CatalogService:
                 terms = normalize_query(request.query).split()
                 member_scope += ''.join(' AND instr(m.text,?)>0' for _ in terms)
                 args.extend(terms)
-            clauses.append('EXISTS(SELECT 1 FROM member m JOIN numeric_row n ON n.entity_id=m.id '
-                           'WHERE m.canonical_id=e.id AND ' + checks + member_scope + ')')
+            clauses.append('EXISTS(SELECT 1 FROM member m WHERE m.canonical_id=e.id '
+                           'AND m.id IN (SELECT value FROM json_each(?))' + member_scope + ')')
         for kind, values in [('armor_slot', request.armor_slots), ('place_region', request.place_regions)]:
             if values:
                 predicate = selected('f.value', values)
@@ -329,13 +441,13 @@ class CatalogService:
 
     def eligible_entity_ids(self, request: CatalogQuery) -> frozenset[str]:
         """Resolve the entire selected range, without a page or Top-K budget."""
-        where, args = self._predicates(request.model_copy(update={"query": request.query if request.require_all_terms else ""}))
+        numeric_ids = self._numeric_ids(request) if request.numeric_conditions else None
+        where, args = self._predicates(request.model_copy(update={"query": request.query if request.require_all_terms else ""}), numeric_ids=numeric_ids)
         if request.numeric_conditions or request.require_all_terms:
             member_checks = []
             if request.numeric_conditions:
-                checks, numeric_args = numeric_sql(request.numeric_conditions)
-                member_checks.append('EXISTS(SELECT 1 FROM numeric_row n WHERE n.entity_id=m.id AND ' + checks + ')')
-                args.extend(numeric_args)
+                member_checks.append('m.id IN (SELECT value FROM json_each(?))')
+                args.append(json.dumps(sorted(numeric_ids)))
             if request.require_all_terms:
                 terms = normalize_query(request.query).split()
                 member_checks.extend('instr(m.text,?)>0' for _ in terms)

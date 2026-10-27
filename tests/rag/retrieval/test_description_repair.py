@@ -1,7 +1,7 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
-from elden_rag.application.search_projection import description_matches
+from elden_rag.application.search_projection import description_matches, description_has_subject_support
 from elden_rag.retrieval import FusedCandidate, QueryIntent, QueryPlanner, SearchRequest
 from elden_rag.retrieval.folding import fold_candidates
 from elden_rag.retrieval.mention import MentionResolver
@@ -20,8 +20,11 @@ def test_resource_effect_relative_clause_is_a_description_not_a_cost_filter():
     assert plan.diagnostics["descriptive_context"]
     assert plan.filters.values() == ()
     assert "structured" not in plan.channels
-    for query in ("专注值消耗低于20的魔法", "重量小于5的武器", "这个祷告的专注值消耗"):
-        assert planner().plan(query).intent is QueryIntent.STRUCTURED_FILTER
+    for query in ("专注值消耗低于20的魔法", "重量小于5的武器"):
+        parsed = planner().plan(query)
+        assert parsed.diagnostics['query_conditions']['branches']
+        assert parsed.filters.stat_min is None and parsed.filters.stat_max is None
+    assert planner().plan("这个祷告的专注值消耗").intent is QueryIntent.STRUCTURED_FILTER
     explicit = planner().plan(SearchRequest(plan.original_query, filters={"stat_field": "fp_cost"}))
     assert explicit.filters.stat_field == "fp_cost"
 
@@ -42,7 +45,8 @@ def test_numeric_effects_and_explicit_contrast_keep_description_context():
     assert plan.filters.values() == ()
     assert "不是" not in plan.request.query and "火属性伤害" not in plan.request.query
     assert "65点圣属性伤害" in plan.request.query
-    assert planner().plan("重量小于5的武器，火属性").filters.stat_max < 5
+    condition = planner().plan("重量小于5的武器，火属性").diagnostics['query_conditions']['branches'][0][0]
+    assert condition['field'] == 'weight' and condition['operator'] == 'lt' and condition['value'] == 5
     assert planner().plan("能附魔一分钟的祷告").request.query == "能附魔60秒的祷告"
     assert planner().plan("能释放2分钟的祷告").request.query == "能释放120秒的祷告"
 
@@ -65,6 +69,26 @@ def test_description_ranking_counts_distinct_supported_prose_not_parameters_or_f
         "stat": {"evidence_type": "stat", "entity_id": "item", "text": "旧城"},
     }
     assert description_matches(plan, candidate, rows) == 2
+
+
+def test_semantic_paraphrase_can_use_owned_english_prose_without_chinese_overlap():
+    plan = planner().plan('举盾挡攻击时更省精力的护符')
+    candidate = SimpleNamespace(entity_id='item', evidence_ids=('own',), diagnostics={
+        'channel_diagnostics': {'vector': [{'vector_rank': 1}]}})
+    entity = {'name_zh': '守卫徽记', 'name_en': 'Guard Emblem'}
+    rows = {'own': {'evidence_type': 'chunk', 'entity_ids': ['item'], 'content_type': 'item_description',
+                    'title': 'Guard Emblem', 'text': 'Guard Emblem\n\nBoosts guarding ability.'}}
+    assert description_has_subject_support(plan, candidate, rows, entity=entity)
+    rows['own']['title'] = 'Unrelated item'
+    assert not description_has_subject_support(plan, candidate, rows, entity=entity)
+
+
+def test_attacking_a_blocking_enemy_is_not_reducing_own_blocking_cost():
+    plan = planner().plan('举盾挡攻击时更省精力的护符')
+    candidate = SimpleNamespace(entity_id='item', evidence_ids=('own',), diagnostics={
+        'channel_diagnostics': {'vector': [{'vector_rank': 1}]}})
+    rows = {'own': {'evidence_type': 'chunk', 'entity_ids': ['item'], 'text': '能提升对于防御敌人的精力伤害'}}
+    assert not description_has_subject_support(plan, candidate, rows)
 
 
 def test_described_weapon_uses_admitted_primary_but_explicit_form_and_numeric_search_remain_specific():

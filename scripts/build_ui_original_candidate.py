@@ -1,7 +1,7 @@
-"""Complete sourced original-game UI metadata and native English text.
+"""Complete sourced original-game UI metadata and missing native text.
 
 Build a new local pair from the selected immutable pair, preserving all existing
-content and adding only native English chunks and parameter-backed categories.
+content and adding source-bound native chunks and parameter-backed categories.
 """
 from __future__ import annotations
 
@@ -26,6 +26,63 @@ from elden_rag.storage.sqlite_builder import SQLiteBuildManifest
 
 ROOT = Path(__file__).resolve().parents[1]
 FAMILIES = {'weapon': 'Weapon', 'goods': 'Goods', 'protector': 'Protector', 'accessory': 'Accessory', 'gem': 'Gem', 'skill': 'Arts'}
+
+
+def supplement_chinese(repository, text_root: Path):
+    """Recover existing entries omitted by the older named-document import.
+
+    A native table family and record ID identify the owner, including duplicate
+    names. Incidental text links and English chunks do not cover Chinese prose.
+    """
+    native, issues = read_text_directory(text_root, text_root.parent)
+    if issues:
+        raise ValueError(f'ambiguous original Chinese records: {issues[:3]}')
+    entities = {e['entity_id']: e for e in repository.iter_entities()}
+    expected = {ref['revision'].removeprefix('sha256:') for e in entities.values()
+                for ref in e['source_refs'] if ref.get('source_id') == 'local_game_zh_text' and ref.get('revision')}
+    archive = text_root.parent / 'item_dlc02.msgbnd.dcx'
+    if file_hash(archive) not in expected:
+        raise ValueError('Chinese source archive differs from the selected original dataset')
+    covered = set()
+    for chunk in repository.iter_chunks():
+        if chunk.get('language') not in {'zh-CN', 'zhocn'} or chunk.get('content_type') != 'item_description':
+            continue
+        for eid in chunk.get('entity_ids') or ():
+            if chunk.get('title') == entities.get(eid, {}).get('name_zh'):
+                covered.add(eid)
+    additions, inputs = [], {archive}
+    for eid, entity in entities.items():
+        parts = eid.split(':')
+        if len(parts) != 3 or parts[1] not in FAMILIES or eid in covered:
+            continue
+        family, record_id = FAMILIES[parts[1]], parts[2]
+        name = native.get((family + 'Name', record_id))
+        if not name or display_text(name.text or '') != entity.get('name_zh'):
+            continue
+        fragments = [native[family + suffix, record_id] for suffix in ('Info', 'Caption', 'Info2', 'Effect', 'Dialog')
+                     if (family + suffix, record_id) in native and (native[family + suffix, record_id].text or '').strip()]
+        if not fragments:
+            continue
+        sources, texts = [], []
+        for row in [name, *fragments]:
+            path = text_root.parent / row.source_file
+            inputs.add(path)
+            document_id = f'original-ui-zh:{row.table}:{record_id}:{row.layer}'
+            texts.append((document_id, display_text(row.text or '')))
+            sources.append(DocumentSource(dataset='eldenring-local-game', file=row.source_file,
+                table=row.table + '.fmg', record_ids=(record_id,), revision='sha256:' + file_hash(path),
+                license='游戏专有内容', repository_url=None, url=''))
+        text = '\n\n'.join(value for _, value in texts)
+        key = digest({'owner': eid, 'parts': texts, 'sources': [s.model_dump(mode='json') for s in sources]})
+        additions.append(EvidenceChunk(evidence_id='evidence:' + key[:32], chunk_id='chunk:' + key[:32],
+            content_type='item_description', category='物品原文', subcategory=entity['entity_type'],
+            title=entity['name_zh'], text=text, language='zh-CN', document_ids=tuple(doc for doc, _ in texts),
+            document_spans=tuple(DocumentSpan(document_id=doc, document_sequence=i, start=0, end=len(value))
+                                 for i, (doc, value) in enumerate(texts)), sequence_index=0, sequence_count=1,
+            scene_id=None, speaker=None, entity_ids=(eid,), sources=tuple(sources), game_version=None,
+            data_version='sha256:' + key, content_hash='sha256:' + hashlib.sha256(text.encode()).hexdigest(),
+            rule_version='original-ui-native-text-v2', is_dlc=entity.get('is_dlc'), publicly_releasable=False))
+    return additions, inputs
 
 
 def supplement(repository, english_root: Path):
@@ -154,6 +211,9 @@ def build(baseline: Path, output: Path):
         raise FileExistsError('choose a new local candidate directory')
     with ReadOnlyRepository.open_current(baseline / 'rag') as rag, DetailReadOnlyRepository.open_current(baseline / 'detail') as detail:
         updates, additions, inputs = supplement(detail, ROOT / 'data/sources/eldenring-local-game-en/engus/item_dlc02-msgbnd-dcx')
+        chinese, chinese_inputs = supplement_chinese(detail, ROOT / 'data/sources/eldenring-local-game/zhocn/item_dlc02-msgbnd-dcx')
+        additions.extend(chinese)
+        inputs.update(chinese_inputs)
         seed = {'kind': 'ui-original-20261027', 'rag': file_hash(rag.database_path), 'detail': file_hash(detail.database_path),
                 'inputs': {path.relative_to(ROOT).as_posix(): file_hash(path) for path in sorted(inputs)},
                 'updates': digest(updates), 'supplements': digest([chunk.model_dump(mode='json') for chunk in additions]), 'builder': file_hash(Path(__file__))}
@@ -192,8 +252,12 @@ def build(baseline: Path, output: Path):
         dm = finalize(dd / 'knowledge.sqlite3', dm, 2)
         dump(dd / 'build-manifest.json', DetailSQLiteBuildManifest.model_validate(dm).model_dump(mode='json', exclude_none=True))
         activate_detail_build(output / 'detail', detail_id)
+        from prepare_serving_catalog import prepare, prepare_search
+        prepare(output / 'detail', detail=True)
+        prepare_search(output / 'rag')
         report = {'rag_build_id': rag_id, 'detail_build_id': detail_id, 'metadata_updates': len(updates),
-                  'english_supplements': len(additions), 'vector_status': 'pending_reuse_and_new_inputs', 'serving_activated': False}
+                  'english_supplements': len(additions) - len(chinese), 'chinese_supplements': len(chinese),
+                  'vector_status': 'pending_reuse_and_new_inputs', 'serving_activated': False}
         dump(output / 'dataset.json', report)
         return report
 

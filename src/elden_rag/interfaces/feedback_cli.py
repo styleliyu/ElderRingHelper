@@ -3,11 +3,21 @@
 import argparse
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 import sys
 
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError, create_private_file
+
+
+def normalize_feedback_argv(argv: list[str]) -> list[str]:
+    """Keep valid opaque receipts beginning with '-' as positional values."""
+    if (len(argv) >= 4 and argv[0] == 'feedback' and argv[-3] == 'review'
+            and re.fullmatch(r'-[A-Za-z0-9_-]{31}', argv[-2])
+            and argv[-1] in {'accepted', 'rejected', 'needs_info'}):
+        return [*argv[:-2], '--', *argv[-2:]]
+    return argv
 
 
 def add_feedback_parser(subparsers: argparse._SubParsersAction) -> None:

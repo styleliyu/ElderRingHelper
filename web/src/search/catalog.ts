@@ -166,32 +166,40 @@ export function catalogFiltersFromForm(form: HTMLFormElement): SearchState["cata
   return Object.keys(selected).length ? selected : undefined;
 }
 
+export function renderCatalogItem(item: CatalogResponse["items"][number], context?: HTMLElement): HTMLLIElement {
+  const li = node("li");
+  const link = node("a", item.name);
+  link.className = "result-link";
+  link.id = `search-result-${item.id}`;
+  link.href = entryHash(item.id);
+  const thumbnail = entryThumbnail(item.image, item.name);
+  if (thumbnail) li.append(thumbnail);
+  const text = node("div");
+  text.className = "catalog-result-text";
+  const names = node("div"); names.className = "catalog-result-name";
+  names.append(link);
+  if (item.name_en?.trim() && item.name_en.trim() !== item.name.trim()) {
+    const english = node("small", item.name_en); english.className = "result-name-en"; english.lang = "en";
+    names.append(english);
+  }
+  text.append(names, node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／")));
+  const hint = equipmentHintLabel(item.equipment_hint);
+  if (hint) text.append(node("span", hint));
+  li.append(text);
+  if (context) {
+    li.classList.add("catalog-result--context");
+    context.classList.add("catalog-result-context");
+    if (thumbnail) context.classList.add("catalog-result-context--illustrated");
+    li.append(context);
+  }
+  return li;
+}
+
 export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, page: (offset: number) => void): void {
   host.replaceChildren(node("h2", `共 ${data.total} 个词条`));
   const list = node("ul");
   list.className = "catalog-results";
-  for (const item of data.items) {
-    const li = node("li");
-    const link = node("a", item.name);
-    link.className = "result-link";
-    link.id = `search-result-${item.id}`;
-    link.href = entryHash(item.id);
-    const thumbnail = entryThumbnail(item.image, item.name);
-    if (thumbnail) li.append(thumbnail);
-    const text = node("div");
-    text.className = "catalog-result-text";
-    const names = node("div"); names.className = "catalog-result-name";
-    names.append(link);
-    if (item.name_en?.trim() && item.name_en.trim() !== item.name.trim()) {
-      const english = node("small", item.name_en); english.className = "result-name-en"; english.lang = "en";
-      names.append(english);
-    }
-    text.append(names, node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／")));
-    const hint = equipmentHintLabel(item.equipment_hint);
-    if (hint) text.append(node("span", hint));
-    li.append(text);
-    list.append(li);
-  }
+  for (const item of data.items) list.append(renderCatalogItem(item));
   host.append(list);
   if (!data.items.length) host.append(node("p", "没有符合条件的词条。"));
   const pagination = node("nav");

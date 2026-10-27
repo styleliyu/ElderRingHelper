@@ -25,6 +25,7 @@ function versionKey(value: DiagnosticsResponse): string | null {
 /** Page-lifetime only. No text, results or profile state enters browser storage. */
 export class SearchCache {
   private entries = new Map<string, Cached>();
+  private views = new Map<string, Cached & { firstCursor: string | null }>();
   private pending = new Map<string, Pending>();
   private version: string | null = null;
   private generation = 0;
@@ -39,8 +40,32 @@ export class SearchCache {
   clear(): void {
     this.generation++;
     this.entries.clear();
+    this.views.clear();
     for (const request of this.pending.values()) request.controller.abort();
     this.pending.clear();
+  }
+
+  saveView(key: string, response: SearchResponse, firstCursor: string | null): void {
+    const bytes = new TextEncoder().encode(JSON.stringify(response)).byteLength;
+    if (bytes > this.maxBytes) return;
+    this.views.delete(key);
+    this.views.set(key, { response, expires: this.now() + this.ttlMs, bytes, firstCursor });
+    this.trim();
+  }
+
+  readView(key: string, first: SearchResponse): SearchResponse | undefined {
+    const view = this.views.get(key);
+    if (!view || view.expires <= this.now() || view.response.build_id !== first.build_id
+      || view.firstCursor !== (first.next_cursor ?? null)) { this.views.delete(key); return; }
+    return view.response;
+  }
+
+  private trim(): void {
+    while (this.entries.size + this.views.size > this.maxEntries
+      || [...this.entries.values(), ...this.views.values()].reduce((sum, item) => sum + item.bytes, 0) > this.maxBytes) {
+      if (this.entries.size) this.entries.delete(this.entries.keys().next().value!);
+      else this.views.delete(this.views.keys().next().value!);
+    }
   }
 
   async search(api: SearchApi, request: SearchRequest, signal: AbortSignal, refresh = false): Promise<SearchResponse> {
@@ -77,9 +102,7 @@ export class SearchCache {
           if (bytes <= this.maxBytes) {
             this.entries.delete(key);
             this.entries.set(key, { response, expires: this.now() + this.ttlMs, bytes });
-            while (this.entries.size > this.maxEntries || [...this.entries.values()].reduce((sum, item) => sum + item.bytes, 0) > this.maxBytes) {
-              this.entries.delete(this.entries.keys().next().value!);
-            }
+            this.trim();
           }
         }
         return response;

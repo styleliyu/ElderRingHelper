@@ -14,6 +14,8 @@ import math
 import unicodedata
 from typing import Any, Literal, Protocol
 
+from elden_rag.retrieval.conditions import NumericPredicate
+
 
 Channel = Literal["exact", "structured", "bm25", "vector"]
 ContentScope = Literal["all", "base", "dlc"]
@@ -120,6 +122,14 @@ class SearchRequest:
     # None means unrestricted; an empty set is an explicitly empty range.
     # Resolved server-side from catalogue facts, never accepted as client IDs.
     allowed_entity_ids: frozenset[str] | None = None
+    numeric_conditions: tuple[NumericPredicate, ...] = ()
+    condition_branches: tuple[tuple[NumericPredicate, ...], ...] = ()
+    automatic_conditions: bool = True
+    ignored_conditions: tuple[str, ...] = ()
+    semantic_queries: tuple[str, ...] = ()
+    scope_binding: str | None = None
+    retain_results: bool = False
+    manual_weapon_types: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         normalized = normalize_query(self.query)
@@ -147,6 +157,8 @@ class SearchRequest:
             raise ValueError("limit_per_group must be an integer between 1 and 10000")
         if not isinstance(self.require_all_terms, bool):
             raise TypeError("require_all_terms must be boolean")
+        if not isinstance(self.automatic_conditions, bool):
+            raise TypeError("automatic_conditions must be boolean")
         if self.cursor is not None and (not isinstance(self.cursor, str) or not self.cursor.strip()):
             raise ValueError("cursor must be a non-empty string when provided")
         if isinstance(self.filters, Mapping):

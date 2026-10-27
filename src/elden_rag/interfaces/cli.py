@@ -786,7 +786,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    from elden_rag.interfaces.feedback_cli import normalize_feedback_argv
+    args = parser.parse_args(normalize_feedback_argv(list(sys.argv[1:] if argv is None else argv)))
 
     if args.command is None:
         parser.print_help()

@@ -180,11 +180,12 @@ describe("unified browsing and search", () => {
     const dispose = mountSearchPage(root, { api, query: new URLSearchParams(), navigate: vi.fn(), currentUrl: () => "" });
     root.querySelector<HTMLInputElement>("[name=query]")!.value = "月";
     root.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
-    await vi.waitFor(() => expect(root.querySelector(".result-grid")).not.toBeNull());
+    await vi.waitFor(() => expect(root.querySelector(".result-groups .catalog-results")).not.toBeNull());
     expect(api.catalog.mock.calls[0]![1].aborted).toBe(true);
     resolve(response);
     await Promise.resolve();
-    expect(root.querySelector(".catalog-results")).toBeNull();
+    expect(root.querySelector(".catalog-pagination")).toBeNull();
+    expect(root.textContent).not.toContain("测试武器");
     dispose();
   });
 

@@ -1,0 +1,129 @@
+"""Bounded, ephemeral ranked references. Body text is loaded only for each page."""
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+import json
+from threading import RLock
+import time
+from typing import Any
+from uuid import uuid4
+
+from elden_rag.retrieval.pagination import CursorMismatch, PageCursor, decode_cursor, encode_cursor
+from elden_rag.retrieval.folding import DisplayGroup
+
+
+def player_sort_key(item: DisplayGroup) -> tuple[Any, ...]:
+    return (-max(v.candidate.diagnostics.get('player_name_tier', 1) for v in item.variants),
+            -max(v.candidate.diagnostics.get('player_description_numeric_matches', 0) for v in item.variants),
+            -max(v.candidate.diagnostics.get('player_description_score', 0) for v in item.variants),
+            *item.representative.sort_key, item.group_id)
+
+
+def _reference(group: DisplayGroup) -> DisplayGroup:
+    def trimmed(candidate: Any) -> Any:
+        channels = candidate.diagnostics.get('channel_diagnostics', {})
+        diagnostics = {'channel_diagnostics': {
+            channel: [{key: value for key, value in record.items()
+                       if key in {'hit_channel','quest_projection','quest_source_refs'}}
+                      for record in (records if isinstance(records, list) else [records])]
+            for channel, records in channels.items()
+        }}
+        return replace(candidate, diagnostics=diagnostics)
+    variants = tuple(replace(v, candidate=trimmed(v.candidate)) for v in group.variants)
+    return replace(group, representative=trimmed(group.representative), variants=variants,
+                   diagnostics={'same_name_difference': bool(group.diagnostics.get('same_name_difference'))})
+
+
+def annotate_same_names(
+    groups: Sequence[DisplayGroup], entities: Mapping[str, Mapping[str, Any] | None],
+) -> tuple[DisplayGroup, ...]:
+    by_name = {}
+    for group in groups:
+        by_name.setdefault(group.display_name.casefold(), []).append(group)
+    distinguishable = set()
+    for matches in by_name.values():
+        intros = {(str((entities.get(group.entity_id) or {}).get('description') or '').strip().split('\n') or [''])[0]
+                  for group in matches}
+        if len(matches) > 1 and len(intros - {''}) > 1:
+            distinguishable.update(group.group_id for group in matches)
+    return tuple(replace(group, diagnostics={**group.diagnostics, 'same_name_difference': group.group_id in distinguishable})
+                 for group in groups)
+
+
+@dataclass(frozen=True)
+class RankedReferences:
+    main: tuple[DisplayGroup, ...]
+    weak: tuple[DisplayGroup, ...]
+    configurations: dict[str, Any]
+    template: Any
+    version: str
+    fingerprint: str
+    expires: float
+    size: int
+
+
+class SearchResults:
+    def __init__(self, *, capacity: int = 32, max_bytes: int = 8 * 1024 * 1024, ttl: float = 300) -> None:
+        self.capacity, self.max_bytes, self.ttl = capacity, max_bytes, ttl
+        self.entries: OrderedDict[str, RankedReferences] = OrderedDict()
+        self.lock = RLock()
+
+    def clear(self) -> None:
+        with self.lock:
+            self.entries.clear()
+
+    def _purge(self) -> None:
+        now = time.monotonic()
+        for key in tuple(self.entries):
+            if self.entries[key].expires <= now:
+                del self.entries[key]
+
+    def retain(
+        self, *, main: Sequence[DisplayGroup], weak: Sequence[DisplayGroup],
+        configurations: Mapping[str, Any], template: Any, version: str, fingerprint: str, limit: int,
+    ) -> str | None:
+        if len(main) <= limit and len(weak) <= limit:
+            return None
+        main, weak = tuple(map(_reference, main)), tuple(map(_reference, weak))
+        ids = {v.entity_id for group in (*main, *weak) for v in group.variants}
+        configurations = {eid: rows for eid, rows in configurations.items() if eid in ids}
+        template = template.model_copy(update={'groups': [], 'weak_results': [], 'next_cursor': None, 'ordered_result_ids': []}, deep=True)
+        size = len(json.dumps([*[asdict(g) for g in (*main, *weak)], configurations, template.model_dump()],
+                              ensure_ascii=False, default=str).encode('utf-8'))
+        if size > self.max_bytes:
+            return None
+        key = uuid4().hex
+        entry = RankedReferences(main, weak, configurations, template, version, fingerprint, time.monotonic()+self.ttl, size)
+        with self.lock:
+            self._purge()
+            self.entries[key] = entry
+            while len(self.entries) > self.capacity or sum(e.size for e in self.entries.values()) > self.max_bytes:
+                self.entries.popitem(last=False)
+        return self._cursor(key, entry, min(limit, len(main)), min(limit, len(weak)))
+
+    @staticmethod
+    def _cursor(key: str, entry: RankedReferences, main: int, weak: int) -> str | None:
+        if main >= len(entry.main) and weak >= len(entry.weak):
+            return None
+        return encode_cursor(PageCursor(entry.version, entry.fingerprint, key,
+                                        positions=(('main', main), ('weak', weak))))
+
+    def page(
+        self, token: str, *, version: str, fingerprint: str, limit: int,
+    ) -> tuple[RankedReferences, tuple[DisplayGroup, ...], tuple[DisplayGroup, ...], str | None]:
+        cursor = decode_cursor(token, expected_build_id=version, expected_filter_hash=fingerprint)
+        with self.lock:
+            self._purge()
+            entry = self.entries.get(cursor.group)
+            if entry is None:
+                raise CursorMismatch('排序结果已过期或服务已更新，请重新搜索。')
+            if entry.version != version or entry.fingerprint != fingerprint:
+                raise CursorMismatch('资料或查询范围已变化，请重新搜索。')
+            positions = dict(cursor.positions)
+            start, weak_start = positions.get('main', 0), positions.get('weak', 0)
+            if start > len(entry.main) or weak_start > len(entry.weak):
+                raise CursorMismatch('结果位置无效，请重新搜索。')
+            main, weak = entry.main[start:start+limit], entry.weak[weak_start:weak_start+limit]
+            return entry, main, weak, self._cursor(cursor.group, entry, start+len(main), weak_start+len(weak))

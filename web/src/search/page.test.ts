@@ -36,6 +36,50 @@ function mount(query: string, api: SearchApi = resolvedApi()) {
 }
 
 describe("search page", () => {
+  it("appends standard rows without replacing open configurations and keeps them on cursor expiry", async () => {
+    const search = vi.fn(async (body: SearchRequest) => {
+      if (body.cursor === "expired") throw new ApiClientError("排序结果已过期", "http", 409, "cursor_mismatch");
+      const response = fixtureSearchResponse(body);
+      const base = response.groups[0]!.results[0]!;
+      const row = { ...base, entity_id: body.cursor ? "second" : "first", group_id: body.cursor ? "identity:second" : "identity:first",
+        matching_configurations: [{ affinity: "blood", upgrade_level: 0, values: { weight: 1.5 } }] };
+      return { ...response, total: 2, groups: [{ name: row.entity_type, total: 2, results: [row] }],
+        ordered_result_ids: [row.entity_id], weak_total: 0, weak_results: [], next_cursor: body.cursor ? "expired" : "second-page" };
+    });
+    const view = mount("q=描述", apiFrom(search));
+    await tick();
+    const card = view.container.querySelector<HTMLElement>(".result-groups .catalog-results > li")!;
+    card.querySelector<HTMLDetailsElement>("details")!.open = true;
+    view.container.querySelector<HTMLButtonElement>(".pagination button")!.click();
+    await tick();
+    expect([...view.container.querySelectorAll<HTMLElement>(".result-groups .catalog-results > li")].map(row => row.dataset.groupId)).toEqual(["identity:first", "identity:second"]);
+    expect(view.container.querySelector(".result-groups .catalog-results > li")).toBe(card);
+    expect(card.querySelector("details")!.open).toBe(true);
+    view.container.querySelector<HTMLButtonElement>(".pagination button")!.click();
+    await tick();
+    expect(view.container.querySelectorAll(".result-groups .catalog-results > li")).toHaveLength(2);
+    expect(view.container.textContent).toContain("更多结果暂不可用");
+    view.container.querySelector<HTMLButtonElement>(".search-append-error button")!.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: null }), expect.any(AbortSignal));
+    view.dispose();
+  });
+
+  it("shows automatic conditions and revokes them without changing manual filters", async () => {
+    const search = vi.fn(async (body: SearchRequest) => ({ ...fixtureSearchResponse(body),
+      query_conditions: { applied: [{ id: "condition:0", label: "重量小于5" }], issues: ["条件冲突，请调整输入或手动条件。"] } }));
+    const view = mount("q=重量小于5的武器&type=weapon", apiFrom(search));
+    await tick();
+    expect(view.container.textContent).toContain("这些条件尚未执行");
+    view.container.querySelector<HTMLButtonElement>('[aria-label="撤销自动条件：重量小于5"]')!.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ ignored_conditions: ["condition:0"], entity_types: ["weapon"] }), expect.any(AbortSignal));
+    const prose = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "撤销自动条件，仅按描述搜索")!;
+    prose.click(); await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ automatic_conditions: false, entity_types: ["weapon"] }), expect.any(AbortSignal));
+    view.dispose();
+  });
+
   it("shows verified name corrections as suggestions without claiming a match", async () => {
     const api = apiFrom(async (body) => {
       const response = fixtureSearchResponse(body);
@@ -52,7 +96,7 @@ describe("search page", () => {
     view.dispose();
   });
 
-  it("uses server relevance across types, omits previews and placeholders, and collapses debug fields", async () => {
+  it("uses the standard catalogue rows with server relevance and no separate search cards", async () => {
     const api = apiFrom(async (body) => {
       const response = fixtureSearchResponse(body);
       const result = response.groups[0]!.results[0]!;
@@ -68,11 +112,13 @@ describe("search page", () => {
     expect(view.container.querySelector(".result-preview")).toBeNull();
     expect(view.container.textContent).not.toContain("当前词条的可靠简介");
     expect(view.container.textContent).not.toContain("暂无可靠简介");
-    expect(view.container.querySelector<HTMLDetailsElement>(".result-evidence")?.open).toBe(false);
+    expect(view.container.querySelector(".catalog-results .catalog-result-name")).not.toBeNull();
+    expect(view.container.querySelector(".result-card")).toBeNull();
+    expect(view.container.querySelector(".result-evidence")).toBeNull();
     expect(view.container.querySelector(".result-meta")?.textContent).not.toContain("build");
     view.dispose();
   });
-  it("restores filters from the URL and renders safe result links and evidence", async () => {
+  it("restores filters from the URL and renders safe standard entry links", async () => {
     const publicApi = apiFrom(async (body) => {
       const response = fixtureSearchResponse(body);
       for (const group of response.groups) for (const result of group.results) {
@@ -92,8 +138,9 @@ describe("search page", () => {
     expect(view.container.querySelector(".result-link")?.getAttribute("href")).toBe(
       "#/entry/er%3Aweapon%3Adark-moon-greatsword",
     );
-    expect(view.container.textContent).toContain("名称与主题词同时命中");
-    expect(view.container.textContent).toContain("公开来源");
+    expect(view.container.querySelector(".catalog-results .catalog-result-name")).not.toBeNull();
+    expect(view.container.textContent).not.toContain("名称与主题词同时命中");
+    expect(view.container.querySelector(".result-evidence")).toBeNull();
     expect(view.container.textContent).not.toContain("local_dataset");
     expect(view.container.textContent).not.toContain("数值语境");
     expect(view.container.querySelector("[name=stat_context]")).toBeNull();
@@ -211,7 +258,7 @@ describe("search page", () => {
       expect.objectContaining({ cursor: "fixture-page-2" }),
       expect.any(AbortSignal),
     );
-    expect(view.navigate).toHaveBeenLastCalledWith(expect.stringContaining("cursor=fixture-page-2"));
+    expect(view.navigate).not.toHaveBeenCalled();
 
     view.container.querySelector<HTMLButtonElement>("[data-action=copy-url]")?.click();
     await tick();
@@ -220,31 +267,13 @@ describe("search page", () => {
     view.dispose();
   });
 
-  it("labels local-full evidence without exposing source metadata", async () => {
+  it("renders standard rows without exposing local source metadata", async () => {
     const view = mount("q=moon", resolvedApi());
     await tick();
-    expect(view.container.textContent).toContain("游戏资料");
+    expect(view.container.querySelector(".catalog-results .result-link")).not.toBeNull();
+    expect(view.container.querySelector(".evidence-list")).toBeNull();
     expect(view.container.textContent).not.toContain("local_dataset");
     view.dispose();
   });
 
-  it("describes game-text provenance with table meaning and record count", async () => {
-    const api = apiFrom(async (body) => {
-      const response = fixtureSearchResponse(body);
-      response.groups[0]!.results[0]!.evidence[0]!.source_refs = [
-        {
-          table: "TalkMsg.fmg",
-          file: "zhocn/menu.msgbnd.dcx.json",
-          record_ids: ["100", "110", "120"],
-          publicly_releasable: false,
-        },
-      ];
-      return response;
-    });
-    const view = mount("q=moon", api);
-    await tick();
-    expect(view.container.textContent).toContain("游戏内简体中文对话 · 角色台词 · 3 条连续记录");
-    expect(view.container.textContent).not.toContain("menu.msgbnd");
-    view.dispose();
-  });
 });

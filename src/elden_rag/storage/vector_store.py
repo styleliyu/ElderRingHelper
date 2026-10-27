@@ -974,20 +974,6 @@ class _NumpyFilterIndex:
             payloads,
             lambda payload: bool(payload.get("publicly_releasable", False)),
         )
-        self._entity_type = self._build_record_index(
-            payloads,
-            lambda record: str(record.get("entity_type") or ""),
-        )
-        self._scope = self._build_record_index(
-            payloads,
-            lambda record: "dlc" if bool(record.get("is_dlc")) else (
-                "base" if record.get("is_dlc") is not None else "unknown"
-            ),
-        )
-        self._stat_context = self._build_record_multi_index(
-            payloads,
-            lambda record: tuple(str(value) for value in record.get("stat_contexts") or ()),
-        )
         # Dimension indexes must preserve the fact that type/scope/context
         # filters belong to the same entity record.  Independent unions would
         # incorrectly combine a DLC weapon record with a base-game PvP record
@@ -1015,49 +1001,6 @@ class _NumpyFilterIndex:
             key: np.asarray(value, dtype=np.int64)
             for key, value in values.items()
         }
-
-    @staticmethod
-    def _build_record_index(
-        payloads: Sequence[Mapping[str, Any]],
-        value_for_record: Any,
-    ) -> Mapping[str, Any]:
-        np = _require_numpy()
-        values: dict[str, set[int]] = defaultdict(set)
-        for index, payload in enumerate(payloads):
-            records = payload.get("entity_records") or ()
-            if not isinstance(records, (list, tuple)):
-                continue
-            for record in records:
-                if isinstance(record, Mapping):
-                    key = str(value_for_record(record) or "")
-                    if key:
-                        values[key].add(index)
-        return MappingProxyType({
-            key: np.asarray(sorted(indexes), dtype=np.int64)
-            for key, indexes in values.items()
-        })
-
-    @staticmethod
-    def _build_record_multi_index(
-        payloads: Sequence[Mapping[str, Any]],
-        values_for_record: Any,
-    ) -> Mapping[str, Any]:
-        np = _require_numpy()
-        values: dict[str, set[int]] = defaultdict(set)
-        for index, payload in enumerate(payloads):
-            records = payload.get("entity_records") or ()
-            if not isinstance(records, (list, tuple)):
-                continue
-            for record in records:
-                if not isinstance(record, Mapping):
-                    continue
-                for key in values_for_record(record):
-                    if key:
-                        values[str(key)].add(index)
-        return MappingProxyType({
-            key: np.asarray(sorted(indexes), dtype=np.int64)
-            for key, indexes in values.items()
-        })
 
     @staticmethod
     def _build_record_composite_index(

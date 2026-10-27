@@ -1,13 +1,10 @@
 import { createSearchForm, stateFromForm } from "./filters";
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { SearchEvidence, SearchResponse, SearchResult } from "../api/types";
+import type { SearchResponse, SearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
-import { entryThumbnail } from "../components/entry-image";
-import { entryHash } from "../router";
 import { SearchCache, type SearchPosition } from "./cache";
-import { renderCatalogResults, toCatalogRequest, equipmentHintLabel, type CatalogResponse } from "./catalog";
+import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse } from "./catalog";
 import {
-  ENTITY_TYPES,
   parseSearchState,
   searchHash,
   type SearchState,
@@ -32,111 +29,44 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
   if (text !== undefined) node.textContent = text;
   return node;
 }
-function entityTypeLabel(value: string): string {
-  return ENTITY_TYPES.find(([entityType]) => entityType === value)?.[1] ?? value;
-}
-
-function sourceLabel(evidence: SearchEvidence): string {
-  const source = evidence.source_refs.find((item) => typeof item.table === "string")
-    ?? evidence.source_refs[0];
-  if (source) {
-    const table = typeof source.table === "string" ? source.table : "";
-    const file = typeof source.file === "string" ? source.file : "";
-    const language = /zhocn/i.test(file) ? "简体中文" : /engus|english/i.test(file) ? "英文" : "";
-    let kind = "";
-    if (/TalkMsg/i.test(table)) kind = `游戏内${language}对话 · 角色台词`;
-    else if (/WeaponName/i.test(table)) kind = `游戏内${language}文本 · 武器名称与说明`;
-    else if (/GoodsName/i.test(table)) kind = `游戏内${language}文本 · 道具名称与说明`;
-    else if (/AccessoryName/i.test(table)) kind = `游戏内${language}文本 · 护符名称与说明`;
-    else if (/ProtectorName/i.test(table)) kind = `游戏内${language}文本 · 防具名称与说明`;
-    else if (/MagicName/i.test(table)) kind = `游戏内${language}文本 · 法术名称与说明`;
-    const recordIds = Array.isArray(source.record_ids)
-      ? source.record_ids.filter((value) => typeof value === "string" || typeof value === "number")
-      : [];
-    if (kind && recordIds.length === 1) return kind;
-    if (kind && recordIds.length > 1) {
-      return `${kind} · ${recordIds.length} ${/TalkMsg/i.test(table) ? "条连续记录" : "条记录"}`;
-    }
-    if (kind) return kind;
-  }
-  const releasable = evidence.publicly_releasable
-    ?? evidence.source_refs.find((source) => typeof source.publicly_releasable === "boolean")?.publicly_releasable;
-  if (releasable === true) return "公开来源";
-  if (releasable === false) return "游戏资料";
-  return evidence.source_refs.length ? "游戏资料" : "来源尚未确认";
-}
-
-function evidenceSummary(evidence: SearchEvidence): string {
-  const text = evidence.text?.trim();
-  if (text) return text.length > 260 ? `${text.slice(0, 257)}…` : text;
-  if (evidence.structured_fact) {
-    const labels: Record<string, string> = { weight: "重量", fp_cost: "专注值消耗", stamina_cost: "精力消耗", region: "区域", location: "地点" };
-    const entries = Object.entries(evidence.structured_fact)
-      .filter(([key, value]) => key in labels && (typeof value === "string" || typeof value === "number"))
-      .slice(0, 3)
-      .map(([key, value]) => `${labels[key]}：${String(value)}`);
-    if (entries.length) return entries.join(" · ");
-  }
-  return "查看词条了解详细数值与获取方式。";
-}
-
-function renderEvidence(evidence: SearchEvidence): HTMLElement {
-  const item = element("li", "evidence-snippet");
-  const meta = element("div", "evidence-meta");
-  meta.append(
-    element("span", "evidence-kind", ({ chunk: "原文", stat: "数值", acquisition: "获取方式", fact: "资料", relation: "关联资料" } as Record<string, string>)[evidence.evidence_type] ?? "资料"),
-    element("span", "source-label", sourceLabel(evidence)),
-  );
-  item.append(meta, element("p", undefined, evidenceSummary(evidence)));
-  return item;
-}
-
-function renderResultCard(result: SearchResult, weak = false): HTMLElement {
-  const card = element("article", weak ? "result-card result-card--weak" : "result-card");
-  const heading = element("div", "result-card__heading");
-  const title = element("h3");
-  const link = element("a", "result-link", result.article_name || result.display_name || "未命名词条");
-  link.id = `search-result-${result.entity_id}`;
-  link.href = entryHash(result.article_entity_id || result.entity_id);
-  title.append(link);
-  if (result.name_en?.trim() && result.name_en.trim() !== link.textContent) {
-    const english = element("small", "result-name-en", result.name_en); english.lang = "en";
-    title.append(english);
-  }
-  const thumbnail = entryThumbnail(result.image, result.display_name);
-  const type = element("span", "entity-type", entityTypeLabel(result.entity_type || "unknown"));
-  const hint = equipmentHintLabel(result.equipment_hint);
-  if (hint) type.textContent += ` · ${hint}`;
-  if (thumbnail) {
-    heading.classList.add("result-card__heading--illustrated");
-    const text = element("div", "result-card__title");
-    text.append(title, type);
-    heading.append(thumbnail, text);
-  } else heading.append(title, type);
-  card.append(heading);
+function renderSearchResult(result: SearchResult): HTMLLIElement {
+  const context = element("div");
+  if (result.same_name_hint) context.append(element("p", "result-same-name-hint", `同名词条说明：${result.same_name_hint}`));
   if (result.article_name && result.article_name !== result.display_name) {
-    card.append(element("p", "muted result-matched-configuration", `匹配配置：${result.display_name}`));
+    context.append(element("p", "muted result-matched-configuration", `匹配配置：${result.display_name}`));
   }
-  const details = element("details", "result-evidence");
-  details.append(element("summary", undefined, "依据与匹配详情"));
-
-  if (result.reasons.length) {
-    const reasons = element("ul", "reason-list");
-    for (const reason of result.reasons.slice(0, 3)) reasons.append(element("li", undefined, reason));
-    details.append(reasons);
+  if (result.matching_configurations?.length) {
+    const configurations = element("details", "result-matched-configuration");
+    configurations.append(element("summary", undefined, "匹配配置"));
+    for (const row of result.matching_configurations) {
+      const affinity = ({ standard: "普通", heavy: "厚重", keen: "锋利", quality: "优质", fire: "火焰",
+        flame_art: "焰术", lightning: "雷电", sacred: "神圣", magic: "魔力", cold: "寒冷", poison: "毒", blood: "血", occult: "神秘" } as Record<string, string>)[row.affinity ?? ""];
+      const label = `${row.entity_name && row.entity_name !== result.display_name ? row.entity_name + " · " : ""}${affinity ?? (row.affinity ? "有据配置" : "原始配置")}${row.upgrade_level == null ? "" : ` +${row.upgrade_level}`} · ${row.context === "pvp" ? "PvP" : row.context === "pve" ? "PvE" : "通用数值"}`;
+      const values = Object.entries(row.values ?? {}).flatMap(([key, value]) => {
+        if (value == null) return [];
+        const names: Record<string, string> = { weight: "重量", fp_cost: "专注值消耗", stamina_cost: "精力消耗",
+          strength: "力量", dexterity: "灵巧", intelligence: "智力", faith: "信仰", arcane: "感应",
+          bleed: "出血", frost: "冻伤", poison: "中毒", scarlet_rot: "猩红腐败", sleep: "催眠", madness: "发狂", death_blight: "死诞" };
+        if (typeof value === "object") return Object.entries(value).filter(([, n]) => typeof n === "number")
+          .map(([field, n]) => `${names[field] ?? field}${key === "requirements" ? "需求" : "积累"} ${n}`);
+        return [`${names[key] ?? key} ${value}`];
+      });
+      const branch = row.branches?.length ? ` · 命中自动条件分支 ${row.branches.map(i => i + 1).join("、")}` : "";
+      configurations.append(element("p", "muted", `${label}${branch}：${values.join(" · ")}`));
+    }
+    context.append(configurations);
   }
-
-  const evidence = result.evidence.slice(0, 2);
-  if (evidence.length) {
-    const list = element("ul", "evidence-list");
-    list.setAttribute("aria-label", "证据摘要");
-    for (const item of evidence) list.append(renderEvidence(item));
-    details.append(list);
-  } else {
-    details.append(element("p", "muted result-card__notice", "暂无可展示的依据。"));
-  }
-  card.append(details);
-  return card;
+  const row = renderCatalogItem({
+    id: result.article_entity_id || result.entity_id,
+    name: result.article_name || result.display_name || "未命名词条",
+    name_en: result.name_en,
+    type: result.entity_type,
+    dlc: null,
+    image: result.image,
+    equipment_hint: result.equipment_hint,
+  }, context.childElementCount ? context : undefined);
+  row.dataset.groupId = result.group_id;
+  return row;
 }
 
 function statusNotice(kind: "ambiguous" | "degraded", title: string, message: string): HTMLElement {
@@ -149,7 +79,6 @@ function statusNotice(kind: "ambiguous" | "degraded", title: string, message: st
 function renderResponse(
   target: HTMLElement,
   response: SearchResponse,
-  state: SearchState,
   nextPage: (cursor: string) => void,
 ): void {
   target.replaceChildren();
@@ -160,14 +89,14 @@ function renderResponse(
   const summary = element("div");
   summary.append(
     element("p", "eyebrow", "相关词条"),
-    element("h2", undefined, `${response.total} 条结果`),
-    element("p", "muted", state.cursor ? "后续结果 · 名称匹配优先" : "名称匹配优先"),
+    element("h2", undefined, `本批 ${response.total} 条结果`),
+    element("p", "muted", response.result_scope ?? "本批有限排序结果，不代表全库命中总数。"),
   );
   const stateTag = element("span", "result-status", response.status === "ok" ? "检索完成" : response.status === "ambiguous" ? "存在歧义" : "未找到");
   meta.append(summary, stateTag);
   target.append(meta);
 
-  if (response.status === "ambiguous") {
+  if (response.status === "ambiguous" && !response.query_conditions?.issues?.length) {
     target.append(statusNotice("ambiguous", "查询存在多个合理解释", "请选择要查找的词条，或增加类型和地点筛选。"));
   }
   if (response.degraded_reason) {
@@ -182,28 +111,15 @@ function renderResponse(
     }));
   } else {
     const groups = element("div", "result-groups");
-    const byId = new Map(response.groups.flatMap((group) => group.results).map((result) => [result.entity_id, result]));
+    const list = element("ul", "catalog-results");
+    const byId = new Map(response.groups.flatMap(group => group.results).map(result => [result.entity_id, result]));
     const ordered = response.ordered_result_ids;
-    if (ordered && ordered.length === byId.size && new Set(ordered).size === ordered.length && ordered.every((id) => byId.has(id))) {
-      const grid = element("div", "result-grid result-grid--ordered");
-      for (const id of ordered) grid.append(renderResultCard(byId.get(id)!));
-      groups.append(grid);
+    if (ordered && ordered.length === byId.size && new Set(ordered).size === ordered.length && ordered.every(id => byId.has(id))) {
+      for (const id of ordered) list.append(renderSearchResult(byId.get(id)!));
     } else {
-      const rendered = new Set<string>();
-      for (const group of response.groups) {
-        const section = element("section", "result-group");
-        const heading = element("div", "result-group__heading");
-        heading.append(element("h2", undefined, entityTypeLabel(group.name)), element("span", "count-badge", String(group.total)));
-        const grid = element("div", "result-grid");
-        for (const result of group.results) {
-          if (rendered.has(result.entity_id)) continue;
-          rendered.add(result.entity_id); grid.append(renderResultCard(result));
-        }
-        if (!grid.childElementCount) continue;
-        section.append(heading, grid);
-        groups.append(section);
-      }
+      for (const result of byId.values()) list.append(renderSearchResult(result));
     }
+    groups.append(list);
     target.append(groups);
   }
 
@@ -212,8 +128,8 @@ function renderResponse(
     const heading = element("div", "result-group__heading");
     heading.append(element("h2", undefined, corrections ? "你是否想找" : "可能相关"), element("span", "count-badge", String(response.weak_total)));
     weak.append(heading, element("p", "muted", corrections ? "名称可能输入有误，以下是接近的现有名称，请确认后查看。" : "这些候选依据较弱，可能并非你要找的词条，请结合原文确认。"));
-    const grid = element("div", "result-grid");
-    for (const result of response.weak_results) grid.append(renderResultCard(result, true));
+    const grid = element("ul", "catalog-results");
+    for (const result of response.weak_results) grid.append(renderSearchResult(result));
     weak.append(grid);
     target.append(weak);
   }
@@ -221,13 +137,28 @@ function renderResponse(
   if (response.next_cursor) {
     const pagination = element("nav", "pagination");
     pagination.setAttribute("aria-label", "搜索结果分页");
-    const hint = element("p", "muted", state.cursor ? "当前为后续结果页；可使用浏览器返回上一页。" : "还有更多由服务排序的结果。" );
-    const next = element("button", "button button--secondary", "加载下一页");
+    const hint = element("p", "muted", "继续追加本次已排序的结果，前面顺序保持不变。" );
+    const next = element("button", "button button--secondary", "查看更多");
     next.type = "button";
     next.addEventListener("click", () => nextPage(response.next_cursor as string));
     pagination.append(hint, next);
     target.append(pagination);
+  } else if (response.total || response.weak_total) target.append(element("p", "muted result-end", response.query_conditions?.retention_unavailable
+    ? "后续批次未保留，请缩小范围重新搜索。" : "本批结果已展示完；这不表示全库已经穷尽。"));
+}
+
+function mergeResponses(before: SearchResponse, after: SearchResponse): SearchResponse {
+  if (before.build_id !== after.build_id) throw new ApiClientError("资料已变化，请重新搜索。", "http", 409, "cursor_mismatch");
+  const seen = new Set(before.groups.flatMap(group => group.results).map(row => row.group_id));
+  const groups = before.groups.map(group => ({ ...group, results: [...group.results] }));
+  for (const group of after.groups) {
+    let target = groups.find(row => row.name === group.name);
+    if (!target) { target = { ...group, results: [] }; groups.push(target); }
+    for (const result of group.results) if (!seen.has(result.group_id)) { seen.add(result.group_id); target.results.push(result); }
   }
+  const weakSeen = new Set(before.weak_results.map(row => row.group_id));
+  return { ...after, groups, ordered_result_ids: [...new Set([...(before.ordered_result_ids ?? []), ...(after.ordered_result_ids ?? [])])],
+    weak_results: [...before.weak_results, ...after.weak_results.filter(row => !seen.has(row.group_id) && !weakSeen.has(row.group_id))] };
 }
 
 function errorState(error: unknown): { title: string; message: string } {
@@ -235,7 +166,7 @@ function errorState(error: unknown): { title: string; message: string } {
     if (error.kind === "timeout") return { title: "检索超时", message: "请稍后重试，当前检索条件已保留。" };
     if (error.kind === "network") return { title: "无法连接资料库", message: "请检查网络后重试，当前检索条件已保留。" };
     if (error.code === "cursor_mismatch" || error.code === "invalid_cursor") {
-      return { title: "下一页暂不可用", message: "资料或筛选条件可能已变化，请返回第一页重新检索。" };
+      return { title: "更多结果暂不可用", message: "排序结果可能已过期，或资料、条件已变化。已保留现有内容，请重新搜索。" };
     }
     return { title: "检索请求失败", message: error.message };
   }
@@ -250,6 +181,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   let requestSequence = 0;
   let disposed = false;
   let numericTimer: ReturnType<typeof setTimeout> | undefined;
+  let displayed: SearchResponse | null = null;
+  let firstCursor: string | null = null;
 
   const workspace = element("div", "search-workspace");
   const form = createSearchForm(state);
@@ -370,7 +303,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     options.navigate(searchHash(nextState));
   };
 
-  const run = async (nextState: SearchState, refresh = false, restore = false): Promise<void> => {
+  const run = async (nextState: SearchState, refresh = false, restore = false, append = false): Promise<void> => {
+    const focusMore = append && Boolean(document.activeElement?.closest('.pagination'));
     const invalid = validateSearchState(nextState);
     if (invalid) {
       if (validation) {
@@ -386,6 +320,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     requestController = controller;
     const sequence = ++requestSequence;
     results.setAttribute("aria-busy", "true");
+    results.querySelector<HTMLButtonElement>(".pagination button")?.setAttribute("disabled", "");
     if (!results.childElementCount) results.replaceChildren(createStatePanel({ kind: "loading", title: "正在检索", message: "正在查询词条资料。" }));
     try {
       if (!nextState.query) {
@@ -412,18 +347,72 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         return;
       }
       loadFacets();
-      const response = options.cache && options.api.diagnostics
+      let response = options.cache && options.api.diagnostics
         ? await options.cache.search(options.api as Pick<ApiClient, "search" | "diagnostics">, toSearchRequest(nextState), controller.signal, refresh)
         : await options.api.search<SearchResponse>(toSearchRequest(nextState), controller.signal);
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
-      renderResponse(results, response, nextState, (cursor) => {
-        const pageState = { ...nextState, cursor };
-        navigate(pageState);
-        void run(pageState);
-      });
+      const baseState = { ...nextState, cursor: undefined };
+      const viewKey = `${options.api.datasetId ?? "eldenring"}|${searchHash(baseState)}`;
+      const nextPage = (cursor: string): void => { void run({ ...baseState, cursor }, false, false, true); };
+      if (append && displayed) {
+        const merged = mergeResponses(displayed, response);
+        const fragment = element("div"); renderResponse(fragment, response, nextPage);
+        results.querySelector(".pagination")?.remove(); results.querySelector(".result-end")?.remove();
+        results.querySelector(".search-append-error")?.remove();
+        const existing = new Set([...results.querySelectorAll<HTMLElement>(".catalog-results > li")].map(card => card.dataset.groupId));
+        for (const card of fragment.querySelectorAll<HTMLElement>(".result-groups .catalog-results > li")) {
+          if (!existing.has(card.dataset.groupId)) results.querySelector(".result-groups .catalog-results")?.append(card);
+        }
+        const weak = fragment.querySelector<HTMLElement>(".weak-results");
+        if (weak) {
+          const grid = results.querySelector(".weak-results .catalog-results");
+          if (grid) for (const card of weak.querySelectorAll<HTMLElement>(".catalog-results > li")) {
+            if (!existing.has(card.dataset.groupId)) grid.append(card);
+          } else results.append(weak);
+        }
+        const tail = fragment.querySelector(".pagination, .result-end"); if (tail) results.append(tail);
+        if (focusMore && tail instanceof HTMLElement) {
+          const focus = tail.querySelector<HTMLButtonElement>('button') ?? tail;
+          if (focus === tail) focus.tabIndex = -1;
+          focus.focus({ preventScroll: true });
+        }
+        displayed = merged;
+        results.setAttribute("aria-busy", "false");
+      } else {
+        firstCursor = response.next_cursor ?? null;
+        if (restore && !refresh) response = options.cache?.readView(viewKey, response) ?? response;
+        displayed = response;
+        renderResponse(results, response, nextPage);
+        const automatic = element("section", "search-notice automatic-conditions");
+        const conditions = response.query_conditions;
+        if (conditions?.applied?.length) {
+          automatic.append(element("p", undefined, conditions.disjunction ? "本次自动条件（或者，各分支仍受手动范围限制）" : "本次自动条件"));
+          const chips = element("div", "automatic-condition-chips");
+          for (const condition of conditions.applied) {
+            const remove = element("button", "filter-chip", `${condition.label} ×`); remove.type = "button";
+            remove.setAttribute("aria-label", `撤销自动条件：${condition.label}`);
+            remove.onclick = () => { const next = { ...baseState, ignoredConditions: [...(baseState.ignoredConditions ?? []), condition.id] };
+              navigate(next); void run(next, true); };
+            chips.append(remove);
+          }
+          automatic.append(chips);
+        }
+        if (conditions?.issues?.length) {
+          automatic.append(element("strong", undefined, "这些条件尚未执行"));
+          for (const issue of conditions.issues) automatic.append(element("p", undefined, issue));
+          const prose = element("button", "button button--secondary", "撤销自动条件，仅按描述搜索"); prose.type = "button";
+          prose.onclick = () => { const next = { ...baseState, automaticConditions: false }; navigate(next); void run(next, true); };
+          automatic.append(prose);
+        }
+        for (const notice of conditions?.notices ?? []) automatic.append(element("p", undefined, notice));
+        if (automatic.childElementCount) results.prepend(automatic);
+      }
+      options.cache?.saveView(viewKey, displayed, firstCursor);
+      results.querySelector("[data-action=refresh-search]")?.remove();
       const refreshButton = element("button", "button button--quiet", "重新搜索");
+      refreshButton.dataset.action = "refresh-search";
       refreshButton.type = "button";
-      refreshButton.addEventListener("click", () => void run(nextState, true));
+      refreshButton.addEventListener("click", () => void run(baseState, true));
       results.append(refreshButton);
       assignFocusIds();
       if (restore && restored?.hash === searchHash(nextState)) {
@@ -437,9 +426,11 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       const panel = createStatePanel({ kind: "error", title: details.title, message: details.message });
       const retry = element("button", "button button--secondary", "重试");
       retry.type = "button";
-      retry.addEventListener("click", () => void run(nextState, true));
+      retry.addEventListener("click", () => void run(append ? { ...nextState, cursor: undefined } : nextState, true));
       panel.querySelector("div")?.append(retry);
-      results.replaceChildren(panel);
+      if (append) { panel.classList.add("search-append-error"); results.append(panel);
+        results.querySelector(".pagination button")?.removeAttribute("disabled"); }
+      else results.replaceChildren(panel);
     }
   };
 
@@ -447,7 +438,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     event.preventDefault();
     clearTimeout(numericTimer);
     if (form.dataset.numericComplete === "false") return;
-    const nextState = stateFromForm(form);
+    const draft = stateFromForm(form);
+    const nextState = { ...draft, ...(draft.query === state.query ? {
+      automaticConditions: state.automaticConditions, ignoredConditions: state.ignoredConditions } : {}) };
     const invalid = validateSearchState(nextState);
     if (invalid) {
       if (validation) {
@@ -466,7 +459,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       if (disposed) return;
       const draft = stateFromForm(form);
       // Filtering applies to submitted words, preserving an unfinished draft.
-      const next = { ...draft, query: state.query };
+      const next = { ...draft, query: state.query, automaticConditions: state.automaticConditions, ignoredConditions: state.ignoredConditions };
       navigate(next);
       void run(next);
     };

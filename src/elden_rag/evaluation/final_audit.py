@@ -563,6 +563,10 @@ def _broken_document_links(root: Path) -> list[str]:
         else list(root.rglob("*.md"))
     )
     for document in sorted(documents):
+        # A local move leaves the old tracked path in the index until staging.
+        # Incoming links to a missing document are still checked below.
+        if not document.exists():
+            continue
         relative_document = document.relative_to(root).as_posix()
         try:
             text = document.read_text(encoding="utf-8")

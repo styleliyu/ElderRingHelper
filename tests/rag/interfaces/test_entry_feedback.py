@@ -141,7 +141,9 @@ def test_full_app_current_detail_build_public_profile_and_fact_readonly(tmp_path
         repository.close()
 
 
-def test_offline_cli_metadata_export_review_and_backup_restore(tmp_path, capsys):
+@pytest.mark.parametrize('forced_receipt', ['a' * 32, '-' + 'a' * 31, '--' + 'a' * 30])
+def test_offline_cli_metadata_export_review_and_backup_restore(tmp_path, capsys, monkeypatch, forced_receipt):
+    monkeypatch.setattr('elden_rag.storage.feedback_repository.secrets.token_urlsafe', lambda size: forced_receipt)
     client, repo = client_for(tmp_path)
     receipt = client.post("/v1/entry-feedback", json=BODY, headers=HEADERS).json()["receipt_id"]
     prefix = ["feedback", "--directory", str(repo.directory)]

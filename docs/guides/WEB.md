@@ -1,6 +1,6 @@
 # Web 运行与回滚说明
 
-更新：2026-10-27。当前仅支持 local-full；应用发布及未完成项见[当前状态](../project/CURRENT-STATE.md)。本页维护已有运行方法；本轮布局与筛选的确认规则、专项和发布见[交付记录](../archive/changes/ui-execution-20261027/EXECUTION.md)。
+更新：2026-10-28。当前仅支持 local-full；应用发布及未完成项见[当前状态](../project/CURRENT-STATE.md)。本页维护已有运行方法；本轮布局与筛选的确认规则、专项和发布见[交付记录](../archive/changes/ui-execution-20261027/EXECUTION.md)。
 
 ## 构建与验证
 
@@ -12,6 +12,19 @@ npm --prefix web run verify
 ```
 
 生成物位于 `web/dist/`，不提交。当前前端是 Vite + TypeScript；开发代理、设置、偏好与接口用法统一见 [Web README](../../web/README.md)。
+
+## 运行前准备目录与结构化检索索引
+
+目录表和结构化行／名称索引可在数据构建阶段生成，服务启动时直接读取。原版和法魂构建脚本已接入；已有配套资料可在发布前显式准备：
+
+```powershell
+$datasetRoot = '实际选定且配套的数据集目录'
+uv run python scripts/prepare_serving_catalog.py --root "$datasetRoot/detail" --detail --search-root "$datasetRoot/rag"
+```
+
+生成位置是所选详情 build 下的 `catalog.sqlite3` 和检索 build 下的 `structured-search.json`。两者是可重建的本地资料投影，应随对应数据目录打包，不提交游戏文本和这些产物。启动会核对数据集 build、源数据库绑定、读取权限及相关代码规则；不匹配或文件损坏时记录原因，并在启动阶段从所选资料重建。缺失投影也会重建，因此旧数据包不能直接套用已准备资料的启动计时。
+
+投影载入仍在服务准备阶段完成；不会把整套索引重建放到第一次搜索。规则绑定统一按文本内容读取，兼容 Windows／Linux 的换行差异。准备命令不改变现有 `current` 指针；应用启动方法如下。
 
 ## 可选静态挂载
 

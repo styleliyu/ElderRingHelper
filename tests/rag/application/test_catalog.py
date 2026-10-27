@@ -1,4 +1,63 @@
 from elden_rag.application.catalog import CatalogQuery, CatalogService
+import pytest
+
+
+def test_prepared_catalog_preserves_browse_and_numeric_scope_without_reading_source_rows(tmp_path):
+    import sqlite3
+    from unittest.mock import Mock
+
+    repository = Repository()
+    repository.database_path = tmp_path / 'knowledge.sqlite3'
+    repository.manifest = {'database_sha256': 'test-source'}
+    repository.iter_stats = lambda: iter([{'entity_id': 'w1', 'context': 'shared', 'weight': 2}])
+    original = CatalogService(repository)
+    request = CatalogQuery(query='甲', limit=1, numeric_conditions=[{'field': 'weight', 'operator': 'lt', 'value': 5}])
+    before = original.browse(request)
+    scope = original.eligible_entity_ids(request)
+    path = original.write_projection()
+    original.close()
+    repository.iter_entities = Mock(side_effect=AssertionError('prepared catalog should not rebuild'))
+    loaded = CatalogService(repository)
+    try:
+        assert loaded.prepared and loaded.browse(request) == before
+        assert loaded.eligible_entity_ids(request) == scope
+        assert loaded.member_ids == {'w1': ('w1',), 'w2': ('w2',), 'n1': ('n1',)}
+        assert path.exists()
+        with pytest.raises(sqlite3.OperationalError, match='readonly'):
+            loaded.db.execute('DELETE FROM entity')
+    finally:
+        loaded.close()
+
+
+def test_prepared_catalog_is_not_reused_for_other_source_or_rules(tmp_path, monkeypatch):
+    import elden_rag.application.catalog as module
+
+    repository = Repository()
+    repository.database_path = tmp_path / 'knowledge.sqlite3'
+    repository.manifest = {'database_sha256': 'first-source'}
+    first = CatalogService(repository)
+    first.write_projection()
+    first.close()
+    repository.manifest = {'database_sha256': 'changed-source'}
+    changed = CatalogService(repository)
+    assert not changed.prepared
+    changed.close()
+    repository.build_id = 'another-build'
+    changed = CatalogService(repository)
+    assert not changed.prepared
+    changed.close()
+    repository.build_id = 'test'
+    repository.manifest = {'database_sha256': 'first-source'}
+    monkeypatch.setattr(module, '_projection_rules', lambda: 'changed-rules')
+    changed = CatalogService(repository)
+    assert not changed.prepared
+    changed.close()
+    import sqlite3
+    with sqlite3.connect(repository.database_path.with_name('catalog.sqlite3')) as db:
+        db.execute("UPDATE catalog_projection SET payload='[]'")
+    changed = CatalogService(repository)
+    assert not changed.prepared
+    changed.close()
 
 
 def test_multiple_numeric_conditions_share_one_row_and_keep_strict_endpoints():

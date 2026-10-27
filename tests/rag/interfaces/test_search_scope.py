@@ -20,6 +20,12 @@ def client(monkeypatch):
     with ReadOnlyRepository.open_manifest(
         ROOT / "tests/fixtures/synthetic_release/release-manifest.json"
     ) as repository:
+        source_stats = ({'stat_id': 'synthetic:weapon', 'entity_id': WEAPON, 'context': 'shared',
+                         'weight': 1, 'status_buildup': {'bleed': 50}},)
+        monkeypatch.setattr(repository, 'iter_retrieval_stats', lambda: iter([
+            {**row, 'status_buildup': {'bleed': 50}} if row['entity_id'] == WEAPON else row
+            for row in source_stats
+        ]))
         # Synthetic mechanics establish an explicit, independently selected
         # range without shipping game data or depending on ignored local files.
         monkeypatch.setattr(repository, "iter_detail_records", lambda: iter([{

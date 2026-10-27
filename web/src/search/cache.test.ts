@@ -15,6 +15,19 @@ function setup(maxEntries = 20, maxBytes = 5 * 1024 * 1024) {
 }
 
 describe("bounded search memory", () => {
+  it("restores appended views only for the same first result cursor and current version", async () => {
+    const s = setup();
+    const first = await s.run();
+    const appended = { ...first, next_cursor: "third" };
+    s.cache.saveView("eldenring|moon", appended, first.next_cursor ?? null);
+    expect(s.cache.readView("eldenring|moon", first)).toBe(appended);
+    expect(s.cache.readView("convergence|moon", first)).toBeUndefined();
+    expect(s.cache.readView("eldenring|moon", { ...first, next_cursor: "new-search" })).toBeUndefined();
+    s.cache.saveView("eldenring|moon", appended, first.next_cursor ?? null);
+    s.expire();
+    expect(s.cache.readView("eldenring|moon", first)).toBeUndefined();
+  });
+
   it("reuses successful results but explicitly refreshes and expires", async () => {
     const s = setup();
     const first = await s.run();

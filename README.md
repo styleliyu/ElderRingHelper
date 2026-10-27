@@ -4,7 +4,7 @@
 
 [当前状态](docs/project/CURRENT-STATE.md) · [待办](docs/project/BACKLOG.md) · [最近交付](docs/archive/changes/ui-execution-20261027/EXECUTION.md) · [文档导航](docs/README.md)
 
-已有完整目录、范围内检索、词条详情与图片、原版／法魂数据集切换、随机词条及全站反馈。最近发布和实际限制统一见[当前状态](docs/project/CURRENT-STATE.md)；下一轮页面、分类与重复展示的执行计划已确认，功能尚未开始，不在首页重复维护版本流水账。
+已有完整目录、范围内检索、词条详情与图片、原版／法魂数据集切换、随机词条及全站反馈。最近发布和实际限制统一见[当前状态](docs/project/CURRENT-STATE.md)；本轮描述检索、条件组合与结果追加已在本地实现，直接复用标准词条列表；[执行记录](docs/archive/changes/description-search-20261028/EXECUTION.md)保留修复结果、排序与性能限制，已获授权整理并发布，实际进度见当前状态。
 
 ## 当前边界
 

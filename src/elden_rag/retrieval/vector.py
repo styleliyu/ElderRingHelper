@@ -235,32 +235,41 @@ class VectorRetriever:
         assert self.search_k is not None
         started = time.perf_counter() if timing_sink is not None else 0.0
         encoded = self.adapter.encode_with_fallback(
-            [request.normalized_query],
+            [request.normalized_query, *request.semantic_queries],
             is_query=True,
             instruction_mode=self.instruction_mode,
         )
         if timing_sink is not None:
             timing_sink["embedding"] = max(0.0, (time.perf_counter() - started) * 1000.0)
             started = time.perf_counter()
-        hits = self.store.search(
-            encoded.vectors[0],
-            limit=self.search_k,
-            # Location repair needs the true semantic Top-K before narrowing
-            # by entity type.  Scope/context/public boundaries remain in the
-            # store query; only the type predicate is deferred to payload
-            # records below.
-            entity_types=() if post_filter_entity_types else request.entity_types,
-            content_scope=request.content_scope,
-            stat_context=request.stat_context,
-            public_only=bool(getattr(self.repository, "public_only", False)),
-            **({"allowed_entity_ids": request.allowed_entity_ids} if request.allowed_entity_ids is not None else {}),
-        )
+        batches = []
+        for vector in encoded.vectors:
+            batches.append(self.store.search(
+                vector,
+                limit=self.search_k,
+                # Location repair alone retains its historical type deferral;
+                # all explicit scope/condition IDs are applied before Top-K.
+                entity_types=() if post_filter_entity_types else request.entity_types,
+                content_scope=request.content_scope,
+                stat_context=request.stat_context,
+                public_only=bool(getattr(self.repository, "public_only", False)),
+                **({"allowed_entity_ids": request.allowed_entity_ids} if request.allowed_entity_ids is not None else {}),
+            ))
         if timing_sink is not None:
             timing_sink["store_search"] = max(0.0, (time.perf_counter() - started) * 1000.0)
-        return self._candidates(
-            request,
-            hits,
-            post_filter_entity_types=post_filter_entity_types,
+        if len(batches) == 1:
+            return self._candidates(request, batches[0], post_filter_entity_types=post_filter_entity_types)
+        ranked: dict[str, tuple[float, Candidate]] = {}
+        for query_index, hits in enumerate(batches):
+            for rank, candidate in enumerate(self._candidates(request, hits, post_filter_entity_types=post_filter_entity_types), 1):
+                score = (1 if query_index == 0 else 0.75) / (10 + rank)
+                previous = ranked.get(candidate.entity_id)
+                if previous is None or score > previous[0]:
+                    ranked[candidate.entity_id] = (score, candidate)
+        ordered = sorted(ranked.values(), key=lambda pair: (-pair[0], pair[1].entity_id))[:request.limit]
+        return tuple(
+            replace(candidate, diagnostics={**candidate.diagnostics, 'vector_rank': rank})
+            for rank, (_, candidate) in enumerate(ordered, 1)
         )
 
     def _candidates(

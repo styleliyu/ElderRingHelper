@@ -88,6 +88,25 @@ def test_shared_frozen_image_metadata_still_validates_each_entry(tmp_path):
         EntryImageStore(tmp_path, rag_build_id="p1-test")
 
 
+@pytest.mark.parametrize('directory_link', [False, True])
+def test_batched_image_inventory_still_rejects_links_outside_release(tmp_path, directory_link):
+    image_release(tmp_path, 'p1-test')
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / '10000.webp').write_bytes(b'outside image')
+    file = tmp_path / VERSION / 'detail/10000.webp'
+    file.unlink()
+    link = file.parent if directory_link else file
+    if directory_link:
+        link.rmdir()
+    try:
+        link.symlink_to(outside if directory_link else outside / '10000.webp', target_is_directory=directory_link)
+    except OSError:
+        pytest.skip('filesystem does not permit creating symlinks')
+    with pytest.raises(ValueError, match='escapes'):
+        EntryImageStore(tmp_path, rag_build_id='p1-test')
+
+
 def test_dataset_images_are_scoped_and_do_not_share_root_routes(tmp_path):
     root_images, mod_images = tmp_path / "original", tmp_path / "mod"
     root_images.mkdir()

@@ -55,6 +55,7 @@ from elden_rag.interfaces.mcp import (
     create_mcp_server,
 )
 from elden_rag.retrieval import SearchRequest, StructuredFilters
+from elden_rag.retrieval.conditions import NumericPredicate, FIELD_LABELS
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository, RepositoryVersionError
 from elden_rag.application.random_entry_service import RandomEntryRequest, RandomEntryResponse
@@ -109,8 +110,15 @@ class SearchBody(BaseModel):
     filters: FilterBody = Field(default_factory=FilterBody)
     cursor: str | None = None
     catalog_filters: CatalogFilters = Field(default_factory=CatalogFilters)
+    automatic_conditions: bool = True
+    ignored_conditions: list[str] = Field(default_factory=list, max_length=30)
+    retain_results: bool = False
 
     def to_domain(self) -> SearchRequest:
+        effects = tuple(NumericPredicate('status_buildup.' + effect, 'gt', 0)
+                        for effect in self.catalog_filters.effects if 'status_buildup.' + effect in FIELD_LABELS)
+        effect_branches = ((effects,) if self.catalog_filters.effect_match == 'all'
+                           else tuple((effect,) for effect in effects)) if effects else ()
         return SearchRequest(
             query=self.query,
             entity_types=tuple(self.entity_types),
@@ -123,6 +131,13 @@ class SearchBody(BaseModel):
                 self.filters.model_dump(exclude_none=True)
             ),
             cursor=self.cursor,
+            numeric_conditions=tuple(NumericPredicate(**row.model_dump()) for row in self.catalog_filters.numeric_conditions),
+            condition_branches=effect_branches,
+            automatic_conditions=self.automatic_conditions,
+            ignored_conditions=tuple(self.ignored_conditions),
+            scope_binding=json.dumps({'types': self.entity_types, 'catalog': self.catalog_filters.model_dump(exclude_defaults=True)}, sort_keys=True) if self.catalog_filters.model_fields_set else None,
+            retain_results=self.retain_results,
+            manual_weapon_types=tuple(int(value) for value in self.catalog_filters.weapon_types if value.isdigit()),
         )
 
 
@@ -896,7 +911,7 @@ def create_app(
                 if catalog_service is None:
                     raise HTTPException(status_code=503, detail="范围筛选暂不可用")
                 selected = CatalogQuery(
-                    **body.catalog_filters.model_dump(),
+                    **{**body.catalog_filters.model_dump(), 'numeric_conditions': []},
                     types=body.entity_types, scope=body.content_scope,
                     query=body.query, require_all_terms=body.require_all_terms,
                 )
