@@ -68,6 +68,7 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
         (r'拟态成.{0,12}物体', r'拟态成|化为.{0,12}物体|变成.{0,12}物体'),
     )
     owned = _description_texts(candidate, rows, entity, include_dialogue=False, descriptions_only=True)
+    fall_effect_supported = False
     damage = re.search(r'(?:造成|产生|施加|给予)(火|雷|魔力|圣|物理)(?:属性)?伤害',purpose_query)
     if damage:
         element = re.escape(damage[1])
@@ -93,6 +94,7 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
                 return False
         elif not any(re.search(r'(?:不受(?:到)?|免(?:于|疫|除)|减少|减轻|降低).{0,20}(?:损伤|伤害)|(?:immune|immunity).{0,16}fall damage', text) for text in fall_texts):
             return False
+        fall_effect_supported = True
     for wanted, support in actions:
         if re.search(wanted, purpose_query) and not any(re.search(support, text) for text in owned):
             return False
@@ -127,7 +129,7 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
     semantic_leader = any(0 < int(record.get('vector_rank', 10000)) <= 5 for record in vectors)
     subject_characters = {c for term in terms for c in term if '\u3400' <= c <= '\u9fff'} - set('让从远处来到身边前后之时但自一这种某个可以能会是的有关于并且与及不没无对用上中下把所被成和地得了着过')
     shared_characters = {c for c in subject_characters if any(c in text for text in supported_texts)}
-    relation_supported = description_relation_matches(plan, candidate, rows, entity=entity) > 0
+    relation_supported = fall_effect_supported or description_relation_matches(plan, candidate, rows, entity=entity) > 0
     return len(matched) >= required or bool(supported_texts and (semantic_leader or (shared_characters and relation_supported)))
 
 
