@@ -27,7 +27,7 @@ def description_text(value: str) -> str:
     value = re.sub(r'(?:多带|多装|多记|多装备)(?:上)?(?:几[个种]|更多|一些)?(?:法术|魔法|祷告)', '增加记忆空格', value)
     value = re.sub(r'变成(?:路边|周围|环境中|环境里)(?:的)?(?:某种)?(?:东西|物体)', '拟态成物体', value)
     value = re.sub(r'(?:传回|传送回|回到|返回)(?:去)?(?:赐福点|赐福)', '返回赐福', value)
-    if '返回赐福' not in value and re.search(r'(?:传送|返回|回到).{0,16}赐福', value):
+    if '返回赐福' not in value and re.search(r'(?<!不能)(?<!无法)(?:传送到|传送至|返回|回到)[^。\n，,、；;]{0,16}赐福', value):
         value += ' 返回赐福'
     value = re.sub(r'治愈中毒|解除中毒|解毒', '解除中毒', value)
     value = re.sub(r'恢复专注(?!值)', '恢复专注值', value)

@@ -62,7 +62,7 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
     # An item that mentions a destination or ailment does not necessarily
     # transport the player or cure it. Require the action in its own prose.
     actions = (
-        (r'(?:返回|回到|传送).{0,16}赐福', r'(?:返回|回到|传送).{0,24}赐福'),
+        (r'(?:返回|回到|传送).{0,16}赐福', r'(?<!不能)(?<!无法)(?:返回|回到|传送到|传送至)[^。\n，,、；;]{0,24}赐福'),
         (r'解除中毒', r'解除中毒'),
         (r'增加记忆空格', r'增加.{0,6}记忆空格'),
         (r'拟态成.{0,12}物体', r'拟态成|化为.{0,12}物体|变成.{0,12}物体'),
