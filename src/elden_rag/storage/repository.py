@@ -1252,6 +1252,18 @@ class ReadOnlyRepository:
             sql += " AND c.publicly_releasable = 1"
         return self._connection.execute(sql + " LIMIT 1", (self.build_id, dataset_id)).fetchone() is not None
 
+    def entity_ids_with_stats(self, contexts: frozenset[str]) -> frozenset[str]:
+        return frozenset(row[0] for row in self._connection.execute(
+            "SELECT DISTINCT entity_id FROM stats WHERE build_id=? AND context IN (SELECT value FROM json_each(?))",
+            (self.build_id, json.dumps(sorted(contexts)))))
+
+    def entity_weights(self, entity_ids: frozenset[str], contexts: frozenset[str]) -> dict[str, float]:
+        return {row[0]: float(row[1]) for row in self._connection.execute(
+            "SELECT entity_id,MIN(weight) FROM stats WHERE build_id=? "
+            "AND entity_id IN (SELECT value FROM json_each(?)) AND context IN (SELECT value FROM json_each(?)) "
+            "AND typeof(weight) IN ('integer','real') GROUP BY entity_id",
+            (self.build_id, json.dumps(sorted(entity_ids)), json.dumps(sorted(contexts))))}
+
     def iter_chunks(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
         sql = "SELECT * FROM chunks WHERE build_id = ?"
         parameters: tuple[Any, ...] = (self.build_id,)

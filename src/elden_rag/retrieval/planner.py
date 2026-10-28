@@ -14,6 +14,7 @@ import math
 from typing import Any
 
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters
+from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
 from elden_rag.retrieval.intent import (
     IntentClassifier,
@@ -344,8 +345,11 @@ class QueryPlanner:
             context = context[:mention.start] + " " + context[mention.end:]
         context = normalize_user_query(context)
         full_name = any(match.start == 0 and match.end == len(normalized) for match in mentions)
+        condition_context = normalize_query(original)
+        for mention in mentions:
+            condition_context = condition_context.replace(mention.normalized_text, ' ')
         conditions = parse_conditions(
-            context,
+            condition_context,
             enabled=not full_name and (request.automatic_conditions if isinstance(request, SearchRequest) else True),
             ignored=request.ignored_conditions if isinstance(request, SearchRequest) else (),
         )
@@ -450,6 +454,14 @@ class QueryPlanner:
             descriptive = True
         if conditions.branches and only_condition_target(conditions.description) and not mentions:
             decision = IntentDecision(QueryIntent.STRUCTURED_FILTER, normalized, decision.matched_rules, decision.reasons)
+        purpose_queries = tuple(' '.join(dict.fromkeys(
+            {'hp': '恢复血量', 'fp': '恢复专注值'}[atom['effect']]
+            for atom in clause if atom['kind']=='effect')) for clause in conditions.clauses)
+        semantic_queries = tuple(dict.fromkeys(
+            [part for part in purpose_queries if part] + [part.strip() for part in
+             re.split(r'躲开|避免|以便|因此|却|但是|但|同时|并且|之后', retrieval_query)[:4 if conditions.clauses else 2]
+             if len(part.strip()) >= 4 and part.strip() != retrieval_query]
+        ))[:4 if conditions.clauses else 2]
         planned_request = SearchRequest(
             retrieval_query,
             entity_types=final_types,
@@ -468,10 +480,7 @@ class QueryPlanner:
             scope_binding=(request.scope_binding if isinstance(request, SearchRequest) else None),
             retain_results=(request.retain_results if isinstance(request, SearchRequest) else False),
             manual_weapon_types=(request.manual_weapon_types if isinstance(request, SearchRequest) else ()),
-            semantic_queries=tuple(dict.fromkeys(
-                part.strip() for part in re.split(r'躲开|避免|以便|因此|却|但是|但|同时|并且|之后', retrieval_query)[:2]
-                if len(part.strip()) >= 4 and part.strip() != retrieval_query
-            )) if descriptive else (),
+            semantic_queries=semantic_queries if descriptive else (),
         )
         keywords, anchor = self._keywords_and_anchor(retrieval_query, decision, combined_filters)
         if full_name and not explicit_filters.values():

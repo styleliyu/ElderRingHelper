@@ -168,6 +168,38 @@ def description_relation_matches(plan: Any, candidate: Any, rows: Mapping[str, M
                for wanted, support in relations)
 
 
+def description_purpose_adjustment(plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]], *, entity=None) -> float:
+    """Distinguish an actual tool from instructions about a tool, without hiding either."""
+    query = str(getattr(plan, 'normalized_query', ''))
+    instruction = str((entity or {}).get('subcategory') or '').startswith('items.documents.instructions')
+    supported = _description_texts(candidate, rows, entity, include_dialogue=False)
+    if not supported:
+        return 0.0
+    if re.search(r'怎么用|怎么使用|如何使用|使用方法|使用规则|联机规则|联机机制|操作说明|说明书', query):
+        return 0.12 if instruction else 0.0
+    if re.search(r'道具|物品|戒指|护符|能|可以|用于|用来|求救|请求|求助', query):
+        return -0.12 if instruction else 0.0
+    return 0.0
+
+
+def description_clause_hits(clauses: Sequence[Sequence[Mapping[str, Any]]], candidate: Any,
+                            rows: Mapping[str, Mapping[str, Any]], *, entity=None) -> frozenset[int]:
+    """Positive purpose requirements need owned evidence; missing prose is unknown."""
+    patterns = {
+        'hp': r'恢复(?:全部|所有|大量|少量|一定量的|部分)?(?:血量|生命值|生命|hp)|(?:restore|replenish)\w*.{0,16}(?:hp|health)',
+        'fp': r'恢复(?:全部|所有|大量|少量|一定量的|部分)?(?:专注值|专注|fp)|(?:restore|replenish)\w*.{0,16}fp',
+    }
+    texts = _description_texts(candidate, rows, entity, include_dialogue=False)
+    texts = tuple(re.sub(r'(不会|不能|无法|没有|不)?恢复(?:全部|所有)?(血量|生命值|生命)(?:、|和|与|及)(专注值|专注)',
+                         lambda m: (m[1] or '')+'恢复'+m[2]+'，'+(m[1] or '')+'恢复'+m[3], text) for text in texts)
+    def supports(text, effect):
+        return any(not re.search(r'不|没有|无法|不能', re.split(r'[，,。;；\n]', text[max(0,m.start()-8):m.start()])[-1])
+                   for m in re.finditer(patterns[effect], text))
+    return frozenset(i for i, clause in enumerate(clauses)
+                     if any(all(supports(text, atom['effect']) for atom in clause if atom['kind']=='effect')
+                            for text in texts) or not any(atom['kind']=='effect' for atom in clause))
+
+
 def _name_match_records(candidate: Any) -> tuple[Mapping[str, Any], ...]:
     channels = candidate.diagnostics.get("channel_diagnostics", {})
     records = channels.get("exact", ()) if isinstance(channels, Mapping) else ()

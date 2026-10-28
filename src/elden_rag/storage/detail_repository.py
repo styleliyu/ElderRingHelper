@@ -358,6 +358,16 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                    "base": {"categories": {"weapon_type": row["weapon_type"]}, "weight": row["weight"]},
                    "computed": {"equipment": {"rows": json.loads(row["equipment_rows"])}}}
 
+    def entity_weights(self, entity_ids: frozenset[str], contexts: frozenset[str]) -> dict[str, float]:
+        if self.public_only:
+            return {}
+        return {row[0]: float(row[1]) for row in self._connection.execute(
+            "SELECT entity_id,MIN(json_extract(base_json,'$.weight')) FROM detail_records "
+            "WHERE build_id=? AND entity_id IN (SELECT value FROM json_each(?)) "
+            "AND context IN (SELECT value FROM json_each(?)) "
+            "AND json_type(base_json,'$.weight') IN ('integer','real') GROUP BY entity_id",
+            (self.build_id, json.dumps(sorted(entity_ids)), json.dumps(sorted(contexts))))}
+
     def matching_equipment_configurations(
         self, *, branches: Sequence[Sequence[NumericPredicate]], manual: Sequence[NumericPredicate],
         entity_ids: frozenset[str], contexts: frozenset[str], include_configurations: bool = True,
@@ -373,6 +383,8 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             path = '$.' + predicate.field
             if predicate.operator == 'between':
                 return "json_type(v.value,?) IN ('integer','real') AND json_extract(v.value,?) BETWEEN ? AND ?", [path, path, predicate.value, predicate.upper]
+            if predicate.operator == 'not_gt':
+                return "(COALESCE(json_type(v.value,?), '') NOT IN ('integer','real') OR json_extract(v.value,?) <= ?)", [path, path, predicate.value]
             operator = {'gt': '>', 'lt': '<', 'eq': '='}[predicate.operator]
             return "json_type(v.value,?) IN ('integer','real') AND json_extract(v.value,?)" + operator + '?', [path, path, predicate.value]
 
@@ -389,7 +401,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                 check, params = predicate_sql(predicate)
                 parts.append('(' + check + ')')
                 args.extend(params)
-            alternatives.append('(' + ' AND '.join(parts) + ')')
+            alternatives.append('(' + (' AND '.join(parts) or '1') + ')')
         if alternatives:
             checks.append('(' + ' OR '.join(alternatives) + ')')
         where = ' AND ' + ' AND '.join(checks) if checks else ''

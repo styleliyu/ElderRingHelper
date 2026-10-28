@@ -6,6 +6,8 @@ import math
 import re
 from typing import Any, Mapping
 
+from elden_rag.retrieval.condition_language import EFFECT_PATTERN, EFFECTS, chinese_numbers, grouped_branches
+
 
 FIELD_LABELS = {
     "weight": "重量", "fp_cost": "专注值消耗", "stamina_cost": "精力消耗",
@@ -30,13 +32,13 @@ _ALIASES["status_buildup.sleep"] += ("睡眠", "睡眠积累")
 _ALIASES["status_buildup.madness"] += ("癫狂", "癫狂积累")
 _FIELD_BY_ALIAS = {alias: field for field, aliases in _ALIASES.items() for alias in aliases}
 _FIELDS = "|".join(map(re.escape, sorted(_FIELD_BY_ALIAS, key=len, reverse=True)))
-_NUMBER = r"-?\d+(?:\.\d+)?"
+_NUMBER = r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?"
 _COMPARISON = re.compile(
     rf"(?:自带)?(?P<field>{_FIELDS})\s*(?:为|是)?\s*(?:"
     rf"(?P<between>介于|在)\s*(?P<low>{_NUMBER})\s*(?:到|至|和|与|~|～|-)\s*(?P<high>{_NUMBER})(?:之间)?|"
-    rf"(?P<op>不超过|不低于|不小于|不高于|不大于|至少|至多|<=|>=|≤|≥|小于|低于|大于|高于|等于|<|>|=)\s*(?P<value>{_NUMBER}))"
+    rf"(?P<op>别超过|不要超过|不能超过|不超过|最多|不低于|不小于|不高于|不大于|至少|最少|至多|<=|>=|≤|≥|小于|低于|大于|高于|等于|<|>|=)\s*(?P<value>{_NUMBER}))"
 )
-_EXCLUSION = re.compile(r"(?:不要|排除|不带|不含|没有|无)(?:带|含|自带|附带)?(?:有)?(?:的)?(出血|冻伤|中毒|猩红腐败|催眠|睡眠|发狂|癫狂|死诞)(?:积累)?")
+_EXCLUSION = re.compile(r"(?:不要|排除|不会造成|不造成|不引发|不施加|不带|不含|没有|无|不)(?:带|含|自带|附带)?(?:有)?(?:的)?(出血|冻伤|中毒|猩红腐败|催眠|睡眠|发狂|癫狂|死诞)(?:积累)?")
 _TARGETS = {
     "武器": ("weapon",), "盾牌": ("shield",), "大盾": ("shield",), "护符": ("talisman",),
     "祷告": ("incantation",), "魔法": ("sorcery",), "骨灰": ("spirit_ash",),
@@ -69,7 +71,7 @@ class NumericPredicate:
     upper: float | None = None
 
     def __post_init__(self) -> None:
-        if self.field not in FIELD_LABELS or self.operator not in {"gt", "lt", "eq", "between"}:
+        if self.field not in FIELD_LABELS or self.operator not in {"gt", "lt", "eq", "between", "not_gt"}:
             raise ValueError("unsupported numeric condition")
         if not math.isfinite(self.value) or (self.upper is not None and not math.isfinite(self.upper)):
             raise ValueError("numeric condition must be finite")
@@ -81,7 +83,9 @@ class NumericPredicate:
         for key in self.field.split("."):
             value = value.get(key) if isinstance(value, Mapping) else None
         if type(value) not in (int, float) or not math.isfinite(value):
-            return False
+            return self.operator == 'not_gt'
+        if self.operator == 'not_gt':
+            return value <= self.value
         if self.operator == "between":
             return self.value <= value <= self.upper
         return {"gt": value > self.value, "lt": value < self.value, "eq": value == self.value}[self.operator]
@@ -100,12 +104,19 @@ class QueryConditions:
     disjunction: bool = False
     has_condition_syntax: bool = False
     weapon_types: tuple[int, ...] = ()
+    clauses: tuple[tuple[dict[str, Any], ...], ...] = ()
+    interpretation: str = ''
+    choices: tuple[dict[str, str], ...] = ()
+    notices: tuple[str, ...] = ()
+    preferences: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {"branches": [[p.as_dict() for p in branch] for branch in self.branches],
                 "entity_types": list(self.entity_types), "description": self.description,
                 "applied": list(self.applied), "issues": list(self.issues), "disjunction": self.disjunction,
-                "weapon_types": list(self.weapon_types)}
+                "weapon_types": list(self.weapon_types), "clauses": self.clauses,
+                "interpretation": self.interpretation, "choices": self.choices,
+                "notices": list(self.notices), "preferences": list(self.preferences)}
 
 
 def only_condition_target(description: str) -> bool:
@@ -114,9 +125,17 @@ def only_condition_target(description: str) -> bool:
 
 
 def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool = True) -> QueryConditions:
-    """Parse a flat AND/OR expression; ambiguous/unsupported requirements stay visible."""
+    """Explain natural condition groups; unsupported requirements stay visible."""
+    if not enabled:
+        return QueryConditions(description=query)
     # A correction retracts a proposed interpretation, not an absolute effect.
-    text = re.sub(r"(?:不是|并非).*?而是", "", query)
+    text = chinese_numbers(re.sub(r"(?:不是|并非).*?而是", "", query))
+    text = re.sub(r'恢复(生命值|生命|血量|hp)(\s*(?:或者|或|和|及)\s*)(专注值|专注|fp)', r'恢复\1\2恢复\3', text)
+    recovery = r'(?:回血|回蓝|恢复(?:生命值|生命|血量|hp|专注值|专注|fp))'
+    text = re.sub(rf'({recovery})\s*(?:和|与|及)\s*({recovery})\s*(?:都可以|均可|任选其一|任意一种|有一个就行)', r'\1或者\2', text)
+    text = re.sub(rf'({_FIELDS})\s*({_NUMBER})\s*(以下|以内|以上)',
+                  lambda m: m[1] + ('不低于' if m[3]=='以上' else '不超过') + m[2], text)
+    text = text.replace('不能大于', '不大于').replace('不能小于', '不小于')
     matches = sorted([*list(_COMPARISON.finditer(text)), *list(_EXCLUSION.finditer(text))], key=lambda m: m.start())
     applied, issues, parsed = [], [], []
     masked = list(text)
@@ -127,25 +146,49 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
         predicate = None
         if match.re is _EXCLUSION:
             field = _FIELD_BY_ALIAS[match[1]]
-            predicate = NumericPredicate(field, "eq", 0)
-            label = "不带" + FIELD_LABELS[field]
+            loose = bool(re.match(r'不要|排除', match[0]))
+            predicate = NumericPredicate(field, "not_gt" if loose else "eq", 0)
+            label = ("排除已知带有" if loose else "确认不带") + FIELD_LABELS[field]
         else:
             field = _FIELD_BY_ALIAS[match['field']]
             op = match['op']
-            if op in {"至少", "不超过", "不低于", "不小于", "不高于", "不大于", "至多", "<=", ">=", "≤", "≥"}:
-                issues.append(f"暂不支持“{match[0]}”，请使用大于、小于、等于或介于。")
-            else:
-                try:
+            try:
+                if op in {"至少", "最少", "不低于", "不小于", ">=", "≥"}:
+                    predicate = NumericPredicate(field, 'between', float(match['value']), 1e308)
+                elif op in {"别超过", "不要超过", "不能超过", "不超过", "最多", "不高于", "不大于", "至多", "<=", "≤"}:
+                    predicate = NumericPredicate(field, 'between', -1e308, float(match['value']))
+                else:
                     predicate = (NumericPredicate(field, "between", float(match['low']), float(match['high']))
                                  if match['between'] else NumericPredicate(field, {"大于":"gt", "高于":"gt", ">":"gt", "小于":"lt", "低于":"lt", "<":"lt", "等于":"eq", "=":"eq"}[op], float(match['value'])))
-                except ValueError:
-                    issues.append(f"“{match[0]}”的数值范围无效。")
+            except ValueError:
+                issues.append(f"“{match[0]}”的数值范围无效。")
             label = match[0]
         if key not in ignored and predicate is not None:
             parsed.append((match.start(), match.end(), predicate))
             applied.append({"id": key, "label": label})
         masked[match.start():match.end()] = ' ' * (match.end()-match.start())
+    spans = [(start, end, {'kind': 'numeric', 'predicate': p.as_dict(),
+                         'label': text[start:end]}) for start, end, p in parsed]
+    effect_matches = list(EFFECT_PATTERN.finditer(text))
+    soft = re.search(r'(?:重量)?(?:别太重|不要太重|不太重|轻一点|轻一些|轻些|尽量轻|越轻越好)', text)
+    use_effects = bool(matches or soft or len(effect_matches)>1 or re.search(r'或者|或是|或|并且|同时|都要|都可以|均可|任意一种', text))
+    if use_effects:
+        for match in effect_matches:
+            if re.search(r'不要|不带|没有|不能|不需要|不$', text[max(0, match.start()-6):match.start()]):
+                issues.append('无法仅凭缺少描述确认不具备该恢复效果。')
+                continue
+            key = 'condition:' + str(match.start())
+            if key not in ignored:
+                spans.append((match.start(), match.end(), {'kind': 'effect', 'effect': match.lastgroup,
+                              'label': EFFECTS[match.lastgroup][0]}))
+                applied.append({'id': key, 'label': EFFECTS[match.lastgroup][0]})
+    preferences = ()
+    if soft and 'preference:weight' not in ignored:
+        preferences = ('weight_asc',)
+        applied.append({'id': 'preference:weight', 'label': '优先较轻（无重量门槛）'})
     remainder = ''.join(masked)
+    if soft:
+        remainder = remainder[:soft.start()] + ' '*(soft.end()-soft.start()) + remainder[soft.end():]
     # Unsupported explicit requirements cannot be silently treated as prose.
     if re.search(r"攻击力\s*(?:小于|大于|等于|介于|[<>=]|至少|不超过)", remainder):
         issues.append("攻击力条件不在本轮支持范围内。")
@@ -153,8 +196,8 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
         issues.append("有数值条件未能识别字段或比较方式，请明确字段和数值。")
     if re.search(rf'(?:{_FIELDS})\s*{_NUMBER}|(?:小于|大于|等于|介于|至少|不超过)\s*[一二三四五六七八九十百]', remainder):
         issues.append('数值条件尚未识别，请使用明确字段、大于／小于／等于／介于及阿拉伯数字。')
-    if re.search(r"不要|排除|不带|不含|不需要|无需|并非|不是|没有|必须|只能|仅限", remainder):
-        issues.append("现有资料或规则无法可靠执行这部分要求，请改写或撤销自动条件后仅按描述搜索。")
+    if re.search(r"不要|排除|不带|不含|不需要|无需|并非|不是|没有|必须|只能|仅限|别|避免|不会|不能|不消耗|不造成|不增加|不恢复|不具备|不附带|不属于", remainder):
+        issues.append("现有资料或规则无法可靠核对这部分要求，尚未执行；可撤销自动条件后按完整描述搜索。")
     target = re.search(r"(" + _TARGET_NAMES + r")(?:是什么|叫什么|有哪些|是哪(?:一)?(?:个|种))?[?？。 ]*$", remainder)
     if not target:
         target = re.search(r"的(" + _TARGET_NAMES + r")(?=\s|[?？。]|$)", remainder)
@@ -167,35 +210,37 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
     types = _TARGETS[target[1]] if target and 'type' not in ignored else ()
     if types:
         applied.append({"id": "type", "label": target[1]})
-    # Only connectors between numeric spans join numeric branches. The
-    # relation-bearing description after them remains a single query.
-    links = [text[left.end():right.start()] for left, right in zip(matches, matches[1:])]
-    has_or = any(re.search(r'或者|或', link) for link in links)
-    has_and = any(not re.search(r'或者|或', link) for link in links)
-    if has_or and has_and and len(matches) > 1:
-        issues.append("混合“并且／或者”的分组不明确，请拆成一次只含一种连接关系的条件。")
-    if matches and re.search(r"[()（）]", text):
-        issues.append("暂不支持带括号的条件分组。")
-    if matches:
-        outside = text[:matches[0].start()] + text[matches[-1].end():]
-        if re.search(r'或者|或', outside):
-            issues.append("“或者”包含尚不能执行的条件分支，请明确每个分支的数值条件。")
-    for left, right in zip(matches, matches[1:]):
-        for connector in re.finditer(r'并且|而且|或者|并|且|或|和|与|及', text[left.end():right.start()]):
-            start, end = left.end()+connector.start(), left.end()+connector.end()
+    spans.sort(key=lambda value: value[0])
+    clauses, interpretation, ambiguous = (), '', False
+    try:
+        clauses, interpretation, ambiguous = grouped_branches(text, spans, or_first='group:or_first' in ignored)
+    except ValueError as exc:
+        issues.append(str(exc))
+    has_or = len(clauses) > 1
+    choices = ()
+    notices = []
+    if ambiguous:
+        notices.append('这句话有两种分组方式，当前采用下方解释；可切换另一种理解。')
+        choices = ({'id': 'group:and_first', 'label': grouped_branches(text, spans)[1]},
+                   {'id': 'group:or_first', 'label': grouped_branches(text, spans, or_first=True)[1]})
+    if spans and re.search(r'或者|或是|或', text[:spans[0][0]] + text[spans[-1][1]:]):
+        issues.append('“或者”的另一分支暂不能作为明确条件核对，尚未执行；可撤销自动条件后按完整描述搜索。')
+    if any(p.operator == 'not_gt' for _, _, p in parsed):
+        notices.append('排除已知带有该积累的配置；数值未知仍可能保留，不代表确认没有。')
+    for left, right in zip(spans, spans[1:]):
+        for connector in re.finditer(r'并且|而且|同时|或者|或是|并|且|或|和|与|及|[()（）]', text[left[1]:right[0]]):
+            start, end = left[1]+connector.start(), left[1]+connector.end()
             masked[start:end] = ' ' * (end-start)
-    branches: list[list[NumericPredicate]] = [[]]
-    for index, (start, end, predicate) in enumerate(parsed):
-        if index and re.search(r"或者|或", text[parsed[index-1][1]:start]):
-            branches.append([])
-        branches[-1].append(predicate)
+    branches = tuple(tuple(NumericPredicate(**atom['predicate']) for atom in branch if atom['kind']=='numeric') for branch in clauses)
     description = ''.join(masked)
-    description = re.sub(r"^\s*(?:并|且|或|和|与|及|的)\s*", "", description).strip(' ，,、。')
-    if not enabled:
-        return QueryConditions(description=description, has_condition_syntax=bool(matches))
-    return QueryConditions(tuple(tuple(b) for b in branches) if parsed else (), types, description,
-                           tuple(applied), tuple(dict.fromkeys(issues)), has_or, bool(matches),
-                           _WEAPON_TARGETS.get(target[1], ()) if target and 'type' not in ignored else ())
+    if soft:
+        description = description[:soft.start()] + ' '*(soft.end()-soft.start()) + description[soft.end():]
+    description = re.sub(r"[()（）]", ' ', description)
+    description = re.sub(r"^\s*(?:并且|同时|并|且|或|和|与|及|的)\s*", "", description).strip(' ，,、。')
+    return QueryConditions(branches if parsed else (), types, description,
+                           tuple(applied), tuple(dict.fromkeys(issues)), has_or, bool(matches or (use_effects and effect_matches) or preferences),
+                           _WEAPON_TARGETS.get(target[1], ()) if target and 'type' not in ignored else (),
+                           clauses if use_effects else (), interpretation, choices, tuple(notices), preferences)
 
 
 def conditions_conflict(manual: tuple[NumericPredicate, ...], branches: tuple[tuple[NumericPredicate, ...], ...]) -> bool:
@@ -210,6 +255,8 @@ def conditions_conflict(manual: tuple[NumericPredicate, ...], branches: tuple[tu
                 high = min(high, math.nextafter(predicate.value, -math.inf))
             elif predicate.operator == 'eq':
                 low, high = max(low, predicate.value), min(high, predicate.value)
+            elif predicate.operator == 'not_gt':
+                high = min(high, predicate.value)
             else:
                 low, high = max(low, predicate.value), min(high, predicate.upper)
             if low > high:

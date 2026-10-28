@@ -385,8 +385,24 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         renderResponse(results, response, nextPage);
         const automatic = element("section", "search-notice automatic-conditions");
         const conditions = response.query_conditions;
+        if (conditions?.interpretation) automatic.append(element("p", undefined,
+          `${conditions.issues?.length ? "已识别部分（尚未执行）" : "本次理解"}：${conditions.interpretation}`));
+        if (conditions?.choices?.length) {
+          const choices = element("div", "automatic-condition-chips");
+          for (const choice of conditions.choices) {
+            const selected = choice.id === ((baseState.ignoredConditions ?? []).includes("group:or_first") ? "group:or_first" : "group:and_first");
+            const button = element("button", "filter-chip", choice.label); button.type = "button";
+            button.setAttribute("aria-pressed", String(selected));
+            button.onclick = () => {
+              const next = { ...baseState, ignoredConditions: [...(baseState.ignoredConditions ?? []).filter(id => !id.startsWith("group:")), choice.id] };
+              navigate(next); void run(next, true);
+            };
+            choices.append(button);
+          }
+          automatic.append(choices);
+        }
         if (conditions?.applied?.length) {
-          automatic.append(element("p", undefined, conditions.disjunction ? "本次自动条件（或者，各分支仍受手动范围限制）" : "本次自动条件"));
+          automatic.append(element("p", undefined, conditions.issues?.length ? "已识别的条件（尚未执行）" : conditions.disjunction ? "本次自动条件（或者，各分支仍受手动范围限制）" : "本次自动条件"));
           const chips = element("div", "automatic-condition-chips");
           for (const condition of conditions.applied) {
             const remove = element("button", "filter-chip", `${condition.label} ×`); remove.type = "button";

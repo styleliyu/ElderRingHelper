@@ -23,6 +23,8 @@ from elden_rag.application.search_projection import (
     description_coverage_scores,
     description_matches,
     description_relation_matches,
+    description_purpose_adjustment,
+    description_clause_hits,
     is_credible_name_correction,
     is_fuzzy_name_match,
     evidence_supports_entity as _evidence_supports_entity,
@@ -526,6 +528,12 @@ class SearchService:
         matching_configurations = {}
         if branches or request.numeric_conditions:
             matching_configurations = self.retrievers['structured'].matching_configurations(plan.request, branches)
+            unknown_branches = [i for i, branch in enumerate(branches) if all(p.operator == 'not_gt' for p in branch)]
+            if unknown_branches and not request.numeric_conditions and plan.filters.stat_min is None and plan.filters.stat_max is None:
+                recorded = self.repository.entity_ids_with_stats(allowed_stat_contexts(plan.stat_context))
+                for eid in self.retrievers['structured'].eligible_entity_ids(plan.request) - recorded:
+                    matching_configurations[eid] = ({'stat_id': None, 'context': 'unknown', 'branches': unknown_branches,
+                                                    'values': {}, 'unknown': True},)
             detail_matcher = getattr(self.quest_projection_repository, 'matching_equipment_configurations', None)
             if callable(detail_matcher):
                 eligible_ids = self.retrievers['structured'].eligible_entity_ids(plan.request)
@@ -1098,21 +1106,46 @@ class SearchService:
         ):
             timing.ensure_sub("evidence_hydration", name)
         folding_started = timing.begin()
+        clauses = conditions.get('clauses') or ()
+        semantic_conditions = any(atom['kind']=='effect' for clause in clauses for atom in clause)
+        if clauses and hydration is not None:
+            def matching_clauses(candidate):
+                hits = description_clause_hits(clauses, candidate, hydration.evidence_rows_by_id,
+                    entity=self.retrievers['structured'].entity_metadata(candidate.entity_id))
+                if automatic_branches:
+                    rows = matching_configurations.get(candidate.entity_id, ())
+                    rows = tuple({**row, 'branches': sorted(set(row['branches']) & hits)} for row in rows
+                                 if set(row['branches']) & hits)
+                    matching_configurations[candidate.entity_id] = rows
+                    return bool(rows)
+                return bool(hits)
+            main_candidates = tuple(c for c in main_candidates if matching_clauses(c))
+            weak_candidates = tuple(c for c in weak_candidates if matching_clauses(c))
         unsupported_descriptions = ()
         if hydration is not None and plan.diagnostics.get('descriptive_context'):
-            unsupported_descriptions = tuple(candidate for candidate in main_candidates if not numeric_only and not description_has_subject_support(
+            unsupported_descriptions = tuple(candidate for candidate in main_candidates if not numeric_only and not semantic_conditions and not description_has_subject_support(
                 plan, candidate, hydration.evidence_rows_by_id,
                 entity=self.retrievers['structured'].entity_metadata(candidate.entity_id),
             ))
             unsupported_ids = {candidate.entity_id for candidate in unsupported_descriptions}
             main_candidates = tuple(candidate for candidate in main_candidates if candidate.entity_id not in unsupported_ids)
             if plan.diagnostics.get('descriptive_context'):
-                weak_candidates = tuple(candidate for candidate in weak_candidates if description_has_subject_support(
+                weak_candidates = tuple(candidate for candidate in weak_candidates if semantic_conditions or description_has_subject_support(
                     plan, candidate, hydration.evidence_rows_by_id,
                     entity=self.retrievers['structured'].entity_metadata(candidate.entity_id)))
         if plan.request.allowed_entity_ids is not None:
             main_candidates = tuple(c for c in main_candidates if c.entity_id in plan.request.allowed_entity_ids)
             weak_candidates = tuple(c for c in weak_candidates if c.entity_id in plan.request.allowed_entity_ids)
+        if hydration is not None and plan.diagnostics.get('descriptive_context'):
+            instructions = tuple(c for c in main_candidates if description_purpose_adjustment(
+                plan, c, hydration.evidence_rows_by_id,
+                entity=self.retrievers['structured'].entity_metadata(c.entity_id)) < 0)
+            if instructions:
+                instruction_ids = {c.entity_id for c in instructions}
+                main_candidates = tuple(c for c in main_candidates if c.entity_id not in instruction_ids)
+                weak_candidates = tuple({c.entity_id: c for c in (*weak_candidates, *instructions)}.values())
+                conditions['notices'] = [*conditions.get('notices', ()),
+                    '相关使用说明列在较弱相关结果中，不作为具备该用途的道具。']
         name_suggestions_only = plan.intent.value in {"exact_entity", "ambiguous", "entity_detail"} and not plan.diagnostics.get('descriptive_context')
         suppressed_weak_count = 0
         if name_suggestions_only:
@@ -1156,6 +1189,11 @@ class SearchService:
             description_coverage = description_coverage_scores(
                 plan, main_candidates, hydration.evidence_rows_by_id, entities=entities,
             ) if hydration is not None and plan.diagnostics.get('descriptive_context') else {}
+            weights = {}
+            if 'weight_asc' in conditions.get('preferences', ()):
+                weights = self.repository.entity_weights(frozenset(entity_ids), allowed_stat_contexts(plan.stat_context))
+                weights.update(self.quest_projection_repository.entity_weights(frozenset(entity_ids), allowed_stat_contexts(plan.stat_context)))
+                conditions['notices'] = [*conditions.get('notices', ()), '仅将本次相关候选按已知重量优先排列；没有设定重量上限，未知重量靠后。']
 
             def player_rank(candidate: Any) -> Any:
                 entity = entities.get(candidate.entity_id) or {}
@@ -1175,10 +1213,13 @@ class SearchService:
                 ) if plan.diagnostics.get('descriptive_context') else 0
                 if hydration is not None and plan.diagnostics.get('descriptive_context'):
                     description_score += 0.15 * description_relation_matches(plan, candidate, hydration.evidence_rows_by_id, entity=entity)
+                    description_score += description_purpose_adjustment(plan, candidate, hydration.evidence_rows_by_id, entity=entity)
                 return replace(candidate, diagnostics={
                     **candidate.diagnostics, "player_name_tier": tier,
                     "player_description_matches": matches,
                     "player_description_score": description_score,
+                    "player_weight_missing": bool('weight_asc' in conditions.get('preferences', ()) and candidate.entity_id not in weights),
+                    "player_weight": weights.get(candidate.entity_id, 0.0),
                     "player_description_numeric_matches": sum(
                         any(re.search(r"(?<![\d.])" + re.escape(term), str((hydration.evidence_rows_by_id.get(eid) or {}).get("text") or ""))
                             for eid in candidate.evidence_ids) for term in numeric_terms
@@ -1218,7 +1259,7 @@ class SearchService:
             cursor=request.cursor,
             build_id=self.build_id,
             filter_hash_value=(
-                filter_hash({"request": filter_hash(request), "ranking": "p10-description-passages-v5"})
+                filter_hash({"request": filter_hash(request), "ranking": "p10-natural-conditions-v6"})
                 if self.player_results_enabled else filter_hash(request)
             ),
             key=player_sort_key if self.player_results_enabled else None,

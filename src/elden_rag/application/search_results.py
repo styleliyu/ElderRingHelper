@@ -15,8 +15,11 @@ from elden_rag.retrieval.folding import DisplayGroup
 
 
 def player_sort_key(item: DisplayGroup) -> tuple[Any, ...]:
+    weight_key = min((v.candidate.diagnostics.get('player_weight_missing', False),
+                      v.candidate.diagnostics.get('player_weight', 0)) for v in item.variants)
     return (-max(v.candidate.diagnostics.get('player_name_tier', 1) for v in item.variants),
             -max(v.candidate.diagnostics.get('player_description_numeric_matches', 0) for v in item.variants),
+            *weight_key,
             -max(v.candidate.diagnostics.get('player_description_score', 0) for v in item.variants),
             *item.representative.sort_key, item.group_id)
 

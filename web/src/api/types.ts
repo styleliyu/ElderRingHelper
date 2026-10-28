@@ -222,7 +222,8 @@ export interface SearchGroup {
 }
 
 export interface SearchResponse {
-  query_conditions?: { applied?: { id: string; label: string }[]; issues?: string[]; notices?: string[]; disjunction?: boolean; retention_unavailable?: boolean };
+  query_conditions?: { applied?: { id: string; label: string }[]; issues?: string[]; notices?: string[]; disjunction?: boolean; retention_unavailable?: boolean;
+    interpretation?: string; choices?: { id: string; label: string }[] };
   result_scope?: string;
   ordered_result_ids?: string[] | null;
   schema_version: string;
