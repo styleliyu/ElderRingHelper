@@ -69,8 +69,8 @@ describe("dataset boundaries", () => {
       expect(root.querySelector("[name=content_scope]")).toBeNull();
       expect(root.textContent).not.toContain("整合包全部内容");
       const search = root.querySelector<HTMLInputElement>("[name=query]")!;
-      expect(search.placeholder).toBe("名称或描述");
-      expect(root.querySelector(`#${search.getAttribute("aria-describedby")}`)?.textContent).toContain("留空可浏览");
+      expect(search.placeholder).toBe("名称或描述，例如：月、腐败、恢复专注值");
+      expect(root.querySelector(`#${search.getAttribute("aria-describedby")}`)?.textContent).toContain("留空浏览所选范围");
       window.history.back();
       await vi.waitFor(() => expect(api.datasetId).toBe("eldenring"));
       expect(window.location.search).toBe("");

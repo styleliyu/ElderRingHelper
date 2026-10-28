@@ -78,7 +78,9 @@ export function createSearchForm(state: SearchState): HTMLFormElement {
   const all = node("label", "check-field search-all-terms");
   const allInput = node("input"); allInput.type = "checkbox"; allInput.name = "require_all_terms"; allInput.checked = state.requireAllTerms;
   all.append(allInput, node("span", "", "要求全部检索词命中"));
-  primary.append(queryLabel, submit, all, node("p", "muted search-query-hint", "留空浏览所选范围；多个关键词用空格分开"));
+  const hint = node("p", "muted search-query-hint", "留空浏览所选范围；多个关键词用空格分开");
+  hint.id = "search-query-hint"; query.setAttribute("aria-describedby", hint.id);
+  primary.append(queryLabel, submit, all, hint);
 
   const aside = node("aside", "search-filters"); aside.id = "search-filter-panel"; aside.setAttribute("aria-label", "筛选词条");
   const heading = node("div", "filter-heading"); heading.append(node("h2", "", "筛选词条"));
