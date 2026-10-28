@@ -1,5 +1,6 @@
 """Hermetic app-routing/session contracts; real data acceptance is separate."""
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,9 +20,18 @@ def setup_registry(tmp_path, monkeypatch, *, foreign=False, wrong_build=False):
     repository = ReadOnlyRepository.open_manifest(FIXTURE)
     service = SearchService(repository, owns_repository=True)
     original_chunks = list(repository.iter_chunks())
-    monkeypatch.setattr(repository, "iter_chunks", lambda: iter([
-        {**row, "sources": [{**source, "dataset": "other" if foreign else "convergence"} for source in row["sources"]]}
-        for row in original_chunks]))
+    # Edit only an in-memory copy of the already validated synthetic fixture.
+    connection = sqlite3.connect(":memory:", check_same_thread=False)
+    repository._connection.backup(connection)
+    repository._connection.close()
+    connection.row_factory = sqlite3.Row
+    repository._connection = connection
+    for row in original_chunks:
+        sources = [{**source, "dataset": "other" if foreign else "convergence"} for source in row["sources"]]
+        connection.execute("UPDATE chunks SET sources_json = ? WHERE chunk_id = ?",
+                           (json.dumps(sources), row["chunk_id"]))
+    connection.commit()
+    connection.execute("PRAGMA query_only = ON")
     opened = []
     def open_dataset(**options):
         opened.append(options)
@@ -77,6 +87,23 @@ def test_registered_app_uses_scoped_paths_and_independent_answer_sessions(tmp_pa
 def test_registration_never_falls_back_to_another_corpus(tmp_path, monkeypatch, failure):
     with pytest.raises(ValueError, match="ownership|build"):
         setup_registry(tmp_path, monkeypatch, **{failure: True})
+
+
+@pytest.mark.parametrize("source", [{"dataset": "other"}, {"dataset": None}, {}])
+def test_ownership_rejects_foreign_or_missing_dataset_without_reading_chunks(tmp_path, monkeypatch, source):
+    app, _, service, root_repository = setup_registry(tmp_path, monkeypatch)
+    try:
+        repository = service.repository
+        monkeypatch.setattr(repository, "iter_chunks", lambda: pytest.fail("ownership must not load chunk bodies"))
+        assert repository.has_foreign_chunk_sources("convergence") is False
+        repository._connection.execute("PRAGMA query_only = OFF")
+        repository._connection.execute("UPDATE chunks SET sources_json = ?", (json.dumps([source]),))
+        repository._connection.commit()
+        repository._connection.execute("PRAGMA query_only = ON")
+        assert repository.has_foreign_chunk_sources("convergence") is True
+    finally:
+        service.close()
+        root_repository.close()
 
 
 def test_shared_encoder_requires_matching_runtime_and_intact_dataset_model(tmp_path):

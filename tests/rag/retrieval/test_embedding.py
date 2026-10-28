@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -22,6 +25,45 @@ def _candidate() -> EmbeddingCandidate:
         embedding_dimension=3,
         max_sequence_length=512,
     )
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_onnx_binding_reuses_checked_file_digests_and_rejects_corruption(tmp_path, monkeypatch, corrupt):
+    import elden_rag.retrieval.embedding as embedding
+
+    model, tokenizer = tmp_path / "model.onnx", tmp_path / "tokenizer.json"
+    model.write_bytes(b"fixture model")
+    tokenizer.write_bytes(b"fixture tokenizer")
+    candidate, protocol = _candidate(), _protocol()
+    manifest = {
+        "runtime_version": "p2_3-onnx-fp32-v1", "model_id": candidate.model_id,
+        "revision": candidate.revision, "precision": protocol.dtype, "pooling": "cls", "normalization": "l2",
+        "model_file": model.name, "tokenizer_file": tokenizer.name,
+        "model_sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
+        "tokenizer_sha256": hashlib.sha256(tokenizer.read_bytes()).hexdigest(),
+    }
+    path = tmp_path / "runtime.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    reads = []
+    real_hash = embedding._sha256_file
+    def observed_hash(file):
+        reads.append(file)
+        return real_hash(file)
+    monkeypatch.setattr(embedding, "_sha256_file", observed_hash)
+    fake_tokenizer = SimpleNamespace(enable_truncation=lambda **kw: None, token_to_id=lambda token: 0,
+                                     enable_padding=lambda **kw: None)
+    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=SimpleNamespace(from_file=lambda file: fake_tokenizer)))
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(SessionOptions=SimpleNamespace,
+        InferenceSession=lambda *args, **kwargs: object()))
+    if corrupt:
+        model.write_bytes(b"changed model")
+        with pytest.raises(embedding.EmbeddingModelUnavailable, match="hash mismatch"):
+            embedding.OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=path)
+    else:
+        adapter = embedding.OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=path)
+        assert adapter.runtime_binding["model_sha256"] == manifest["model_sha256"]
+        assert adapter.runtime_binding["tokenizer_sha256"] == manifest["tokenizer_sha256"]
+        assert reads.count(model) == reads.count(tokenizer) == 1
 
 
 def _protocol() -> EmbeddingProtocol:

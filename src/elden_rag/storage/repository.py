@@ -1242,6 +1242,16 @@ class ReadOnlyRepository:
             ).fetchone()[0]
         )
 
+    def has_foreign_chunk_sources(self, dataset_id: str) -> bool:
+        """Check source ownership without loading chunk text or other JSON fields."""
+        sql = """
+            SELECT 1 FROM chunks AS c, json_each(c.sources_json) AS source
+            WHERE c.build_id = ? AND json_extract(source.value, '$.dataset') IS NOT ?
+        """
+        if self.public_only:
+            sql += " AND c.publicly_releasable = 1"
+        return self._connection.execute(sql + " LIMIT 1", (self.build_id, dataset_id)).fetchone() is not None
+
     def iter_chunks(self, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
         sql = "SELECT * FROM chunks WHERE build_id = ?"
         parameters: tuple[Any, ...] = (self.build_id,)

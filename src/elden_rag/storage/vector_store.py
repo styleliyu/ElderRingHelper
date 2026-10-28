@@ -67,7 +67,15 @@ def _sha256_sequence(values: Sequence[str]) -> str:
 
 
 def _sha256_json_sequence(values: Sequence[Mapping[str, Any]]) -> str:
-    return _sha256_text(_canonical(list(values)))
+    # Preserve the exact canonical array bytes without materializing a second
+    # full copy of the sidecar as a JSON string and then UTF-8 bytes.
+    digest = hashlib.sha256(b"[")
+    for index, value in enumerate(values):
+        if index:
+            digest.update(b",")
+        digest.update(_canonical(value).encode("utf-8"))
+    digest.update(b"]")
+    return digest.hexdigest()
 
 
 def _sha256_vectors(vectors: Any) -> str:
@@ -1149,8 +1157,11 @@ class NumpyVectorStore:
             raise VectorStoreIntegrityError(f"invalid NumPy vector files: {exc}") from exc
         if vectors.dtype != np.float32 or vectors.shape != (int(manifest["point_count"]), int(manifest["dimension"])):
             raise VectorStoreIntegrityError("NumPy vectors do not match manifest shape or dtype")
-        if not np.isfinite(vectors).all():
-            raise VectorStoreIntegrityError("NumPy vectors contain non-finite values")
+        # Bound the temporary boolean array instead of allocating one for the
+        # whole mmap. Every value is still checked before enabling retrieval.
+        for start in range(0, len(vectors), 1024):
+            if not np.isfinite(vectors[start : start + 1024]).all():
+                raise VectorStoreIntegrityError("NumPy vectors contain non-finite values")
         if not isinstance(sidecar, Mapping) or sidecar.get("build_id") != manifest.get("build_id"):
             raise VectorStoreIntegrityError("NumPy sidecar build ID mismatch")
         chunk_ids = tuple(str(value) for value in sidecar.get("chunk_ids") or ())

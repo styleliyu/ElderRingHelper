@@ -75,7 +75,7 @@ def install_datasets(app: FastAPI, path: Path | str | None) -> None:
                     if entry.get("rag_build_id") != service.repository.build_id:
                         raise ValueError("dataset RAG build does not match registration")
                     # Reject a foreign corpus even when two datasets reuse entity IDs.
-                    if any(source["dataset"] != key for row in service.repository.iter_chunks() for source in row["sources"]):
+                    if service.repository.has_foreign_chunk_sources(key):
                         raise ValueError("dataset source ownership mismatch")
                     child = create_app(service, output_root=rag, config_path=runtime_path, project_root=project,
                         detail_output_root=detail, dataset_id=key, ui_enabled=False, ui_default_entry=False,

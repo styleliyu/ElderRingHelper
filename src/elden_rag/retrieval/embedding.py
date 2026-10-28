@@ -465,8 +465,10 @@ class OnnxEmbeddingAdapter:
         self.runtime_binding = {
             "runtime_version": self._RUNTIME_VERSION,
             "runtime_manifest_sha256": _sha256_file(self.runtime_manifest_path),
-            "model_sha256": _sha256_file(self.model_path),
-            "tokenizer_sha256": _sha256_file(self.tokenizer_path),
+            # Both files were read and checked above. Reuse those verified
+            # digests rather than reading the model again after allocating ORT.
+            "model_sha256": manifest["model_sha256"],
+            "tokenizer_sha256": manifest["tokenizer_sha256"],
         }
 
     @staticmethod

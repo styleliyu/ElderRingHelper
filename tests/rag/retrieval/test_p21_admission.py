@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +34,15 @@ from elden_rag.storage import (
 
 ROOT = Path(__file__).resolve().parents[3]
 BUILD_ROOT = ROOT / "artifacts" / "rag" / "p1-4529453fc01e697b"
+
+
+@pytest.mark.parametrize("values", [[], [{"z": "中文", "a": [None, False, 1.25]}],
+                                    [{"nested": {"b": 2, "a": 1}}] * 2050])
+def test_incremental_payload_digest_preserves_existing_manifest_bytes(values):
+    from elden_rag.storage.vector_store import _sha256_json_sequence
+
+    previous_bytes = json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    assert _sha256_json_sequence(values) == hashlib.sha256(previous_bytes).hexdigest()
 
 
 def _candidate(entity_id: str, channel: str, score: float, *, exact: bool = False) -> Candidate:
@@ -303,6 +314,34 @@ def test_numpy_and_flat_qdrant_backends_have_equivalent_filtered_chunks(tmp_path
     assert [hit.chunk_id for hit in scoped_numpy] == [hit.chunk_id for hit in scoped_flat] == [
         "chunk:00000000000000000000000000000003"]
     assert empty_numpy == empty_flat == mixed_numpy == mixed_flat == ()
+
+
+@pytest.mark.parametrize("corrupt", ["nan", "vector", "payload"])
+def test_numpy_startup_still_rejects_corruption_after_first_block(tmp_path, corrupt):
+    from elden_rag.storage.vector_store import VectorStoreIntegrityError
+
+    chunks, vectors, entities, stats = _vector_inputs()
+    many_chunks = tuple({**chunks[0], "chunk_id": f"chunk:{index:032x}"} for index in range(2050))
+    result = NumpyVectorIndexBuilder(
+        vectors_path=tmp_path / "vectors.npy", sidecar_path=tmp_path / "sidecar.json",
+        manifest_path=tmp_path / "vector-manifest.json", plan_id="fixture", build_id="fixture",
+        chunk_schema_sha256="b" * 64, candidate=_model(), protocol=_protocol(),
+        query_instruction_mode="plain", vector_top_k=20, database_sha256="c" * 64, plan_sha256="d" * 64,
+    ).build(many_chunks, np.tile(vectors[0], (2050, 1)), entities=entities, stats_by_entity=stats)
+    if corrupt == "payload":
+        path = tmp_path / "sidecar.json"
+        sidecar = json.loads(path.read_text(encoding="utf-8"))
+        sidecar["payloads"][1024]["publicly_releasable"] = False
+        path.write_text(json.dumps(sidecar), encoding="utf-8")
+        expected = "payload sidecar differs"
+    else:
+        matrix = np.load(tmp_path / "vectors.npy", mmap_mode="r+")
+        matrix[1024, 0] = np.nan if corrupt == "nan" else 0.25
+        matrix.flush()
+        del matrix
+        expected = "non-finite" if corrupt == "nan" else "vectors differ"
+    with pytest.raises(VectorStoreIntegrityError, match=expected):
+        NumpyVectorStore.open(result.manifest_path)
 
 
 def test_evidence_hydrator_rejects_foreign_or_missing_evidence() -> None:
