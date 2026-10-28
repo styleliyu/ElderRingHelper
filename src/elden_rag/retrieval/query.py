@@ -24,6 +24,13 @@ def description_text(value: str) -> str:
     # In an explicit correction, retrieve the asserted clause. The discarded
     # clause is not positive evidence for the requested object.
     value = re.sub(r"(?:不是|并非)[^，,。]*?而是", "", value)
+    value = re.sub(r'(?:多带|多装|多记|多装备)(?:上)?(?:几[个种]|更多|一些)?(?:法术|魔法|祷告)', '增加记忆空格', value)
+    value = re.sub(r'变成(?:路边|周围|环境中|环境里)(?:的)?(?:某种)?(?:东西|物体)', '拟态成物体', value)
+    value = re.sub(r'(?:传回|传送回|回到|返回)(?:去)?(?:赐福点|赐福)', '返回赐福', value)
+    if '返回赐福' not in value and re.search(r'(?:传送|返回|回到).{0,16}赐福', value):
+        value += ' 返回赐福'
+    value = re.sub(r'治愈中毒|解除中毒|解毒', '解除中毒', value)
+    value = re.sub(r'恢复专注(?!值)', '恢复专注值', value)
     for phrase, replacement in {
         "生命条": "血量", "回蓝": "恢复专注值", "蓝量": "专注值",
         "回血": "恢复血量", "处决": "致命一击", "慢慢": "缓慢",
@@ -38,6 +45,20 @@ def description_text(value: str) -> str:
     }.items():
         value = value.replace(phrase, replacement)
     return value
+
+
+def description_query(value: str) -> str:
+    """Focus conversational questions on the requested effect, retaining qualifiers."""
+    value = description_text(value)
+    # A situation before a comma is context when the following clause asks
+    # for a remedy; it is not the type or name of the object being requested.
+    parts = re.split(r'[,，;；]', value)
+    if len(parts) > 1 and re.search(r'老是|总是|经常|打.*(?:boss|首领|敌人)|战斗时', parts[0], re.I):
+        if re.match(r'\s*(?:有啥|有什么|有没有|用什么|用啥|怎么|如何)', parts[-1]):
+            value = ' '.join(parts[1:])
+    value = re.sub(r'^(?:我记得|我想知道|我想找|请问|想找)(?:有个|有一个)?', '', value)
+    value = re.sub(r'^(?:有没有|有什么|有啥|怎么|如何|能不能|可不可以)', '', value)
+    return value.strip()
 
 
 def normalize_user_query(value: str) -> str:

@@ -24,7 +24,7 @@ def evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
     return str(row.get("entity_id") or "") == entity_id
 
 
-def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], entity=None, *, include_dialogue: bool = True) -> tuple[str, ...]:
+def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], entity=None, *, include_dialogue: bool = True, descriptions_only: bool = False) -> tuple[str, ...]:
     texts = []
     names = {unicodedata.normalize('NFKC', str((entity or {}).get(key) or '')).casefold() for key in ('name_zh', 'name_en')} - {''}
     for evidence_id in candidate.evidence_ids:
@@ -32,6 +32,8 @@ def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], en
         if row.get('evidence_type') != 'chunk' or not evidence_supports_entity(row, candidate.entity_id):
             continue
         if row.get('content_type') not in {None, 'item_description', 'dialogue', 'world_text', 'location'}:
+            continue
+        if descriptions_only and row.get('content_type') != 'item_description':
             continue
         if not include_dialogue and row.get('content_type') == 'dialogue':
             continue
@@ -53,11 +55,24 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
     existing contracts. A leading semantic match can be a full paraphrase.
     """
     terms = getattr(plan, "diagnostics", {}).get("description_subject_terms", ())
-    if not terms or str(getattr(plan, "intent_name", "")) != "entity_detail":
-        return True
     matched = set()
     required = min(2, len(terms))
     supported_texts = _description_texts(candidate, rows, entity)
+    purpose_query = description_text(str(getattr(plan, 'request', None).query if getattr(plan, 'request', None) else plan.normalized_query))
+    # An item that mentions a destination or ailment does not necessarily
+    # transport the player or cure it. Require the action in its own prose.
+    actions = (
+        (r'(?:返回|回到|传送).{0,16}赐福', r'(?:返回|回到|传送).{0,24}赐福'),
+        (r'解除中毒', r'解除中毒'),
+        (r'增加记忆空格', r'增加.{0,6}记忆空格'),
+        (r'拟态成.{0,12}物体', r'拟态成|化为.{0,12}物体|变成.{0,12}物体'),
+    )
+    owned = _description_texts(candidate, rows, entity, include_dialogue=False, descriptions_only=True)
+    for wanted, support in actions:
+        if re.search(wanted, purpose_query) and not any(re.search(support, text) for text in owned):
+            return False
+    if not terms or str(getattr(plan, "intent_name", "")) != "entity_detail":
+        return True
     for text in supported_texts:
         matched.update(term for term in terms if term in text)
     # A requested summon must identify the summoned subject, rather than

@@ -28,6 +28,7 @@ from elden_rag.retrieval.tokenization import LexicalCandidate
 from elden_rag.retrieval.query import (
     clean_relation_terms,
     description_text,
+    description_query,
     meaningful_terms,
     normalize_user_query,
     remove_standalone_terms,
@@ -412,7 +413,7 @@ class QueryPlanner:
             if not explicit_types:
                 final_types = ()
             combined_filters = explicit_filters
-            if decision.intent in {QueryIntent.EXACT_ENTITY, QueryIntent.ACQUISITION, QueryIntent.STRUCTURED_FILTER, QueryIntent.MULTI_KEYWORD}:
+            if decision.intent in {QueryIntent.EXACT_ENTITY, QueryIntent.ACQUISITION, QueryIntent.STRUCTURED_FILTER, QueryIntent.MULTI_KEYWORD, QueryIntent.GENERIC}:
                 decision = IntentDecision(
                     QueryIntent.ENTITY_DETAIL, normalized,
                     (*decision.matched_rules, "descriptive_context"),
@@ -421,7 +422,7 @@ class QueryPlanner:
 
         retrieval_query = normalized
         if descriptive:
-            retrieval_query = description_text(retrieval_query)
+            retrieval_query = normalize_user_query(description_query(original))
             retrieval_query = _description_numbers(retrieval_query)
             target = re.search(r"(护符|大盾|盾牌|骨灰|祷告|魔法|露滴|料理|战灰|战技|傀儡|灵魂|追忆)(?:是什么|是哪面|是哪(?:一)?种|叫什么)?[?？]?$", normalized)
             if not target:
@@ -569,6 +570,10 @@ class QueryPlanner:
         mentions = resolution.mentions if resolution is not None else ()
         if any(match.start == 0 and match.end == len(query) for match in mentions):
             return False
+        question_text = re.sub(r'(?<![a-z0-9])(?:boss|pvp|pve|dlc|hp|fp)(?![a-z0-9])', '', query, flags=re.I)
+        if re.search(r'怎么|如何|有啥|有没有|用啥|用什么|叫啥', question_text) and not re.search(r'[a-z]', question_text):
+            if not re.search(r'小于|大于|不超过|至少|[<>≤≥]', query):
+                return True
         if decision.intent in {QueryIntent.MULTI_KEYWORD, QueryIntent.STRUCTURED_FILTER} and re.search(
             r"小于|大于|低于|高于|不超过|至少|至多|[<>≤≥]", query,
         ):
