@@ -8,6 +8,7 @@ from pathlib import Path
 from elden_rag.application.catalog import CatalogService
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
 from elden_rag.retrieval.structured import StructuredRetriever
+from elden_rag.storage.serving_reads import prepare as prepare_reads
 
 
 def prepare(root: Path, *, detail: bool = False) -> Path:
@@ -15,7 +16,9 @@ def prepare(root: Path, *, detail: bool = False) -> Path:
     with repository_type.open_current(root) as repository:
         catalog = CatalogService(repository, use_prepared=False)
         try:
-            return catalog.write_projection()
+            path = catalog.write_projection()
+            prepare_reads(repository, detail=detail)
+            return path
         finally:
             catalog.close()
 
@@ -23,7 +26,9 @@ def prepare(root: Path, *, detail: bool = False) -> Path:
 def prepare_search(root: Path) -> Path:
     with ReadOnlyRepository.open_current(root) as repository:
         search = StructuredRetriever(repository, use_prepared=False)
-        return search.write_projection()
+        path = search.write_projection()
+        prepare_reads(repository)
+        return path
 
 
 if __name__ == '__main__':

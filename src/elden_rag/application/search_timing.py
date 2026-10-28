@@ -8,6 +8,7 @@ from typing import Any
 
 _TOP_LEVEL_TIMING_STAGES = (
     "planning",
+    "configuration_filtering",
     "p1_retrieval",
     "vector",
     "fusion",

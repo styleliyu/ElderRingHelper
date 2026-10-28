@@ -293,6 +293,17 @@ class EvidenceHydrator:
         selected_contract = contract or evidence_contract_for_plan(plan)
         values = tuple(candidates)
         entity_ids = tuple(dict.fromkeys(candidate.entity_id for candidate in values))
+        cache_keys = [self._cache_key(plan,c.entity_id,selected_contract,
+                      candidate_evidence_ids=c.evidence_ids,
+                      required_relation_ids=_required_relation_ids(c,contract=selected_contract)) for c in values]
+        # Snapshot before inserting misses: a batch larger than the LRU must
+        # not evict entries that this same batch has not yet consumed.
+        with self._cache_lock:
+            cached_values = {key:self._cache.get(key) for key in cache_keys}
+            for key,cached in cached_values.items():
+                if cached is not None:
+                    self._cache.move_to_end(key)
+        uncached_entities = {c.entity_id for c,key in zip(values,cache_keys) if cached_values[key] is None}
         hydration_timings: dict[str, float] = {}
         prefetched_rows: dict[str, Mapping[str, Any]] = {}
         entities, supplemental, diagnostics = self._prefetch(
@@ -300,14 +311,16 @@ class EvidenceHydrator:
             selected_contract,
             timing_sink=hydration_timings if collect_timings else None,
             evidence_rows=prefetched_rows,
+            cached_entity_ids=frozenset(entity_ids)-uncached_entities,
         )
         evidence_ids = tuple(
             dict.fromkeys(
                 evidence_id
-                for candidate in values
+                for candidate,cache_key in zip(values,cache_keys)
                 for evidence_id in (
                     *_required_relation_ids(candidate, contract=selected_contract),
                     *candidate.evidence_ids,
+                    *(cached_values[cache_key] or ()),
                     *supplemental.get(candidate.entity_id, ()),
                 )
                 if evidence_id
@@ -353,18 +366,8 @@ class EvidenceHydrator:
         evidence_by_entity: dict[str, tuple[str, ...]] = {}
         rejected: dict[str, str] = {}
         hydrated: list[FusedCandidate] = []
-        for candidate in values:
-            cache_key = self._cache_key(
-                plan,
-                candidate.entity_id,
-                selected_contract,
-                candidate_evidence_ids=candidate.evidence_ids,
-                required_relation_ids=_required_relation_ids(candidate, contract=selected_contract),
-            )
-            with self._cache_lock:
-                cached = self._cache.get(cache_key)
-                if cached is not None:
-                    self._cache.move_to_end(cache_key)
+        for candidate,cache_key in zip(values,cache_keys):
+            cached = cached_values[cache_key]
             if cached is not None:
                 qualifying = cached
                 reason = None if qualifying else "missing_or_invalid_evidence"
@@ -451,6 +454,7 @@ class EvidenceHydrator:
         *,
         timing_sink: MutableMapping[str, float] | None = None,
         evidence_rows: MutableMapping[str, Mapping[str, Any]] | None = None,
+        cached_entity_ids: frozenset[str] = frozenset(),
     ) -> tuple[
         dict[str, Mapping[str, Any]],
         dict[str, tuple[str, ...]],
@@ -495,6 +499,7 @@ class EvidenceHydrator:
             )
 
         supplemental_started = time.perf_counter() if timing_sink is not None else 0.0
+        ids = tuple(eid for eid in ids if eid not in cached_entity_ids)
         supplemental: dict[str, list[str]] = {entity_id: [] for entity_id in ids}
         allowed = set(contract.evidence_types)
 
@@ -524,8 +529,13 @@ class EvidenceHydrator:
                     diagnostics["rows_read"] = int(diagnostics["rows_read"]) + 1
 
         if allowed & {"description", "entity_name", "location", "npc_dialogue", "world_text", "alias"}:
+            typed_batch = getattr(self.repository, 'chunks_for_evidence', None)
             batch = getattr(self.repository, "chunks_for_entities", None)
-            if callable(batch):
+            if callable(typed_batch):
+                content_types = frozenset(key for key,value in _CHUNK_EVIDENCE_TYPES.items() if value in allowed)
+                add_rows(typed_batch(ids, content_types=content_types, limit=10000), 'evidence_id')
+                diagnostics['chunk_batch_calls'] = 1 if ids else 0
+            elif callable(batch):
                 add_rows(batch(ids, limit=10000), "evidence_id")
                 diagnostics["chunk_batch_calls"] = 1 if ids else 0
             else:

@@ -525,7 +525,24 @@ class SearchService:
             self._attach_timing(response.query_plan, timing)
             return response
         assert plan.request is not None
+        configurations_started = timing.begin()
         matching_configurations = {}
+        deferred_equipment_ids = set()
+        equipment_query = {}
+        manual_branch_count = len(request.condition_branches) or 1
+
+        def configuration_branches(rows):
+            return tuple({**row,
+                'branches': sorted({i // manual_branch_count for i in row['branches']}) if automatic_branches else [],
+                'manual_branches': sorted({i % manual_branch_count for i in row['branches']}) if request.condition_branches else [],
+            } for row in rows)
+
+        def load_equipment_configurations(entity_ids):
+            pending = frozenset(deferred_equipment_ids.intersection(entity_ids))
+            if pending:
+                loaded, _ = detail_matcher(**equipment_query, entity_ids=pending)
+                matching_configurations.update({eid:configuration_branches(rows) for eid,rows in loaded.items()})
+                deferred_equipment_ids.difference_update(pending)
         if branches or request.numeric_conditions:
             matching_configurations = self.retrievers['structured'].matching_configurations(plan.request, branches)
             unknown_branches = [i for i, branch in enumerate(branches) if all(p.operator == 'not_gt' for p in branch)]
@@ -542,19 +559,20 @@ class SearchService:
                     manual.append(NumericPredicate(plan.filters.stat_field, 'between', plan.filters.stat_min, plan.filters.stat_max if plan.filters.stat_max is not None else 1e308))
                 elif plan.filters.stat_max is not None:
                     manual.append(NumericPredicate(plan.filters.stat_field, 'between', -1e308, plan.filters.stat_max))
-                equipment_matches, equipment_ids = detail_matcher(branches=branches, manual=manual,
-                    entity_ids=eligible_ids, contexts=allowed_stat_contexts(plan.stat_context))
+                defer_equipment = bool(getattr(self.quest_projection_repository,'prepared_equipment_filtering',False))
+                equipment_query = dict(branches=branches,manual=manual,contexts=allowed_stat_contexts(plan.stat_context))
+                equipment_matches, equipment_ids = detail_matcher(**equipment_query,
+                    entity_ids=eligible_ids, include_configurations=not defer_equipment)
+                if defer_equipment:
+                    deferred_equipment_ids.update(equipment_matches)
                 matching_configurations = {eid: rows for eid, rows in matching_configurations.items() if eid not in equipment_ids}
                 matching_configurations.update(equipment_matches)
-            manual_branch_count = len(request.condition_branches) or 1
-            matching_configurations = {eid: tuple({**row,
-                'branches': sorted({i // manual_branch_count for i in row['branches']}) if automatic_branches else [],
-                'manual_branches': sorted({i % manual_branch_count for i in row['branches']}) if request.condition_branches else [],
-            } for row in rows) for eid, rows in matching_configurations.items()}
+            matching_configurations = {eid:configuration_branches(rows) for eid,rows in matching_configurations.items()}
             eligible = frozenset(matching_configurations)
             plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
                            diagnostics={**plan.diagnostics, 'numeric_eligible_count': len(eligible)})
             if not eligible:
+                timing.end('configuration_filtering', configurations_started)
                 conditions['notices'] = ['未找到在同一配置上有完整数值资料且符合全部条件的词条；缺值按未知处理，不代表不存在。']
                 response = SearchResponse(build_id=self.build_id, status='no_results', request=self._request_dict(request),
                     query_plan=self._plan_dict(plan.as_dict()), query_conditions=conditions,
@@ -565,6 +583,7 @@ class SearchService:
             eligible = self.retrievers["structured"].eligible_numeric_entities(plan.request)
             plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
                            diagnostics={**plan.diagnostics, "numeric_eligible_count": len(eligible)})
+        timing.end('configuration_filtering', configurations_started)
         retained_limit = 80 if self.player_results_enabled and plan.diagnostics.get('descriptive_context') else request.limit
         plan = replace(plan, request=replace(plan.request, limit=max(request.limit, retained_limit)))
         # A form anchor is a result boundary for ordinary entity queries, but
@@ -582,7 +601,9 @@ class SearchService:
             for eid in matching_configurations:
                 metadata = self.retrievers['structured'].entity_metadata(eid)
                 identities[metadata.get('identity_id') or eid].append(eid)
-            for members in list(identities.values())[:retained_limit]:
+            selected_members = list(identities.values())[:retained_limit]
+            load_equipment_configurations({eid for members in selected_members for eid in members})
+            for members in selected_members:
                 eid = min(members, key=lambda member: not self.retrievers['structured'].entity_metadata(member).get('identity_primary'))
                 own_configs = matching_configurations[eid]
                 configs = tuple(dict(row, entity_id=member,
@@ -1106,6 +1127,7 @@ class SearchService:
         ):
             timing.ensure_sub("evidence_hydration", name)
         folding_started = timing.begin()
+        load_equipment_configurations({c.entity_id for c in (*main_candidates,*weak_candidates)})
         clauses = conditions.get('clauses') or ()
         semantic_conditions = any(atom['kind']=='effect' for clause in clauses for atom in clause)
         if clauses and hydration is not None:

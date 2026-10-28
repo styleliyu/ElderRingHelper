@@ -119,6 +119,8 @@ class ReadOnlyRepository:
             self._connection.execute("PRAGMA query_only = ON")
             self._connection.execute("PRAGMA foreign_keys = ON")
             self._validate_database()
+            from elden_rag.storage.serving_reads import ServingReads
+            self._serving_reads = ServingReads.open(self)
         except RepositoryVersionError:
             self.close()
             raise
@@ -173,6 +175,10 @@ class ReadOnlyRepository:
         return dict(self._current_manifest)
 
     def close(self) -> None:
+        projection = getattr(self, '_serving_reads', None)
+        if projection is not None:
+            projection.db.close()
+            self._serving_reads = None
         connection = getattr(self, "_connection", None)
         if connection is not None:
             connection.close()
@@ -307,13 +313,15 @@ class ReadOnlyRepository:
         ids = self._normalise_id_batch(evidence_ids)
         if not ids:
             return {}
+        projection = getattr(self, '_serving_reads', None)
+        projected = projection is not None and projection.kind == 'rag'
         by_input: dict[str, dict[str, Any]] = {}
         # ``get_evidence`` gives chunks precedence over structured rows.  Do
         # the same here, while allowing callers to pass either evidence_id or
         # chunk_id.
-        chunk_rows: dict[str, dict[str, Any]] = {}
+        chunk_rows: dict[str, dict[str, Any]] = projection.chunk_evidence(ids,public_only=self.public_only) if projected else {}
         structured_rows: dict[str, dict[str, Any]] = {}
-        for batch in self._batches(ids):
+        for batch in (() if projected else self._batches(ids)):
             requested = json.dumps(batch)
             visibility = " AND c.publicly_releasable = 1" if self.public_only else ""
             # OR makes SQLite choose the build-only index and scan every
@@ -336,7 +344,7 @@ class ReadOnlyRepository:
             ("acquisitions", "acquisition_id", "acquisition"),
             ("relations", "relationship_id", "relation"),
         ):
-            for batch in self._batches(ids):
+            for batch in self._batches(tuple(eid for eid in ids if eid not in chunk_rows)):
                 rows = self._connection.execute(
                     f"SELECT record.* FROM json_each(?) AS requested CROSS JOIN {table} AS record "
                     f"WHERE record.{key} = requested.value AND record.build_id = ?",
@@ -988,10 +996,13 @@ class ReadOnlyRepository:
             clauses.append(f"e.entity_id IN ({','.join('?' for _ in entity_ids)})")
             parameters.extend(entity_ids)
         parameters.append(limit)
+        projection = getattr(self, '_serving_reads', None)
+        projected = projection is not None and projection.kind == 'rag'
+        chunk_columns = 'c.chunk_id' if projected else 'c.*'
         try:
             rows = self._connection.execute(
                 f"""
-                SELECT c.*,
+                SELECT {chunk_columns},
                        e.entity_id AS matched_entity_id,
                        e.entity_type AS matched_entity_type,
                        e.is_dlc AS matched_entity_is_dlc,
@@ -1014,8 +1025,11 @@ class ReadOnlyRepository:
         except sqlite3.Error as exc:
             raise ValueError(f"invalid FTS query: {exc}") from exc
         result: list[dict[str, Any]] = []
+        chunks = projection.chunk_rows({row['chunk_id'] for row in rows}) if projected else {}
         for row in rows:
-            values = self._decode_row("chunks", row)
+            if projected and row['chunk_id'] not in chunks:
+                raise RepositoryVersionError('Serving read projection is missing a selected chunk')
+            values = dict(chunks[row['chunk_id']]) if projected else self._decode_row("chunks", row)
             values["matched_entity_id"] = row["matched_entity_id"]
             values["matched_entity_type"] = row["matched_entity_type"]
             values["matched_entity_is_dlc"] = row["matched_entity_is_dlc"]
@@ -1126,6 +1140,9 @@ class ReadOnlyRepository:
 
         self._validate_limit(limit)
         ids = self._normalise_id_batch(entity_ids)
+        projection = getattr(self, '_serving_reads', None)
+        if projection is not None and projection.kind == 'rag':
+            return projection.chunks(ids, limit=limit, public_only=self.public_only)
         grouped: dict[str, list[dict[str, Any]]] = {entity_id: [] for entity_id in ids}
         for batch in self._batches(ids):
             placeholders = ",".join("?" for _ in batch)
@@ -1148,6 +1165,16 @@ class ReadOnlyRepository:
                     value.pop("linked_entity_id", None)
                     grouped[entity_id].append(value)
         return {entity_id: tuple(grouped[entity_id]) for entity_id in ids}
+
+    def chunks_for_evidence(self, entity_ids: Iterable[str], *, content_types: frozenset[str],
+                            limit: int = 10000) -> dict[str, tuple[dict[str, Any], ...]]:
+        self._validate_limit(limit)
+        ids = self._normalise_id_batch(entity_ids)
+        projection = getattr(self, '_serving_reads', None)
+        if projection is not None and projection.kind == 'rag':
+            return projection.chunks(ids,limit=limit,public_only=self.public_only,content_types=content_types)
+        return {eid:tuple(row for row in rows if row['content_type'] in content_types)
+                for eid,rows in self.chunks_for_entities(ids,limit=limit).items()}
 
     def facts_for_entities(self, entity_ids: Iterable[str]) -> dict[str, tuple[dict[str, Any], ...]]:
         return self._structured_rows_for_entities("facts", "fact_id", entity_ids)

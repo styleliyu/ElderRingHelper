@@ -368,6 +368,11 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             "AND json_type(base_json,'$.weight') IN ('integer','real') GROUP BY entity_id",
             (self.build_id, json.dumps(sorted(entity_ids)), json.dumps(sorted(contexts))))}
 
+    @property
+    def prepared_equipment_filtering(self) -> bool:
+        projection = getattr(self, '_serving_reads', None)
+        return projection is not None and projection.kind == 'detail'
+
     def matching_equipment_configurations(
         self, *, branches: Sequence[Sequence[NumericPredicate]], manual: Sequence[NumericPredicate],
         entity_ids: frozenset[str], contexts: frozenset[str], include_configurations: bool = True,
@@ -375,6 +380,10 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         """Filter the stored complete configurations without retaining a second numeric index."""
         if self.public_only:
             return {}, frozenset()
+        projection = getattr(self, '_serving_reads', None)
+        if projection is not None and projection.kind == 'detail':
+            return projection.equipment(branches=branches,manual=manual,entity_ids=entity_ids,
+                                        contexts=contexts,include_configurations=include_configurations)
         from elden_rag.retrieval.conditions import FIELD_LABELS
 
         def predicate_sql(predicate: NumericPredicate) -> tuple[str, list[Any]]:
