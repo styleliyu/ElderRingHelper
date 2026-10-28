@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 import json
 import math
 import re
@@ -24,7 +24,7 @@ def evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
     return str(row.get("entity_id") or "") == entity_id
 
 
-def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], entity=None) -> tuple[str, ...]:
+def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], entity=None, *, include_dialogue: bool = True) -> tuple[str, ...]:
     texts = []
     names = {unicodedata.normalize('NFKC', str((entity or {}).get(key) or '')).casefold() for key in ('name_zh', 'name_en')} - {''}
     for evidence_id in candidate.evidence_ids:
@@ -32,6 +32,8 @@ def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], en
         if row.get('evidence_type') != 'chunk' or not evidence_supports_entity(row, candidate.entity_id):
             continue
         if row.get('content_type') not in {None, 'item_description', 'dialogue', 'world_text', 'location'}:
+            continue
+        if not include_dialogue and row.get('content_type') == 'dialogue':
             continue
         text = unicodedata.normalize('NFKC', str(row.get('text') or '')).casefold()
         if row.get('content_type') == 'item_description' and names:
@@ -98,6 +100,48 @@ def description_matches(plan: Any, candidate: Any, rows: Mapping[str, Mapping[st
     return sum(any(term in text for text in texts) for term in terms)
 
 
+def description_coverage_scores(
+    plan: Any, candidates: Sequence[Any], rows: Mapping[str, Mapping[str, Any]], *, entities: Mapping[str, Any],
+) -> dict[str, float]:
+    """Rank distinctive clues within owned passages, without pooling prose.
+
+    Query bigrams keep phrase evidence stronger than individual characters.
+    The character contribution covers Chinese word-boundary changes
+    such as an adjective between a colour and the described object. Repeated
+    configurations do not make a clue artificially common. Dialogue remains
+    available, with less weight than a description of the object itself.
+    """
+    terms = tuple(getattr(plan, 'diagnostics', {}).get('description_match_terms', ()))
+    if not terms:
+        return {}
+    features = dict.fromkeys(terms, 1.0)
+    stop = set('的了着过是为有能会可让从到于以而与及在对用把将被给这那一个种些们自身后时下上中来去不没无其所和地得更还很也就都再要吗呢啊吧')
+    for term in terms:
+        for character in term:
+            if '\u3400' <= character <= '\u9fff' and character not in stop:
+                features.setdefault(character, 1.0)
+    passages = {}
+    for candidate in candidates:
+        entity = entities.get(candidate.entity_id)
+        direct = set(_description_texts(candidate, rows, entity, include_dialogue=False))
+        all_texts = set(_description_texts(candidate, rows, entity))
+        passages[candidate.entity_id] = tuple(
+            (frozenset(term for term in features if term in text), 1.0 if text in direct else 0.25)
+            for text in all_texts
+        )
+    documents = {frozenset(term for matched, _ in texts for term in matched) for texts in passages.values()}
+    weights = {
+        term: weight * math.log(1 + len(documents) / (1 + sum(term in doc for doc in documents)))
+        for term, weight in features.items()
+    }
+    scores = {
+        entity_id: max((factor * sum(weights[term] for term in sorted(matched)) for matched, factor in texts), default=0.0)
+        for entity_id, texts in passages.items()
+    }
+    maximum = max(scores.values(), default=0.0) or 1.0
+    return {entity_id: score / maximum for entity_id, score in scores.items()}
+
+
 def description_relation_matches(plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]], *, entity=None) -> int:
     """Reward an explicitly requested effect relation in owned introductory prose."""
     query = description_text(str(getattr(plan, 'request', None).query if getattr(plan, 'request', None) else plan.normalized_query))
@@ -113,6 +157,10 @@ def description_relation_matches(plan: Any, candidate: Any, rows: Mapping[str, M
         (r'(?:看见|看到|显示|显现).{0,24}记号', r'(?:看见|看到|显示|显现).{0,24}记号'),
         (r'(?:举盾|持盾|格挡|挡住|盾挡|防御).{0,24}(?:精力|体力|消耗)',
          r'防御强度|防御(?:时|中).{0,12}(?:精力|体力)|guarding ability|guard stamina'),
+        (r'(?:响应|回应|接受|收到).{0,12}(?:请求|求救|召唤)',
+         r'(?:收到|响应|回应|接受)[\s\S]{0,40}(?:请求|求救|召唤)[\s\S]{0,24}(?:回应|接受)|respond.{0,30}(?:summon|request)'),
+        (r'(?:打倒|击败)敌人.{0,16}卢恩.{0,8}(?:变多|增加)|(?:增加|提高).{0,16}(?:打倒|击败)敌人.{0,12}卢恩',
+         r'(?:增加|提高)[\s\S]{0,16}(?:打倒|击败)敌人[\s\S]{0,12}卢恩|(?:increase|boost).{0,40}runes.{0,40}(?:defeat|enem)'),
     )
     if re.search(r'武器.{0,8}(?:附|缠绕)|附魔', query) and re.search(r'火|焰', query):
         texts = tuple(text for text in texts if re.search(r'火|焰', text))

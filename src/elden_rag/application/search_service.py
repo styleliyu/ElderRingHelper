@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from elden_rag import __version__
 from elden_rag.application.search_projection import (
     description_has_subject_support,
+    description_coverage_scores,
     description_matches,
     description_relation_matches,
     is_credible_name_correction,
@@ -1152,7 +1153,9 @@ class SearchService:
                 str(plan.diagnostics.get("description_rewrites") or plan.normalized_query)))) if plan.diagnostics.get("descriptive_context") else ()
             description_counts = {candidate.entity_id: description_matches(plan, candidate, hydration.evidence_rows_by_id,
                 entity=entities.get(candidate.entity_id)) for candidate in main_candidates} if hydration is not None else {}
-            max_description_matches = max(description_counts.values(), default=0) or 1
+            description_coverage = description_coverage_scores(
+                plan, main_candidates, hydration.evidence_rows_by_id, entities=entities,
+            ) if hydration is not None and plan.diagnostics.get('descriptive_context') else {}
 
             def player_rank(candidate: Any) -> Any:
                 entity = entities.get(candidate.entity_id) or {}
@@ -1165,7 +1168,7 @@ class SearchService:
                 )
                 # Keep the established order within each player-facing tier.
                 matches = description_counts.get(candidate.entity_id, 0)
-                coverage = matches / max_description_matches
+                coverage = description_coverage.get(candidate.entity_id, 0.0)
                 ranks = candidate.diagnostics.get('channel_ranks', {})
                 description_score = (0.5 / (5 + ranks.get('vector', 10000))
                     + 0.3 / (5 + ranks.get('bm25', 10000)) + 0.2 * coverage
@@ -1215,7 +1218,7 @@ class SearchService:
             cursor=request.cursor,
             build_id=self.build_id,
             filter_hash_value=(
-                filter_hash({"request": filter_hash(request), "ranking": "p10-description-targets-v4"})
+                filter_hash({"request": filter_hash(request), "ranking": "p10-description-passages-v5"})
                 if self.player_results_enabled else filter_hash(request)
             ),
             key=player_sort_key if self.player_results_enabled else None,

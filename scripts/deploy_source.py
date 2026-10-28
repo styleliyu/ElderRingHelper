@@ -1,0 +1,208 @@
+"""Deploy a source-only image while preserving the live private runtime (Python 3.6+)."""
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+import deployment_state as state
+
+
+BASE = "http://127.0.0.1:18081"
+
+
+def request(path, body=None):
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=45) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def runtime_contract():
+    """Read only runtime identity, selected features and data bindings."""
+    datasets = request("/v1/datasets")
+    available = sorted(item["id"] for item in datasets["datasets"] if item["available"])
+    if "eldenring" not in available:
+        raise ValueError("The default dataset is unavailable")
+    result = {}
+    for dataset in available:
+        prefix = "" if dataset == "eldenring" else "/datasets/" + dataset
+        health = request(prefix + "/v1/health")
+        diagnostics = request(prefix + "/v1/diagnostics")
+        if health["status"] != "ready" or health["profile"] != "local-full" or health.get("degraded_reason"):
+            raise ValueError("Dataset is not ready without degradation: " + dataset)
+        result[dataset] = {
+            "rag": health["build_id"], "detail": diagnostics["detail"]["build_id"],
+            "retrieval": health["retrieval_profile"], "backend": health.get("backend"),
+            "answering": health.get("answering_status"), "capabilities": diagnostics["capabilities"],
+        }
+    return result
+
+
+def current_container(prefix):
+    cid = state.command(*(prefix + ["ps", "-q", "elden-rag"]))
+    if not cid or "\n" in cid:
+        raise ValueError("Expected exactly one running application container")
+    return json.loads(state.command("docker", "inspect", cid))[0]
+
+
+def compose_for_image(snapshot, image):
+    # capture() already froze the actual command, all environment variables,
+    # read-only private mounts, writable inboxes, config and data pointers.
+    compose = json.loads((snapshot / "compose.json").read_text(encoding="utf-8"))
+    compose["services"]["elden-rag"]["image"] = image
+    return compose
+
+
+def check_runtime(container, compose, image, revision):
+    service = compose["services"]["elden-rag"]
+    if container["Image"] != image or container["Config"]["Labels"].get("org.opencontainers.image.revision") != revision:
+        raise ValueError("Running image does not match the requested source revision")
+    if container["Config"]["Cmd"] != service["command"] or "--workers" in service["command"]:
+        raise ValueError("Runtime command changed or uses multiple workers")
+    if container["NetworkSettings"]["Ports"].get("8000/tcp") != [{"HostIp": "127.0.0.1", "HostPort": "18081"}]:
+        raise ValueError("Application must remain loopback-only")
+    expected = {v["target"]: (v["source"], not v.get("read_only", False))
+                for v in service["volumes"] if v["type"] == "bind"}
+    actual = {v["Destination"]: (v["Source"], v["RW"])
+              for v in container["Mounts"] if v["Type"] == "bind"}
+    if actual != expected:
+        raise ValueError("A private runtime mount changed")
+    environment = dict(value.split("=", 1) for value in container["Config"]["Env"])
+    if any(environment.get(key) != value.replace("$$", "$") for key, value in service["environment"].items()):
+        raise ValueError("Selected runtime environment changed")
+
+
+def wait_for_ui(prefix, started):
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        container = current_container(prefix)
+        if container["State"]["Status"] in ("exited", "dead"):
+            raise RuntimeError("New application exited during startup")
+        try:
+            with urllib.request.urlopen(BASE + "/ui/", timeout=1) as response:
+                if response.status == 200:
+                    first_ui = time.time()
+                    stamp = re.sub(r"(\.\d{6})\d*Z$", r"\1Z", container["State"]["StartedAt"])
+                    pattern = "%Y-%m-%dT%H:%M:%S.%fZ" if "." in stamp else "%Y-%m-%dT%H:%M:%SZ"
+                    process_started = datetime.datetime.strptime(stamp, pattern).replace(tzinfo=datetime.timezone.utc).timestamp()
+                    return {"compose_up_to_ui_ms": round((time.monotonic() - started) * 1000, 1),
+                            "container_started_to_ui_ms": round((first_ui - process_started) * 1000, 1)}
+        except (OSError, urllib.error.URLError):
+            pass
+        time.sleep(0.2)
+    raise RuntimeError("New application did not serve its homepage within 180 seconds")
+
+
+def first_requests(datasets):
+    result = []
+    for dataset in datasets:
+        prefix = "" if dataset == "eldenring" else "/datasets/" + dataset
+        for name, path, body in (
+            ("catalog", "/v1/catalog", {"limit": 5}),
+            ("name", "/v1/search", {"query": "石剑钥匙", "limit_per_group": 5}),
+            ("description", "/v1/search", {"query": "给半神的衣装重新裁剪用的金色针", "limit_per_group": 5}),
+        ):
+            start = time.monotonic()
+            value = request(prefix + path, body)
+            if path.endswith("search") and (not value["ordered_result_ids"] or value.get("degraded_reason")):
+                raise ValueError("First search failed or degraded: " + dataset + "/" + name)
+            result.append({"dataset": dataset, "kind": name, "ms": round((time.monotonic() - start) * 1000, 1)})
+    return result
+
+
+def select_compose(env_file, compose_file):
+    original = env_file.read_text(encoding="utf-8")
+    updated, count = re.subn(r"(?m)^COMPOSE_FILE=.*$", lambda _: "COMPOSE_FILE=" + str(compose_file), original)
+    if count != 1:
+        raise ValueError("Expected one explicit COMPOSE_FILE in the private deployment .env")
+    temporary = env_file.with_suffix(".deploy-tmp")
+    temporary.write_text(updated, encoding="utf-8")
+    temporary.chmod(0o600)
+    os.replace(str(temporary), str(env_file))
+
+
+def activate(root, workdir, image, revision):
+    os.chdir(str(workdir))
+    original_env = (workdir / ".env").read_bytes()
+    before = runtime_contract()
+    previous = state.capture(root)
+    state.validate_snapshot(previous)
+    candidate = Path(tempfile.mkdtemp(prefix="source-" + revision[:12] + "-", dir=str(root)))
+    for name in ("deploy_source.py", "deployment_state.py"):
+        shutil.copyfile(str(Path(__file__).with_name(name)), str(candidate / name))
+    compose = compose_for_image(previous, image)
+    compose_file = candidate / "compose.json"
+    state.write_json(compose_file, compose)
+    prefix = ["docker", "compose", "-p", compose["name"], "-f", str(compose_file)]
+    state.command(*(prefix + ["config", "--quiet"]))
+    state.write_json(candidate / "rollback-point.json", {"snapshot": str(previous)})
+    switched = False
+    try:
+        switched = True  # Even an interrupted Compose up may replace the service.
+        started = time.monotonic()
+        state.command(*(prefix + ["up", "-d", "--no-build", "--remove-orphans"]))
+        startup = wait_for_ui(prefix, started)
+        after = runtime_contract()
+        if after != before:
+            raise ValueError("Source deployment changed the selected datasets or runtime capabilities")
+        timings = first_requests(sorted(after))
+        deadline = time.monotonic() + 100
+        while time.monotonic() < deadline:
+            container = current_container(prefix)
+            if container["State"].get("Health", {}).get("Status") == "healthy":
+                break
+            if container["State"].get("Health", {}).get("Status") == "unhealthy":
+                raise RuntimeError("New application failed its Docker healthcheck")
+            time.sleep(1)
+        else:
+            raise RuntimeError("Docker healthcheck timeout")
+        check_runtime(container, compose, image, revision)
+        select_compose(workdir / ".env", compose_file)
+        state.accept(root, previous, revision)
+        report = {"status": "published", "revision": revision, "image": image, "rollback": str(previous),
+                  "compose": str(compose_file), "datasets": after, "startup": startup, "first_requests": timings}
+        state.write_json(candidate / "result.json", report)
+        return report
+    except BaseException:
+        if switched:
+            (workdir / ".env").write_bytes(original_env)
+            (workdir / ".env").chmod(0o600)
+            state.restore(previous)
+            # Keep subsequent `docker compose` calls on the restored combination.
+            select_compose(workdir / ".env", previous / "compose.json")
+            state.write_json(candidate / "result.json", {"status": "restored", "snapshot": str(previous)})
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    choice = parser.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--image-archive", type=Path)
+    choice.add_argument("--image")
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--root", type=Path, default=Path("/opt/elder-rag-private/releases"))
+    parser.add_argument("--workdir", type=Path, default=Path("/opt/elder-rag"))
+    args = parser.parse_args()
+    if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
+        parser.error("revision must be the full source commit SHA")
+    os.umask(0o077)
+    image = args.image
+    if args.image_archive:
+        image = "elden-rag:source-" + args.revision
+        subprocess.check_call(["docker", "load", "--input", str(args.image_archive)])
+    metadata = json.loads(state.command("docker", "image", "inspect", image))[0]
+    if metadata["Config"].get("Labels", {}).get("org.opencontainers.image.revision") != args.revision:
+        raise ValueError("Image revision differs from the requested source commit")
+    print(json.dumps(activate(args.root.resolve(), args.workdir.resolve(), metadata["Id"], args.revision)))
+
+
+if __name__ == "__main__":
+    main()

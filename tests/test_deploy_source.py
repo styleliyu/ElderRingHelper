@@ -1,0 +1,101 @@
+import copy
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import deploy_source
+
+
+@pytest.fixture
+def deployment(tmp_path, monkeypatch):
+    workdir = tmp_path / 'deployment'
+    workdir.mkdir()
+    env_file = workdir / '.env'
+    env_file.write_bytes(b'COMPOSE_FILE=/previous/compose.json\nPRIVATE_SETTING=kept\n')
+    root = tmp_path / 'releases'
+    root.mkdir()
+    previous = root / 'previous'
+    previous.mkdir()
+    service = {
+        'image': 'sha256:old', 'command': ['python', '-m', 'app'], 'environment': {'PATH_RULE': 'literal$$value'},
+        'volumes': [{'type': 'bind', 'source': '/private/' + name, 'target': target, 'read_only': readonly}
+                    for name, target, readonly in (
+                        ('config', '/app/config/rag', True), ('original', '/app/artifacts/rag', True),
+                        ('detail', '/app/artifacts/detail-v2', True), ('images', '/app/entry-images', True),
+                        ('mod-and-model', '/app/convergence', True), ('feedback', '/app/artifacts/feedback', False),
+                        ('mod-feedback', '/app/convergence-feedback', False))],
+    }
+    compose = {'name': 'existing-project', 'services': {'elden-rag': service}}
+    (previous / 'compose.json').write_text(json.dumps(compose), encoding='utf-8')
+    contract = {'eldenring': {'rag': 'original', 'detail': 'detail'}, 'convergence': {'rag': 'mod', 'detail': 'mod-detail'}}
+    calls = []
+    monkeypatch.chdir(workdir)
+    monkeypatch.setattr(deploy_source.state, 'capture', lambda *a: previous)
+    monkeypatch.setattr(deploy_source.state, 'validate_snapshot', lambda *a: {})
+    monkeypatch.setattr(deploy_source, 'runtime_contract', lambda: copy.deepcopy(contract))
+    monkeypatch.setattr(deploy_source.state, 'command', lambda *a: calls.append(a))
+    monkeypatch.setattr(deploy_source, 'wait_for_ui', lambda *a: {'compose_up_to_ui_ms': 1000})
+    monkeypatch.setattr(deploy_source, 'first_requests', lambda *a: [])
+    monkeypatch.setattr(deploy_source.state, 'accept', lambda *a: calls.append(('accept',)))
+    monkeypatch.setattr(deploy_source.state, 'restore', lambda *a: calls.append(('restore',)))
+    container = {
+        'Image': 'sha256:new', 'State': {'Health': {'Status': 'healthy'}},
+        'Config': {'Labels': {'org.opencontainers.image.revision': 'a' * 40},
+                   'Cmd': service['command'], 'Env': ['PATH_RULE=literal$value']},
+        'NetworkSettings': {'Ports': {'8000/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '18081'}]}},
+        'Mounts': [{'Type': 'bind', 'Source': v['source'], 'Destination': v['target'], 'RW': not v['read_only']}
+                   for v in service['volumes']],
+    }
+    monkeypatch.setattr(deploy_source, 'current_container', lambda *a: container)
+    return workdir, root, previous, compose, container, contract, calls
+
+
+def test_source_release_keeps_both_datasets_model_images_inboxes_and_private_settings(deployment):
+    workdir, root, previous, compose, container, contract, calls = deployment
+    report = deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    selected = json.loads(Path(report['compose']).read_text(encoding='utf-8'))
+    original_service = compose['services']['elden-rag']
+    new_service = selected['services']['elden-rag']
+    assert new_service['volumes'] == original_service['volumes']
+    assert new_service['command'] == original_service['command']
+    assert new_service['environment'] == original_service['environment']
+    assert report['datasets'] == contract
+    assert new_service['image'] == 'sha256:new'
+    assert (workdir / '.env').read_text(encoding='utf-8') == 'COMPOSE_FILE=' + report['compose'] + '\nPRIVATE_SETTING=kept\n'
+    assert ('accept',) in calls and ('restore',) not in calls
+    assert all('--remove-orphans' not in call or call[3] == 'existing-project' for call in calls)
+
+
+@pytest.mark.parametrize('failure', ['changed_dataset', 'lost_feedback_mount', 'failed_compose_up'])
+def test_failed_source_release_restores_runtime_and_selects_restored_compose(deployment, monkeypatch, failure):
+    workdir, root, previous, compose, container, contract, calls = deployment
+    if failure == 'changed_dataset':
+        values = iter([contract, {'eldenring': contract['eldenring']}])
+        monkeypatch.setattr(deploy_source, 'runtime_contract', lambda: next(values))
+    elif failure == 'lost_feedback_mount':
+        container['Mounts'] = [v for v in container['Mounts'] if v['Destination'] != '/app/convergence-feedback']
+    else:
+        def command(*args):
+            calls.append(args)
+            if 'up' in args:
+                raise RuntimeError('interrupted replacement')
+        monkeypatch.setattr(deploy_source.state, 'command', command)
+    with pytest.raises((ValueError, RuntimeError)):
+        deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert ('restore',) in calls and ('accept',) not in calls
+    assert (workdir / '.env').read_text(encoding='utf-8') == 'COMPOSE_FILE=' + str(previous / 'compose.json') + '\nPRIVATE_SETTING=kept\n'
+
+
+def test_runtime_contract_rejects_a_degraded_dataset(monkeypatch):
+    def request(path):
+        if path == '/v1/datasets':
+            return {'datasets': [{'id': 'eldenring', 'available': True}, {'id': 'convergence', 'available': True}]}
+        if path.endswith('/health'):
+            return {'status': 'ready', 'profile': 'local-full', 'degraded_reason': 'model unavailable'}
+        return {'detail': {'build_id': 'test'}}
+    monkeypatch.setattr(deploy_source, 'request', request)
+    with pytest.raises(ValueError, match='without degradation'):
+        deploy_source.runtime_contract()

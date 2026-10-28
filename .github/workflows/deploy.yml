@@ -48,6 +48,8 @@ jobs:
             tests/rag/test_entry_images.py::test_store_rejects_other_build_external_urls_and_missing_files \
             tests/rag/test_entry_images.py::test_release_excludes_only_unreliable_entities_and_rejects_stale_review \
             tests/test_deployment_state.py \
+            tests/test_deploy_source.py \
+            tests/rag/retrieval/test_description_repair.py \
             tests/test_inspect_convergence_import.py \
             tests/test_prepare_source_release.py \
             tests/test_search_source_dataset.py \
@@ -126,16 +128,6 @@ jobs:
       - name: Check out source for deployment
         uses: actions/checkout@v4
 
-      - name: Package source tree
-        env:
-          TARGET_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          archive_file="$RUNNER_TEMP/elder-rag-$TARGET_SHA.tar.gz"
-          git archive --format=tar.gz --output="$archive_file" "$TARGET_SHA"
-          test -s "$archive_file"
-          echo "DEPLOY_ARCHIVE=$archive_file" >> "$GITHUB_ENV"
-
       - name: Check required deployment secrets
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -167,7 +159,19 @@ jobs:
             echo "DEPLOY_KNOWN_HOSTS_FILE=$known_hosts_file"
           } >> "$GITHUB_ENV"
 
-      - name: Upload source archive
+      - name: Build source-only application image
+        env:
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image="elden-rag:source-$TARGET_SHA"
+          archive_file="$RUNNER_TEMP/elder-rag-source-$TARGET_SHA.tar.gz"
+          docker build --build-arg "GIT_REVISION=$TARGET_SHA" --tag "$image" .
+          docker save "$image" | gzip > "$archive_file"
+          test -s "$archive_file"
+          echo "DEPLOY_ARCHIVE=$archive_file" >> "$GITHUB_ENV"
+
+      - name: Upload image and private-runtime deployment helpers
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
@@ -176,17 +180,18 @@ jobs:
         run: |
           set -euo pipefail
           deploy_port="${DEPLOY_PORT:-22}"
-          timeout 10m scp \
-            -i "$DEPLOY_KEY_FILE" \
-            -P "$deploy_port" \
-            -o BatchMode=yes \
-            -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes \
+          incoming="/tmp/elder-rag-source-$TARGET_SHA"
+          ssh -i "$DEPLOY_KEY_FILE" -p "$deploy_port" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
-            "$DEPLOY_ARCHIVE" \
-            "$DEPLOY_USER@$DEPLOY_HOST:/tmp/elder-rag-$TARGET_SHA.tar.gz"
+            "$DEPLOY_USER@$DEPLOY_HOST" "umask 077; mkdir -p '$incoming'"
+          timeout 15m scp -i "$DEPLOY_KEY_FILE" -P "$deploy_port" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
+            "$DEPLOY_ARCHIVE" scripts/deploy_source.py scripts/deployment_state.py \
+            "$DEPLOY_USER@$DEPLOY_HOST:$incoming/"
 
-      - name: Deploy and health-check
+      - name: Preserve private runtime, activate image, and check both datasets
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
@@ -195,120 +200,14 @@ jobs:
         run: |
           set -euo pipefail
           deploy_port="${DEPLOY_PORT:-22}"
-
-          timeout 45m ssh \
-            -i "$DEPLOY_KEY_FILE" \
-            -p "$deploy_port" \
-            -o BatchMode=yes \
-            -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes \
+          incoming="/tmp/elder-rag-source-$TARGET_SHA"
+          timeout 15m ssh -i "$DEPLOY_KEY_FILE" -p "$deploy_port" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "ARCHIVE_PATH=/tmp/elder-rag-$TARGET_SHA.tar.gz DEPLOY_PATH=$DEPLOY_PATH TARGET_SHA=$TARGET_SHA bash -s" <<'REMOTE_SCRIPT'
-          set -Eeuo pipefail
-
-          mkdir -p "$DEPLOY_PATH"
-          cd "$DEPLOY_PATH"
-
-          test -s "$ARCHIVE_PATH"
-          # Read the new helper before replacing the old checkout/configuration.
-          state_helper="$(mktemp /tmp/elder-rag-state-XXXXXX.py)"
-          tar -xOf "$ARCHIVE_PATH" scripts/deployment_state.py > "$state_helper"
-          previous_snapshot="$(python3 "$state_helper" capture)"
-          trap 'rm -f -- "$state_helper"' EXIT
-          rollback() {
-            trap - ERR
-            echo "Restoring the previous image, configuration and data pointers." >&2
-            python3 "$state_helper" restore --snapshot "$previous_snapshot"
-          }
-
-          trap 'failure=$?; trap - ERR; rollback; exit "$failure"' ERR
-          manifest_file="$DEPLOY_PATH/.deploy-manifest"
-          if [ -f "$manifest_file" ]; then
-            while IFS= read -r relative_path; do
-              case "$relative_path" in
-                ""|/*|..|../*|*/../*)
-                  echo "Unsafe deployment manifest path: $relative_path" >&2
-                  false
-                  ;;
-              esac
-              target_path="$DEPLOY_PATH/$relative_path"
-              if [ -f "$target_path" ] || [ -L "$target_path" ]; then
-                rm -f -- "$target_path"
-              fi
-            done < "$manifest_file"
-          fi
-
-          tar -xzf "$ARCHIVE_PATH" -C "$DEPLOY_PATH"
-          python3 "$state_helper" carry-quest-gate --snapshot "$previous_snapshot"
-          tar -tzf "$ARCHIVE_PATH" | sed '/\/$/d' > "$manifest_file"
-          rm -f -- "$ARCHIVE_PATH"
-
-          wait_for_health() {
-            local container_id health
-            for _ in $(seq 1 40); do
-              container_id="$(docker compose ps -q elden-rag)"
-              if [ -n "$container_id" ]; then
-                health="$(docker inspect --format '{{.State.Health.Status}}' "$container_id" 2>/dev/null || true)"
-                if [ "$health" = healthy ] && curl --fail --silent --show-error \
-                    http://127.0.0.1:18081/v1/health >/dev/null; then
-                  return 0
-                fi
-                if [ "$health" = unhealthy ]; then
-                  return 1
-                fi
-              fi
-              sleep 3
-            done
-            return 1
-          }
-
-          export ELDEN_RAG_GIT_REVISION="$TARGET_SHA"
-          export ELDEN_RAG_PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple
-          if ! docker compose build; then
-            echo "Docker image build failed; restoring the saved runtime configuration." >&2
-            rollback
-            exit 1
-          fi
-
-          if ! docker compose up -d --remove-orphans; then
-            docker compose logs --tail=200 elden-rag || true
-            rollback
-            exit 1
-          fi
-
-          if wait_for_health; then
-            container_id="$(docker compose ps -q elden-rag)"
-            runtime_profile="$(curl --fail --silent --show-error \
-              http://127.0.0.1:18081/v1/diagnostics \
-              | python3 -c 'import json, sys; print(json.load(sys.stdin).get("profile", ""))')"
-            published_port="$(docker compose port elden-rag 8000)"
-            runtime_command="$(docker inspect --format '{{json .Config.Cmd}}' "$container_id")"
-
-            echo "Runtime profile: $runtime_profile"
-            echo "Published port: $published_port"
-            if [ "$runtime_profile" != local-full ]; then
-              echo "Deployment gate failed: runtime profile is not local-full." >&2
-            elif [ "$published_port" != "127.0.0.1:18081" ]; then
-              echo "Deployment gate failed: application port is not loopback-only." >&2
-            elif printf '%s' "$runtime_command" | grep -q -- '--workers'; then
-              echo "Deployment gate failed: BYOK sessions require a single worker." >&2
-            else
-              if ! python3 "$state_helper" accept --snapshot "$previous_snapshot" --revision "$TARGET_SHA"; then
-                rollback
-                exit 1
-              fi
-              docker compose ps
-              exit 0
-            fi
-
-            docker compose logs --tail=200 elden-rag || true
-            rollback
-            exit 1
-          fi
-
-          docker compose logs --tail=200 elden-rag || true
-
-          rollback
-          exit 1
-          REMOTE_SCRIPT
+            "python3 -B '$incoming/deploy_source.py' --image-archive '$incoming/elder-rag-source-$TARGET_SHA.tar.gz' --revision '$TARGET_SHA' --workdir '$DEPLOY_PATH'"
+          ssh -i "$DEPLOY_KEY_FILE" -p "$deploy_port" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "rm -f -- '$incoming/elder-rag-source-$TARGET_SHA.tar.gz' '$incoming/deploy_source.py' '$incoming/deployment_state.py'; rmdir -- '$incoming'"

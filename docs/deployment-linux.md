@@ -2,7 +2,7 @@
 
 更新：2026-10-28。本页保留部署方法；最近发布见[当前状态](project/CURRENT-STATE.md)与[描述检索发布记录](archive/changes/description-search-20261028/EXECUTION.md#发布与整理2026-10-28)。旧站点操作、网络故障和演练结论集中到[部署历史](archive/DEPLOYMENT-HISTORY.md)，不继续堆在运行手册里。
 
-现有站点按私有显式 Compose 运行原版／法魂及各自资料、向量、图片、反馈挂载。下面的仓库示例不是该私有组合的完整副本；更新既有站点时沿用实际运行组合和已保存的恢复方式。自动部署与该组合的衔接仍有待办，本轮经用户明确授权，通过 SSH 更新应用及配套私有资料；Git 提交使用 `[skip ci]`，避免旧流程覆盖现有组合。
+现有站点按私有显式 Compose 运行原版／法魂及各自资料、向量、图片、反馈挂载。下面的仓库示例不是该私有组合的完整副本。源码发布使用 `scripts/deploy_source.py` 沿用当前运行组合，只替换镜像；具体实施和真实运行结果见[部署接续记录](changes/search-serving-followup-20261028/EXECUTION.md)。私有资料更新仍需单独处理，不随源码推送更换。
 
 ## 部署边界
 
@@ -61,23 +61,25 @@ docker compose -f deploy/compose.local-full.yaml restart elden-rag
 
 ## 恢复上一版本
 
-发布 workflow 在覆盖源码前运行 `scripts/deployment_state.py capture`，将当前健康容器的不可变镜像 ID、实际启动命令/环境、解析后的 Compose、配置文件及两个 active manifest 冻结到 `/opt/elder-rag-private/releases/release-*`。目录仅宿主管理员可访问；配置和环境不可提交或公开。数据不复制，保留不可变数据库引用及 SHA256；镜像保留独立标签，避免被 mutable tag 覆盖后失去引用。
+发布 workflow 在替换容器前调用现有 `scripts/deployment_state.py capture`，将当前健康容器的不可变镜像 ID、实际启动命令/环境、解析后的 Compose、配置文件及两个 active manifest 冻结到 `/opt/elder-rag-private/releases/release-*`。它也绑定实际挂载的多数据集私有包。目录仅宿主管理员可访问；配置和环境不可提交或公开。数据不复制，保留不可变数据库引用及 SHA256；镜像保留独立标签，避免被 mutable tag 覆盖后失去引用。
 
 镜像通过 `GIT_REVISION` 写入 OCI revision 标签，两个 Compose 文件通过 `ELDEN_RAG_GIT_REVISION` 传入。完成健康/profile/loopback/单 worker 门禁后，`accept --revision <SHA>` 验证运行镜像提交并记录 `current-release.json`。只有组合指纹变化才更新 `rollback-release.json`；只有镜像不同才更新旧的 `elden-rag:rollback` 标签。不要再单独依赖该 mutable 标签判断可回滚版本。
 
-失败恢复使用已保存的 Compose 和镜像，不先 `compose down`；配置使用冻结副本，两个 current manifest 以只读文件挂载覆盖，宿主原指针不被改写。恢复前验证 Compose、配置、指针和数据库哈希，恢复后核对健康状态与镜像 ID。数据库被改写/删除、快照损坏或新服务无法恢复时明确失败，禁止假称回滚成功。原不可变构建和保留镜像在回滚窗口内不得清理。
+失败恢复使用已保存的 Compose 和镜像，不先 `compose down`；配置使用冻结副本，两个 current manifest 以只读文件挂载覆盖，宿主原指针不被改写。恢复前验证 Compose、配置、指针和数据库哈希，恢复后核对健康状态与镜像 ID。源码发布失败还将 `.env` 的 `COMPOSE_FILE` 指向恢复组合，避免下一条普通 Compose 命令误用失败候选。数据库被改写/删除、快照损坏或新服务无法恢复时明确失败，禁止假称回滚成功。原不可变构建和保留镜像在回滚窗口内不得清理。
 
 恢复使用已保存组合的 capture/restore，不以 `docker compose down` 加不带数据卷的裸 `docker run` 替代；不清空资料、不挂合成数据、不恢复已撤除的产品模式。恢复后检查实际镜像、配置、数据绑定及健康状态；只有相关发布方式变化或具体疑点时才补验证，不把隔离演练变成日常固定步骤。
 
 ## GitHub Actions 自动更新
 
-仓库中的 `.github/workflows/deploy.yml` 对 `main` 分支 push 配置了自动更新。它与当前私有多数据集挂载的衔接尚待核对，不能把推送成功视为该组合已经发布；以下说明仓库已有流程。验证阶段使用仓库内可复现的公开/无本地数据测试；依赖本机忽略数据的完整离线审计仍在有数据的开发机上执行，不会把私有数据上传到 GitHub。
+仓库中的 `.github/workflows/deploy.yml` 对 `main` 分支 push 配置了自动更新。以实际 Actions 和发布结果判断成功，推送本身不等于部署。验证阶段使用仓库内可复现的公开/无本地数据测试；依赖本机忽略数据的完整离线审计仍在有数据的开发机上执行，不会把私有数据上传到 GitHub。
 
 1. 在 GitHub runner 上运行后端测试、公开发布审计和前端验证；
-2. 通过 SSH 将本次提交的源码归档上传到服务器 `/opt/elder-rag`；
-3. 只更新归档中的跟踪文件，保留服务器上的 `data/`、`artifacts/` 和本地覆盖文件，然后重新构建 `local-full` 镜像并启动 Compose；
-4. 检查 Docker healthcheck 和 `http://127.0.0.1:18081/v1/health`；
-5. 新版本不健康时，用部署前的镜像尝试回滚。
+2. 在 runner 按仓库 Dockerfile 完整构建本次 SHA 的镜像，经 SSH 上传镜像及部署助手；服务器不需要访问镜像仓库来构建；
+3. 读取实际 Compose 与健康容器，复用已保存的私有配置、环境、数据集、模型、图片和两份反馈目录，只替换镜像。当前运行配置也保持原值，不以源码默认配置覆盖；修改规则或其他运行配置时需单独明确其影响；
+4. 检查所有可用数据集的构建绑定、Hybrid、问答状态和功能能力，以及镜像 SHA、回环端口、单 worker 和挂载。记录新容器到首页及两个数据集的首次目录、名称、描述请求；
+5. 检查通过才更新私有 `.env` 中的 `COMPOSE_FILE` 和已接受版本；任何失败恢复原镜像、配置及数据组合。
+
+新发布的 Compose、部署助手、结果及恢复点保存在 `/opt/elder-rag-private/releases/source-<SHA前12位>-*/`。源码流程不切换数据、不重建资料、不修改原反馈目录；旧恢复点所引用的资源必须继续保留。
 
 ### 一次性配置 SSH
 
@@ -108,7 +110,7 @@ Get-Content "$HOME\.ssh\elder-rag-actions.pub" |
 
 配置完成后，向 `main` 推送一次提交，或在 GitHub 的 **Actions → Verify and deploy → Run workflow** 手动执行。Action 不会修改 Nginx、证书、域名或服务器上的 `data/`、`artifacts/`；它只更新应用代码和 Docker 容器。
 
-如果服务器上的部署目录不是 `/opt/elder-rag`，请先修改 workflow 顶部的 `DEPLOY_PATH`。服务器不需要能访问 GitHub，也不需要 Git checkout；Action 通过 SSH 上传本次提交的源码归档。部署用户需要有该目录的读写权限，并能无密码执行 `docker compose`。
+如果服务器上的部署目录不是 `/opt/elder-rag`，请先修改 workflow 顶部的 `DEPLOY_PATH`。服务器不需要能访问 GitHub，也不需要 Git checkout；Action 通过 SSH 上传本次提交的镜像。部署用户需要有该目录和私有发布目录的读写权限，并能执行 `docker load` 和 `docker compose`。前提是已有健康运行的私有组合，且部署目录 `.env` 有唯一显式 `COMPOSE_FILE`；它不负责第一次创建站点。
 
 ## 专用支线增表发布
 

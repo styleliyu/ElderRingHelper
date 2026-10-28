@@ -1,7 +1,9 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
-from elden_rag.application.search_projection import description_matches, description_has_subject_support
+from elden_rag.application.search_projection import (
+    description_matches, description_has_subject_support, description_coverage_scores, description_relation_matches,
+)
 from elden_rag.retrieval import FusedCandidate, QueryIntent, QueryPlanner, SearchRequest
 from elden_rag.retrieval.folding import fold_candidates
 from elden_rag.retrieval.mention import MentionResolver
@@ -89,6 +91,53 @@ def test_attacking_a_blocking_enemy_is_not_reducing_own_blocking_cost():
         'channel_diagnostics': {'vector': [{'vector_rank': 1}]}})
     rows = {'own': {'evidence_type': 'chunk', 'entity_ids': ['item'], 'text': '能提升对于防御敌人的精力伤害'}}
     assert not description_has_subject_support(plan, candidate, rows)
+
+
+def test_distinctive_description_clues_outrank_shared_colour_and_contextual_dialogue():
+    plan = planner().plan('用来替王族衣装改尺寸的银色针')
+    candidates = tuple(SimpleNamespace(entity_id=eid, evidence_ids=(eid,)) for eid in ('needle', 'spell', 'speaker'))
+    rows = {
+        'needle': {'evidence_type': 'chunk', 'entity_ids': ['needle'], 'content_type': 'item_description',
+                   'text': '以白银制成的缝衣针，能修改王族服装。'},
+        'spell': {'evidence_type': 'chunk', 'entity_ids': ['spell'], 'content_type': 'item_description',
+                  'text': '王族传承的祷告，施放银色光芒。'},
+        'speaker': {'evidence_type': 'chunk', 'entity_ids': ['speaker'], 'content_type': 'dialogue',
+                    'text': '您带来替王族衣装改尺寸的银色针了吗？'},
+    }
+    scores = description_coverage_scores(plan, candidates, rows, entities={})
+    assert scores['needle'] > scores['spell']
+    # Dialogue remains evidence about its speaker, without becoming the object.
+    assert scores['speaker'] > 0
+    assert scores['needle'] > scores['speaker']
+
+
+def test_description_coverage_does_not_pool_separate_passages_or_count_foreign_evidence():
+    plan = SimpleNamespace(diagnostics={'description_match_terms': ('蓝光', '红光')})
+    candidates = tuple(SimpleNamespace(entity_id=eid, evidence_ids=evidence) for eid,evidence in
+                       (('together', ('both',)), ('apart', ('blue', 'red', 'foreign'))))
+    rows = {key: {'evidence_type':'chunk', 'entity_ids':[owner], 'text':text} for key,owner,text in
+            (('both','together','同时发出蓝光和红光'),('blue','apart','只发出蓝光'),
+             ('red','apart','只发出红光'),('foreign','other','同时发出蓝光和红光'))}
+    scores = description_coverage_scores(plan, candidates, rows, entities={})
+    assert scores['together'] > scores['apart']
+    duplicate = SimpleNamespace(entity_id='copy', evidence_ids=('both',))
+    rows['both']['entity_ids'].append('copy')
+    repeated = description_coverage_scores(plan, (*candidates, duplicate), rows, entities={})
+    assert repeated['together'] == scores['together']
+    assert repeated['apart'] == scores['apart']
+
+
+def test_help_request_direction_and_conditional_rewards_are_not_interchangeable():
+    candidate = SimpleNamespace(entity_id='tool', evidence_ids=('own',))
+    def relation(query, text):
+        rows = {'own': {'evidence_type':'chunk','entity_ids':['tool'],'text':text}}
+        return description_relation_matches(planner().plan(query),candidate,rows)
+    query = '响应其他人的求救，接受召唤的工具'
+    assert relation(query, '收到其他世界的召唤请求时，能回应要求，接受召唤。')
+    assert not relation(query, '在自己遇袭时发出请求，召唤其他世界的帮手。')
+    query = '吃下后暂时让打倒敌人获得的卢恩变多的道具'
+    assert relation(query, '一定时间内，增加打倒敌人后获得的卢恩。')
+    assert not relation(query, '打倒人物时恢复血量，此物为入侵后获得的大卢恩幻影。')
 
 
 def test_described_weapon_uses_admitted_primary_but_explicit_form_and_numeric_search_remain_specific():
