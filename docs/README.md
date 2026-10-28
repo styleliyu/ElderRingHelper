@@ -6,7 +6,8 @@
 |---|---|
 | 现在做到了哪里 | [当前状态](project/CURRENT-STATE.md) |
 | 接下来有哪些方向 | [项目待办](project/BACKLOG.md) |
-| 本轮实现与剩余问题 | [描述检索执行记录](archive/changes/description-search-20261028/EXECUTION.md)；已推送并发布；检查结果、恢复点及外部访问／排序／长期性能限制见文末 |
+| 本轮实现与剩余问题 | [排序与运行接续](changes/search-serving-followup-20261028/EXECUTION.md)；已推送并自动发布，含公开浏览器、启动与内存观察、恢复过程和剩余限制 |
+| 此前描述检索交付 | [描述检索执行记录](archive/changes/description-search-20261028/EXECUTION.md)；保留条件组合、有限结果追加、文本补入和启动投影的决定与证据 |
 | 上一轮页面交付 | [页面、分类与词条展示交付记录](archive/changes/ui-execution-20261027/EXECUTION.md)；已验收、推送并发布，最终线上配对与恢复方式见 7.7 |
 
 ## 开发与运行
