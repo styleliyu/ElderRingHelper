@@ -99,3 +99,40 @@ def test_runtime_contract_rejects_a_degraded_dataset(monkeypatch):
     monkeypatch.setattr(deploy_source, 'request', request)
     with pytest.raises(ValueError, match='without degradation'):
         deploy_source.runtime_contract()
+
+
+def test_source_layer_rejects_runtime_changes_before_build_or_activation(tmp_path, monkeypatch):
+    monkeypatch.setattr(deploy_source, 'runtime_signature', lambda image: {'numpy': 'old' if image == 'runtime' else 'new'})
+    def unexpected(*args):
+        raise AssertionError('A dependency change must not build, replace, or activate a source layer')
+    monkeypatch.setattr(deploy_source.state, 'command', unexpected)
+    with pytest.raises(ValueError, match='separate runtime upgrade'):
+        deploy_source.source_layer(tmp_path, 'artifact', 'runtime', 'a' * 40)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_source_layer_uses_artifact_code_and_existing_runtime_without_touching_private_mounts(tmp_path, monkeypatch):
+    monkeypatch.setattr(deploy_source, 'runtime_signature', lambda image: {'python': 'same', 'packages': {'numpy': 'same'}})
+    calls = []
+    def command(*args):
+        calls.append(args)
+        if args[1] == 'create': return 'source-container'
+        if args[1] == 'cp':
+            target = Path(args[-1]) / ('elden_rag/interfaces/cli.py' if args[2].endswith('/src') else 'index.html')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('new artifact content', encoding='utf-8')
+        if args[1:3] == ('image', 'inspect'): return '[{"Id":"sha256:layer"}]'
+        return ''
+    monkeypatch.setattr(deploy_source.state, 'command', command)
+    def build(args, **kwargs):
+        calls.append(tuple(args))
+        dockerfile = (Path(args[-1]) / 'Dockerfile').read_text(encoding='utf-8')
+        assert dockerfile.startswith('FROM elden-rag:runtime-accepted\n')
+        assert 'RUN rm -rf /app/src /app/web/dist' in dockerfile
+        assert 'COPY --chown=app:app src/' in dockerfile and 'COPY --chown=app:app dist/' in dockerfile
+        assert '/app/data' not in dockerfile and '/app/artifacts' not in dockerfile
+        assert args[2:4] == ['--network', 'none']
+        return 0
+    monkeypatch.setattr(deploy_source.subprocess, 'call', build)
+    assert deploy_source.source_layer(tmp_path, 'artifact', 'sha256:accepted', 'a' * 40) == 'sha256:layer'
+    assert ('docker', 'rm', 'source-container') in calls

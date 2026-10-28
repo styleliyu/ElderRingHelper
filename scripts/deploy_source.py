@@ -61,6 +61,45 @@ def compose_for_image(snapshot, image):
     return compose
 
 
+def runtime_signature(image):
+    code = (
+        "import importlib.metadata as m,json,sys; "
+        "print(json.dumps({'python':sys.version,'packages':"
+        "{d.metadata['Name']:d.version for d in m.distributions()}},sort_keys=True))"
+    )
+    return json.loads(state.command("docker", "run", "--rm", "--network", "none", "--entrypoint", "python", image, "-c", code))
+
+
+def source_layer(root, artifact_image, runtime_image, revision):
+    """Keep the accepted OS/Python runtime; take only source and Web assets."""
+    if runtime_signature(artifact_image) != runtime_signature(runtime_image):
+        raise ValueError("Runtime dependencies changed; a separate runtime upgrade is required")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    context = Path(tempfile.mkdtemp(prefix="source-layer-" + revision[:12] + "-", dir=str(root)))
+    source = state.command("docker", "create", artifact_image)
+    try:
+        state.command("docker", "cp", source + ":/app/src", str(context / "src"))
+        state.command("docker", "cp", source + ":/app/web/dist", str(context / "dist"))
+    finally:
+        state.command("docker", "rm", source)
+    if not (context / "src/elden_rag/interfaces/cli.py").is_file() or not (context / "dist/index.html").is_file():
+        raise ValueError("Source image does not contain the application and built Web assets")
+    base = "elden-rag:runtime-" + runtime_image.split(":")[-1][:12]
+    state.command("docker", "image", "tag", runtime_image, base)
+    dockerfile = (
+        "FROM " + base + "\nUSER root\nRUN rm -rf /app/src /app/web/dist\n"
+        "COPY --chown=app:app src/ /app/src/\nCOPY --chown=app:app dist/ /app/web/dist/\n"
+        "USER app\nLABEL org.opencontainers.image.revision=" + revision + "\n"
+    )
+    (context / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+    tag = "elden-rag:source-layer-" + revision
+    with (context / "build.log").open("wb") as log:
+        result = subprocess.call(["docker", "build", "--network", "none", "-t", tag, str(context)], stdout=log, stderr=subprocess.STDOUT)
+    if result:
+        raise RuntimeError("Source-layer build failed; see " + str(context / "build.log"))
+    return json.loads(state.command("docker", "image", "inspect", tag))[0]["Id"]
+
+
 def check_runtime(container, compose, image, revision):
     service = compose["services"]["elden-rag"]
     if container["Image"] != image or container["Config"]["Labels"].get("org.opencontainers.image.revision") != revision:
@@ -129,7 +168,7 @@ def select_compose(env_file, compose_file):
     os.replace(str(temporary), str(env_file))
 
 
-def activate(root, workdir, image, revision):
+def activate(root, workdir, image, revision, source_artifact=None, runtime_base=None):
     os.chdir(str(workdir))
     original_env = (workdir / ".env").read_bytes()
     before = runtime_contract()
@@ -168,7 +207,8 @@ def activate(root, workdir, image, revision):
         select_compose(workdir / ".env", compose_file)
         state.accept(root, previous, revision)
         report = {"status": "published", "revision": revision, "image": image, "rollback": str(previous),
-                  "compose": str(compose_file), "datasets": after, "startup": startup, "first_requests": timings}
+                  "compose": str(compose_file), "datasets": after, "startup": startup, "first_requests": timings,
+                  "source_artifact": source_artifact, "runtime_base": runtime_base}
         state.write_json(candidate / "result.json", report)
         return report
     except BaseException:
@@ -201,7 +241,13 @@ def main():
     metadata = json.loads(state.command("docker", "image", "inspect", image))[0]
     if metadata["Config"].get("Labels", {}).get("org.opencontainers.image.revision") != args.revision:
         raise ValueError("Image revision differs from the requested source commit")
-    print(json.dumps(activate(args.root.resolve(), args.workdir.resolve(), metadata["Id"], args.revision)))
+    os.chdir(str(args.workdir.resolve()))
+    current = current_container(["docker", "compose"])
+    if current["State"].get("Health", {}).get("Status") != "healthy":
+        raise ValueError("The accepted runtime must be healthy before a source release")
+    image = source_layer(args.root.resolve(), metadata["Id"], current["Image"], args.revision)
+    print(json.dumps(activate(args.root.resolve(), args.workdir.resolve(), image, args.revision,
+                             source_artifact=metadata["Id"], runtime_base=current["Image"])))
 
 
 if __name__ == "__main__":

@@ -159,7 +159,7 @@ jobs:
             echo "DEPLOY_KNOWN_HOSTS_FILE=$known_hosts_file"
           } >> "$GITHUB_ENV"
 
-      - name: Build source-only application image
+      - name: Build source artifact image
         env:
           TARGET_SHA: ${{ github.sha }}
         run: |
@@ -191,7 +191,7 @@ jobs:
             "$DEPLOY_ARCHIVE" scripts/deploy_source.py scripts/deployment_state.py \
             "$DEPLOY_USER@$DEPLOY_HOST:$incoming/"
 
-      - name: Preserve private runtime, activate image, and check both datasets
+      - name: Preserve accepted runtime, activate source layer, and check datasets
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
