@@ -85,22 +85,13 @@ function renderResponse(
   target.setAttribute("aria-busy", "false");
   const corrections = response.weak_results.length > 0 && response.weak_results.every((result) => result.hit_channels?.includes("fuzzy"));
 
-  const meta = element("div", "result-meta");
-  const summary = element("div");
-  summary.append(
-    element("p", "eyebrow", "相关词条"),
-    element("h2", undefined, `本批 ${response.total} 条结果`),
-    element("p", "muted", response.result_scope ?? "本批有限排序结果，不代表全库命中总数。"),
-  );
-  const stateTag = element("span", "result-status", response.status === "ok" ? "检索完成" : response.status === "ambiguous" ? "存在歧义" : "未找到");
-  meta.append(summary, stateTag);
-  target.append(meta);
+  target.append(element("h2", undefined, "搜索结果"));
 
   if (response.status === "ambiguous" && !response.query_conditions?.issues?.length) {
     target.append(statusNotice("ambiguous", "查询存在多个合理解释", "请选择要查找的词条，或增加类型和地点筛选。"));
   }
   if (response.degraded_reason) {
-    target.append(statusNotice("degraded", "服务已降级但仍返回结果", "部分检索方式暂不可用，当前显示可用资料。"));
+    target.append(statusNotice("degraded", "部分资料暂时无法加载", "请稍后重新搜索。"));
   }
 
   if (response.groups.length === 0) {
@@ -126,8 +117,8 @@ function renderResponse(
   if (response.weak_results.length || response.weak_total > 0) {
     const weak = element("section", "weak-results");
     const heading = element("div", "result-group__heading");
-    heading.append(element("h2", undefined, corrections ? "你是否想找" : "可能相关"), element("span", "count-badge", String(response.weak_total)));
-    weak.append(heading, element("p", "muted", corrections ? "名称可能输入有误，以下是接近的现有名称，请确认后查看。" : "这些候选依据较弱，可能并非你要找的词条，请结合原文确认。"));
+    heading.append(element("h2", undefined, corrections ? "你是否想找" : "可能相关"));
+    weak.append(heading);
     const grid = element("ul", "catalog-results");
     for (const result of response.weak_results) grid.append(renderSearchResult(result));
     weak.append(grid);
@@ -137,14 +128,14 @@ function renderResponse(
   if (response.next_cursor) {
     const pagination = element("nav", "pagination");
     pagination.setAttribute("aria-label", "搜索结果分页");
-    const hint = element("p", "muted", "继续追加本次已排序的结果，前面顺序保持不变。" );
     const next = element("button", "button button--secondary", "查看更多");
     next.type = "button";
     next.addEventListener("click", () => nextPage(response.next_cursor as string));
-    pagination.append(hint, next);
+    pagination.append(next);
     target.append(pagination);
-  } else if (response.total || response.weak_total) target.append(element("p", "muted result-end", response.query_conditions?.retention_unavailable
-    ? "后续批次未保留，请缩小范围重新搜索。" : "本批结果已展示完；这不表示全库已经穷尽。"));
+  } else if (response.query_conditions?.retention_unavailable) {
+    target.append(element("p", "muted result-end", "请缩小范围重新搜索。"));
+  }
 }
 
 function mergeResponses(before: SearchResponse, after: SearchResponse): SearchResponse {

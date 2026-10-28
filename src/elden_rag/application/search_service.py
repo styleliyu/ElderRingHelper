@@ -171,7 +171,7 @@ class SearchResponse(_Model):
     degraded_reason: str | None = None
     ordered_result_ids: list[str] | None = None
     query_conditions: dict[str, Any] = Field(default_factory=dict)
-    result_scope: str = "本批有限排序结果，不代表全库命中总数。"
+    result_scope: str = "搜索结果"
 
 
 class EntityResponse(_Model):
@@ -573,7 +573,7 @@ class SearchService:
                            diagnostics={**plan.diagnostics, 'numeric_eligible_count': len(eligible)})
             if not eligible:
                 timing.end('configuration_filtering', configurations_started)
-                conditions['notices'] = ['未找到在同一配置上有完整数值资料且符合全部条件的词条；缺值按未知处理，不代表不存在。']
+                conditions['notices'] = ['没有符合全部条件的词条，请调整筛选条件。']
                 response = SearchResponse(build_id=self.build_id, status='no_results', request=self._request_dict(request),
                     query_plan=self._plan_dict(plan.as_dict()), query_conditions=conditions,
                     total=0, group_totals={}, groups=[], weak_total=0, weak_results=[])

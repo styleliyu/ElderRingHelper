@@ -31,8 +31,7 @@ export function mountQuestPlayer(root: HTMLElement, section: DetailSection, resp
     const shell = node("details"); shell.className = "detail-section quest-player"; shell.dataset.sectionKind = "questline";
     shell.open = root.querySelector<HTMLDetailsElement>("details")?.open ?? false;
     shell.append(node("summary", "角色支线 · 手动进度"));
-    shell.append(node("p", "进度由你手动确认，只保存在当前浏览器。这里不会读取游戏存档；候选步骤不保证游戏内已可触发。"));
-    shell.append(node("p", "提示保护仅覆盖本页支线流程与其依据；搜索、随机、关系及其他词条内容可能透露剧情。"));
+    shell.append(node("p", "手动记录支线进度，自动保存在当前浏览器。"));
     const controls = node("div"); controls.className = "quest-player-controls";
     controls.append(choice("本地记录槽", [["1", "记录 1"], ["2", "记录 2"], ["3", "记录 3"]], slot, value => {
       slot = value; store = createStore(); confirmingReset = false; draw("slot");

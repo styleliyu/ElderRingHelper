@@ -265,7 +265,7 @@ function renderChat(
   shell.append(element(
     "p",
     "chat-privacy",
-    "会话只保留在当前页面内存中；刷新页面即清空。每条问题独立检索，历史回答不会被当作新证据。",
+    "刷新页面会清空当前会话。",
   ));
   target.replaceChildren(shell);
   return () => {

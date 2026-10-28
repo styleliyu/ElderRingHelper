@@ -168,7 +168,7 @@ function equipmentGroup(parent: HTMLElement, title: string, value: Record<string
   for (const [key, amount] of mechanicEntries(value)) {
     const label = MECHANIC_LABELS[key];
     if (!label) continue;
-    const shown = amount == null ? "尚未核验" : `${truncate ? Math.floor(amount) : Number(amount.toFixed(3))}${unit}`;
+    const shown = amount == null ? "暂无数据" : `${truncate ? Math.floor(amount) : Number(amount.toFixed(3))}${unit}`;
     addDefinition(grid, label, shown);
   }
   group.append(element("h4", undefined, title), grid);
@@ -192,7 +192,7 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
     addDefinition(grid, "重量", stat.weight);
     if (section.kind === "equipment" && section.data?.equipment_type === "spirit_ash") {
       const cost = typeof stat.fp_cost === "number" && stat.fp_cost >= 0 ? stat.fp_cost : null;
-      addDefinition(grid, "专注消耗", cost ?? "尚未核验", cost === null ? "" : " FP");
+      addDefinition(grid, "专注消耗", cost ?? "暂无数据", cost === null ? "" : " FP");
     } else addDefinition(grid, "专注消耗", stat.fp_cost, " FP");
     addDefinition(grid, "精力消耗", stat.stamina_cost);
     if (grid.childElementCount) card.append(grid);
@@ -204,7 +204,7 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
         mechanicCount += equipmentGroup(card, "伤害减伤率", stat.damage_negation, "%");
         mechanicCount += equipmentGroup(card, "异常抗性", stat.resistances, " 点");
         const poise = element("dl", "detail-stat-grid");
-        addDefinition(poise, "强韧度", stat.poise ?? "尚未核验");
+        addDefinition(poise, "强韧度", stat.poise ?? "暂无数据");
         card.append(poise);
         card.append(element("p", "muted", "防具不适用武器强化与质变条件。"));
       } else {
@@ -213,7 +213,7 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
         mechanicCount += equipmentGroup(card, "能力补正系数", stat.scaling_coefficients);
         mechanicCount += equipmentGroup(card, "防御减伤率", stat.guard_absorption, "%");
         const guard = element("dl", "detail-stat-grid");
-        addDefinition(guard, "防御强度", stat.guard_boost == null ? "尚未核验" : Math.floor(stat.guard_boost));
+        addDefinition(guard, "防御强度", stat.guard_boost == null ? "暂无数据" : Math.floor(stat.guard_boost));
         card.append(guard);
         const buildup = { ...stat.status_buildup } as Record<string, number | null>;
         for (const field of stat.not_applicable_fields ?? []) {
@@ -530,7 +530,7 @@ function renderSkillCard(item: SkillRecord, badge?: string): HTMLElement {
     const reference = element("details", "skill-reference");
     reference.append(element("summary", undefined, "参考战斗数值（玩家整理）"));
     const first = item.reference_values[0]!;
-    reference.append(element("p", "muted", `版本 ${first.game_version} · 来源：${first.source_credit} · 仅供对照，不参与检索或问答`));
+    reference.append(element("p", "muted", `版本 ${first.game_version} · 来源：${first.source_credit}`));
     for (const row of item.reference_values) {
       const grid = element("dl", "detail-stat-grid");
       addDefinition(grid, "动作阶段", row.action_label);
@@ -573,7 +573,7 @@ function skill(section: DetailSection, entry: EntryIdentity): HTMLElement {
       const candidates = element("section", "skill-candidates");
       candidates.append(
         element("h3", undefined, `兼容候选（${replacements.length}）`),
-        element("p", "muted", "以下战技可替换默认槽位；候选不表示已经同时装备。"),
+        element("p", "muted", "可替换默认槽位的战技"),
       );
       const list = element("div", "skill-list");
       for (const item of replacements) list.append(renderSkillCard(item, "可替换候选"));
@@ -866,7 +866,6 @@ function enemy(section: DetailSection): HTMLElement {
   }
   const stats = Array.isArray(section.data.stats) ? section.data.stats as EnemyStat[] : [];
   if (!stats.length) return shell;
-  shell.append(element("p", "muted", "基础参考值。区域、周目、联机、战斗中效果与异常重复触发尚未核验，不能作为最终实战数值。"));
   const phaseLabels: Record<string, string> = {
     boss_phase_1: "第一阶段", boss_phase_2: "第二阶段", beast_clergyman: "野兽祭司",
     black_blade: "黑剑", blade_of_miquella: "第一阶段 · 米凯拉的锋刃", goddess_of_rot: "第二阶段 · 腐败女神",
@@ -877,8 +876,8 @@ function enemy(section: DetailSection): HTMLElement {
   const show = (stat: EnemyStat): void => {
     const card = element("article", "mechanic-card");
     const grid = element("dl", "detail-stat-grid");
-    addDefinition(grid, stat.hp_shared ? "共用血量基础值" : "基础血量", stat.hp ?? "尚未核验", stat.hp === null ? "" : " HP");
-    addDefinition(grid, "基础架势", stat.stance ?? "尚未核验", stat.stance === null ? "" : " 点");
+    addDefinition(grid, stat.hp_shared ? "共用血量基础值" : "基础血量", stat.hp ?? "暂无数据", stat.hp === null ? "" : " HP");
+    addDefinition(grid, "基础架势", stat.stance ?? "暂无数据", stat.stance === null ? "" : " 点");
     card.append(grid);
     if (stat.hp_shared) card.append(element("p", "muted", "两个阶段共用血条，此值不是进入该阶段时的剩余血量。"));
     equipmentGroup(card, "伤害减伤", stat.damage_negation, "%");
@@ -887,7 +886,7 @@ function enemy(section: DetailSection): HTMLElement {
     const thresholds = element("dl", "detail-stat-grid");
     for (const [key, value] of Object.entries(stat.resistances)) {
       if (!MECHANIC_LABELS[key]) continue;
-      const shown = value.state === "immune" ? "免疫" : value.state === "unknown" || value.threshold === null ? "尚未核验" : `${value.threshold} 点`;
+      const shown = value.state === "immune" ? "免疫" : value.state === "unknown" || value.threshold === null ? "暂无数据" : `${value.threshold} 点`;
       addDefinition(thresholds, MECHANIC_LABELS[key], shown);
     }
     resistance.append(thresholds, element("p", "muted", "数值 999 保留为阈值；免疫状态需要单独依据。"));
@@ -1018,7 +1017,7 @@ export function renderSameNameConfigurations(peers: SameNameConfiguration[], sel
   const panel = element("details", "same-name-configurations");
   panel.open = true;
   panel.append(element("summary", undefined, `同名装备配置（${peers.length}）`),
-    element("p", "muted", "以下记录名称相同、参数不同；是否为同一装备的不同形态尚未核验。"));
+    element("p", "muted", "同名的其他记录"));
   const list = element("ul", "configuration-peers");
   for (const peer of peers) {
     const item = element("li");

@@ -136,6 +136,11 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
     text = re.sub(rf'({_FIELDS})\s*({_NUMBER})\s*(以下|以内|以上)',
                   lambda m: m[1] + ('不低于' if m[3]=='以上' else '不超过') + m[2], text)
     text = text.replace('不能大于', '不大于').replace('不能小于', '不小于')
+    # A-not-A questions ask whether something exists/can happen; their middle
+    # negative syllable is not an exclusion. Keep offsets for condition spans.
+    for question, affirmative in (("有没有", "有"), ("能不能", "能"), ("可不可以", "可以"),
+                                  ("会不会", "会"), ("是不是", "是")):
+        text = text.replace(question, affirmative.ljust(len(question)))
     matches = sorted([*list(_COMPARISON.finditer(text)), *list(_EXCLUSION.finditer(text))], key=lambda m: m.start())
     applied, issues, parsed = [], [], []
     masked = list(text)
@@ -226,7 +231,7 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
     if spans and re.search(r'或者|或是|或', text[:spans[0][0]] + text[spans[-1][1]:]):
         issues.append('“或者”的另一分支暂不能作为明确条件核对，尚未执行；可撤销自动条件后按完整描述搜索。')
     if any(p.operator == 'not_gt' for _, _, p in parsed):
-        notices.append('排除已知带有该积累的配置；数值未知仍可能保留，不代表确认没有。')
+        notices.append('包含数值未知的配置。')
     for left, right in zip(spans, spans[1:]):
         for connector in re.finditer(r'并且|而且|同时|或者|或是|并|且|或|和|与|及|[()（）]', text[left[1]:right[0]]):
             start, end = left[1]+connector.start(), left[1]+connector.end()

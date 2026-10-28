@@ -230,7 +230,7 @@ function renderSettings(
   shell.append(summary, form, element(
     "p",
     "settings-privacy",
-    "该设置仅对当前 local-full 本机服务进程有效。第三方回答仍会经过本地证据引用校验。",
+    "设置对当前服务生效。",
   ));
   target.replaceChildren(shell);
 }
