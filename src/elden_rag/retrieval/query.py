@@ -31,6 +31,10 @@ def description_text(value: str) -> str:
         value += ' 返回赐福'
     value = re.sub(r'治愈中毒|解除中毒|解毒', '解除中毒', value)
     value = re.sub(r'恢复专注(?!值)', '恢复专注值', value)
+    value = re.sub(r'防摔死|摔不死', '防止落下死亡', value)
+    value = re.sub(r'摔下去(?:老是|总是|就)?死', '落下死亡', value)
+    value = re.sub(r'(?:摔落|坠落)(?!攻击)|摔下去', '落下', value)
+    value = value.replace('摔死', '落下死亡').replace('救不了', '无法避免')
     for phrase, replacement in {
         "生命条": "血量", "回蓝": "恢复专注值", "蓝量": "专注值",
         "回血": "恢复血量", "处决": "致命一击", "慢慢": "缓慢",

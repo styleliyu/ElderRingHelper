@@ -617,7 +617,8 @@ class QueryPlanner:
             return not any(target.endswith(normalize_user_query(term)) for term in properties)
         # Interrogatives, personal/reflexive pronouns and sentence terminators
         # also establish clause syntax without recognizing a particular name.
-        clause = relative_clause or bool(re.search(r"什么|怎样|为何|自己|我们|你们|他们|她们|不要|[。！？]|[吗呢][?？]?$", query)) or bool(
+        effect_clause = bool(re.search(r'(?:能|能够|可以|会)(?:消除|造成|恢复|制造|发出|增加|减少|减轻|提高|降低|避免|防止|召唤|变成|返回)', query))
+        clause = relative_clause or effect_clause or bool(re.search(r"什么|怎样|为何|自己|我们|你们|他们|她们|不要|[。！？]|[吗呢][?？]?$", query)) or bool(
             re.search(r"(?:不是|并非).+而是", query)
         )
         if not clause or re.search(r"[a-z]", query):

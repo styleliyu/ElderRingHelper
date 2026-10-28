@@ -998,11 +998,14 @@ class ReadOnlyRepository:
         parameters.append(limit)
         projection = getattr(self, '_serving_reads', None)
         projected = projection is not None and projection.kind == 'rag'
-        chunk_columns = 'c.chunk_id' if projected else 'c.*'
+        if projected:
+            return self._ranked_fts_rows(match_query, limit=limit, entity_types=entity_types,
+                                         content_scope=content_scope, entity_ids=entity_ids,
+                                         allowed_entity_ids=allowed_entity_ids)
         try:
             rows = self._connection.execute(
                 f"""
-                SELECT {chunk_columns},
+                SELECT c.*,
                        e.entity_id AS matched_entity_id,
                        e.entity_type AS matched_entity_type,
                        e.is_dlc AS matched_entity_is_dlc,
@@ -1025,11 +1028,8 @@ class ReadOnlyRepository:
         except sqlite3.Error as exc:
             raise ValueError(f"invalid FTS query: {exc}") from exc
         result: list[dict[str, Any]] = []
-        chunks = projection.chunk_rows({row['chunk_id'] for row in rows}) if projected else {}
         for row in rows:
-            if projected and row['chunk_id'] not in chunks:
-                raise RepositoryVersionError('Serving read projection is missing a selected chunk')
-            values = dict(chunks[row['chunk_id']]) if projected else self._decode_row("chunks", row)
+            values = self._decode_row("chunks", row)
             values["matched_entity_id"] = row["matched_entity_id"]
             values["matched_entity_type"] = row["matched_entity_type"]
             values["matched_entity_is_dlc"] = row["matched_entity_is_dlc"]
@@ -1038,6 +1038,61 @@ class ReadOnlyRepository:
             values["bm25_score"] = float(row["bm25_score"])
             result.append(values)
         return tuple(result)
+
+    def _ranked_fts_rows(self, match_query: str, *, limit: int, entity_types: tuple[str, ...],
+                         content_scope: str, entity_ids: tuple[str, ...],
+                         allowed_entity_ids: frozenset[str] | None) -> tuple[dict[str, Any], ...]:
+        projection = self._serving_reads
+        # Let FTS5 order its compact matches. Read all ties at the boundary,
+        # then apply the existing chunk/entity tie breakers and row budget.
+        # Scopes filter linked entities before counting towards that budget.
+        cursor = None
+        selected = []
+        boundary = None
+        try:
+            cursor = self._connection.execute(
+                "SELECT rowid,rank FROM chunks_fts WHERE chunks_fts MATCH ? AND rank MATCH 'bm25()' ORDER BY rank",
+                (match_query,))
+            done = False
+            while not done:
+                batch = cursor.fetchmany(128)
+                if not batch:
+                    break
+                links = projection.fts_links([row[0] for row in batch],entity_types=entity_types,
+                    content_scope=content_scope,entity_ids=entity_ids,allowed_entity_ids=allowed_entity_ids,
+                    public_only=self.public_only)
+                for rowid,score in batch:
+                    if boundary is not None and score>boundary:
+                        done = True
+                        break
+                    for link in links.get(rowid,()):
+                        selected.append({**link,'bm25_score':float(score)})
+                    if boundary is None and len(selected)>=limit:
+                        boundary = score
+        except sqlite3.Error as exc:
+            raise ValueError(f'invalid FTS query: {exc}') from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+        selected.sort(key=lambda row:(row['bm25_score'],row['chunk_id'],row['entity_id'] or ''))
+        selected = selected[:limit]
+        chunks = projection.chunk_rows({row['chunk_id'] for row in selected})
+        result = []
+        for row in selected:
+            if row['chunk_id'] not in chunks:
+                raise RepositoryVersionError('Serving read projection is missing a selected chunk')
+            result.append({**chunks[row['chunk_id']], 'matched_entity_id':row['entity_id'],
+                           'matched_entity_type':row['entity_type'],'matched_entity_is_dlc':row['is_dlc'],
+                           'matched_link_method':row['method'],'matched_value':row['matched_value'],
+                           'bm25_score':row['bm25_score']})
+        return tuple(result)
+
+    def ranked_chunk_evidence(self, entities: dict[str, Any], **kwargs: Any
+                              ) -> tuple[dict[str, tuple[str, ...]], dict[str, dict[str, Any]]] | None:
+        projection = getattr(self, '_serving_reads', None)
+        if projection is None or projection.kind!='rag':
+            return None
+        return projection.ranked_evidence(entities,public_only=self.public_only,**kwargs)
 
     @staticmethod
     def _entity_scope_sql(

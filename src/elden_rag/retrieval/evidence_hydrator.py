@@ -312,6 +312,9 @@ class EvidenceHydrator:
             timing_sink=hydration_timings if collect_timings else None,
             evidence_rows=prefetched_rows,
             cached_entity_ids=frozenset(entity_ids)-uncached_entities,
+            query_terms=_EVIDENCE_TOKENIZER.query_terms(str(getattr(plan,'normalized_query',''))),
+            supplied={candidate.entity_id:candidate.evidence_ids for candidate in values},
+            ranked_selection=not any(_required_relation_ids(candidate,contract=selected_contract) for candidate in values),
         )
         evidence_ids = tuple(
             dict.fromkeys(
@@ -319,7 +322,7 @@ class EvidenceHydrator:
                 for candidate,cache_key in zip(values,cache_keys)
                 for evidence_id in (
                     *_required_relation_ids(candidate, contract=selected_contract),
-                    *candidate.evidence_ids,
+                    *(candidate.evidence_ids if not diagnostics.get('ranked_chunk_selection') else ()),
                     *(cached_values[cache_key] or ()),
                     *supplemental.get(candidate.entity_id, ()),
                 )
@@ -455,6 +458,9 @@ class EvidenceHydrator:
         timing_sink: MutableMapping[str, float] | None = None,
         evidence_rows: MutableMapping[str, Mapping[str, Any]] | None = None,
         cached_entity_ids: frozenset[str] = frozenset(),
+        query_terms: Sequence[str] = (),
+        supplied: Mapping[str, Sequence[str]] | None = None,
+        ranked_selection: bool = True,
     ) -> tuple[
         dict[str, Mapping[str, Any]],
         dict[str, tuple[str, ...]],
@@ -502,6 +508,21 @@ class EvidenceHydrator:
         ids = tuple(eid for eid in ids if eid not in cached_entity_ids)
         supplemental: dict[str, list[str]] = {entity_id: [] for entity_id in ids}
         allowed = set(contract.evidence_types)
+        ranked = getattr(self.repository,'ranked_chunk_evidence',None)
+        chunk_only = allowed <= {*_CHUNK_EVIDENCE_TYPES.values(),'alias'}
+        if ids and ranked_selection and chunk_only and not contract.required_relationship_ids and contract.relationship_mode=='none' and callable(ranked):
+            result = ranked({eid:entities[eid] for eid in ids if eid in entities},
+                            query_terms=query_terms,supplied=dict(supplied or {}),
+                            content_types=frozenset(key for key,value in _CHUNK_EVIDENCE_TYPES.items() if value in allowed),
+                            source_required=contract.source_required,limit=max(contract.minimum_evidence_count,3))
+            if result is not None:
+                selected,rows = result
+                if evidence_rows is not None:
+                    evidence_rows.update(rows)
+                diagnostics.update(ranked_chunk_selection=True,chunk_batch_calls=1,rows_read=len({row['chunk_id'] for row in rows.values()}))
+                if timing_sink is not None:
+                    timing_sink['supplemental_id_prefetch'] = max(0.0,(time.perf_counter()-supplemental_started)*1000.0)
+                return entities,selected,diagnostics
 
         def add_rows(
             values: Mapping[str, Iterable[Mapping[str, Any]]] | None,

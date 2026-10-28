@@ -68,6 +68,31 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
         (r'拟态成.{0,12}物体', r'拟态成|化为.{0,12}物体|变成.{0,12}物体'),
     )
     owned = _description_texts(candidate, rows, entity, include_dialogue=False, descriptions_only=True)
+    damage = re.search(r'(?:造成|产生|施加|给予)(火|雷|魔力|圣|物理)(?:属性)?伤害',purpose_query)
+    if damage:
+        element = re.escape(damage[1])
+        english = {'火':'fire','雷':'lightning','魔力':'magic','圣':'holy','物理':'physical'}[damage[1]]
+        effect = rf'(?:造成|产生|施加|给予)[^。;；\n]{{0,24}}{element}(?:属性)?伤害|(?:deal|inflict|cause)\w*.{{0,24}}{english} damage'
+        if not any(not re.search(r'无法|不能|不会|不造成|不产生|提升|提高|增加|强化|boost|increase',text[max(0,m.start()-12):m.start()])
+                   for text in owned for m in re.finditer(effect,text)):
+            return False
+    if (re.search(r'落下|高处.{0,8}落|高空.{0,8}落', purpose_query)
+            and re.search(r'减少|减轻|降低|免除|免疫|不受|防止|避免|死亡|救|保命',purpose_query)):
+        fall_texts = tuple(text for text in owned if re.search(r'落下|落地|fall damage|high fall', text))
+        # Damage immunity and protection from lethal falls are different
+        # capabilities. A limitation in the question must not become a goal.
+        prevent_death = r'(?:避免|防止|豁免|免于|免疫)[^。;；\n]{0,24}死亡|(?:不会|不再)[^，,。;；\n]{0,8}死亡'
+        def positive_death_claim(text):
+            return any(not re.search(r'无法|不能|不会|不(?:能)?可|不代表', text[max(0,m.start()-6):m.start()])
+                       for m in re.finditer(prevent_death, text))
+        wants_death_protection = positive_death_claim(purpose_query) or bool(re.search(r'死亡.{0,16}(?:救|保命)|(?:救命|保命)',purpose_query))
+        if wants_death_protection:
+            if not any(positive_death_claim(text) for text in fall_texts):
+                return False
+            if any(re.search(r'(?:无法|不能|不会|不(?:能)?可)(?:避免|防止|豁免).{0,32}死亡|does not prevent death', text, re.S) for text in fall_texts):
+                return False
+        elif not any(re.search(r'(?:不受(?:到)?|免(?:于|疫|除)|减少|减轻|降低).{0,20}(?:损伤|伤害)|(?:immune|immunity).{0,16}fall damage', text) for text in fall_texts):
+            return False
     for wanted, support in actions:
         if re.search(wanted, purpose_query) and not any(re.search(support, text) for text in owned):
             return False

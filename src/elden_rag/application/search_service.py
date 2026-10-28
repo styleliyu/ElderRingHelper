@@ -548,7 +548,7 @@ class SearchService:
             unknown_branches = [i for i, branch in enumerate(branches) if all(p.operator == 'not_gt' for p in branch)]
             if unknown_branches and not request.numeric_conditions and plan.filters.stat_min is None and plan.filters.stat_max is None:
                 recorded = self.repository.entity_ids_with_stats(allowed_stat_contexts(plan.stat_context))
-                for eid in self.retrievers['structured'].eligible_entity_ids(plan.request) - recorded:
+                for eid in sorted(self.retrievers['structured'].eligible_entity_ids(plan.request) - recorded):
                     matching_configurations[eid] = ({'stat_id': None, 'context': 'unknown', 'branches': unknown_branches,
                                                     'values': {}, 'unknown': True},)
             detail_matcher = getattr(self.quest_projection_repository, 'matching_equipment_configurations', None)
@@ -598,13 +598,13 @@ class SearchService:
         numeric_only = bool(branches or request.numeric_conditions) and only_condition_target(str(conditions.get('description') or '')) and not plan.entity_anchor_ids and not plan.form_anchor_ids
         if numeric_only:
             identities = defaultdict(list)
-            for eid in matching_configurations:
+            for eid in sorted(matching_configurations):
                 metadata = self.retrievers['structured'].entity_metadata(eid)
                 identities[metadata.get('identity_id') or eid].append(eid)
             selected_members = list(identities.values())[:retained_limit]
             load_equipment_configurations({eid for members in selected_members for eid in members})
             for members in selected_members:
-                eid = min(members, key=lambda member: not self.retrievers['structured'].entity_metadata(member).get('identity_primary'))
+                eid = min(members, key=lambda member: (not self.retrievers['structured'].entity_metadata(member).get('identity_primary'), member))
                 own_configs = matching_configurations[eid]
                 configs = tuple(dict(row, entity_id=member,
                     entity_name=self.retrievers['structured'].entity_metadata(member).get('name_zh'))
