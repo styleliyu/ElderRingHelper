@@ -6,7 +6,8 @@
 |---|---|
 | 现在做到了哪里 | [当前状态](project/CURRENT-STATE.md) |
 | 接下来有哪些方向 | [项目待办](project/BACKLOG.md) |
-| 本轮实现与剩余问题 | [排序与运行接续](changes/search-serving-followup-20261028/EXECUTION.md)；已推送并自动发布，含公开浏览器、启动与内存观察、恢复过程和剩余限制 |
+| 本轮实现与剩余问题 | [自然条件与用途排序](changes/natural-search-20261028/EXECUTION.md)；已推送并发布，含口语组合、分组切换、有据否定、说明与实际道具区分；按用户要求不跑回归 |
+| 此前排序与运行接续 | [运行记录](changes/search-serving-followup-20261028/EXECUTION.md)；保留自动发布、公开浏览器、启动与内存观察和恢复过程 |
 | 此前描述检索交付 | [描述检索执行记录](archive/changes/description-search-20261028/EXECUTION.md)；保留条件组合、有限结果追加、文本补入和启动投影的决定与证据 |
 | 上一轮页面交付 | [页面、分类与词条展示交付记录](archive/changes/ui-execution-20261027/EXECUTION.md)；已验收、推送并发布，最终线上配对与恢复方式见 7.7 |
 
