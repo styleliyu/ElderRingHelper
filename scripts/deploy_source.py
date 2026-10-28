@@ -121,10 +121,14 @@ def check_runtime(container, compose, image, revision):
 
 def wait_for_ui(prefix, started):
     deadline = time.monotonic() + 180
+    container = current_container(prefix)
+    if container["State"]["Status"] in ("exited", "dead"):
+        raise RuntimeError("New application exited during startup")
+    # Repeated Docker CLI launches compete with cold model/index reads on
+    # the small host. Keep the container identity and poll the actual HTTP
+    # endpoint; inspect process state only periodically while it is starting.
+    next_state_check = time.monotonic() + 10
     while time.monotonic() < deadline:
-        container = current_container(prefix)
-        if container["State"]["Status"] in ("exited", "dead"):
-            raise RuntimeError("New application exited during startup")
         try:
             with urllib.request.urlopen(BASE + "/ui/", timeout=1) as response:
                 if response.status == 200:
@@ -136,7 +140,12 @@ def wait_for_ui(prefix, started):
                             "container_started_to_ui_ms": round((first_ui - process_started) * 1000, 1)}
         except (OSError, urllib.error.URLError):
             pass
-        time.sleep(0.2)
+        if time.monotonic() >= next_state_check:
+            container = json.loads(state.command("docker", "inspect", container["Id"]))[0]
+            if container["State"]["Status"] in ("exited", "dead"):
+                raise RuntimeError("New application exited during startup")
+            next_state_check = time.monotonic() + 10
+        time.sleep(1)
     raise RuntimeError("New application did not serve its homepage within 180 seconds")
 
 

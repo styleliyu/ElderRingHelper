@@ -136,3 +136,44 @@ def test_source_layer_uses_artifact_code_and_existing_runtime_without_touching_p
     monkeypatch.setattr(deploy_source.subprocess, 'call', build)
     assert deploy_source.source_layer(tmp_path, 'artifact', 'sha256:accepted', 'a' * 40) == 'sha256:layer'
     assert ('docker', 'rm', 'source-container') in calls
+
+
+def test_startup_wait_checks_http_without_launching_docker_for_each_request(monkeypatch):
+    elapsed = [0.0]
+    monkeypatch.setattr(deploy_source.time, 'monotonic', lambda: elapsed[0])
+    monkeypatch.setattr(deploy_source.time, 'sleep', lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds))
+    containers = []
+    def current(prefix):
+        containers.append(prefix)
+        return {'Id': 'starting', 'State': {'Status': 'running', 'StartedAt': '2026-10-28T00:00:00.123456789Z'}}
+    monkeypatch.setattr(deploy_source, 'current_container', current)
+    def unexpected(*args):
+        raise AssertionError('Docker inspection is unnecessary during these first HTTP attempts')
+    monkeypatch.setattr(deploy_source.state, 'command', unexpected)
+    class Ready:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+    def open_url(*args, **kwargs):
+        if elapsed[0] < 4:
+            raise deploy_source.urllib.error.URLError('connection refused during startup')
+        return Ready()
+    monkeypatch.setattr(deploy_source.urllib.request, 'urlopen', open_url)
+    measured = deploy_source.wait_for_ui(['docker', 'compose'], 0)
+    assert measured['compose_up_to_ui_ms'] == 4000
+    assert len(containers) == 1
+
+
+def test_startup_wait_retains_180_second_limit_when_http_never_becomes_ready(monkeypatch):
+    elapsed = [0.0]
+    monkeypatch.setattr(deploy_source.time, 'monotonic', lambda: elapsed[0])
+    monkeypatch.setattr(deploy_source.time, 'sleep', lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds))
+    container = {'Id': 'starting', 'State': {'Status': 'running'}}
+    monkeypatch.setattr(deploy_source, 'current_container', lambda *args: container)
+    monkeypatch.setattr(deploy_source.state, 'command', lambda *args: json.dumps([container]))
+    def unavailable(*args, **kwargs):
+        raise deploy_source.urllib.error.URLError('connection refused')
+    monkeypatch.setattr(deploy_source.urllib.request, 'urlopen', unavailable)
+    with pytest.raises(RuntimeError, match='within 180 seconds'):
+        deploy_source.wait_for_ui(['docker', 'compose'], 0)
+    assert elapsed[0] == 180
