@@ -18,4 +18,10 @@
 
 其余真实问题仍存在：增加携带法术未召回；解毒问句中的boss把类型带到敌人；口语伪装、返赐福等结果不理想。用新问句暴露问题，不把现有排序当作正确答案，不增加物品ID特例。问句修复后的线上结果另记，不与此前拦截造成的快速返回混算。
 
-前端静态资源构建成功；源码差异检查无格式错误。未运行 pytest、Vitest、回归或 CI。发布与直接页面观察完成后补记。
+前端静态资源构建成功；源码差异检查无格式错误。未运行 pytest、Vitest、回归或 CI。
+
+## 已发布
+
+源码已推送 main 并部署，线上 revision `b8edcfae3d2f3751b032c7676b1d3901034b7507`；保留运行时、资料、四份加速索引及反馈挂载。两套数据均 ready、Hybrid，无降级。镜像 `sha256:217276723c6a8ede9afc718061fb88ee1f08de817965688765bd1953d2e15875`；Compose `/opt/elder-rag-private/releases/source-b8edcfae3d2f-095znsgu/compose.json`，恢复点 `/opt/elder-rag-private/releases/release-ye43935i`。
+
+公开HTTPS Edge实际页面观察：“短剑”按同一目录列表行展示，旧标题／徽标／页尾套话已消失；“有没有让脚步没声的东西”不再被拦截，返回刺客步法、柔软棉花等结果，仍有无关候选，不宣称排序已全面修复。本次只是修正问句误判与页面整理，未宣称描述长尾耗时解决。原始页面记录 `artifacts/rag/description-natural-20261028/browser.json`。
