@@ -8,17 +8,13 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import threading
 
+from elden_rag.application.serving_projection import prepare_catalog, prepare_search
 from elden_rag.domain.p0 import Entity, TextDocument
 from elden_rag.ingest.convergence import ConvergenceDetailBuilder, normalize, save_json
 from elden_rag.ingest.chunking import ChunkBuilder, ChunkingConfig, write_build
 from elden_rag.ingest.entity_linking import EntityLinker, write_link_build
 from elden_rag.ingest.relation_candidates import build_relation_candidates, write_relation_candidates
 from elden_rag.storage.sqlite_builder import SQLiteBuilder
-
-if __name__ == '__main__' and not __package__:
-    from prepare_serving_catalog import prepare, prepare_search
-else:
-    from scripts.prepare_serving_catalog import prepare, prepare_search
 
 
 def build(raw: Path, output: Path, project: Path, *, resume: bool = False) -> None:
@@ -43,7 +39,7 @@ def build(raw: Path, output: Path, project: Path, *, resume: bool = False) -> No
         param_root=raw / "decoded/regulation-bin", source_manifest_path=output / "source-manifest.json",
         enrichment_path=output / "data/normalized/enrichments.json")
     detail = builder.build()
-    prepare(output / 'detail', detail=True)
+    prepare_catalog(output / 'detail', detail=True)
     prepare_search(output / 'rag')
     save_json(output / "mechanical-gaps.json", builder.detail_importer.gaps)
     save_json(output / "dataset.json", {"dataset_id": "convergence", "version": "canonical-20261025",
