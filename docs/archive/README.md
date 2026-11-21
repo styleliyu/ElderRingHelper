@@ -8,6 +8,7 @@
 
 | 版本或阶段 | 要找的范围与记录 |
 |---|---|
+| v0.2.0 · 2026-11-21 | [全站 UI、收藏与对比、描述检索和资料批次](releases/v0.2.0/PLAN.md)（已上线，应用 `602d42e`） |
 | 2026-10-28 · 描述检索与线上优化 | [描述检索、条件组合与结果追加](releases/2026-10-28-search/description-search-20261028/EXECUTION.md)、[排序与运行接续](releases/2026-10-28-search/search-serving-followup-20261028/EXECUTION.md)、[自然条件与用途排序](releases/2026-10-28-search/natural-search-20261028/EXECUTION.md)、[读取加速](releases/2026-10-28-search/search-read-latency-20261028/EXECUTION.md)、[描述排查与页面整理](releases/2026-10-28-search/description-natural-20261028/EXECUTION.md)、[口语修正](releases/2026-10-28-search/description-natural-20261028/FOLLOWUP.md)、[最终描述补丁与发布](releases/2026-10-28-search/description-followup-20261028/EXECUTION.md)（应用 `5f17e31`） |
 | 2026-10-27 · 全站页面与分类整理 | [页面、分类、去重设计与交付记录](changes/ui-execution-20261027/EXECUTION.md)，线上组合与恢复记录见 7.7 |
 | 2026-10-26 · 法魂导入与网站初版 | [法魂实施记录](changes/convergence-import/IMPLEMENTATION.md)、[初版发布、反馈与首次访问](changes/convergence-import/SEARCH-FEEDBACK-20261026.md) |

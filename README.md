@@ -2,7 +2,7 @@
 
 面向《艾尔登法环》的本地知识检索与证据问答项目，包含数据构建、完整目录、关键词与混合检索、类型化词条、人物与支线资料、Web、REST、CLI 和只读 MCP 接入。
 
-[项目总览](docs/project/OVERVIEW.md) · [当前状态](docs/project/CURRENT-STATE.md) · [下一版计划](docs/releases/v0.2.0/PLAN.md) · [文档导航](docs/README.md)
+[项目总览](docs/project/OVERVIEW.md) · [当前状态](docs/project/CURRENT-STATE.md) · [v0.2.0 交付](docs/archive/releases/v0.2.0/PLAN.md) · [文档导航](docs/README.md)
 
 玩家可以切换原版／法魂资料，浏览目录、按范围检索、查看词条详情和图片，也可以随机探索或提交反馈。项目长期方向和各模块职责见项目总览，具体交付和已知限制见当前状态。
 
