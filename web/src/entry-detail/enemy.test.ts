@@ -21,8 +21,10 @@ describe("enemy details", () => {
     expect(node.textContent).toContain("80 点");
     expect(node.textContent).toContain("999 点");
     expect(node.textContent).toContain("免疫");
-    expect(node.textContent).toContain("尚未核验");
-    expect(node.textContent).toContain("不能作为最终实战数值");
+    expect(node.textContent).toContain("火暂无数据");
+    expect(node.textContent).toContain("发狂暂无数据");
+    expect(node.textContent).toContain("基础异常抗性阈值");
+    expect(node.textContent).toContain("数值 999 保留为阈值");
     expect(node.textContent).not.toMatch(/npc:123|m15_00|boss_phase_1/);
     const labels = [...node.querySelectorAll("dt")].map(label => label.textContent);
     for (const removed of ["词条形态", "周目", "联机", "区域"]) expect(labels).not.toContain(removed);

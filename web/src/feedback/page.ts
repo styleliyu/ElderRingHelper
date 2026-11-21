@@ -1,7 +1,7 @@
 import type { ApiClient } from "../api/client";
 import { mountFeedbackForm } from "./form";
 
-export function mountFeedbackPage(root: HTMLElement, api: ApiClient): () => void {
+export function mountFeedbackPage(root: HTMLElement, api: ApiClient, searchLink?: string): () => void {
   const controller = new AbortController();
   let disposed = false;
   let disposeForm: (() => void) | undefined;
@@ -18,6 +18,7 @@ export function mountFeedbackPage(root: HTMLElement, api: ApiClient): () => void
     root.append(context);
     disposeForm = mountFeedbackForm(root, {
       site: true,
+      initialReference: searchLink,
       makePayload: (content, reference_urls, category) => ({ schema_version: 1 as const, feedback_type: "site" as const, category, content, reference_urls }),
       submit: (body, key, signal) => api.siteFeedback(body, key, signal),
     });

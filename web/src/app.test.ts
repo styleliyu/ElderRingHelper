@@ -193,7 +193,7 @@ describe("application shell", () => {
     const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
 
     expect(root.querySelector("nav")?.getAttribute("aria-label")).toBe("主导航");
-    expect([...root.querySelectorAll(".site-nav a")].map((link) => link.textContent)).toEqual(["搜索", "问答"]);
+    expect([...root.querySelectorAll(".site-nav a:not([hidden])")].map((link) => link.textContent)).toEqual(["搜索", "收藏", "问答"]);
     expect(root.querySelector(".random-exploration button")?.textContent).toBe("随机词条");
     expect(root.querySelector(".settings-orb")).not.toBeNull();
     expect(root.querySelectorAll("[data-state]")).toHaveLength(5);

@@ -2,9 +2,9 @@
 
 面向《艾尔登法环》的本地知识检索与证据问答项目，包含数据构建、完整目录、关键词与混合检索、类型化词条、人物与支线资料、Web、REST、CLI 和只读 MCP 接入。
 
-[当前状态](docs/project/CURRENT-STATE.md) · [待办](docs/project/BACKLOG.md) · [最近交付](docs/archive/changes/description-search-20261028/EXECUTION.md) · [文档导航](docs/README.md)
+[项目总览](docs/project/OVERVIEW.md) · [当前状态](docs/project/CURRENT-STATE.md) · [下一版计划](docs/releases/v0.2.0/PLAN.md) · [文档导航](docs/README.md)
 
-已有完整目录、范围内检索、词条详情与图片、原版／法魂数据集切换、随机词条及全站反馈。最近发布和实际限制统一见[当前状态](docs/project/CURRENT-STATE.md)；本轮描述检索、条件组合与结果追加已发布，直接复用标准词条列表；[执行记录](docs/archive/changes/description-search-20261028/EXECUTION.md)保留修复结果、排序与性能限制，已推送 GitHub 并部署。
+玩家可以切换原版／法魂资料，浏览目录、按范围检索、查看词条详情和图片，也可以随机探索或提交反馈。项目长期方向和各模块职责见项目总览，具体交付和已知限制见当前状态。
 
 ## 当前边界
 
@@ -25,7 +25,7 @@ config/          数据映射、查询与排序规则、运行配置
 schemas/         数据、评测和回答契约
 tests/           自动测试
 evals/           阶段 dev/acceptance 与冻结计划
-docs/            当前状态与待办、plans 执行方案、guides 手册、archive 历史
+docs/            项目总览、当前状态、版本计划、运行手册和历史档案
 deploy/          部署覆盖配置与 Nginx
 tests/fixtures/  合成测试资产，不能作为运行模式启动
 legacy/bwiki/    停用采集程序归档
@@ -64,4 +64,4 @@ npm --prefix web run verify
 
 不重新分发完整专有游戏文本、参数转储、私有反馈、模型和凭据。`ELDEN_RAG_DATA_ROOT` 显式指定本地数据位置；本机覆盖配置与生成物保持忽略。停用演示模式的讨论不改变这些限制。
 
-历次设计、交付与发布材料从[历史档案](docs/archive/README.md)按需查找，继续开发从当前状态和对应执行计划开始。
+历次设计、交付与发布材料可在[历史档案](docs/archive/README.md)按版本或日期查找。

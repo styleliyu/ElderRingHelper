@@ -3,7 +3,8 @@ import { ApiClientError, type ApiClient } from "../api/client";
 import type { SearchResponse, SearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { SearchCache, type SearchPosition } from "./cache";
-import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse } from "./catalog";
+import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse, type ResultActions } from "./catalog";
+import { type SavedLibrary, savedSearch, savedToggle } from "../saved";
 import {
   parseSearchState,
   searchHash,
@@ -19,6 +20,8 @@ interface SearchPageOptions {
   currentUrl: () => string;
   copyText?: (value: string) => Promise<void>;
   cache?: SearchCache;
+  library?: SavedLibrary;
+  resultActions?: ResultActions;
   readPosition?: () => SearchPosition | null;
   writePosition?: (position: SearchPosition) => void;
 }
@@ -29,7 +32,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
   if (text !== undefined) node.textContent = text;
   return node;
 }
-function renderSearchResult(result: SearchResult): HTMLLIElement {
+function renderSearchResult(result: SearchResult, actions?: ResultActions): HTMLLIElement {
   const context = element("div");
   if (result.same_name_hint) context.append(element("p", "result-same-name-hint", `同名词条说明：${result.same_name_hint}`));
   if (result.article_name && result.article_name !== result.display_name) {
@@ -64,7 +67,7 @@ function renderSearchResult(result: SearchResult): HTMLLIElement {
     dlc: null,
     image: result.image,
     equipment_hint: result.equipment_hint,
-  }, context.childElementCount ? context : undefined);
+  }, context.childElementCount ? context : undefined, actions);
   row.dataset.groupId = result.group_id;
   return row;
 }
@@ -80,6 +83,7 @@ function renderResponse(
   target: HTMLElement,
   response: SearchResponse,
   nextPage: (cursor: string) => void,
+  actions?: ResultActions,
 ): void {
   target.replaceChildren();
   target.setAttribute("aria-busy", "false");
@@ -106,9 +110,9 @@ function renderResponse(
     const byId = new Map(response.groups.flatMap(group => group.results).map(result => [result.entity_id, result]));
     const ordered = response.ordered_result_ids;
     if (ordered && ordered.length === byId.size && new Set(ordered).size === ordered.length && ordered.every(id => byId.has(id))) {
-      for (const id of ordered) list.append(renderSearchResult(byId.get(id)!));
+      for (const id of ordered) list.append(renderSearchResult(byId.get(id)!, actions));
     } else {
-      for (const result of byId.values()) list.append(renderSearchResult(result));
+      for (const result of byId.values()) list.append(renderSearchResult(result, actions));
     }
     groups.append(list);
     target.append(groups);
@@ -120,7 +124,7 @@ function renderResponse(
     heading.append(element("h2", undefined, corrections ? "你是否想找" : "可能相关"));
     weak.append(heading);
     const grid = element("ul", "catalog-results");
-    for (const result of response.weak_results) grid.append(renderSearchResult(result));
+    for (const result of response.weak_results) grid.append(renderSearchResult(result, actions));
     weak.append(grid);
     target.append(weak);
   }
@@ -177,6 +181,15 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
 
   const workspace = element("div", "search-workspace");
   const form = createSearchForm(state);
+  const dataset = options.api.datasetId ?? "eldenring";
+  const library = options.library;
+  const actions = options.resultActions ?? (library ? (id: string, label: string) =>
+    savedToggle(library, dataset, () => ({ kind: "entry", id, label })) : undefined);
+  const savedFilter = library && savedToggle(library, dataset, () => savedSearch(new URLSearchParams(searchHash(state).split("?")[1])));
+  if (savedFilter) form.querySelector(".search-actions")?.append(savedFilter);
+  workspace.addEventListener("savedchange", () => {
+    for (const control of workspace.querySelectorAll(".save-control")) control.dispatchEvent(new Event("refreshsaved"));
+  });
   if (scopeAdjusted) {
     const notice = form.querySelector<HTMLElement>(".filter-notice")!;
     notice.hidden = false; notice.textContent = "当前数据集没有可靠的本体／DLC范围资料，已改为全部内容。";
@@ -213,26 +226,39 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   filterToggle.setAttribute("aria-controls", "search-filter-panel");
   filterToggle.setAttribute("aria-expanded", "false");
   const filterPanel = form.querySelector<HTMLElement>(".search-filters")!;
+  const primary = form.querySelector<HTMLElement>(".search-primary")!;
+  const selectedFilters = form.querySelector(".selected-filters")!;
+  const updateFilterCount = (): void => {
+    const count = selectedFilters.childElementCount;
+    filterToggle.textContent = count ? `筛选 (${count})` : "筛选";
+  };
+  const filterObserver = new MutationObserver(updateFilterCount);
+  filterObserver.observe(selectedFilters, { childList: true });
+  updateFilterCount();
+  primary.append(filterToggle);
   const backdrop = element("div", "filter-backdrop"); backdrop.hidden = true;
   let previousOverflow = "";
+  const filterBackground = (): HTMLElement[] => [primary, results, ...container.closest(".app-shell")?.querySelectorAll<HTMLElement>(".site-header, .page-title") ?? []];
   const closeFilters = (): void => {
     if (!workspace.classList.contains("filters-open")) return;
     workspace.classList.remove("filters-open"); backdrop.hidden = true;
     filterToggle.setAttribute("aria-expanded", "false");
     filterPanel.removeAttribute("role"); filterPanel.removeAttribute("aria-modal");
     document.body.style.overflow = previousOverflow;
-    filterToggle.focus({ preventScroll: true });
+    filterBackground().forEach(node => { node.inert = false; });
+    if (!disposed) filterToggle.focus({ preventScroll: true });
   };
   filterToggle.onclick = () => {
     previousOverflow = document.body.style.overflow; document.body.style.overflow = "hidden";
     workspace.classList.add("filters-open"); backdrop.hidden = false;
     filterToggle.setAttribute("aria-expanded", "true"); filterPanel.setAttribute("role", "dialog");
+    filterBackground().forEach(node => { node.inert = true; });
     filterPanel.setAttribute("aria-modal", "true"); filterPanel.querySelector<HTMLElement>("button")?.focus();
   };
   backdrop.onclick = closeFilters;
   form.querySelector<HTMLButtonElement>(".filter-close")!.onclick = closeFilters;
   const resizeFilters = (): void => {
-    if (window.innerWidth >= 1200) closeFilters();
+    if (window.matchMedia("(min-width: 58rem)").matches) closeFilters();
   };
   window.addEventListener("resize", resizeFilters);
   const modalKeydown = (event: KeyboardEvent): void => {
@@ -246,7 +272,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     }
   };
   document.addEventListener("keydown", modalKeydown);
-  workspace.append(backdrop, filterToggle);
+  workspace.append(backdrop);
 
   const validation = form.querySelector<HTMLElement>("#search-form-error");
   const copyButton = form.querySelector<HTMLButtonElement>("[data-action=copy-url]");
@@ -291,6 +317,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   const navigate = (nextState: SearchState): void => {
     savePosition();
     state = nextState;
+    savedFilter?.dispatchEvent(new Event("refreshsaved"));
     options.navigate(searchHash(nextState));
   };
 
@@ -328,7 +355,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           const pageState = { ...nextState, offset };
           navigate(pageState);
           void run(pageState);
-        });
+        }, actions);
         results.setAttribute("aria-busy", "false");
         assignFocusIds();
         if (restore && restored?.hash === searchHash(nextState)) {
@@ -337,7 +364,6 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         }
         return;
       }
-      loadFacets();
       let response = options.cache && options.api.diagnostics
         ? await options.cache.search(options.api as Pick<ApiClient, "search" | "diagnostics">, toSearchRequest(nextState), controller.signal, refresh)
         : await options.api.search<SearchResponse>(toSearchRequest(nextState), controller.signal);
@@ -347,7 +373,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       const nextPage = (cursor: string): void => { void run({ ...baseState, cursor }, false, false, true); };
       if (append && displayed) {
         const merged = mergeResponses(displayed, response);
-        const fragment = element("div"); renderResponse(fragment, response, nextPage);
+        const fragment = element("div"); renderResponse(fragment, response, nextPage, actions);
         results.querySelector(".pagination")?.remove(); results.querySelector(".result-end")?.remove();
         results.querySelector(".search-append-error")?.remove();
         const existing = new Set([...results.querySelectorAll<HTMLElement>(".catalog-results > li")].map(card => card.dataset.groupId));
@@ -373,7 +399,19 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         firstCursor = response.next_cursor ?? null;
         if (restore && !refresh) response = options.cache?.readView(viewKey, response) ?? response;
         displayed = response;
-        renderResponse(results, response, nextPage);
+        renderResponse(results, response, nextPage, actions);
+        if (!response.groups.length) {
+          const next = element("div", "search-empty-actions");
+          const adjust = element("button", "button button--quiet", "调整筛选"); adjust.type = "button";
+          adjust.onclick = () => {
+            if (filterToggle.getClientRects().length) filterToggle.click();
+            else filterPanel.querySelector<HTMLElement>('select, input:checked')?.focus();
+          };
+          const report = element("a", "text-link", "反馈这次搜索");
+          report.href = `#/feedback?${new URLSearchParams({ search: searchHash(baseState) })}`;
+          next.append(adjust, report);
+          results.querySelector(".state-panel--empty")?.after(next);
+        }
         const automatic = element("section", "search-notice automatic-conditions");
         const conditions = response.query_conditions;
         if (conditions?.interpretation) automatic.append(element("p", undefined,
@@ -426,6 +464,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         if (restored.focus) document.getElementById(restored.focus)?.focus({ preventScroll: true });
         window.scrollTo({ top: restored.scrollY, behavior: "instant" });
       }
+      // A direct search link can show results before fetching the filter menu options.
+      loadFacets();
     } catch (error) {
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
       results.setAttribute("aria-busy", "false");
@@ -437,7 +477,10 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       panel.querySelector("div")?.append(retry);
       if (append) { panel.classList.add("search-append-error"); results.append(panel);
         results.querySelector(".pagination button")?.removeAttribute("disabled"); }
-      else results.replaceChildren(panel);
+      else {
+        results.replaceChildren(panel);
+        if (state.query) loadFacets();
+      }
     }
   };
 
@@ -505,6 +548,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     disposed = true;
     clearTimeout(numericTimer);
     closeFilters();
+    filterObserver.disconnect();
     document.removeEventListener("keydown", modalKeydown);
     window.removeEventListener("resize", resizeFilters);
     requestController?.abort();

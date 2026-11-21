@@ -13,6 +13,8 @@ import { mountRandomEntry } from "./components/random-entry";
 import { BrowserPreferences } from "./settings/preferences";
 import { mountFloatingSettings } from "./settings/floating";
 import { mountFeedbackPage } from "./feedback/page";
+import { renderSavedPage, SavedLibrary, savedToggle } from "./saved";
+import { compareHash, mountComparison, type ComparisonEntry } from "./compare";
 
 interface AppDependencies {
   api?: ApiClient;
@@ -31,34 +33,20 @@ function element<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function routeTitle(route: Route): { eyebrow: string; title: string; lede: string } {
+function routeTitle(route: Route): string {
   switch (route.kind) {
     case "search":
-      return {
-        eyebrow: "寻找你的下一步",
-        title: "在交界地，找到线索。",
-        lede: "从名称、地点或你记得的用途开始，探索相关的装备与人物。",
-      };
+      return "浏览与检索";
     case "entry":
-      return {
-        eyebrow: "交界地资料库",
-        title: "词条资料",
-        lede: "查看效果、数值、获取方式与可核查的依据。",
-      };
+      return "词条资料";
     case "integrations":
-      return {
-        eyebrow: "EVIDENCE-FIRST CHAT",
-        title: "和交界地资料库对话。",
-        lede: "配置第三方 API 后，在这里直接提问；回答只依据本地检索到的可核查资料。",
-      };
+      return "资料问答";
     case "not-found":
-      return {
-        eyebrow: "页面未找到",
-        title: "这条路径还没有页面。",
-        lede: `无法识别 ${route.path}。你可以返回检索入口继续。`,
-      };
+      return "页面未找到";
     case "feedback":
-      return { eyebrow: "一起完善交界地手记", title: "反馈与建议", lede: "遇到网站问题、发现资料有误，或有想要的功能，都可以在这里告诉我们。" };
+      return "反馈与建议";
+    case "saved": return "我的收藏";
+    case "compare": return "武器对比";
   }
 }
 
@@ -91,6 +79,9 @@ function placeholderState(route: Route): ViewState {
         message: "链接可能已过期，或页面尚未发布。",
         action: { label: "返回检索", href: "#/search" },
       };
+    case "saved":
+    case "compare":
+      return { kind: "empty", title: "没有选中的词条", message: "可从检索页选择词条。", action: { label: "返回检索", href: "#/search" } };
   }
 }
 
@@ -125,6 +116,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   let disposePage: (() => void) | null = null;
   let disposeRandom: (() => void) | null = null;
   const preferences = new BrowserPreferences();
+  const library = new SavedLibrary();
+  const selections = new Map<string, ComparisonEntry[]>();
   const settingsListeners = new Set<(state: AnsweringSettingsResponse) => void>();
   const settingsHost = element("div", "settings-host");
   const makeSettings = () => mountFloatingSettings(settingsHost, {
@@ -179,54 +172,80 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const resolution = resolveRoute(location.hash);
     applyRouteRedirect(resolution, location, history);
     const route = resolution.route;
-    const title = routeTitle(route);
     root.replaceChildren();
 
     const shell = element("div", "app-shell");
+    shell.dataset.dataset = dataset;
     if (route.kind === "search") shell.classList.add("app-shell--search");
     const header = element("header", "site-header");
     const brand = element("a", "brand");
     brand.href = "#/search";
-    brand.setAttribute("aria-label", "Elden RAG 首页");
-    brand.append(element("span", "brand-mark", "ER"), element("span", undefined, "交界地手记"));
+    brand.setAttribute("aria-label", "交界地手记首页");
+    brand.append(element("span", "brand-mark"), element("span", undefined, "交界地手记"));
 
     const nav = element("nav", "site-nav");
     nav.setAttribute("aria-label", "主导航");
     nav.append(
       navLink("#/search", "搜索", route.kind === "search"),
+      navLink("#/saved", "收藏", route.kind === "saved"),
       navLink("#/integrations", "问答", route.kind === "integrations"),
     );
+    const comparison = navLink("#/compare", "对比", route.kind === "compare");
+    const refreshComparison = (): void => {
+      const selected = selections.get(dataset) ?? [];
+      comparison.hidden = !selected.length && route.kind !== "compare";
+      comparison.href = compareHash(selected);
+      comparison.textContent = selected.length ? `对比 ${selected.length}/2` : "对比";
+    };
+    refreshComparison();
+    nav.append(comparison);
+    const compareEntry = (id: string, label: string): HTMLElement => {
+      const control = element("span", "save-control");
+      const button = element("button", "button button--quiet compare-toggle", "对比");
+      button.type = "button";
+      button.setAttribute("aria-label", `对比：${label}`);
+      const status = element("small"); status.setAttribute("role", "status");
+      const refresh = (): void => {
+        const selected = Boolean(selections.get(dataset)?.some(item => item.id === id));
+        button.textContent = selected ? "已选" : "对比";
+        button.setAttribute("aria-pressed", String(selected));
+      };
+      button.onclick = () => {
+        const items = selections.get(dataset) ?? [];
+        if (items.some(item => item.id === id)) selections.set(dataset, items.filter(item => item.id !== id));
+        else if (items.length < 2) selections.set(dataset, [...items, { id, label }]);
+        else { status.textContent = "已选两件，请先取消一件"; return; }
+        status.textContent = "";
+        refreshComparison();
+        shell.querySelectorAll(".compare-toggle").forEach(item => item.dispatchEvent(new Event("comparechange")));
+      };
+      button.addEventListener("comparechange", refresh);
+      refresh();
+      control.append(button, status);
+      return control;
+    };
+    const saveEntry = (id: string, label: string, entryType: string): HTMLElement =>
+      savedToggle(library, dataset, () => ({ kind: "entry", id, label, entryType }));
 
     const service = element("span", "service-chip", "检查服务…");
     service.dataset.status = "loading";
-    header.append(brand, nav, service);
     const datasetHost = element("div", "dataset-selector-host");
+    const menu = element("details", "header-menu");
     const tools = element("nav", "auxiliary-tools");
     tools.setAttribute("aria-label", "辅助功能");
-    const datasetMenu = element("details", "dataset-menu");
-    datasetMenu.append(element("summary", "auxiliary-button", "数据集"), datasetHost);
+    menu.append(element("summary", "auxiliary-button", "更多"), tools);
     const exploration = element("div", "random-exploration");
     const feedback = element("a", "auxiliary-button", "反馈"); feedback.href = "#/feedback";
-    tools.append(datasetMenu, exploration, feedback, settingsHost);
+    tools.append(exploration, feedback, settingsHost, service);
+    const controls = element("div", "header-controls");
+    controls.append(datasetHost, menu);
+    header.append(brand, nav, controls);
     updateDatasetSelector(datasetHost);
 
     const main = element("main", "main-content");
     main.id = "main-content";
     main.tabIndex = -1;
-    const hero = element("section", "hero");
-    if (route.kind === "entry" || route.kind === "integrations") hero.classList.add("hero--compact");
-    const heroTitle = route.kind === "entry"
-      ? element("p", "hero-route-title", title.title)
-      : element("h1", undefined, title.title);
-    hero.append(
-      element("p", "eyebrow", title.eyebrow),
-      heroTitle,
-      element("p", "lede", title.lede),
-    );
-
-    if (route.kind === "entry") {
-      hero.replaceChildren(); hero.classList.add("hero--entry");
-    }
+    if (route.kind !== "entry") main.append(element("h1", "page-title", routeTitle(route)));
     disposeRandom = mountRandomEntry(exploration, api, route.kind === "entry" ? route.entityId : undefined, (id) => {
       history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
       render(); root.querySelector<HTMLElement>("#main-content")?.focus();
@@ -250,6 +269,13 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         navigate: push,
         currentUrl: () => location.href,
         cache: searchCache,
+        library,
+        resultActions: (id, label, type) => {
+          const actions = element("div", "record-actions");
+          actions.append(saveEntry(id, label, type));
+          if (type === "weapon") actions.append(compareEntry(id, label));
+          return actions;
+        },
         readPosition: () => history.state?.p10Search ?? null,
         writePosition: (position: SearchPosition) => {
           const current = resolveRoute(location.hash).route;
@@ -281,6 +307,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
           } else { entryUrl = hash; push(hash); }
         },
         currentUrl: () => location.href,
+        saveEntry,
+        compareEntry,
         returnSearchHash: lastSearchHash,
         readQuestPosition: () => history.state?.p10Quest ?? null,
         writeQuestPosition: (position: QuestPosition) => {
@@ -308,7 +336,14 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         },
       });
     } else if (route.kind === "feedback") {
-      disposePage = mountFeedbackPage(content, api);
+      const search = route.query.get("search");
+      const reference = search?.startsWith("#/search?") && search.length < 1400
+        ? new URL(`${location.pathname}${location.search}${search}`, location.href).href : undefined;
+      disposePage = mountFeedbackPage(content, api, reference);
+    } else if (route.kind === "saved") {
+      renderSavedPage(content, library, dataset, compareEntry);
+    } else if (route.kind === "compare") {
+      disposePage = mountComparison(content, api, route.query.getAll("id"));
     } else if (route.kind === "integrations") {
       disposePage = mountIntegrationsPage(content, {
         api,
@@ -322,10 +357,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     } else {
       content.append(createStatePanel(placeholderState(route)));
     }
-    main.append(hero, content);
+    main.append(content);
 
     shell.append(header, main);
-    root.append(shell, tools);
+    root.append(shell);
     if (route.kind === "integrations" && route.query.get("settings") === "1") settings.open("api");
 
     void api.health().then(
@@ -348,15 +383,21 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     if (value === "eldenring") query.delete("dataset"); else query.set("dataset", value);
     const suffix = query.size ? `?${query}` : "";
     const origin = route.kind === "entry" ? history.state?.p10EntryDataset ?? api.datasetId ?? "eldenring" : undefined;
-    history.pushState({ p10Navigation: ++navigationId, ...(origin ? { p10EntryDataset: origin } : {}) }, "", `${location.pathname}${suffix}${location.hash}`);
+    const hash = route.kind === "compare" ? compareHash(selections.get(value) ?? []) : location.hash;
+    history.pushState({ p10Navigation: ++navigationId, ...(origin ? { p10EntryDataset: origin } : {}) }, "", `${location.pathname}${suffix}${hash}`);
     render();
   }
 
   let datasetChoices: { id: string; label: string; available: boolean }[] = [];
   function updateDatasetSelector(host: HTMLElement): void {
     host.replaceChildren();
-    if (datasetChoices.length < 2) return;
-    const label = element("label", "dataset-selector", "游戏内容 ");
+    const current = api.datasetId ?? "eldenring";
+    const active = datasetChoices.find(choice => choice.id === current);
+    if (datasetChoices.length < 2) {
+      host.append(element("span", "dataset-label", active?.label ?? (current === "eldenring" ? "原版" : current === "convergence" ? "法魂 Mod" : current)));
+      return;
+    }
+    const label = element("label", "dataset-selector");
     const select = element("select");
     select.setAttribute("aria-label", "选择资料集");
     if (!datasetChoices.some(choice => choice.id === api.datasetId)) {

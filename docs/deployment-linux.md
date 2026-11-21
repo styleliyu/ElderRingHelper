@@ -1,8 +1,8 @@
 # Linux 服务器部署与恢复
 
-更新：2026-10-28。本页保留部署方法；最近发布见[当前状态](project/CURRENT-STATE.md)与[描述检索发布记录](archive/changes/description-search-20261028/EXECUTION.md#发布与整理2026-10-28)。旧站点操作、网络故障和演练结论集中到[部署历史](archive/DEPLOYMENT-HISTORY.md)，不继续堆在运行手册里。
+更新：2026-10-28。本页保留部署方法；最近发布见[当前状态](project/CURRENT-STATE.md)与[描述检索发布记录](archive/releases/2026-10-28-search/description-search-20261028/EXECUTION.md#发布与整理2026-10-28)。旧站点操作、网络故障和演练结论集中到[部署历史](archive/DEPLOYMENT-HISTORY.md)，不继续堆在运行手册里。
 
-现有站点按私有显式 Compose 运行原版／法魂及各自资料、向量、图片、反馈挂载。下面的仓库示例不是该私有组合的完整副本。源码发布使用 `scripts/deploy_source.py` 沿用当前运行组合和已接受的系统／Python 运行时，只替换应用源码与网页资源；具体实施和真实运行结果见[部署接续记录](changes/search-serving-followup-20261028/EXECUTION.md)。私有资料与运行时升级仍需单独处理，不随源码推送更换。
+现有站点按私有显式 Compose 运行原版／法魂及各自资料、向量、图片、反馈挂载。下面的仓库示例不是该私有组合的完整副本。源码发布使用 `scripts/deploy_source.py` 沿用当前运行组合和已接受的系统／Python 运行时，只替换应用源码与网页资源；具体实施和真实运行结果见[部署接续记录](archive/releases/2026-10-28-search/search-serving-followup-20261028/EXECUTION.md)。私有资料与运行时升级仍需单独处理，不随源码推送更换。
 
 ## 部署边界
 

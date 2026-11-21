@@ -2,7 +2,7 @@
 
 更新：2026-10-28。状态：**已修复复现的漏检、误删和候选提前截断；启动准备降至约 3.9 秒，新进程到首页响应约 5.3–5.5 秒。部分排序仍不理想，长期性能未验证。已推送 GitHub 并部署；实际发布结果见文末。**
 
-本文件集中维护本轮确认的范围、决定理由、执行顺序和后续进度。[总待办](../../../project/BACKLOG.md)只保留方向和入口，不另建重复讨论清单。用户于 2026-10-27 明确要求开始执行，本轮功能开发、本地检索观察和相关验证已获授权；2026-10-28 用户进一步明确授权整理文件与文档、推送 GitHub 并更新服务器。实施中出现影响目标或体验的不确定事项，及时向用户提问，只暂停依赖该决定的部分。
+本文件集中维护本轮确认的范围、决定理由、执行顺序和后续进度。[总待办](../../../../project/BACKLOG.md)只保留方向和入口，不另建重复讨论清单。用户于 2026-10-27 明确要求开始执行，本轮功能开发、本地检索观察和相关验证已获授权；2026-10-28 用户进一步明确授权整理文件与文档、推送 GitHub 并更新服务器。实施中出现影响目标或体验的不确定事项，及时向用户提问，只暂停依赖该决定的部分。
 
 ## 一、目标与优先级
 
@@ -28,12 +28,12 @@
 
 | 要调查的问题 | 直接入口 |
 |---|---|
-| 查询分类、条件与描述如何共存 | [planner.py](../../../../src/elden_rag/retrieval/planner.py)、[query.py](../../../../src/elden_rag/retrieval/query.py)、[base.py](../../../../src/elden_rag/retrieval/base.py) |
-| 手动范围与数值配置 | [API](../../../../src/elden_rag/interfaces/api.py)、[catalog.py](../../../../src/elden_rag/application/catalog.py)、[catalog_conditions.py](../../../../src/elden_rag/application/catalog_conditions.py) |
-| 向量召回、融合、结果去重和原文支持 | [search_service.py](../../../../src/elden_rag/application/search_service.py)、[vector.py](../../../../src/elden_rag/retrieval/vector.py)、[hybrid.py](../../../../src/elden_rag/retrieval/hybrid.py)、[serving 配置](../../../../config/rag/hybrid-serving.toml) |
-| 游标、缓存与结果呈现 | [pagination.py](../../../../src/elden_rag/retrieval/pagination.py)、[搜索页](../../../../web/src/search/page.ts)、[前端缓存](../../../../web/src/search/cache.ts) |
-| 最近描述修复、首次访问和交换记录 | [2026-10-26 反馈记录](../convergence-import/SEARCH-FEEDBACK-20261026.md) |
-| 上一轮筛选、配置归并及最终资料组合 | [2026-10-27 交付记录](../ui-execution-20261027/EXECUTION.md) |
+| 查询分类、条件与描述如何共存 | [planner.py](../../../../../src/elden_rag/retrieval/planner.py)、[query.py](../../../../../src/elden_rag/retrieval/query.py)、[base.py](../../../../../src/elden_rag/retrieval/base.py) |
+| 手动范围与数值配置 | [API](../../../../../src/elden_rag/interfaces/api.py)、[catalog.py](../../../../../src/elden_rag/application/catalog.py)、[catalog_conditions.py](../../../../../src/elden_rag/application/catalog_conditions.py) |
+| 向量召回、融合、结果去重和原文支持 | [search_service.py](../../../../../src/elden_rag/application/search_service.py)、[vector.py](../../../../../src/elden_rag/retrieval/vector.py)、[hybrid.py](../../../../../src/elden_rag/retrieval/hybrid.py)、[serving 配置](../../../../../config/rag/hybrid-serving.toml) |
+| 游标、缓存与结果呈现 | [pagination.py](../../../../../src/elden_rag/retrieval/pagination.py)、[搜索页](../../../../../web/src/search/page.ts)、[前端缓存](../../../../../web/src/search/cache.ts) |
+| 最近描述修复、首次访问和交换记录 | [2026-10-26 反馈记录](../../../changes/convergence-import/SEARCH-FEEDBACK-20261026.md) |
+| 上一轮筛选、配置归并及最终资料组合 | [2026-10-27 交付记录](../../../changes/ui-execution-20261027/EXECUTION.md) |
 
 先区分目标未进入候选、范围或类别误判、融合排序压低、证据准入误处理、身份去重和资料缺失，再针对实际原因修改。不能只重复给旧例子补同义词，或把排序问题直接归因于向量模型。
 
@@ -193,7 +193,7 @@
 
 - 结构化行索引共享名称／别名到实体的对应关系，避免复制到每种事实、获取、数值行。保留原有参与召回的字段；最终两套资料各 96 条开发查询的结构化候选、顺序、分数、字段和证据与修改前一致，见 `structured-comparison.json`。没有读取 acceptance 调参。
 - 目录不再对已经明确含 `description=null` 的行逐条重读完整实体，批量载入后再建辅助 SQL 索引；主键和去重约束保持。图片按目录批量枚举文件信息，仍检查版本、清单、缺失及越界链接；向量索引去除三份当前查询已不使用的重复维度索引，保留同实体的联合范围条件。
-- 静态目录和结构化检索索引接入原版／法魂资料构建。生成 `catalog.sqlite3`、`structured-search.json`，按数据库绑定、build、权限和代码规则选择；代码规则按文本读取，避免 Windows／Linux 换行差异使投影无效。有效投影在启动时载入；缺失、不匹配或无效时仍在启动阶段重建，不挪到首次请求。它们包含本地资料，属于忽略产物，应随对应私有数据包发布。手动准备命令见 [Web 运行](../../../guides/WEB.md#运行前准备目录与结构化检索索引)。
+- 静态目录和结构化检索索引接入原版／法魂资料构建。生成 `catalog.sqlite3`、`structured-search.json`，按数据库绑定、build、权限和代码规则选择；代码规则按文本读取，避免 Windows／Linux 换行差异使投影无效。有效投影在启动时载入；缺失、不匹配或无效时仍在启动阶段重建，不挪到首次请求。它们包含本地资料，属于忽略产物，应随对应私有数据包发布。手动准备命令见 [Web 运行](../../../../guides/WEB.md#运行前准备目录与结构化检索索引)。
 - 同一组新进程对照使用相同两套资料、模型、图片和请求。修改前准备约 13.71／13.85 秒，最终约 **3.89／3.83 秒，平均 3.86 秒**，同组缩短约 72%。前次 10.55 秒属于另一组观测，不与本组直接相减。目录、结构化索引均确认命中已准备投影；源数据库、模型、向量的原有绑定检查仍在。文件见 `stages-before-prepared*.json`、`stages-after-kept*.json`。
 - 独立启动真实 Uvicorn 子进程、通过 HTTP 读取首页，两次从创建 Python 进程到首个 `/ui/` 响应为 **5.28／5.49 秒**，包含 Python 导入和 HTTP 启动，故不能把准备阶段的 3.86 秒称为完整进程启动时间。首次目录约 16／29 ms，原版首次描述约 254／265 ms。另一次同配置检查中，法魂首次描述约 0.79–0.87 秒，共享模型已被原版使用，不能称冷模型计时；不承诺所有首次请求更快。子进程检查结束已关闭本次本地服务；没有线上测量。文件见 `real-startup.json`、`real-startup-*.log`。
 - 单独核对进程私有内存：准备后约 529→497 MiB；相同目录与首轮搜索后约 575→570 MiB。仅这一组样本，不据此宣称长期内存或服务器交换改善；该检查只比较内存，没有采用与测试并行时的计时。
@@ -208,7 +208,7 @@
 
 已结束的执行文档归档到本目录，当前状态和待办继续保留真实限制。开发脚本、截图和测量记录集中到忽略目录 `artifacts/rag/description-search-20261027/development/`，本轮旧测试数据保留。发布候选及发布工具位于忽略目录 `artifacts/rag/description-search-release-20261028/`。
 
-最初只归档本轮执行文档、整理局部临时文件，却在交付时笼统写成“已整理”；用户指出后补做工作区清洗：28 个根部日志／截图／报告归入专题或本地历史区，5 个未运行的 UI 浏览器目录归入 `_archive`。这部分是移动归位，不是释放磁盘空间；少量缓存删除曾被自动审批拦截，继续保留。早期 P0 手册完整归档，当前数据层说明另按实际结构维护；修正 Web／前端的旧入口、分页、布局和详情手册的 Demo 回滚说法，更新架构及数据集方案，删除状态／待办中的重复阶段流水和已完成项。具体目录见[工作区说明](../../../guides/WORKSPACE.md)。原始输入、数据库、模型、图片、反馈、依赖和冻结实验路径保留；本次补充整理没有产品代码改动，不重建镜像或重启服务。
+最初只归档本轮执行文档、整理局部临时文件，却在交付时笼统写成“已整理”；用户指出后补做工作区清洗：28 个根部日志／截图／报告归入专题或本地历史区，5 个未运行的 UI 浏览器目录归入 `_archive`。这部分是移动归位，不是释放磁盘空间；少量缓存删除曾被自动审批拦截，继续保留。早期 P0 手册完整归档，当前数据层说明另按实际结构维护；修正 Web／前端的旧入口、分页、布局和详情手册的 Demo 回滚说法，更新架构及数据集方案，删除状态／待办中的重复阶段流水和已完成项。具体目录见[工作区说明](../../../../guides/WORKSPACE.md)。原始输入、数据库、模型、图片、反馈、依赖和冻结实验路径保留；本次补充整理没有产品代码改动，不重建镜像或重启服务。
 
 发布原版改为从实际线上配对基线构建，避免使用较旧测试基线覆盖已有资料：RAG `p1-33ba7701d98424ca`，详情 `p5-6b5ce6044b4a8a0f`。原有表记录数未减少，已有补充、详情与任务记录逐行保留；新增 373 份中文检索文本，20,063 个向量中 19,690 个复用、373 个新编码。法魂继续使用 `p1-5204a8b80993dc4b`／`p5-34ab6e8b354cd4b2`。两套目录与结构化投影随资料发布；图片和模型复用线上实际资源，反馈挂载保留。
 

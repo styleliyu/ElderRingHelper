@@ -25,6 +25,9 @@ _RULES = hashlib.sha256((''.join(path.read_text(encoding='utf-8') for path in (
     Path(__file__).parents[1]/'retrieval'/'evidence_hydrator.py',
     Path(__file__).parents[1]/'retrieval'/'tokenization.py'))
     + json.dumps(_FIELDS)).encode('utf-8')).hexdigest()
+# The 2026-10-28 projection contains the same v1 payloads and selection
+# metadata. The v0.2 reader changes only how those rows are queried.
+_PREVIOUS_V1_RULES = '64db62a2e53bc57c9ecc3be632b76192c93c36cc95ce6a5291dcdc3ff7a645ef'
 
 
 def _binding(repository: Any) -> dict[str, Any]:
@@ -136,7 +139,9 @@ class ServingReads:
             metadata = json.loads(db.execute('SELECT payload FROM metadata').fetchone()[0])
             if not isinstance(metadata, dict):
                 raise ValueError('invalid serving read projection metadata')
-            if {k:metadata.get(k) for k in _binding(repository)} != _binding(repository):
+            expected = _binding(repository)
+            actual = {key: metadata.get(key) for key in expected}
+            if actual not in (expected, {**expected, 'rules': _PREVIOUS_V1_RULES}):
                 db.close()
                 logging.getLogger(__name__).info('Serving read projection binding changed; using source repository')
                 return None
@@ -198,16 +203,19 @@ class ServingReads:
         metadata = {}
         linked = self.db.execute(
             'WITH selected AS (SELECT entity_id,chunk_id,ROW_NUMBER() OVER '
-            '(PARTITION BY entity_id ORDER BY chunk_id) AS n FROM chunks '
+            '(PARTITION BY entity_id ORDER BY chunk_id) AS n FROM chunks INDEXED BY chunks_scope '
             'WHERE entity_id IN (SELECT value FROM json_each(?)) AND (?=0 OR public=1)) '
             'SELECT s.entity_id,p.* FROM selected s JOIN evidence_selection p ON p.chunk_id=s.chunk_id '
-            'WHERE s.n<=10000', (json.dumps(ids),int(public_only)))
+            'WHERE s.n<=10000 AND p.content_type IN (SELECT value FROM json_each(?)) '
+            'AND (?=0 OR p.sourced=1) AND (?=0 OR p.public=1)',
+            (json.dumps(ids), int(public_only), json.dumps(sorted(content_types)), int(source_required), int(public_only)))
         for row in linked:
             value = metadata.setdefault(row['chunk_id'],dict(row))
             options[row['entity_id']][row['evidence_id']] = value
         for row in self.db.execute(
-            'SELECT * FROM evidence_selection WHERE chunk_id IN (SELECT value FROM json_each(?)) '
-            'UNION SELECT * FROM evidence_selection WHERE evidence_id IN (SELECT value FROM json_each(?))',
+            'SELECT * FROM evidence_selection WHERE chunk_id IN ('
+            'SELECT value FROM json_each(?) UNION SELECT chunk_id FROM evidence_selection '
+            'WHERE evidence_id IN (SELECT value FROM json_each(?)))',
             (json.dumps(requested),json.dumps(requested))):
             metadata.setdefault(row['chunk_id'],dict(row))
         by_id = {key:value for value in metadata.values() for key in (value['chunk_id'],value['evidence_id'])}
@@ -254,8 +262,9 @@ class ServingReads:
         result = {}
         for row in self.db.execute(
             'SELECT payload FROM chunk_payloads WHERE chunk_id IN (SELECT value FROM json_each(?)) '
-            'UNION ALL SELECT payload FROM chunk_payloads WHERE evidence_id IN (SELECT value FROM json_each(?))',
-            (requested,requested)):
+            'UNION ALL SELECT payload FROM chunk_payloads WHERE evidence_id IN (SELECT value FROM json_each(?)) '
+            'AND chunk_id NOT IN (SELECT value FROM json_each(?))',
+            (requested, requested, requested)):
             value = json.loads(zlib.decompress(row[0]))
             if not public_only or value['publicly_releasable']:
                 value = {'evidence_type':'chunk',**value}

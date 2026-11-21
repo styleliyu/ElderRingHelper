@@ -30,7 +30,8 @@ describe("entry enrichments", () => {
     expect(rows[1]?.textContent).toContain("大剑");
     expect(rows[1]?.textContent).toContain("物理 142");
     expect(rows[1]?.querySelector("a")?.getAttribute("href")).toContain("er%3Aweapon%3A2");
-    expect(root.textContent).toContain("是否为同一装备的不同形态尚未核验");
+    expect(root.textContent).toContain("同名的其他记录");
+    expect(root.textContent).not.toContain("同一装备的不同形态");
   });
 
   it("shows bound Mod map context without promoting unrelated internal coverage notes", () => {
@@ -41,7 +42,7 @@ describe("entry enrichments", () => {
     expect(renderDetailSection(original,entry).textContent).not.toContain("内部检查记录");
   });
 
-  it.each([[-1, "尚未核验"], [null, "尚未核验"], [0, "0 FP"], [3, "3 FP"]])("distinguishes summon FP cost %s from missing data", (cost, expected) => {
+  it.each([[-1, "暂无数据"], [null, "暂无数据"], [0, "0 FP"], [3, "3 FP"]])("distinguishes summon FP cost %s from missing data", (cost, expected) => {
     const root = renderDetailSection(section({ equipment_type: "spirit_ash", stats: [{ fp_cost: cost, upgrade_level: 10 }] }, "equipment"), entry);
     expect(root.querySelector(".mechanic-card")?.textContent).toContain(`专注消耗${expected}`);
     expect(root.textContent).not.toContain("-1 FP");
@@ -63,10 +64,10 @@ describe("entry enrichments", () => {
     }] }, "weapon"), entry);
     const groups = [...root.querySelectorAll(".mechanic-group")];
     expect(groups.find(group => group.querySelector("h4")?.textContent?.startsWith("基础攻击力"))?.textContent).toContain("火0");
-    expect(root.textContent).toContain("圣尚未核验");
+    expect(root.textContent).toContain("圣暂无数据");
     expect(root.textContent).toContain("物理68%");
     expect(root.textContent).toContain("出血0 点");
-    expect(root.textContent).toContain("冻伤尚未核验");
+    expect(root.textContent).toContain("冻伤暂无数据");
     expect(root.textContent).toContain("力气0.44");
     expect(root.textContent).toContain("不包含玩家属性");
     const attack = groups.find(group => group.querySelector("h4")?.textContent?.startsWith("基础攻击力"))!;
@@ -226,7 +227,8 @@ describe("drop relation detail section", () => {
 
     const details = node.querySelector("details");
     expect(details?.open).toBe(false);
-    expect(details?.textContent).toContain("仅供对照，不参与检索或问答");
+    expect(details?.querySelector("summary")?.textContent).toBe("参考战斗数值（玩家整理）");
+    expect(details?.textContent).toContain("用户提供图片");
     expect(details?.textContent).toContain("1.16");
   });
 
@@ -275,7 +277,10 @@ describe("drop relation detail section", () => {
     expect(node.textContent).not.toContain("玩家存档");
     expect(node.textContent).toContain("默认生效");
     expect(node.textContent).toContain("兼容候选（1）");
-    expect(node.textContent).toContain("候选不表示已经同时装备");
+    expect(node.querySelector(".skill-slot")?.textContent).toContain("碎步");
+    expect(node.querySelector(".skill-slot")?.textContent).not.toContain("狮子斩");
+    expect(node.querySelector(".skill-candidates")?.textContent).toContain("狮子斩");
+    expect(node.querySelector(".skill-candidates")?.textContent).not.toContain("碎步");
     expect(node.textContent).toContain("可替换候选");
   });
 });
@@ -305,7 +310,7 @@ describe("equipment numeric projection", () => {
     expect(node.textContent).toContain("防御力");
     expect(node.textContent).toContain("12.5%");
     expect(node.textContent).toContain("0%");
-    expect(node.textContent).toContain("尚未核验");
+    expect(node.textContent).toContain("圣暂无数据");
     expect(node.textContent).toContain("强韧度23");
     expect(node.textContent).toContain("不适用武器强化与质变");
     expect(node.textContent).not.toContain("能力补正");
@@ -325,7 +330,7 @@ describe("equipment numeric projection", () => {
     expect(node.textContent).toContain("防御减伤率物理35%");
     expect(node.textContent).toContain("防御强度20");
     expect(node.textContent).toContain("中毒0 点");
-    expect(node.textContent).toContain("出血尚未核验");
+    expect(node.textContent).toContain("出血暂无数据");
     expect(node.textContent).not.toContain("攻击力与减伤");
   });
 });

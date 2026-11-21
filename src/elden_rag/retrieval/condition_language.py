@@ -12,6 +12,15 @@ EFFECTS = {
 EFFECT_PATTERN = re.compile('|'.join(f'(?P<{key}>{pattern})' for key, (_, pattern) in EFFECTS.items()))
 
 
+def fall_effect_text(value: str) -> str:
+    """Normalize explicit landing effects without changing unrelated exclusions."""
+    falling = r"(?:(?:从)?(?:高处|高空|再高的地方|很高的地方)(?:跳下来|跳下|掉下来|落下)|摔下去|坠落|落下)"
+    connector = r"(?:之后|的时候|时|后)?(?:也|能|可以)?"
+    value = re.sub(falling + connector + r"(?:不会死(?:亡)?|不至于死|不摔死)", "防止落下死亡", value)
+    value = re.sub(falling + connector + r"(?:不掉血|不扣血)", "免除落下伤害", value)
+    return re.sub(falling + connector + r"(?:少掉血|少扣血)", "减少落下伤害", value)
+
+
 def chinese_numbers(text: str) -> str:
     """Normalize integer words only beside a numeric comparator, never names."""
     digits = dict(zip('零〇一二两三四五六七八九', (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))

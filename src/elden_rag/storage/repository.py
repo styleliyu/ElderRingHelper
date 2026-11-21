@@ -492,12 +492,11 @@ class ReadOnlyRepository:
         )
         if not normalized:
             return ()
-        alias_ids = tuple(alias_id for compact, alias_id in self._alias_mention_keys if compact in normalized)[:limit]
+        alias_ids = tuple(alias_id for compact, alias_id in self._alias_mention_keys if compact in normalized)
         if not alias_ids:
             return ()
-        placeholders = ",".join("?" for _ in alias_ids)
         rows = self._connection.execute(
-            f"""
+            """
             SELECT a.entity_id AS matched_entity_id,
                    a.alias AS matched_alias,
                    a.alias_type AS matched_alias_type,
@@ -511,14 +510,15 @@ class ReadOnlyRepository:
             FROM aliases AS a
             JOIN entities AS e ON e.entity_id = a.entity_id
             WHERE a.build_id = ?
-              AND a.alias_id IN ({placeholders})
+              AND a.alias_id IN (SELECT value FROM json_each(?))
             ORDER BY length(replace(a.normalized_alias, ' ', '')) DESC,
                      a.normalized_alias,
                      a.alias_type,
                      a.entity_id,
                      a.alias_id
+            LIMIT ?
             """,
-            (self.build_id, *alias_ids),
+            (self.build_id, json.dumps(alias_ids), limit),
         ).fetchall()
         return tuple(
             {
@@ -539,17 +539,18 @@ class ReadOnlyRepository:
 
     @cached_property
     def _alias_mention_keys(self) -> tuple[tuple[str, str], ...]:
+        # Only matching aliases require ordering. The cold request otherwise
+        # sorts the whole name dictionary, including irrelevant aliases.
+        source = "aliases AS a"
+        scope = ""
+        if self.public_only:
+            source += " JOIN entities AS e ON e.entity_id = a.entity_id AND e.build_id = a.build_id"
+            scope = " AND e.subcategory NOT IN ('arrow', 'bolt')"
         rows = self._connection.execute(
-            """
-            SELECT a.normalized_alias, a.alias_id
-            FROM aliases AS a JOIN entities AS e ON e.entity_id = a.entity_id
-            WHERE a.build_id = ? AND length(replace(a.normalized_alias, ' ', '')) >= 2
-              AND (? = 0 OR e.subcategory NOT IN ('arrow', 'bolt'))
-            ORDER BY length(replace(a.normalized_alias, ' ', '')) DESC,
-                     a.normalized_alias, a.alias_type, a.entity_id, a.alias_id
-            """, (self.build_id, int(self.public_only)),
+            f"SELECT a.normalized_alias, a.alias_id FROM {source} WHERE a.build_id = ?{scope}",
+            (self.build_id,),
         )
-        return tuple((str(row[0]).replace(" ", ""), str(row[1])) for row in rows)
+        return tuple((compact, str(row[1])) for row in rows if len(compact := str(row[0]).replace(" ", "")) >= 2)
 
     def non_primary_form_entities(self) -> tuple[dict[str, Any], ...]:
         """Return compact metadata needed for derived form suffix mentions."""

@@ -15,6 +15,11 @@ from elden_rag.ingest.entity_linking import EntityLinker, write_link_build
 from elden_rag.ingest.relation_candidates import build_relation_candidates, write_relation_candidates
 from elden_rag.storage.sqlite_builder import SQLiteBuilder
 
+if __name__ == '__main__' and not __package__:
+    from prepare_serving_catalog import prepare, prepare_search
+else:
+    from scripts.prepare_serving_catalog import prepare, prepare_search
+
 
 def build(raw: Path, output: Path, project: Path, *, resume: bool = False) -> None:
     if not resume:
@@ -38,7 +43,6 @@ def build(raw: Path, output: Path, project: Path, *, resume: bool = False) -> No
         param_root=raw / "decoded/regulation-bin", source_manifest_path=output / "source-manifest.json",
         enrichment_path=output / "data/normalized/enrichments.json")
     detail = builder.build()
-    from prepare_serving_catalog import prepare, prepare_search
     prepare(output / 'detail', detail=True)
     prepare_search(output / 'rag')
     save_json(output / "mechanical-gaps.json", builder.detail_importer.gaps)

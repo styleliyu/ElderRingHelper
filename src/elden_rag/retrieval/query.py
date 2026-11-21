@@ -12,6 +12,7 @@ import re
 import unicodedata
 
 from elden_rag.retrieval.base import normalize_query
+from elden_rag.retrieval.condition_language import fall_effect_text
 
 
 _SEPARATOR_RE = re.compile(r"[\s,，、;；|/\\]+", re.UNICODE)
@@ -23,7 +24,7 @@ def description_text(value: str) -> str:
     """Align common player vocabulary in descriptions and supporting text."""
     # In an explicit correction, retrieve the asserted clause. The discarded
     # clause is not positive evidence for the requested object.
-    value = re.sub(r"(?:不是|并非)[^，,。]*?而是", "", value)
+    value = re.sub(r"(?:不是|并非)[^，,。；;]*?(?:[，,]\s*)?而是", "", value)
     value = re.sub(r'(?:多带|多装|多记|多装备)(?:上)?(?:几[个种]|更多|一些)?(?:法术|魔法|祷告)', '增加记忆空格', value)
     value = re.sub(r'变成(?:路边|周围|环境中|环境里)(?:的)?(?:某种)?(?:东西|物体)', '拟态成物体', value)
     value = re.sub(r'(?:传回|传送回|回到|返回)(?:去)?(?:赐福点|赐福)', '返回赐福', value)
@@ -31,6 +32,7 @@ def description_text(value: str) -> str:
         value += ' 返回赐福'
     value = re.sub(r'治愈中毒|解除中毒|解毒', '解除中毒', value)
     value = re.sub(r'恢复专注(?!值)', '恢复专注值', value)
+    value = fall_effect_text(value)
     value = re.sub(r'防摔死|摔不死', '防止落下死亡', value)
     value = re.sub(r'摔下去(?:老是|总是|就)?死', '落下死亡', value)
     value = re.sub(r'(?:摔落|坠落)(?!攻击)|摔下去', '落下', value)

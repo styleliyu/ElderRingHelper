@@ -3,6 +3,8 @@ export type Route =
   | { kind: "entry"; entityId: string; query: URLSearchParams }
   | { kind: "integrations"; query: URLSearchParams }
   | { kind: "feedback"; query: URLSearchParams }
+  | { kind: "saved"; query: URLSearchParams }
+  | { kind: "compare"; query: URLSearchParams }
   | { kind: "not-found"; path: string; query: URLSearchParams };
 
 export interface RouteResolution {
@@ -52,6 +54,8 @@ export function resolveRoute(hash: string): RouteResolution {
   if (path === "/search") return { route: { kind: "search", query } };
   if (path === "/integrations") return { route: { kind: "integrations", query } };
   if (path === "/feedback") return { route: { kind: "feedback", query } };
+  if (path === "/saved") return { route: { kind: "saved", query } };
+  if (path === "/compare") return { route: { kind: "compare", query } };
   if (path === "/settings") {
     const settingsQuery = new URLSearchParams(query);
     settingsQuery.set("settings", "1");

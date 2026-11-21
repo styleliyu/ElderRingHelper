@@ -1,15 +1,13 @@
 # 项目文档
 
-日常从下面入口开始，不需要先读历次计划和验收记录。
+首次协作先读[项目总览](project/OVERVIEW.md)，了解玩家使用路径、资料边界和各模块职责。
 
 | 要看什么 | 入口 |
 |---|---|
-| 现在做到了哪里 | [当前状态](project/CURRENT-STATE.md) |
-| 接下来有哪些方向 | [项目待办](project/BACKLOG.md) |
-| 本轮实现与剩余问题 | [自然条件与用途排序](changes/natural-search-20261028/EXECUTION.md)；已推送并发布，含口语组合、分组切换、有据否定、说明与实际道具区分；按用户要求不跑回归 |
-| 此前排序与运行接续 | [运行记录](changes/search-serving-followup-20261028/EXECUTION.md)；保留自动发布、公开浏览器、启动与内存观察和恢复过程 |
-| 此前描述检索交付 | [描述检索执行记录](archive/changes/description-search-20261028/EXECUTION.md)；保留条件组合、有限结果追加、文本补入和启动投影的决定与证据 |
-| 上一轮页面交付 | [页面、分类与词条展示交付记录](archive/changes/ui-execution-20261027/EXECUTION.md)；已验收、推送并发布，最终线上配对与恢复方式见 7.7 |
+| 已交付能力、最新可确认的发布和已知限制 | [当前状态](project/CURRENT-STATE.md) |
+| 开发版本 | [v0.2.0 草案 · Web 全站升级与检索体验](releases/v0.2.0/PLAN.md) |
+| 跨版本缺口及暂缓事项 | [项目待办](project/BACKLOG.md) |
+| 历次产品需求、设计、执行和发布 | [历史档案](archive/README.md) |
 
 ## 开发与运行
 
@@ -27,9 +25,6 @@
 ## 待定方案与历史
 
 - [数据集与原版／Mod 对照方案](plans/DATASETS.md)：切换能力已经交付；跨集对应与差异对照仍是待定方案。
-- [历史档案](archive/README.md)：已结束阶段的设计、实施、发布与资料调查，按需追溯。
 - [第三方来源许可](licenses/questlines/README.md)：保留来源约束与许可证。
 
-`project/` 维护当前状态和待办，`plans/` 维护仍需实施或讨论的方案，`guides/` 维护可用方法，`archive/` 保存有独立价值的历史。少数被旧评测程序按固定路径读取的文件保留原位，清单见历史档案。
-
-当前状态只更新现状，不追加阶段流水账；已确认的决定及理由写进对应执行文档，不再另建重复讨论清单。历史文件不作为当前能力、下一步指令或实施授权。
+`project/` 维护总览、当前状态和待办，`releases/` 维护开发版本，`plans/` 保留跨版本方案，`guides/` 维护可用方法。版本结束后归入 `archive/releases/`，历史阶段和固定路径文档通过档案索引查找。

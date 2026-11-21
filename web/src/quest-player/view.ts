@@ -1,5 +1,6 @@
 import type { DetailSection, EntryDetailResponse, QuestlineData, QuestStageData } from "../api/types";
 import { renderQuestStage } from "../entry-detail/registry";
+import { questStageAnchor } from "../entry-detail/quest-text";
 import { ProgressStore } from "./storage";
 import { candidates, conditionKey, conflicts, type SpoilerLevel, type StageStatus, type ConditionStatus } from "./state";
 
@@ -65,7 +66,17 @@ export function mountQuestPlayer(root: HTMLElement, section: DetailSection, resp
     }
     const current = ordered.find(stage => stage.stage_id === store.state.current);
     if (current) {
-      shell.append(node("h3", `阶段 ${number(current.stage_id)} · 手动确认`));
+      const currentHeading = node("h3", `当前阶段 ${number(current.stage_id)} · 手动确认`);
+      currentHeading.tabIndex = -1;
+      const resume = node("button", "回到当前阶段"); resume.type = "button";
+      resume.className = "button button--quiet";
+      resume.onclick = () => {
+        const target = document.getElementById(questStageAnchor(current.stage_id)) ?? currentHeading;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "start" });
+      };
+      controls.append(resume);
+      shell.append(currentHeading);
       shell.append(choice<StageStatus>("阶段状态", [["unknown", "未知"], ["not_completed", "未完成"], ["completed", "已完成"]], store.state.stages[current.stage_id] ?? "unknown", value => {
         store.update(state => { state.stages[current.stage_id] = value; }); draw("stage-status");
       }, "stage-status"));
@@ -122,6 +133,10 @@ export function mountQuestPlayer(root: HTMLElement, section: DetailSection, resp
       for (const stage of filtered) {
         const card = renderQuestStage(stage, response.entry, map);
         const button = node("button", `${number(stage.stage_id)}. ${stage.title_zh ?? stage.title_en ?? "阶段"}`); button.type = "button";
+        if (stage.stage_id === current?.stage_id) {
+          button.setAttribute("aria-current", "step");
+          card.classList.add("questline-stage--current");
+        }
         button.addEventListener("click", () => { card.scrollIntoView({ block: "start" }); card.focus(); }); directory.append(button); list.append(card);
       }
       shell.append(directory, list);

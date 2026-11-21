@@ -93,7 +93,7 @@ function addDefinition(grid: HTMLElement, label: string, value: unknown, unit = 
   grid.append(item);
 }
 
-const MECHANIC_LABELS: Record<string, string> = {
+export const MECHANIC_LABELS: Record<string, string> = {
   physical: "物理", magic: "魔力", fire: "火", lightning: "雷", holy: "圣",
   strength: "力气", dexterity: "灵巧", intelligence: "智力", faith: "信仰", arcane: "感应",
   str: "力气", dex: "灵巧", int: "智力", fai: "信仰", arc: "感应",
@@ -111,7 +111,7 @@ function mechanicEntries<T>(value: Record<string, T>): [string, T][] {
   return Object.entries(value).sort(([left], [right]) => MECHANIC_ORDER.indexOf(left.toLowerCase()) - MECHANIC_ORDER.indexOf(right.toLowerCase()));
 }
 
-const AFFINITY_LABELS: Record<string, string> = {
+export const AFFINITY_LABELS: Record<string, string> = {
   standard: "普通", heavy: "厚重", keen: "锋利", quality: "优质", fire: "火焰",
   flame_art: "焰术", lightning: "雷电", sacred: "神圣", magic: "魔力", cold: "寒冷",
   poison: "毒", blood: "血", occult: "神秘",
@@ -151,7 +151,7 @@ function displayGameVersion(value: string): string {
   return convergence ? `法魂 ${convergence[1]}` : value;
 }
 
-function statContext(stat: DetailStat): string {
+export function statContext(stat: DetailStat): string {
   const parts: string[] = [];
   if (stat.game_version) parts.push(`版本 ${displayGameVersion(stat.game_version)}`);
   if (stat.upgrade_level !== null && stat.upgrade_level !== undefined) parts.push(`+${stat.upgrade_level}`);
@@ -995,6 +995,7 @@ function geography(section: DetailSection): HTMLElement {
     const group = links.filter(link => link.relation === relation);
     if (!group.length) continue;
     const details = element("details", "geography-group");
+    details.dataset.relation = relation;
     details.open = relation === "region" || relation === "location";
     details.append(element("summary", undefined, `${heading}（${group.length}）`));
     const list = element("ul");
@@ -1005,6 +1006,8 @@ function geography(section: DetailSection): HTMLElement {
       const link = element("a", "questline-link", name);
       link.href = entryHash(id);
       row.append(link);
+      const note = text(item.note);
+      if (note) row.append(element("small", "muted", note));
       list.append(row);
     }
     details.append(list);

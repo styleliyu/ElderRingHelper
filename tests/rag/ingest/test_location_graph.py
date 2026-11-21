@@ -1,6 +1,15 @@
 import json
 
-from elden_rag.ingest.location_graph import complete_location_graph
+from elden_rag.ingest.location_graph import complete_location_graph, scripted_boss_awards
+
+
+def test_shared_boss_award_requires_a_confirmed_map_and_preserves_same_flag_rows():
+    kwargs = dict(maps={5:'m31_00'}, reward_lots={5:10}, defeat_entities={5:90},
+                  lots={'10':{'getItemFlagId':'5'}, '11':{'getItemFlagId':'5'}, '12':{'getItemFlagId':'6'}},
+                  awards=[{'map_id':'common','lot':10,'asset_sha256':'source'}])
+    healthbar = {'map_id':'m31_00_00_00','entity_id':90,'asset_sha256':'map'}
+    assert [x['lot'] for x in scripted_boss_awards(**kwargs, healthbars=[healthbar])] == ['10','11']
+    assert not scripted_boss_awards(**kwargs, healthbars=[{**healthbar,'map_id':'m31_01_00_00'}])
 
 
 def build(extra_treasure=None):

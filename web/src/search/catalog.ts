@@ -166,7 +166,9 @@ export function catalogFiltersFromForm(form: HTMLFormElement): SearchState["cata
   return Object.keys(selected).length ? selected : undefined;
 }
 
-export function renderCatalogItem(item: CatalogResponse["items"][number], context?: HTMLElement): HTMLLIElement {
+export type ResultActions = (id: string, name: string, type: string) => HTMLElement;
+
+export function renderCatalogItem(item: CatalogResponse["items"][number], context?: HTMLElement, actions?: ResultActions): HTMLLIElement {
   const li = node("li");
   const link = node("a", item.name);
   link.className = "result-link";
@@ -186,6 +188,7 @@ export function renderCatalogItem(item: CatalogResponse["items"][number], contex
   const hint = equipmentHintLabel(item.equipment_hint);
   if (hint) text.append(node("span", hint));
   li.append(text);
+  if (actions) li.append(actions(item.id, item.name, item.type));
   if (context) {
     li.classList.add("catalog-result--context");
     context.classList.add("catalog-result-context");
@@ -195,11 +198,11 @@ export function renderCatalogItem(item: CatalogResponse["items"][number], contex
   return li;
 }
 
-export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, page: (offset: number) => void): void {
+export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, page: (offset: number) => void, actions?: ResultActions): void {
   host.replaceChildren(node("h2", `共 ${data.total} 个词条`));
   const list = node("ul");
   list.className = "catalog-results";
-  for (const item of data.items) list.append(renderCatalogItem(item));
+  for (const item of data.items) list.append(renderCatalogItem(item, undefined, actions));
   host.append(list);
   if (!data.items.length) host.append(node("p", "没有符合条件的词条。"));
   const pagination = node("nav");

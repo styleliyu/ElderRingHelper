@@ -12,6 +12,7 @@ function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTM
 
 export function mountFeedbackForm<T extends FeedbackFields>(root: HTMLElement, options: {
   site?: boolean;
+  initialReference?: string;
   makePayload: (content: string, urls: string[], category: FeedbackCategory) => T;
   submit: (body: T, key: string, signal: AbortSignal) => Promise<FeedbackReceipt>;
 }): () => void {
@@ -35,6 +36,7 @@ export function mountFeedbackForm<T extends FeedbackFields>(root: HTMLElement, o
   label.append(content);
   const urlLabel = node("label", "参考链接（可选，每行一条，最多三条）"); urlLabel.className = "field";
   const urls = node("textarea"); urls.name = "feedback-urls"; urls.rows = 3; urls.maxLength = 4096;
+  if (options.initialReference) urls.value = options.initialReference;
   urlLabel.append(urls);
   const submit = node("button", options.site ? "提交反馈" : "提交意见");
   submit.type = "submit"; submit.className = "button button--secondary";

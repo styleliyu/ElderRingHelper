@@ -22,6 +22,8 @@ interface EntryDetailPageOptions {
   query: URLSearchParams;
   navigate: (hash: string) => void;
   currentUrl: () => string;
+  saveEntry?: (id: string, label: string, entryType: string) => HTMLElement;
+  compareEntry?: (id: string, label: string) => HTMLElement;
   returnSearchHash?: string;
   returnToSearch?: () => void;
   readQuestPosition?: () => QuestPosition | null;
@@ -80,6 +82,7 @@ function renderResponse(
   player: boolean | null = false,
   fingerprints: Map<DetailSection, string> = new Map(),
   datasetId = "eldenring",
+  actions: Pick<EntryDetailPageOptions, "saveEntry" | "compareEntry"> = {},
 ): DetailWidgetRoots {
   container.setAttribute("aria-busy", "false");
   if (response.schema_version !== "entry-detail-v1" || response.status !== "found" || !response.entry) {
@@ -110,6 +113,10 @@ function renderResponse(
   if (entry.availability === "restricted_by_profile") {
     hero.append(element("p", "entry-restricted", "当前资料范围只提供此词条的基础信息。"));
   }
+  const entryActions = element("div", "entry-actions");
+  if (actions.saveEntry) entryActions.append(actions.saveEntry(entry.entity_id, name, entry.detail_kind));
+  if (actions.compareEntry && entry.detail_kind === "weapon") entryActions.append(actions.compareEntry(entry.entity_id, name));
+  if (entryActions.childElementCount) hero.append(entryActions);
 
   const picture = entryPicture(response.image, name);
   if (picture) {
@@ -137,8 +144,10 @@ function renderResponse(
     sections.append(renderSameNameConfigurations(response.same_name_configurations, entry.entity_id));
   }
   const widgets: DetailWidgetRoots = {};
-  const priority: Record<string, number> = { biography: 0, questline: 1, dialogue_archive: 2, geography: 3, evidence: 10 };
-  const orderedSections = isCharacter ? [...response.sections].sort((a, b) => (priority[a.kind] ?? 5) - (priority[b.kind] ?? 5)) : response.sections;
+  const priority: Record<string, number> = isCharacter
+    ? { biography: 0, questline: 1, dialogue_archive: 2, geography: 3, evidence: 10 }
+    : { overview: 0, weapon: 1, armor: 1, equipment: 1, spell: 1, acquisition: 2, geography: 3, evidence: 10 };
+  const orderedSections = [...response.sections].sort((a, b) => (priority[a.kind] ?? 5) - (priority[b.kind] ?? 5));
   const deferredEvidence: HTMLElement[] = [];
   for (const section of orderedSections) {
     if (!hasDetailContent(section, entry)) continue;
@@ -147,6 +156,7 @@ function renderResponse(
     if (player !== false && section.kind === "evidence") continue;
     if (player !== false && section.kind === "questline") {
       const root = element("div"); sections.append(root);
+      root.dataset.sectionKind = "questline";
       if (player === true && fingerprints.has(section)) {
         (widgets.players ??= []).push({ root, section, fingerprint: fingerprints.get(section)! });
       } else root.append(element("p", "muted", "支线提示保护暂不可用。请重试，确认设置后再阅读。"));
@@ -168,7 +178,38 @@ function renderResponse(
   }
 
   sections.append(...deferredEvidence);
-  content.append(back, hero, sections);
+  const acquisition = sections.querySelector('[data-section-kind="acquisition"]');
+  const places = sections.querySelector('[data-section-kind="geography"]');
+  const related = places?.querySelector('[data-relation="location"]');
+  if (acquisition && places && related) {
+    acquisition.append(related);
+    if (places.childElementCount === 1) places.remove();
+  }
+  const sectionsNav = element("nav", "detail-directory");
+  sectionsNav.setAttribute("aria-label", "词条章节");
+  const jumpLabels: Record<string, string> = {
+    overview: "说明", equipment: "装备效果", weapon: "武器数值", armor: "防具数值", spell: "法术需求", acquisition: "获取", geography: "地点",
+    biography: "人物资料", questline: "支线", evidence: "来源",
+  };
+  for (const section of sections.children) {
+    if (!(section instanceof HTMLElement)) continue;
+    const label = jumpLabels[section.dataset.sectionKind ?? ""];
+    if (!label) continue;
+    const jump = element("button", "button button--quiet", label);
+    jump.type = "button";
+    jump.onclick = () => {
+      const target = section.dataset.sectionKind === "questline"
+        ? section.querySelector<HTMLDetailsElement>("details.quest-player") ?? section : section;
+      if (target instanceof HTMLDetailsElement) target.open = true;
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "start" });
+    };
+    sectionsNav.append(jump);
+  }
+  content.append(back, hero);
+  if (sectionsNav.childElementCount > 1) content.append(sectionsNav);
+  content.append(sections);
   container.replaceChildren(content);
   return widgets;
 }
@@ -297,7 +338,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         } catch { player = null; }
       }
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
-      const widgetRoots = renderResponse(container, response, player, fingerprints, options.api.datasetId);
+      const widgetRoots = renderResponse(container, response, player, fingerprints, options.api.datasetId, options);
       if (response.weapon_affinities) {
         const field = element("label", "field reinforcement-selector weapon-affinity-selector");
         field.append(element("span", "field__label", "武器质变"));
@@ -364,7 +405,8 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       for (const item of widgetRoots.players ?? []) widgetDisposers.push(mountQuestPlayer(item.root, item.section, response, item.fingerprint, options.api.datasetId));
       const feedbackRoot = element("div");
       container.querySelector(".detail-sections")?.append(feedbackRoot);
-      widgetDisposers.push(mountEntryFeedback(feedbackRoot, options.api, options.entityId, response.build_id));
+      widgetDisposers.push(mountEntryFeedback(feedbackRoot, options.api, options.entityId, response.build_id,
+        [...container.querySelectorAll<HTMLElement>('[data-section-kind="acquisition"], [data-section-kind="geography"], [data-section-kind="weapon"], [data-section-kind="armor"]')]));
       if (widgetRoots.relations) {
         widgetDisposers.push(mountRelationView(widgetRoots.relations, {
           api: options.api,

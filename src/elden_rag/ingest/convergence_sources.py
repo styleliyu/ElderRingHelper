@@ -75,11 +75,51 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
     return result, issues
 
 
+def local_boss_healthbars(events: list[dict], enemy_ids: set[int]):
+    """Resolve a healthbar only through a literal map-local initializer."""
+    by_id = {event['ID']: event for event in events}
+    entry = by_id.get(0, {})
+    overwritten = {parameter['InstructionIndex'] for parameter in entry.get('Parameters', ()) if parameter['ByteCount'] > 0}
+    for call_index, call in enumerate(entry.get('Instructions', ())):
+        if call_index in overwritten or (call['Bank'], call['ID']) != (2000, 0):
+            continue
+        call_bytes = base64.b64decode(call['ArgData']['data'], validate=True)
+        if len(call_bytes) < 8:
+            continue
+        target = struct.unpack_from('<i', call_bytes, 4)[0]
+        if not target or target not in by_id:
+            continue
+        arguments = call_bytes[8:]
+        event = by_id[target]
+        for index, instruction in enumerate(event['Instructions']):
+            if (instruction['Bank'], instruction['ID']) != (2003, 11):
+                continue
+            raw = bytearray(base64.b64decode(instruction['ArgData']['data'], validate=True))
+            params = [(p['TargetStartByte'], p['SourceStartByte'], p['ByteCount']) for p in event.get('Parameters', ())
+                      if p['InstructionIndex'] == index and p['ByteCount'] > 0 and p['TargetStartByte'] < 16]
+            if len(raw) < 16 or not params or any(t < 0 or s < 0 or t+n > len(raw) or s+n > len(arguments) for t,s,n in params):
+                continue
+            written = set()
+            for start, source, count in params:
+                span = set(range(start, start+count))
+                if written & span:
+                    break
+                written.update(span)
+                raw[start:start+count] = arguments[source:source+count]
+            else:
+                enabled, entity_id, _, name_id = struct.unpack_from('<4i', raw)
+                if enabled == 1 and entity_id in enemy_ids and name_id > 0:
+                    yield str(name_id), call_index, target, index, entity_id
+
+
 def collect_assets(root: Path, asset_ref: Callable[[Path, str], SourceRef]) -> tuple[list[dict], dict, dict]:
     treasures, placements, bosses = [], defaultdict(list), defaultdict(list)
+    map_enemies = {}
     for path in sorted((root / "decoded-assets/map/MapStudio").glob("*.json")):
         data = json.loads(path.read_text(encoding="utf-8"))["data"]
-        for index, enemy in enumerate(data["Parts"].get("Enemies", ())):
+        enemies = data['Parts'].get('Enemies', ())
+        map_enemies[path.name] = (path, {e['EntityID']: i for i,e in enumerate(enemies) if type(e.get('EntityID')) is int and e['EntityID'] > 0})
+        for index, enemy in enumerate(enemies):
             placements[str(enemy["NPCParamID"])].append({
                 "talk_id": enemy.get("TalkID"),
                 "humanoid":enemy.get("ModelName")=="c0000" and isinstance(enemy.get("CharaInitID"),int) and enemy["CharaInitID"]>=0,
@@ -90,6 +130,14 @@ def collect_assets(root: Path, asset_ref: Callable[[Path, str], SourceRef]) -> t
             treasures.append({"lot": str(treasure["ItemLotID"]), "ref": asset_ref(path, f"treasure:{index}")})
     for path in sorted((root / "decoded-assets/event").glob("*.json")):
         data = json.loads(path.read_text(encoding="utf-8"))["data"]
+        map_info = map_enemies.get(path.name.replace('.emevd.dcx.json', '.msb.dcx.json'))
+        if map_info:
+            map_path, indices = map_info
+            for name, call_index, target, index, entity_id in local_boss_healthbars(data['Events'], set(indices)):
+                refs = bosses[name]
+                refs.extend((asset_ref(path, f'event:0:instruction:{call_index}'),
+                             asset_ref(path, f'event:{target}:instruction:{index}'),
+                             asset_ref(map_path, f'enemy:{indices[entity_id]}')))
         for event in data["Events"]:
             for index, command in enumerate(event["Instructions"]):
                 if command["Bank"] != 2003 or command["ID"] != 11:

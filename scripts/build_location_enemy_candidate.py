@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 from contextlib import closing
 import json
 from pathlib import Path
@@ -10,8 +11,8 @@ import sqlite3
 from build_content_candidate import dump, file_hash, finalize, prepare_database, tables
 from elden_rag.ingest.content_projection import digest
 from elden_rag.ingest.enemy_phases import reviewed_phase_records
-from elden_rag.ingest.location_graph import complete_location_graph
-from elden_rag.ingest.player_acquisition import read_param
+from elden_rag.ingest.location_graph import complete_location_graph, scripted_boss_awards
+from elden_rag.ingest.player_acquisition import read_param, verify_snapshot
 from elden_rag.storage import DetailReadOnlyRepository
 from elden_rag.storage.detail_builder import DetailSQLiteBuilder, DetailSQLiteBuildManifest, activate_detail_build
 
@@ -22,17 +23,23 @@ def lines(path):
     return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
 
 
-def build(detail_root: Path, inspection: Path, output: Path):
-    detail_root, inspection, output = detail_root.resolve(), inspection.resolve(), output.resolve()
+def build(detail_root: Path, inspection: Path | None, output: Path):
+    detail_root, output = detail_root.resolve(), output.resolve()
+    inspection = inspection.resolve() if inspection else None
     if output.exists():
         raise FileExistsError('choose a new candidate root')
     snapshot = ROOT / 'data/sources/p10-acquisition/local-game-v13'
     enemy_snapshot = ROOT / 'data/sources/p10-acquisition/local-game-enemies-v1'
+    mapping_snapshot = ROOT / 'data/sources/p10-acquisition/archipelago-b8173e6'
+    mapping_relative = 'greenfield/eldenring/tables/boss_reward_lots.py'
+    mapping_path = mapping_snapshot / mapping_relative
     params = ROOT / 'data/sources/eldenring-local-params/regulation-bin'
     inputs = [snapshot / (name + '.jsonl') for name in ('grace-instances', 'treasures', 'event-awards', 'npc-instances')]
-    inputs += [params / (name + '.param.xml') for name in ('BonfireWarpParam', 'ItemLotParam_map', 'NpcParam')]
-    inputs += [inspection / name for name in ('npc-instances.jsonl', 'raw-instructions.jsonl')]
-    inputs += [ROOT / 'config/enemy_phase_reviews.json', enemy_snapshot / 'asset-manifest.jsonl']
+    inputs += [params / (name + '.param.xml') for name in ('BonfireWarpParam', 'ItemLotParam_map')]
+    inputs += [enemy_snapshot / 'boss-healthbars.jsonl', mapping_path]
+    if inspection:
+        inputs += [inspection / name for name in ('npc-instances.jsonl', 'raw-instructions.jsonl')]
+        inputs += [ROOT / 'config/enemy_phase_reviews.json', enemy_snapshot / 'asset-manifest.jsonl', params / 'NpcParam.param.xml']
     # Bind every consumed original placement to its already captured manifest.
     for source in (snapshot, enemy_snapshot):
         manifest = json.loads((source / 'manifest.json').read_text(encoding='utf-8'))
@@ -40,24 +47,39 @@ def build(detail_root: Path, inspection: Path, output: Path):
         for path in inputs:
             if path.parent == source and file_hash(path) != expected[path.name]:
                 raise ValueError('original snapshot input changed')
-    npc = read_param(params / 'NpcParam.param.xml')
-    assets = {r['path']: r['sha256'] for r in lines(enemy_snapshot / 'asset-manifest.jsonl')}
-    phase_records = reviewed_phase_records(json.loads((ROOT / 'config/enemy_phase_reviews.json').read_text())['reviews'],
-        lines(inspection / 'raw-instructions.jsonl'), lines(inspection / 'npc-instances.jsonl'), npc,
-        npc_hash=file_hash(params / 'NpcParam.param.xml'), asset_hashes=assets)
+    verify_snapshot(mapping_snapshot, required=(mapping_relative,))
+    literals = {}
+    for node in ast.parse(mapping_path.read_text(encoding='utf-8')).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            key = node.targets[0].id
+            if key in {'BOSS_REWARD_TILE', 'BOSS_REWARD_LOT', 'BOSS_REWARD_DEFEAT'}:
+                literals[key] = ast.literal_eval(node.value)
+    lots = read_param(params / 'ItemLotParam_map.param.xml')
+    direct_awards = lines(snapshot / 'event-awards.jsonl')
+    scripted = scripted_boss_awards(maps=literals['BOSS_REWARD_TILE'], reward_lots=literals['BOSS_REWARD_LOT'],
+        defeat_entities=literals['BOSS_REWARD_DEFEAT'], lots=lots, awards=direct_awards,
+        healthbars=lines(enemy_snapshot / 'boss-healthbars.jsonl'))
+    phase_records = ()
+    if inspection:
+        npc = read_param(params / 'NpcParam.param.xml')
+        assets = {r['path']: r['sha256'] for r in lines(enemy_snapshot / 'asset-manifest.jsonl')}
+        phase_records = reviewed_phase_records(json.loads((ROOT / 'config/enemy_phase_reviews.json').read_text())['reviews'],
+            lines(inspection / 'raw-instructions.jsonl'), lines(inspection / 'npc-instances.jsonl'), npc,
+            npc_hash=file_hash(params / 'NpcParam.param.xml'), asset_hashes=assets)
     with DetailReadOnlyRepository.open_current(detail_root) as original:
         previous = json.loads((original.database_path.parent / 'build-manifest.json').read_text(encoding='utf-8'))
-        pinned_npc = next(r['sha256'] for r in previous['enemy_input_manifest']['files'] if r['role'] == 'npc')
-        if file_hash(params / 'NpcParam.param.xml') != pinned_npc:
-            raise ValueError('NPC parameters differ from the selected original regulation snapshot')
+        if inspection:
+            pinned_npc = next(r['sha256'] for r in previous['enemy_input_manifest']['files'] if r['role'] == 'npc')
+            if file_hash(params / 'NpcParam.param.xml') != pinned_npc:
+                raise ValueError('NPC parameters differ from the selected original regulation snapshot')
         with closing(sqlite3.connect(original.database_path)) as db:
             db.row_factory = sqlite3.Row
             read = lambda table: [dict(r) for r in db.execute('SELECT * FROM ' + table)]
             entities, enrichments, acquisitions, records = (read(t) for t in ('entities', 'entry_enrichments', 'acquisitions', 'detail_records'))
         projected, changes, report = complete_location_graph(entities, enrichments, acquisitions,
             warps=read_param(params / 'BonfireWarpParam.param.xml'), graces=lines(snapshot / 'grace-instances.jsonl'),
-            treasures=lines(snapshot / 'treasures.jsonl'), awards=lines(snapshot / 'event-awards.jsonl'),
-            lots=read_param(params / 'ItemLotParam_map.param.xml'), enemy_records=records,
+            treasures=lines(snapshot / 'treasures.jsonl'), awards=[*direct_awards, *scripted],
+            lots=lots, enemy_records=records,
             npc_instances=lines(snapshot / 'npc-instances.jsonl'))
         seed = {'input_database': file_hash(original.database_path), 'sources': {str(p.relative_to(ROOT)): file_hash(p) for p in inputs},
                 'implementation': {p: file_hash(ROOT / p) for p in ('scripts/build_location_enemy_candidate.py',
@@ -112,7 +134,8 @@ def build(detail_root: Path, inspection: Path, output: Path):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('detail-root', 'inspection', 'output'):
+    for name in ('detail-root', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--inspection', type=Path, help='Include reviewed enemy phase data from this inspection directory.')
     args = parser.parse_args()
     print(json.dumps(build(args.detail_root, args.inspection, args.output)))

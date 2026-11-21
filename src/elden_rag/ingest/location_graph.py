@@ -7,7 +7,35 @@ import json
 import re
 
 from elden_rag.domain.entry_detail import GeographySection
-from elden_rag.ingest.player_acquisition import ITEM_LOT_TYPES
+from elden_rag.ingest.player_acquisition import ITEM_LOT_TYPES, event_lot_groups
+
+
+def scripted_boss_awards(*, maps, reward_lots, defeat_entities, lots, awards, healthbars):
+    """Locate shared award handlers using a pinned map mapping and local assets."""
+    common_awards = defaultdict(set)
+    for row in awards:
+        if row['map_id'] == 'common' and row.get('asset_sha256'):
+            common_awards[int(row['lot'])].add(row['asset_sha256'])
+    boss_maps = defaultdict(set)
+    for row in healthbars:
+        if row.get('asset_sha256') and type(row.get('entity_id')) is int:
+            boss_maps[row['entity_id']].add(row['map_id'])
+
+    groups = event_lot_groups(lots, set(reward_lots.values()))
+    result = []
+    for flag, first_lot in sorted(reward_lots.items()):
+        root = lots.get(str(first_lot))
+        common_sources = common_awards.get(first_lot, set())
+        matched_maps = boss_maps.get(defeat_entities.get(flag), set())
+        if not root or root.get('getItemFlagId') != str(flag) or len(common_sources) != 1 or len(matched_maps) != 1:
+            continue
+        map_id = next(iter(matched_maps))
+        if not maps.get(flag) or not map_id.startswith(maps[flag] + '_'):
+            continue
+        for lot_id in groups.get(first_lot, ()):
+            result.append({'map_id': map_id, 'lot': lot_id, 'asset_sha256': next(iter(common_sources)),
+                           'reward_flag': flag, 'boss_entity_id': defeat_entities[flag]})
+    return result
 
 
 def complete_location_graph(entities, enrichments, acquisitions, *, warps, graces,
@@ -137,6 +165,8 @@ def complete_location_graph(entities, enrichments, acquisitions, *, warps, grace
                     continue
                 basis = {'map_id': row['map_id'], 'lot': row['lot'], 'asset_sha256': row['asset_sha256'],
                          'event_id': row.get('event_id'), 'part': row.get('part')}
+                if 'boss_entity_id' in row:
+                    basis.update(boss_entity_id=row['boss_entity_id'], reward_flag=row['reward_flag'])
                 link(eid, place, 'location', note, basis)
                 link(place, eid, 'item', note, basis)
                 lot_places[(str(row['lot']), eid)].add(place)

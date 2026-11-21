@@ -5,12 +5,28 @@ import runpy
 import struct
 
 from elden_rag.ingest.convergence import read_param
-from elden_rag.ingest.convergence_sources import collect_assets, npc_bindings, acquisition_records
+from elden_rag.ingest.convergence_sources import collect_assets, npc_bindings, acquisition_records, local_boss_healthbars
 from elden_rag.ingest.convergence_affinities import affinity_groups
 from elden_rag.domain.p0 import SourceRef, Entity
 
 HELPERS = runpy.run_path(str(Path(__file__).with_name("test_convergence.py")))
 param_file, text_file, source_tree = (HELPERS[name] for name in ("param_file", "text_file", "source_tree"))
+
+
+def test_parameterized_healthbar_requires_a_literal_call_and_a_local_enemy():
+    def command(bank, opcode, *args):
+        binary = struct.pack('<' + 'i' * len(args), *args)
+        return {'Bank': bank, 'ID': opcode, 'ArgData': {'data': base64.b64encode(binary).decode()}}
+
+    entry = {'ID': 0, 'Instructions': [command(2000, 0, 0, 100, 500, 600)]}
+    child = {'ID': 100, 'Instructions': [command(2003, 11, 1, 0, 0, 0)], 'Parameters': [
+        {'InstructionIndex': 0, 'TargetStartByte': 4, 'SourceStartByte': 0, 'ByteCount': 4},
+        {'InstructionIndex': 0, 'TargetStartByte': 12, 'SourceStartByte': 4, 'ByteCount': 4},
+    ]}
+    assert list(local_boss_healthbars([entry, child], {500})) == [('600', 0, 100, 0, 500)]
+    assert not list(local_boss_healthbars([entry, child], {501}))
+    entry['Parameters'] = [{'InstructionIndex': 0, 'ByteCount': 4}]
+    assert not list(local_boss_healthbars([entry, child], {500}))
 
 
 def ref(table, key):

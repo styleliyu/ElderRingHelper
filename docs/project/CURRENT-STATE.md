@@ -4,7 +4,7 @@
 
 ## 当前交付
 
-当前线上应用 revision 为 `5f17e314d04e01633f562e15fea0adb9367dfa66`，已推送 GitHub main。本轮[描述与顺序修正](../changes/description-followup-20261028/EXECUTION.md)减少关键词关联和完整证据读取，保留原候选预算、范围、来源及归属校验；同义表达不再被旧字词门槛重复挡掉。此前统一列表、口语问句与背景区分、返赐福修正保留。两套资料均 ready、Hybrid，模型、源数据库、图片及反馈写卷保持。不跑回归或 CI。
+当前线上应用 revision 为 `5f17e314d04e01633f562e15fea0adb9367dfa66`，已推送 GitHub main。本轮[描述与顺序修正](../archive/releases/2026-10-28-search/description-followup-20261028/EXECUTION.md)减少关键词关联和完整证据读取，保留原候选预算、范围、来源及归属校验；同义表达不再被旧字词门槛重复挡掉。此前统一列表、口语问句与背景区分、返赐福修正保留。两套资料均 ready、Hybrid，模型、源数据库、图片及反馈写卷保持。不跑回归或 CI。
 
 | 部分 | 已有能力与边界 |
 |---|---|
@@ -19,13 +19,13 @@
 
 ## 最近交付
 
-[本轮记录](../changes/description-followup-20261028/EXECUTION.md)包含火焰壶降级根因、落下损伤与死亡的区分、未知候选稳定排序及共用读取优化。同批12种描述，双数据集两轮共48次线上请求无错误／证据降级；与发布前同口径采集相比，原版中位／P95从695／1559降至412／533ms，法魂927／2436降至494／1071ms。为服务器回环HTTP耗时，不含公网和页面绘制；每套复访n=12，不代表长期SLA。
+[本轮记录](../archive/releases/2026-10-28-search/description-followup-20261028/EXECUTION.md)包含火焰壶降级根因、落下损伤与死亡的区分、未知候选稳定排序及共用读取优化。同批12种描述，双数据集两轮共48次线上请求无错误／证据降级；与发布前同口径采集相比，原版中位／P95从695／1559降至412／533ms，法魂927／2436降至494／1071ms。为服务器回环HTTP耗时，不含公网和页面绘制；每套复访n=12，不代表长期SLA。
 
-[描述排查与页面整理](../changes/description-natural-20261028/EXECUTION.md)及[此前口语修正](../changes/description-natural-20261028/FOLLOWUP.md)处理的增加法术携带、背景误触类型、伪装与返赐福继续保留。有限输入观察不作为全库正确率，DeepSeek理解层按用户要求暂缓。
+[描述排查与页面整理](../archive/releases/2026-10-28-search/description-natural-20261028/EXECUTION.md)及[此前口语修正](../archive/releases/2026-10-28-search/description-natural-20261028/FOLLOWUP.md)处理的增加法术携带、背景误触类型、伪装与返赐福继续保留。有限输入观察不作为全库正确率，DeepSeek理解层按用户要求暂缓。
 
-此前[检索与筛选读取加速](../changes/search-read-latency-20261028/EXECUTION.md)阶段，4种筛选输入的服务器内部复访中位由原版1234→98ms、法魂3492→432ms；当时4种描述仍约1112／1255ms。公开网页两种查询的8次输入约0.21–0.70秒，为当次有限观察；当前描述接口指标采用上面的本轮记录，不混合不同批次的样本。没有执行测试套件或 CI。
+此前[检索与筛选读取加速](../archive/releases/2026-10-28-search/search-read-latency-20261028/EXECUTION.md)阶段，4种筛选输入的服务器内部复访中位由原版1234→98ms、法魂3492→432ms；当时4种描述仍约1112／1255ms。公开网页两种查询的8次输入约0.21–0.70秒，为当次有限观察；当前描述接口指标采用上面的本轮记录，不混合不同批次的样本。没有执行测试套件或 CI。
 
-[自然条件与用途排序](../changes/natural-search-20261028/EXECUTION.md)记录本次输入解释、否定、分组切换、说明与实际道具的区分及发布。[排序与运行接续](../changes/search-serving-followup-20261028/EXECUTION.md)保留此前自动发布、公开浏览器及性能记录；更早描述检索与页面决定按文中链接追溯。生成问答、新数据集与原版／Mod 对照继续暂缓。
+[自然条件与用途排序](../archive/releases/2026-10-28-search/natural-search-20261028/EXECUTION.md)记录本次输入解释、否定、分组切换、说明与实际道具的区分及发布。[排序与运行接续](../archive/releases/2026-10-28-search/search-serving-followup-20261028/EXECUTION.md)保留此前自动发布、公开浏览器及性能记录；更早描述检索与页面决定按文中链接追溯。生成问答、新数据集与原版／Mod 对照继续暂缓。
 
 ## 已知限制
 

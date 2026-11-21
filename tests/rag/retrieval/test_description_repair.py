@@ -15,6 +15,17 @@ def planner():
     }))
 
 
+def test_colloquial_landing_effects_keep_damage_and_death_distinct():
+    p = planner()
+    damage = p.plan("有没有从高处跳下来不掉血的护符")
+    death = p.plan("有没有从再高的地方跳下来也不会死的护符")
+    assert "免除落下伤害" in damage.request.query
+    assert "防止落下死亡" in death.request.query
+    assert not damage.diagnostics["query_conditions"]["issues"]
+    assert not death.diagnostics["query_conditions"]["issues"]
+    assert p.plan("要从高处跳下来不会死并且不会损耗装备耐久的护符").diagnostics["query_conditions"]["issues"]
+
+
 def test_resource_effect_relative_clause_is_a_description_not_a_cost_filter():
     query = "旧城用来调配药剂，使用后能缓慢恢复专注值的发光薄片"
     plan = planner().plan(query)
