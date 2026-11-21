@@ -140,6 +140,38 @@ def validate_manifest(path: Path) -> dict[str, Any]:
     return manifest
 
 
+def group_goods_appearance_replacements(
+    entities: list[Entity], table: _ParamTable, parameter_ref: Any,
+) -> list[Entity]:
+    """Give a Goods record and its verified display replacement one article."""
+    by_id = {row.entity_id.removeprefix("er:goods:"): row for row in entities
+             if row.entity_id.startswith("er:goods:")}
+    replacements = {key: str(row.values["appearanceReplaceItemId"]) for key, row in table.rows.items()
+                    if isinstance(row.values.get("appearanceReplaceItemId"), int)
+                    and row.values["appearanceReplaceItemId"] > 0}
+    inbound = Counter(replacements.values())
+    updates = {}
+    for key, target in replacements.items():
+        primary, replacement = by_id.get(key), by_id.get(target)
+        if not primary or not replacement or key == target or target not in table.rows:
+            continue
+        if key in inbound or target in replacements or inbound[target] != 1:
+            continue
+        if primary.identity_id or replacement.identity_id or not primary.description or not primary.name_zh:
+            continue
+        fields = ("entity_type", "subcategory", "name_zh", "name_en", "description")
+        if any(getattr(primary, name) != getattr(replacement, name) for name in fields):
+            continue
+        identity = f"er:identity:entry:convergence:goods-appearance:{key}"
+        refs = (parameter_ref(table.name, key), parameter_ref(table.name, target))
+        for entity in (primary, replacement):
+            updates[entity.entity_id] = entity.model_copy(update={
+                "identity_id": identity, "identity_primary": entity is primary,
+                "source_refs": tuple(dict.fromkeys((*entity.source_refs, *refs))),
+            })
+    return [updates.get(entity.entity_id, entity) for entity in entities]
+
+
 def reinforcement_groups(table: _ParamTable, named_ids: set[str], issues: list[dict]) -> dict[str, tuple[str, int]]:
     """Group complete named summon chains; retain unnamed inbound references as gaps."""
     rows = {key: row for key, row in table.rows.items() if key in named_ids and row.values.get("goodsType") in {7, 8}}
@@ -480,6 +512,7 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
                     "table": table_name, "url": first.path}))
         entities[index] = entity.model_copy(update={"source_refs": tuple({ref.source_id: ref for ref in (*entity.source_refs, *sources.values())}.values()),
             "evidence_document_ids": (*entity.evidence_document_ids, document_id)})
+    entities = group_goods_appearance_replacements(entities, tables["EquipParamGoods"], map_parameter_ref)
     entities, documents, geography, npc_display_merge = merge_npc_display(entities, documents, geography)
     save_json(output / "npc-display-merge.json", npc_display_merge)
     save_json(output / "data/normalized/enrichments.json", geography)

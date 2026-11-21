@@ -80,6 +80,33 @@ describe("search page", () => {
     view.dispose();
   });
 
+  it("shows each article once and promotes a reference when its main row arrives", async () => {
+    const api = apiFrom(async (body) => {
+      const response = fixtureSearchResponse(body);
+      const base = response.groups[0]!.results[0]!;
+      const row = (id: string, article: string) => ({
+        ...base, entity_id: id, group_id: `group:${id}`, article_entity_id: article, display_name: "同名配置",
+      });
+      const main = body.cursor
+        ? [row("later", "first"), row("strong", "shared"), row("independent", "independent")]
+        : [row("first", "first"), row("copy", "first")];
+      const weak = [row("reference", "shared"), row("duplicate-reference", "shared"), row("first-reference", "first")];
+      return { ...response, groups: [{ ...response.groups[0]!, results: main }],
+        ordered_result_ids: main.map(result => result.entity_id),
+        weak_total: weak.length, weak_results: weak, next_cursor: body.cursor ? null : "second-page" };
+    });
+    const view = mount("q=描述", api);
+    await tick();
+    expect(view.container.querySelectorAll(".result-groups .result-link")).toHaveLength(1);
+    expect(view.container.querySelectorAll(".weak-results .result-link")).toHaveLength(1);
+    view.container.querySelector<HTMLButtonElement>(".pagination button")!.click();
+    await tick();
+    const cards = [...view.container.querySelectorAll<HTMLElement>(".result-groups .catalog-results > li")];
+    expect(cards.map(card => card.dataset.articleId)).toEqual(["first", "shared", "independent"]);
+    expect(view.container.querySelector(".weak-results")).toBeNull();
+    view.dispose();
+  });
+
   it("shows verified name corrections as suggestions without claiming a match", async () => {
     const api = apiFrom(async (body) => {
       const response = fixtureSearchResponse(body);
@@ -101,7 +128,8 @@ describe("search page", () => {
       const response = fixtureSearchResponse(body);
       const result = response.groups[0]!.results[0]!;
       result.preview = { text: "当前词条的可靠简介", evidence_ids: [result.evidence[0]!.evidence_id], kind: "description" };
-      const other = { ...result, entity_id: "demo:location:1", display_name: "名称匹配地点", entity_type: "location", preview: null };
+      result.equipment_hint = { attack_power: { fire: 171.6 }, status_buildup: { madness: 60 } };
+      const other = { ...result, entity_id: "demo:location:1", display_name: "名称匹配地点", entity_type: "location", preview: null, equipment_hint: null };
       response.groups = [{ name: "weapon", total: 1, results: [result] }, { name: "location", total: 1, results: [other] }];
       response.ordered_result_ids = [other.entity_id, result.entity_id];
       return response;
@@ -110,6 +138,7 @@ describe("search page", () => {
     await tick();
     expect(view.container.querySelector(".result-link")?.textContent).toBe("名称匹配地点");
     expect(view.container.querySelector(".result-preview")).toBeNull();
+    expect(view.container.textContent).toContain("基础攻击 火 171.6 · 异常累积 发狂 60");
     expect(view.container.textContent).not.toContain("当前词条的可靠简介");
     expect(view.container.textContent).not.toContain("暂无可靠简介");
     expect(view.container.querySelector(".catalog-results .catalog-result-name")).not.toBeNull();

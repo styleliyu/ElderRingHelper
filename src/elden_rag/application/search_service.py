@@ -140,7 +140,7 @@ class ResultView(_Model):
     source_refs: list[dict[str, Any]] = Field(default_factory=list)
     preview: ResultPreview | None = None
     image: EntryImage | None = None
-    equipment_hint: dict[str, int | float | None] | None = None
+    equipment_hint: dict[str, int | float | dict[str, float] | None] | None = None
     article_entity_id: str | None = None
     article_name: str | None = None
     matching_configurations: list[dict[str, Any]] = Field(default_factory=list)

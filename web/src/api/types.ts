@@ -181,7 +181,12 @@ export interface SearchEvidence {
   publicly_releasable?: boolean | null;
 }
 
-export interface EquipmentHint { weapon_type?: number | null; weight?: number | null }
+export interface EquipmentHint {
+  weapon_type?: number | null;
+  weight?: number | null;
+  attack_power?: Record<string, number> | null;
+  status_buildup?: Record<string, number> | null;
+}
 
 export interface SameNameConfiguration {
   entity_id: string;

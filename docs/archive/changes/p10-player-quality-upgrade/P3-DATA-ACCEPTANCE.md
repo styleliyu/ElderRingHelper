@@ -25,11 +25,11 @@
 
 最终恢复点：`artifacts/rag/p10/p3/priority-expansion-v1/`。
 
-- [package-v6报告](../../../../artifacts/rag/p10/p3/priority-expansion-v1/package-v6/collection-report.json)：11331记录，获取JSONL SHA256 `38ab546b4b00eebb5c5769d65c89c06095192404c5859e8a8884e45394c44db6`。参数、映射器、原清单和4个来源manifest绑定哈希；原P0不变。
+- package-v6报告（`artifacts/rag/p10/p3/priority-expansion-v1/package-v6/collection-report.json`）：11331记录，获取JSONL SHA256 `38ab546b4b00eebb5c5769d65c89c06095192404c5859e8a8884e45394c44db6`。参数、映射器、原清单和4个来源manifest绑定哈希；原P0不变。
 - 独立`detail-v2`：build `p5-502757383a9dc88d`；数据库SHA256 `854cf33a6359cfc20bcba4118055f8e21356acec5466a9de8f1bfb5ca63d40ad`。
-- [最终验收](../../../../artifacts/rag/p10/p3/priority-expansion-v1/acceptance-v2/report.json)、[619项优先逐项证据](../../../../artifacts/rag/p10/p3/priority-expansion-v1/acceptance-v2/priority-review.jsonl)、[2795项目标缺口](../../../../artifacts/rag/p10/p3/priority-expansion-v1/acceptance-v2/targets.jsonl)：`priority_presence_gate=passed`，工程passed；全范围覆盖failed/退出1。保留`priority_scope_complete=false`，避免把存在性当成语义完成。
-- 11331条源→SQLite逐条投影、旗标和source_tags对照；34详情/187制作API、[详情六类审计](../../../../artifacts/rag/p10/p3/priority-expansion-v1/detail-release-audit.json)、旧构建读取均通过。冻结分母、原P0、当前两库指针、public资产哈希不变。
-- 聚焦80 passed、1 warning；最终全量`uv run pytest -q --junitxml=artifacts/rag/p10/p3/priority-expansion-v1/pytest-final.xml`：641 passed、1 failed、1 skipped、1 warning，344.57s。[日志](../../../../artifacts/rag/p10/p3/priority-expansion-v1/pytest-final.log)与[JUnit](../../../../artifacts/rag/p10/p3/priority-expansion-v1/pytest-final.xml)保留。唯一失败仍为`tests/rag/interfaces/test_private_deployment.py:31`要求此前授权移除的Basic Auth；未修改部署/该测试，跳过为Windows符号链接权限。发布审计9文件0违规；未改Web，沿用前轮verify。设计/台账/原P1-T1和21任务、语法编译与diff检查均通过。
+- 最终验收（`artifacts/rag/p10/p3/priority-expansion-v1/acceptance-v2/report.json`）、619项优先逐项证据（`artifacts/rag/p10/p3/priority-expansion-v1/acceptance-v2/priority-review.jsonl`）、2795项目标缺口（`artifacts/rag/p10/p3/priority-expansion-v1/acceptance-v2/targets.jsonl`）：`priority_presence_gate=passed`，工程passed；全范围覆盖failed/退出1。保留`priority_scope_complete=false`，避免把存在性当成语义完成。
+- 11331条源→SQLite逐条投影、旗标和source_tags对照；34详情/187制作API、详情六类审计（`artifacts/rag/p10/p3/priority-expansion-v1/detail-release-audit.json`）、旧构建读取均通过。冻结分母、原P0、当前两库指针、public资产哈希不变。
+- 聚焦80 passed、1 warning；最终全量`uv run pytest -q --junitxml=artifacts/rag/p10/p3/priority-expansion-v1/pytest-final.xml`：641 passed、1 failed、1 skipped、1 warning，344.57s。日志（`artifacts/rag/p10/p3/priority-expansion-v1/pytest-final.log`）与JUnit（`artifacts/rag/p10/p3/priority-expansion-v1/pytest-final.xml`）保留。唯一失败仍为`tests/rag/interfaces/test_private_deployment.py:31`要求此前授权移除的Basic Auth；未修改部署/该测试，跳过为Windows符号链接权限。发布审计9文件0违规；未改Web，沿用前轮verify。设计/台账/原P1-T1和21任务、语法编译与diff检查均通过。
 
 轻微问题留待后续：多个实例的地点文本较长；部分位置参考文案仍沿用“掉落实例”通用称呼；2个NPC参数无法匹配；786个既有来源行问题保留。未据此推断不可获得或删除目标。230项路径、687项地点及完整条件/语义缺口仍作为P3-T1全范围工作，不阻塞用户指定的P3-T2接续。当前库未切换；回滚仍读取原详情`p5-0b1bb3000392914b`和RAG`p1-4529453fc01e697b`，不删除快照/旧构建或覆盖用户修改。
 
@@ -56,14 +56,14 @@
 
 最终文件位于`artifacts/rag/p10/p3/event-expansion-v1/`：
 
-- [package-v2报告](../../../../artifacts/rag/p10/p3/event-expansion-v1/package-v2/collection-report.json)：10788记录；获取JSONL SHA256 `27c38a355ad036ae276aff8e12fac4f66cdb3f356b0a0dac8124348fba5e1eab`。实际消费的六个参数文件、映射脚本、两份来源manifest均绑定新包哈希；验收拒绝输入变化。
+- package-v2报告（`artifacts/rag/p10/p3/event-expansion-v1/package-v2/collection-report.json`）：10788记录；获取JSONL SHA256 `27c38a355ad036ae276aff8e12fac4f66cdb3f356b0a0dac8124348fba5e1eab`。实际消费的六个参数文件、映射脚本、两份来源manifest均绑定新包哈希；验收拒绝输入变化。
 - 独立`detail-v1`：build `p5-16b4b03981d40ffd`，数据库SHA256 `656063ed924678039b5f37fb09590f7ff0a2f7bcb643b52e3f6530929ea97719`。
-- [acceptance-v1/report.json](../../../../artifacts/rag/p10/p3/event-expansion-v1/acceptance-v1/report.json)、[2795项目标](../../../../artifacts/rag/p10/p3/event-expansion-v1/acceptance-v1/targets.jsonl)、[逐来源处理](../../../../artifacts/rag/p10/p3/event-expansion-v1/acceptance-v1/source-triage.jsonl)：工程passed，覆盖failed，退出1/incomplete。
-- [473项剩余路径清单](../../../../artifacts/rag/p10/p3/event-expansion-v1/remaining-path-review.jsonl)及[绑定报告](../../../../artifacts/rag/p10/p3/event-expansion-v1/remaining-path-review-report.json)：243项有参数/商店候选待核验，230项在本轮审阅表无候选；候选存在不等于获得路径，不适用均未下结论。清单SHA256 `7238ef48d7a99b91babd4272a8b49d03708b3478c373e6100c2862784cd4a342`。
+- acceptance-v1/report.json（`artifacts/rag/p10/p3/event-expansion-v1/acceptance-v1/report.json`）、2795项目标（`artifacts/rag/p10/p3/event-expansion-v1/acceptance-v1/targets.jsonl`）、逐来源处理（`artifacts/rag/p10/p3/event-expansion-v1/acceptance-v1/source-triage.jsonl`）：工程passed，覆盖failed，退出1/incomplete。
+- 473项剩余路径清单（`artifacts/rag/p10/p3/event-expansion-v1/remaining-path-review.jsonl`）及绑定报告（`artifacts/rag/p10/p3/event-expansion-v1/remaining-path-review-report.json`）：243项有参数/商店候选待核验，230项在本轮审阅表无候选；候选存在不等于获得路径，不适用均未下结论。清单SHA256 `7238ef48d7a99b91babd4272a8b49d03708b3478c373e6100c2862784cd4a342`。
 
-验证：映射回归22项、详情/接口聚焦合计62 passed、1 warning。10788条记录逐项比较源→SQLite及获取旗标，22个本体/DLC详情案例和187个制作产物API通过；[详情审计](../../../../artifacts/rag/p10/p3/event-expansion-v1/detail-release-audit.json)六类检查passed、0违规。[两项输入拒绝探针](../../../../artifacts/rag/p10/p3/event-expansion-v1/input-rejection-probes.json)确认参数/映射代码哈希被改后，在写报告前拒绝，未改真实输入。发布审计9文件0违规；语法编译、设计/绑定台账、文档链接及diff检查通过。未修改Web，前轮110测试与verify证据保留。
+验证：映射回归22项、详情/接口聚焦合计62 passed、1 warning。10788条记录逐项比较源→SQLite及获取旗标，22个本体/DLC详情案例和187个制作产物API通过；详情审计（`artifacts/rag/p10/p3/event-expansion-v1/detail-release-audit.json`）六类检查passed、0违规。两项输入拒绝探针（`artifacts/rag/p10/p3/event-expansion-v1/input-rejection-probes.json`）确认参数/映射代码哈希被改后，在写报告前拒绝，未改真实输入。发布审计9文件0违规；语法编译、设计/绑定台账、文档链接及diff检查通过。未修改Web，前轮110测试与verify证据保留。
 
-本轮全量`uv run pytest -q --junitxml=artifacts/rag/p10/p3/event-expansion-v1/pytest-delivery.xml`：623 passed、1 failed、1 skipped、1 warning，1105.90s，退出1；[日志](../../../../artifacts/rag/p10/p3/event-expansion-v1/pytest-delivery.log)和[JUnit](../../../../artifacts/rag/p10/p3/event-expansion-v1/pytest-delivery.xml)保留。唯一失败仍是`tests/rag/interfaces/test_private_deployment.py:31`要求此前独立授权移除的Basic Auth，未修改部署或该测试；跳过为Windows符号链接权限限制，警告为Starlette现有弃用提示。没有本轮新增失败，覆盖验收失败另行记录。
+本轮全量`uv run pytest -q --junitxml=artifacts/rag/p10/p3/event-expansion-v1/pytest-delivery.xml`：623 passed、1 failed、1 skipped、1 warning，1105.90s，退出1；日志（`artifacts/rag/p10/p3/event-expansion-v1/pytest-delivery.log`）和JUnit（`artifacts/rag/p10/p3/event-expansion-v1/pytest-delivery.xml`）保留。唯一失败仍是`tests/rag/interfaces/test_private_deployment.py:31`要求此前独立授权移除的Basic Auth，未修改部署或该测试；跳过为Windows符号链接权限限制，警告为Starlette现有弃用提示。没有本轮新增失败，覆盖验收失败另行记录。
 
 复现使用首轮相同的收集快照与quest-source-v1，包命令的`--destination`改为新的忽略目录；详情同样生成独立目录，验收命令指定新包/新详情/两批快照和新的报告目录，不覆盖上述版本。首轮最终包/报告及本轮探索package-v1均保留，本轮验收只引用package-v2。
 
@@ -85,7 +85,7 @@
 | 有前置条件文本 | 0 | 412；包含未知提示，不代表条件已完整核验 |
 | 完整前置条件与逐目标语义审核 | 0 | 0；2795项仍待完成 |
 
-最终数据包：[package-v7报告](../../../../artifacts/rag/p10/p3/collection-v1/package-v7/collection-report.json)。独立详情构建：`p5-04cd69e4e20cf6e0`，位于`artifacts/rag/p10/p3/collection-v1/detail-v3/`。最终验收：[report.json](../../../../artifacts/rag/p10/p3/collection-v1/acceptance-v4/report.json)、[2795项目标与缺口](../../../../artifacts/rag/p10/p3/collection-v1/acceptance-v4/targets.jsonl)、[逐来源处理清单](../../../../artifacts/rag/p10/p3/collection-v1/acceptance-v4/source-triage.jsonl)。所有数据、私有路径和原文均留在Git忽略目录。
+最终数据包：package-v7报告（`artifacts/rag/p10/p3/collection-v1/package-v7/collection-report.json`）。独立详情构建：`p5-04cd69e4e20cf6e0`，位于`artifacts/rag/p10/p3/collection-v1/detail-v3/`。最终验收：report.json（`artifacts/rag/p10/p3/collection-v1/acceptance-v4/report.json`）、2795项目标与缺口（`artifacts/rag/p10/p3/collection-v1/acceptance-v4/targets.jsonl`）、逐来源处理清单（`artifacts/rag/p10/p3/collection-v1/acceptance-v4/source-triage.jsonl`）。所有数据、私有路径和原文均留在Git忽略目录。
 
 获取JSONL SHA256：`15574895ebf3f96aaffc2a2d977298e6fc177fd0f314b02b0a3434d1eb4d1579`。分母仍为冻结v3的`c0b20f40b003aebd33b43923dc6b5290018220a3527c4bda3c1243bf39f5e37f`；全部冻结输出、原P0文件、当前两库指针和public-demo资产哈希未变。构建数据库/manifest/脚本哈希见最终验收和构建审计，不使用探索期包或旧报告代替最终证据。
 
@@ -100,7 +100,7 @@
 - 任务奖励：按当前审阅映射重新构建现有许可的41条任务、404阶段、448转换，验证后复用8条奖励。证据保持攻略级，完整条件仍未知；未接入运行期quest表或打开master gate，不提前交付后续Wiki任务。
 - 地点/条件候选：商店旧地区继承被merchant_shops表明确纠正，本轮602条新商店记录不采用该地区。8996个条件根中4377 unreadable、3435 budget_capped、1184 complete；complete仍不是合取结论，缺行也不代表无门禁。未导入任何条件根作为条件判定，空间表、事件共现、未审阅任务奖励均留在逐来源清单中。
 
-最终[映射拒绝清单](../../../../artifacts/rag/p10/p3/collection-v1/package-v7/mapping-issues.jsonl)按来源行计737项，包含未映射、零权重、未确认归还和旗标冲突；不等同于737个不同目标缺口，10812次参数关联去重另计。594个无路径目标逐项保留，不因可能是占位、异体或未使用参数而删减。
+最终映射拒绝清单（`artifacts/rag/p10/p3/collection-v1/package-v7/mapping-issues.jsonl`）按来源行计737项，包含未映射、零权重、未确认归还和旗标冲突；不等同于737个不同目标缺口，10812次参数关联去重另计。594个无路径目标逐项保留，不因可能是占位、异体或未使用参数而删减。
 
 ## 实现与验证
 
@@ -111,7 +111,7 @@
 - `uv run elden-rag audit-detail-v2 --output-root artifacts/rag/p10/p3/collection-v1/detail-v3 --project-root . --report artifacts/rag/p10/p3/collection-v1/detail-release-audit.json`：passed，6类检查、0违规，包含manifest/schema、质量报告、SQLite完整性/外键、表计数/哈希、RAG投影不变和public边界。
 - RAG沿原`p1-4529453fc01e697b`：19618文档、13988块及内容哈希不变；原当前详情`p5-0b1bb3000392914b`可由只读reader打开，4786条记录仍可用。这是旧库可读取验证，没有真实切换/恢复当前指针。
 - `uv run elden-rag audit-release --project-root .`：passed，9文件0违规。`compileall`、`git diff --check`、设计语义/绑定台账和本地文档链接检查通过；6阶段21任务及P1-T1原文保留。前轮Web110测试及verify证据保留；本轮未改Web，未重复运行其验证。
-- 最终`uv run pytest -q --junitxml=artifacts/rag/p10/p3/collection-v1/pytest-delivery.xml`：610 passed、1 failed、1 skipped、1 warning，301.97s。[日志](../../../../artifacts/rag/p10/p3/collection-v1/pytest-delivery.log)与[JUnit](../../../../artifacts/rag/p10/p3/collection-v1/pytest-delivery.xml)保留。唯一失败为既有`tests/rag/interfaces/test_private_deployment.py:31`要求此前独立授权移除的Basic Auth，本轮没有修改部署文件/该测试；跳过为本机符号链接权限限制。数据覆盖失败与这个既有部署测试失败分别记录。
+- 最终`uv run pytest -q --junitxml=artifacts/rag/p10/p3/collection-v1/pytest-delivery.xml`：610 passed、1 failed、1 skipped、1 warning，301.97s。日志（`artifacts/rag/p10/p3/collection-v1/pytest-delivery.log`）与JUnit（`artifacts/rag/p10/p3/collection-v1/pytest-delivery.xml`）保留。唯一失败为既有`tests/rag/interfaces/test_private_deployment.py:31`要求此前独立授权移除的Basic Auth，本轮没有修改部署文件/该测试；跳过为本机符号链接权限限制。数据覆盖失败与这个既有部署测试失败分别记录。
 
 ## 重现与恢复
 

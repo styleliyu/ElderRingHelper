@@ -1,6 +1,8 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
+
 from elden_rag.application.search_projection import (
     description_matches, description_has_subject_support, description_coverage_scores, description_relation_matches,
 )
@@ -24,6 +26,28 @@ def test_colloquial_landing_effects_keep_damage_and_death_distinct():
     assert not damage.diagnostics["query_conditions"]["issues"]
     assert not death.diagnostics["query_conditions"]["issues"]
     assert p.plan("要从高处跳下来不会死并且不会损耗装备耐久的护符").diagnostics["query_conditions"]["issues"]
+
+
+@pytest.mark.parametrize("query, supporting, unrelated", [
+    ("高处跳下来不掉血", "从高处落下时，能完全不受到损伤。", "减少坠落伤害。"),
+    ("有没有落地后不会扣血的护符", "免疫跌落造成的伤害。", "从高处落下。能免疫火焰伤害。"),
+    ("落地之后少掉点血的护符", "减少跌落伤害。", "落地时播放声音，减少火焰伤害。"),
+    ("再高跳下来也不会死", "任何高度坠落都不会死亡。", "从普通高度坠落不会死亡。"),
+    ("从再高的地方掉下来也不会摔死", "任何高度坠落都不会死亡。", "落地不受坠落伤害。"),
+    ("有防摔死的吗", "防止坠落死亡。", "无法防止坠落死亡。"),
+    ("有没有清除中毒的道具", "治愈中毒。", "解除猩红腐败，并提升中毒抗性。"),
+    ("有没有治愈猩红腐败的道具", "Removes scarlet rot.", "提升猩红腐败抗性。"),
+    ("有没有解除猩红腐败的祷告", "减轻中毒、猩红腐败量表的累积，治愈上述异常状态。", "抵抗猩红腐败。治愈中毒。"),
+])
+def test_colloquial_effects_require_the_matching_outcome_in_owned_prose(query, supporting, unrelated):
+    plan = planner().plan(query)
+    assert plan.diagnostics["descriptive_context"]
+    assert not plan.diagnostics["query_conditions"]["issues"]
+    candidate = SimpleNamespace(entity_id="item", evidence_ids=("own",),
+                                diagnostics={"channel_diagnostics": {"vector": [{"vector_rank": 1}]}})
+    row = {"evidence_type": "chunk", "entity_ids": ["item"], "content_type": "item_description"}
+    assert description_has_subject_support(plan, candidate, {"own": {**row, "text": supporting}})
+    assert not description_has_subject_support(plan, candidate, {"own": {**row, "text": unrelated}})
 
 
 def test_resource_effect_relative_clause_is_a_description_not_a_cost_filter():

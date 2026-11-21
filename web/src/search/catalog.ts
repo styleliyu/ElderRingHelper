@@ -22,7 +22,14 @@ export function weaponTypeLabel(value: number | null | undefined): string | unde
 }
 export function equipmentHintLabel(hint: EquipmentHint | null | undefined): string {
   if (!hint) return "";
-  return [weaponTypeLabel(hint.weapon_type), typeof hint.weight === "number" && hint.weight >= 0 ? `重量 ${hint.weight}` : ""].filter(Boolean).join(" · ");
+  const attackLabels: Record<string, string> = { physical: "物理", magic: "魔力", fire: "火", lightning: "雷", holy: "圣" };
+  const attacks = Object.keys(attackLabels).filter(key => (hint.attack_power?.[key] ?? 0) > 0)
+    .map(key => `${attackLabels[key]} ${hint.attack_power?.[key]}`);
+  const statuses = Object.entries(hint.status_buildup ?? {}).filter(([key, value]) => LABELS[key] && value > 0)
+    .map(([key, value]) => `${LABELS[key]} ${value}`);
+  return [weaponTypeLabel(hint.weapon_type), typeof hint.weight === "number" && hint.weight >= 0 ? `重量 ${hint.weight}` : "",
+    attacks.length ? `基础攻击 ${attacks.join(" / ")}` : "",
+    statuses.length ? `异常累积 ${statuses.join(" / ")}` : ""].filter(Boolean).join(" · ");
 }
 const LABELS: Record<string,string> = {
   head: "头部", body: "身体", arms: "手部", legs: "腿部",

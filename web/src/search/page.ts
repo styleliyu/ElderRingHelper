@@ -32,6 +32,10 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
   if (text !== undefined) node.textContent = text;
   return node;
 }
+function articleId(result: SearchResult): string {
+  return result.article_entity_id || result.entity_id;
+}
+
 function renderSearchResult(result: SearchResult, actions?: ResultActions): HTMLLIElement {
   const context = element("div");
   if (result.same_name_hint) context.append(element("p", "result-same-name-hint", `同名词条说明：${result.same_name_hint}`));
@@ -60,7 +64,7 @@ function renderSearchResult(result: SearchResult, actions?: ResultActions): HTML
     context.append(configurations);
   }
   const row = renderCatalogItem({
-    id: result.article_entity_id || result.entity_id,
+    id: articleId(result),
     name: result.article_name || result.display_name || "未命名词条",
     name_en: result.name_en,
     type: result.entity_type,
@@ -69,6 +73,7 @@ function renderSearchResult(result: SearchResult, actions?: ResultActions): HTML
     equipment_hint: result.equipment_hint,
   }, context.childElementCount ? context : undefined, actions);
   row.dataset.groupId = result.group_id;
+  row.dataset.articleId = articleId(result);
   return row;
 }
 
@@ -87,7 +92,21 @@ function renderResponse(
 ): void {
   target.replaceChildren();
   target.setAttribute("aria-busy", "false");
-  const corrections = response.weak_results.length > 0 && response.weak_results.every((result) => result.hit_channels?.includes("fuzzy"));
+  const rows = response.groups.flatMap(group => group.results);
+  const byId = new Map(rows.map(result => [result.entity_id, result]));
+  const ordered = response.ordered_result_ids;
+  const ranked = ordered && ordered.length === byId.size && new Set(ordered).size === ordered.length && ordered.every(id => byId.has(id))
+    ? ordered.map(id => byId.get(id)!) : rows;
+  const seen = new Set<string>();
+  const unseen = (result: SearchResult): boolean => {
+    const id = articleId(result);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  };
+  const main = ranked.filter(unseen);
+  const references = response.weak_results.filter(unseen);
+  const corrections = references.length > 0 && references.every((result) => result.hit_channels?.includes("fuzzy"));
 
   target.append(element("h2", undefined, "搜索结果"));
 
@@ -98,7 +117,7 @@ function renderResponse(
     target.append(statusNotice("degraded", "部分资料暂时无法加载", "请稍后重新搜索。"));
   }
 
-  if (response.groups.length === 0) {
+  if (!main.length) {
     target.append(createStatePanel({
       kind: "empty",
       title: response.status === "no_results" ? (corrections ? "没有找到完全匹配的名称" : "未找到匹配词条") : "没有可展示的主要结果",
@@ -107,24 +126,18 @@ function renderResponse(
   } else {
     const groups = element("div", "result-groups");
     const list = element("ul", "catalog-results");
-    const byId = new Map(response.groups.flatMap(group => group.results).map(result => [result.entity_id, result]));
-    const ordered = response.ordered_result_ids;
-    if (ordered && ordered.length === byId.size && new Set(ordered).size === ordered.length && ordered.every(id => byId.has(id))) {
-      for (const id of ordered) list.append(renderSearchResult(byId.get(id)!, actions));
-    } else {
-      for (const result of byId.values()) list.append(renderSearchResult(result, actions));
-    }
+    for (const result of main) list.append(renderSearchResult(result, actions));
     groups.append(list);
     target.append(groups);
   }
 
-  if (response.weak_results.length || response.weak_total > 0) {
+  if (references.length) {
     const weak = element("section", "weak-results");
     const heading = element("div", "result-group__heading");
     heading.append(element("h2", undefined, corrections ? "你是否想找" : "可能相关"));
     weak.append(heading);
     const grid = element("ul", "catalog-results");
-    for (const result of response.weak_results) grid.append(renderSearchResult(result, actions));
+    for (const result of references) grid.append(renderSearchResult(result, actions));
     weak.append(grid);
     target.append(weak);
   }
@@ -151,9 +164,16 @@ function mergeResponses(before: SearchResponse, after: SearchResponse): SearchRe
     if (!target) { target = { ...group, results: [] }; groups.push(target); }
     for (const result of group.results) if (!seen.has(result.group_id)) { seen.add(result.group_id); target.results.push(result); }
   }
-  const weakSeen = new Set(before.weak_results.map(row => row.group_id));
+  const articles = new Set(groups.flatMap(group => group.results).map(articleId));
+  const weak: SearchResult[] = [];
+  for (const result of [...before.weak_results, ...after.weak_results]) {
+    const id = articleId(result);
+    if (articles.has(id)) continue;
+    articles.add(id);
+    weak.push(result);
+  }
   return { ...after, groups, ordered_result_ids: [...new Set([...(before.ordered_result_ids ?? []), ...(after.ordered_result_ids ?? [])])],
-    weak_results: [...before.weak_results, ...after.weak_results.filter(row => !seen.has(row.group_id) && !weakSeen.has(row.group_id))] };
+    weak_results: weak };
 }
 
 function errorState(error: unknown): { title: string; message: string } {
@@ -373,20 +393,22 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       const nextPage = (cursor: string): void => { void run({ ...baseState, cursor }, false, false, true); };
       if (append && displayed) {
         const merged = mergeResponses(displayed, response);
-        const fragment = element("div"); renderResponse(fragment, response, nextPage, actions);
+        const fragment = element("div"); renderResponse(fragment, merged, nextPage, actions);
         results.querySelector(".pagination")?.remove(); results.querySelector(".result-end")?.remove();
         results.querySelector(".search-append-error")?.remove();
-        const existing = new Set([...results.querySelectorAll<HTMLElement>(".catalog-results > li")].map(card => card.dataset.groupId));
-        for (const card of fragment.querySelectorAll<HTMLElement>(".result-groups .catalog-results > li")) {
-          if (!existing.has(card.dataset.groupId)) results.querySelector(".result-groups .catalog-results")?.append(card);
-        }
-        const weak = fragment.querySelector<HTMLElement>(".weak-results");
-        if (weak) {
-          const grid = results.querySelector(".weak-results .catalog-results");
-          if (grid) for (const card of weak.querySelectorAll<HTMLElement>(".catalog-results > li")) {
-            if (!existing.has(card.dataset.groupId)) grid.append(card);
-          } else results.append(weak);
-        }
+        const grid = results.querySelector(".result-groups .catalog-results");
+        const nextMain = fragment.querySelector(".result-groups");
+        if (grid && nextMain) {
+          const existing = new Set([...grid.querySelectorAll<HTMLElement>(":scope > li")].map(card => card.dataset.articleId));
+          for (const card of nextMain.querySelectorAll<HTMLElement>(".catalog-results > li")) {
+            if (!existing.has(card.dataset.articleId)) grid.append(card);
+          }
+        } else if (nextMain) results.querySelector(".state-panel")?.replaceWith(nextMain);
+        const oldWeak = results.querySelector(".weak-results");
+        const newWeak = fragment.querySelector(".weak-results");
+        if (oldWeak && newWeak) oldWeak.replaceWith(newWeak);
+        else if (newWeak) results.append(newWeak);
+        else oldWeak?.remove();
         const tail = fragment.querySelector(".pagination, .result-end"); if (tail) results.append(tail);
         if (focusMore && tail instanceof HTMLElement) {
           const focus = tail.querySelector<HTMLButtonElement>('button') ?? tail;

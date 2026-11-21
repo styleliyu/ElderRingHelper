@@ -4,14 +4,14 @@
 
 ## 反馈归档
 
-- [session-v2.json](../../../../artifacts/rag/p10/raw/session-v2.json)：14 条 FeedbackObservation、11 个附件库存槽位。1 张原图已读且核验 SHA256；10 张 attachment_only，没有伪造路径或哈希。除首张外，附件与具体 FB 的对应、原顺序无法核实，引用集合留空。
+- session-v2.json（`artifacts/rag/p10/raw/session-v2.json`）：14 条 FeedbackObservation、11 个附件库存槽位。1 张原图已读且核验 SHA256；10 张 attachment_only，没有伪造路径或哈希。除首张外，附件与具体 FB 的对应、原顺序无法核实，引用集合留空。
 - 首项原话来自既有 `feedback-001.json`，其余 13 项是 FEEDBACK.md 的文档摘要，明确标记 `document_summary`，不冒充逐字原话。原件及空 trials.jsonl 没有改写。
 - 历史 query、entry_id、运行版本、请求日期、人工任务结果仍为 null。当前任务没有收到其余历史图片，不能直接复原其内容。接收日期来自既有清单。
 - 全部归 dev；预期审核 pending；本地调查获授权，远程使用及发布未授权。草稿校验不等于进入正式人工评测集。
 
 ## 覆盖目录与来源
 
-最终目录：[frozen-v3/manifest.json](../../../../artifacts/rag/p10/coverage/frozen-v3/manifest.json)。v1/v2 是调查中间快照，保留不覆盖：v2 增补源内明确存在的强化/变体，v3 增补人物关系候选审核队列。P3 必须使用 v3；任何补充只能扩充分母，不能删除未知项。
+最终目录：frozen-v3/manifest.json（`artifacts/rag/p10/coverage/frozen-v3/manifest.json`）。v1/v2 是调查中间快照，保留不覆盖：v2 增补源内明确存在的强化/变体，v3 增补人物关系候选审核队列。P3 必须使用 v3；任何补充只能扩充分母，不能删除未知项。
 
 | 冻结项目 | 数量 / 边界 |
 |---|---|
@@ -41,10 +41,10 @@
 
 - 检索：`p1-db6ca646892d43cc`；详情：`p5-0b1bb3000392914b`；profile：local-full。报告绑定 HEAD、实际源码/前端/config 文件哈希及两库哈希，不只用提交号代表未提交工作树。
 - 本地 P9 master gate 关闭，选定详情库无 quest 表。P9 执行台账记录的线上详情版本不同；本轮没有换库、打开开关、访问生产或部署。
-- [工程案例](../../../../artifacts/rag/p10/reviewed/engineering-dev-v2.json) 是本轮新提出的 5 条开发查询，不是用户历史原问。人工预期未核验，命中率与任务解决率均为 null；`independent_evaluation=incomplete`。
-- [最终重放报告](../../../../artifacts/rag/p10/baselines/baseline-v2/report.json) 保留完整页结果、证据、版本、请求数、耗时及案例/依据哈希。模型请求、token、费用都是 0；没有调用真实模型。
-- [浏览器旅程](../../../../artifacts/rag/p10/ui/current-journey.json) 是工程自动复现，不冒充人工试用。已构建当前 Web 后，用真实本地 HTTP 服务进行搜索→详情→浏览器返回、详情→页面返回操作。
-- [详情链路样本](../../../../artifacts/rag/p10/baselines/detail-chain-v1/1.json) 等 4 份响应覆盖武器、防具、Boss、人物；只保存本地忽略目录，不公开游戏正文。
+- 工程案例（`artifacts/rag/p10/reviewed/engineering-dev-v2.json`） 是本轮新提出的 5 条开发查询，不是用户历史原问。人工预期未核验，命中率与任务解决率均为 null；`independent_evaluation=incomplete`。
+- 最终重放报告（`artifacts/rag/p10/baselines/baseline-v2/report.json`） 保留完整页结果、证据、版本、请求数、耗时及案例/依据哈希。模型请求、token、费用都是 0；没有调用真实模型。
+- 浏览器旅程（`artifacts/rag/p10/ui/current-journey.json`） 是工程自动复现，不冒充人工试用。已构建当前 Web 后，用真实本地 HTTP 服务进行搜索→详情→浏览器返回、详情→页面返回操作。
+- 详情链路样本（`artifacts/rag/p10/baselines/detail-chain-v1/1.json`） 等 4 份响应覆盖武器、防具、Boss、人物；只保存本地忽略目录，不公开游戏正文。
 
 | 反馈 | 本轮基线 / 归因 | 后续任务 |
 |---|---|---|
@@ -67,7 +67,7 @@
 
 已复核 IF-008–IF-014：搜索有序 ID/摘要为可选加法；缓存版本包含检索与详情构建；正文链接用 Unicode code point 偏移；覆盖保留版本/语境；人物图 100/200 节点分页；随机从可访问全集取样；反馈 16 KiB/4000字符、5次/10分钟、500次/日、100 MiB、90天显式清理、默认关闭。P1 仅确认设计边界，没有创建这些生产接口或存储。
 
-[可交互布局稿](../../../../artifacts/rag/p10/ui/prototype.html) 可切换搜索、词条、支线、关系页及默认/空/失败状态。
+可交互布局稿（`artifacts/rag/p10/ui/prototype.html`） 可切换搜索、词条、支线、关系页及默认/空/失败状态。
 
 - 搜索：名称和可靠摘要优先；筛选在桌面左侧、窄屏上方；结果顺序遵从服务端相关性。
 - 详情：人物/装备信息为主，支线和证据默认折叠；战技仅保留名称、效果与必要差异。
@@ -75,7 +75,7 @@
 - 关系：完整候选目录、审核边与覆盖状态分开；无边人物依然可查。
 - 风格：延续暖色纸面、深棕文字、赭色强调与蓝色焦点，不新增 UI 依赖。
 
-[桌面搜索稿](../../../../artifacts/rag/p10/ui/search-default-1440.png) · [360px 支线稿](../../../../artifacts/rag/p10/ui/quest-default-360.png)。浏览器实际视口分别设为 1440/360，24 个组合 `scrollWidth <= innerWidth`；代表图已视觉检查。普通折叠不声称防剧透。初次仅使用 `--window-size` 的 mobile.png 被浏览器最小窗口宽度影响，不作为 360px 验收；最终以 CDP 设备视口截图为准。
+桌面搜索稿（`artifacts/rag/p10/ui/search-default-1440.png`） · 360px 支线稿（`artifacts/rag/p10/ui/quest-default-360.png`）。浏览器实际视口分别设为 1440/360，24 个组合 `scrollWidth <= innerWidth`；代表图已视觉检查。普通折叠不声称防剧透。初次仅使用 `--window-size` 的 mobile.png 被浏览器最小窗口宽度影响，不作为 360px 验收；最终以 CDP 设备视口截图为准。
 
 ## 重放与验证
 

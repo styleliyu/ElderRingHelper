@@ -12,13 +12,78 @@ EFFECTS = {
 EFFECT_PATTERN = re.compile('|'.join(f'(?P<{key}>{pattern})' for key, (_, pattern) in EFFECTS.items()))
 
 
-def fall_effect_text(value: str) -> str:
-    """Normalize explicit landing effects without changing unrelated exclusions."""
-    falling = r"(?:(?:从)?(?:高处|高空|再高的地方|很高的地方)(?:跳下来|跳下|掉下来|落下)|摔下去|坠落|落下)"
-    connector = r"(?:之后|的时候|时|后)?(?:也|能|可以)?"
-    value = re.sub(falling + connector + r"(?:不会死(?:亡)?|不至于死|不摔死)", "防止落下死亡", value)
-    value = re.sub(falling + connector + r"(?:不掉血|不扣血)", "免除落下伤害", value)
-    return re.sub(falling + connector + r"(?:少掉血|少扣血)", "减少落下伤害", value)
+_FALL = r"(?:跌落|摔(?:落|下(?:去|来)?)|坠落|落下(?:去|来)?|落地|着地|掉下(?:去|来)?|跳下(?:去|来)?)"
+_DAMAGE = r"(?:伤害|损伤)"
+_CONTACT = r"(?:后|时|的时候|之后|以后)?\s*[，,]?\s*(?:也|都|就)?(?:能|可以)?(?:完全)?"
+_ACTIVE = r"(?<!不)(?<!无法)(?<!不能)(?<!不会)(?<!并非)(?<!cannot )(?<!not )"
+_EFFECT_RULES = {
+    "免除落下伤害": (
+        rf"{_FALL}{_CONTACT}(?:不(?:会)?(?:掉|扣|减)(?:一点|一滴)?(?:血量|血|生命值)|不(?:会)?受(?:到)?{_DAMAGE}|零{_DAMAGE})",
+        rf"(?:免疫|免除|无视|消除|不(?:会)?受(?:到)?)\s*{_FALL}(?:带来的|造成的)?{_DAMAGE}",
+        r"(?:negates?|immune to|immunity to) fall damage",
+    ),
+    "减少落下伤害": (
+        rf"{_FALL}{_CONTACT}(?:(?:少掉|少扣|少减)(?:一点|点)?(?:血量|血|生命值)|(?:减轻|降低|减少){_DAMAGE})",
+        rf"(?:减轻|降低|减少)\s*(?:受到的)?{_FALL}(?:受到的|带来的|造成的)?{_DAMAGE}",
+        r"(?:reduces?|lessens?) fall damage",
+    ),
+    "防止落下死亡": (
+        rf"{_FALL}{_CONTACT}(?:不会(?:(?:被)?摔)?死(?:亡)?|不会挂掉|不至于死|不摔死|不致死|还能活|活下来|保命)",
+        rf"(?:防止|避免|免于|防)\s*(?:{_FALL}(?:导致的|造成的)?(?:死亡|致死)|摔死)",
+        r"摔不死|prevents? (?:death from (?:falling|falls)|fatal falls)",
+    ),
+    "解除中毒": (
+        r"(?:解除|清除|治愈|消除|驱散)(?:已中的|自身的)?(?:中毒|毒素(?:异常)?)",
+        r"解毒|(?:cures?|removes?) poison(?:ing)?\b",
+    ),
+    "解除猩红腐败": (
+        r"(?:解除|清除|治愈|消除|驱散)(?:已中的|自身的)?(?:猩红腐败|腐败状态)",
+        r"(?:cures?|removes?) scarlet rot\b",
+    ),
+}
+_ANY_HEIGHT = r"(?:无论多高|不论多高|不管多高|任何高度|任意高度|再高)(?:的?(?:地方|位置))?"
+_EFFECT_PATTERN = re.compile("|".join(
+    f"(?P<{label}>{_ACTIVE}(?:{'|'.join(patterns)}))"
+    for label, patterns in _EFFECT_RULES.items()
+), re.IGNORECASE)
+_STATUS_REFERENCE = re.compile(
+    r"(?P<statuses>(?:中毒|猩红腐败)(?:(?:、|和|与|及)(?:中毒|猩红腐败))*)"
+    r"(?:量表|量槽)?的累积[，,\s]+(?:并)?(?:解除|治愈|消除)(?:上述|这些|同样的)异常状态"
+)
+
+
+def normalize_effect_text(value: str) -> str:
+    """Share effect vocabulary between player phrasing and source passages."""
+    value = re.sub(_ANY_HEIGHT + rf"(?=\s*{_FALL})", "任何高度", value)
+    return _EFFECT_PATTERN.sub(lambda match: match.lastgroup, value)
+
+
+def requested_effects(value: str) -> tuple[str, ...]:
+    return tuple(label for label in _EFFECT_RULES if re.search(_ACTIVE + label, value))
+
+
+def supports_effects(query: str, passages: tuple[str, ...]) -> bool:
+    """Require evidence of the requested outcome and strength in owned prose."""
+    effects = {effect for text in passages for effect in requested_effects(text)}
+    for text in passages:
+        for mention in _STATUS_REFERENCE.finditer(text):
+            effects.update(f"解除{status}" for status in re.split(r"、|和|与|及", mention["statuses"]))
+    if "免除落下伤害" in effects:
+        effects.add("减少落下伤害")
+    requested = requested_effects(query)
+    if not effects.issuperset(requested):
+        return False
+    for effect in ("免除落下伤害", "防止落下死亡"):
+        if effect in requested and re.search(r"任何高度\s*" + effect, query):
+            if not any(re.search(r"任何高度\s*" + effect, text) for text in passages):
+                return False
+    if "防止落下死亡" in requested and any(re.search(
+        rf"(?:无法|不能|不会)(?:避免|防止|豁免)[^。！？;；]{{0,24}}{_FALL}[^。！？;；]{{0,16}}死亡"
+        rf"|(?:无法|不能|不会)防止落下死亡|does not prevent death (?:from|by) fall",
+        text,
+    ) for text in passages):
+        return False
+    return True
 
 
 def chinese_numbers(text: str) -> str:

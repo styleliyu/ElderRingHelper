@@ -5,6 +5,7 @@ No proprietary source is opened beyond the repository selected by the caller.
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import closing
 import sqlite3
 import json
@@ -234,13 +235,19 @@ class CatalogService:
                         self.db.execute('INSERT INTO acquisition VALUES(?,?,?)', (canonical_ids[eid], region, method))
         reader = getattr(repository, 'iter_catalog_weapons', None) or getattr(repository, 'iter_detail_records', None)
         if reader and not public_only:
+            weapon_names = Counter(normalize_query(name) for eid, name in self.article_names.items()
+                                   if 'weapon' in self.article_types[eid])
             for row in reader():
                 source_id = row['entity_id']
                 if source_id not in ids or row['detail_kind'] not in ('weapon', 'shield', 'ammo'):
                     continue
                 eid = canonical_ids[source_id]
                 category = (row.get('base') or {}).get('categories', {}).get('weapon_type')
-                self.equipment_hints[source_id] = {"weapon_type": category, "weight": (row.get("base") or {}).get("weight")}
+                hint = {"weapon_type": category, "weight": (row.get("base") or {}).get("weight")}
+                if row.get('context') == 'shared':
+                    self.equipment_hints[source_id] = hint
+                else:
+                    self.equipment_hints.setdefault(source_id, hint)
                 if category is not None and source_id == eid:
                     self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (eid, 'weapon_type', str(category)))
                 for variant in (row.get('computed') or {}).get('equipment', {}).get('rows', []):
@@ -249,6 +256,12 @@ class CatalogService:
                         equipment_numeric_ids.add(source_id)
                     if source_id != eid or variant.get('affinity') not in (None, 'standard') or variant.get('upgrade_level') != 0:
                         continue
+                    if row['detail_kind'] == 'weapon' and row.get('context') == 'shared' and weapon_names[normalize_query(self.article_names[eid])] > 1:
+                        for field in ('attack_power', 'status_buildup'):
+                            positive = {key: value for key, value in (variant.get(field) or {}).items()
+                                        if isinstance(value, (int, float)) and value > 0}
+                            if positive:
+                                self.equipment_hints[source_id][field] = positive
                     for effect, amount in variant.get('status_buildup', {}).items():
                         if isinstance(amount, (int, float)) and amount > 0:
                             self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (eid, 'effect', effect))

@@ -114,6 +114,29 @@ def test_goods_magic_id_collision_and_gesture_use_own_parameter_bindings(tmp_pat
     assert rows['er:goods:10000']['subcategory'] == 'items.gestures'
 
 
+def test_goods_display_replacement_needs_a_unique_parameter_link_and_matching_prose(tmp_path):
+    root = source_tree(tmp_path / "source")
+    captions = ["菜单道具"] * 3 + ["独立功能"] + ["另一种物品"] * 3
+    text_file(root, "GoodsName", [(index, "勾指") for index in range(1, 8)])
+    text_file(root, "GoodsCaption", list(enumerate(captions, 1)))
+    param_file(root, "EquipParamGoods", {"goodsType": 1, "appearanceReplaceItemId": -1}, [
+        {"id": 1, "appearanceReplaceItemId": 2}, {"id": 2},
+        {"id": 3, "appearanceReplaceItemId": 4}, {"id": 4},
+        {"id": 5, "appearanceReplaceItemId": 7}, {"id": 6, "appearanceReplaceItemId": 7}, {"id": 7},
+    ])
+    output = tmp_path / "candidate"
+    normalize(root, output)
+    records = {int(row["entity_id"].rsplit(":", 1)[1]): row
+               for row in map(json.loads, (output / "data/p0/entities.jsonl").read_text(encoding="utf-8").splitlines())
+               if row["entity_id"].startswith("er:goods:")}
+    assert records[1]["identity_id"] == records[2]["identity_id"]
+    assert records[1]["identity_primary"] and not records[2]["identity_primary"]
+    assert {ref["source_id"] for ref in records[1]["source_refs"]} >= {
+        "convergence:EquipParamGoods:1", "convergence:EquipParamGoods:2",
+    }
+    assert all(records[index]["identity_id"] is None for index in (3, 4, 5, 6, 7))
+
+
 def test_duplicate_parameters_and_foreign_source_manifests_fail_closed(tmp_path):
     param_file(tmp_path, "Test", {"zero": 0}, [{"id": 1}, {"id": 1}])
     with pytest.raises(ValueError, match="duplicate"):

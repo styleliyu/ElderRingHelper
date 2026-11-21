@@ -1,6 +1,6 @@
 # 工作区目录与保留规则
 
-更新：2026-10-28。应用现状看[当前状态](../project/CURRENT-STATE.md)，本文只说明目录用途与清理边界。
+更新：2026-11-21。应用现状看[当前状态](../project/CURRENT-STATE.md)，本文只说明目录用途与清理边界。
 
 ## 代码与文档
 
@@ -37,8 +37,10 @@
 | `artifacts/rag/home-search-20261023/helpers/` | 历史预览及检查脚本，不是生产工具 |
 | `artifacts/rag/home-search-20261023/` | 首页阶段的日志、浏览器记录与截图，原先散落在 `artifacts/rag/` 根部的同名前缀文件已移入 |
 | `artifacts/rag/convergence-application-20261025/build-logs/` | 法魂早期构建、向量及相关检查日志，已从 `artifacts/rag/` 根部归拢 |
-| `artifacts/rag/description-search-release-20261028/original/` | 最近发布的原版配对：RAG `p1-33ba7701d98424ca`／详情 `p5-6b5ce6044b4a8a0f`；上级保留发布工具及检查 |
-| `artifacts/rag/ui-execution-20261027/convergence-complete/` | 最近发布沿用的法魂配对：RAG `p1-5204a8b80993dc4b`／详情 `p5-34ab6e8b354cd4b2` |
+| `artifacts/rag/description-search-release-20261028/original/rag/` 与 `artifacts/rag/v0.2.0-location-candidate/` | 当前原版检索与详情配对 |
+| `artifacts/rag/ui-execution-20261027/convergence-complete/` | 法魂历史构建及资料输入，仍供现行法魂构建使用 |
+| `artifacts/rag/entry-dedup-20261121/` | v0.2.1 法魂检索、详情及图集，检查脚本和对照源码放在 `verification/` |
+| `artifacts/rag/_archive/releases/v0.2.0/` | v0.2.0 私有传输归档；现有不可变构建仍留在原路径 |
 | `artifacts/rag/description-search-20261027/development/` | 本轮开发脚本、截图和测量记录；旧测试配对留在上级，临时浏览器资料和缓存已清理 |
 | `artifacts/rag/_archive/` | 已停用浏览器资料与散落历史文件；本次只是归位，没有释放相应磁盘空间 |
 | `logs/` | 运行记录；按用途判断是否仍需要，不批量删除来源不明的文件 |
@@ -50,3 +52,5 @@
 2026-10-28 补充整理将 28 个散落日志／截图／报告归入专题或历史区，其中两个无专题归属的旧文件放在 `_archive/loose-history/`；5 个未运行的 UI 浏览器目录归入 `_archive/browser-profiles-20261028/ui-execution-20261027/`。数据库、模型、图片集、依赖环境、反馈和 current 指针未移动。根部 P3 阶段报告保留，部分仍由评测复现说明引用；日期较旧不等于可以删除。
 
 普通缓存按实际需要处理，不默认另建备份或清单。上次自动审批未允许删除的少量缓存继续保留；它们不影响目录归位。2026-10-23 项目外缓存归档位置见[旧整理记录](../archive/changes/project-maintenance/TASKS.md)，本次没有重排那些文件。
+
+2026-11-21 整理时，历史文档中 76 条已缺失的本地产物链接改为保留仓库相对路径，方便持有旧归档的协作者按原路径追溯。仍可打开的历史资料继续使用链接。

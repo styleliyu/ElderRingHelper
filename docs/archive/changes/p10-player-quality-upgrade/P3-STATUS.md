@@ -18,7 +18,7 @@
 
 ## 收集前的固定分母与根因（历史）
 
-[逐项覆盖报告](../../../../artifacts/rag/p10/p3/acquisition-audit-v1/report.json)与[2795项目标清单](../../../../artifacts/rag/p10/p3/acquisition-audit-v1/targets.jsonl)由[只读调查脚本](../../../../artifacts/rag/p10/p3/audit_acquisition.py)生成。报告只能写到新目录，拒绝覆盖；冻结v3全部输出哈希、目录/来源输入、当前详情库及指针哈希均与P1一致。
+逐项覆盖报告（`artifacts/rag/p10/p3/acquisition-audit-v1/report.json`）与2795项目标清单（`artifacts/rag/p10/p3/acquisition-audit-v1/targets.jsonl`）由只读调查脚本（`artifacts/rag/p10/p3/audit_acquisition.py`）生成。报告只能写到新目录，拒绝覆盖；冻结v3全部输出哈希、目录/来源输入、当前详情库及指针哈希均与P1一致。
 
 | 项目 | 本次核验 |
 |---|---|
@@ -47,8 +47,8 @@ P3-T2装备自身强化/质变数值和单位验证已完成（不包含玩家�
 - `npm --prefix web run verify`：16文件、110测试；typecheck、build、audit:release通过，静态发布5文件0违规。新增DOM验证多方式/版本不串、partial记录、未知与零/false、HTML纯文本和条件原始记录默认折叠。
 - `uv run pytest -q --junitxml=artifacts/rag/p10/p3/pytest.xml`：601 passed、1 failed、1 skipped、1 warning，306.13s。唯一失败为`tests/rag/interfaces/test_private_deployment.py:31`仍要求已被先前授权移除的Basic Auth；本轮未修改部署文件或该测试，P1/P2已有同一失败。跳过为本机符号链接权限限制。
 - `uv run elden-rag audit-release --project-root .`：passed，9文件0违规；`compileall`与`git diff --check`通过。设计语义和绑定台账审计通过；P1-T1原文和21个任务保留。
-- [Web验证日志](../../../../artifacts/rag/p10/p3/web-verify.log)保存最终条件折行样式加入后的验证结果；CSS调整后未重跑与其无关的Python全量。
-- 原[开始快照](../../../../artifacts/rag/p10/p3/start.json)与本轮[Python日志](../../../../artifacts/rag/p10/p3/pytest.log)/[JUnit](../../../../artifacts/rag/p10/p3/pytest.xml)留在忽略目录。没有真实玩家试用、全阶段浏览器旅程或数据覆盖完成证据。
+- Web验证日志（`artifacts/rag/p10/p3/web-verify.log`）保存最终条件折行样式加入后的验证结果；CSS调整后未重跑与其无关的Python全量。
+- 原开始快照（`artifacts/rag/p10/p3/start.json`）与本轮Python日志（`artifacts/rag/p10/p3/pytest.log`）/JUnit（`artifacts/rag/p10/p3/pytest.xml`）留在忽略目录。没有真实玩家试用、全阶段浏览器旅程或数据覆盖完成证据。
 
 没有SQLite schema/data迁移、新build、指针激活、生产依赖、模型请求或部署。回滚本轮获取投影和renderer改动即可，已有数据库/指针无需恢复；应保留同文件里的P1/P2修改，不能直接重置整个工作区。新增响应字段可选，旧响应继续可显示。
 
@@ -62,7 +62,7 @@ P3-T2装备自身强化/质变数值和单位验证已完成（不包含玩家�
 
 首轮输出collection-v1/package-v7、detail-v3、acceptance-v4保留为历史。本轮在event-expansion-v1/package-v2续补446记录：46首领奖励、100对话奖励、75拾取、99NPC地图掉落关联、126宝箱；奖励组只沿明确根连续核验，不按共享旗标猜同组。90记录补直线地点参考，地点目标净增2。最终10788记录、独立detail-v1（p5-16b4b03981d40ffd）、acceptance-v1通过逐记录/旗标对照、22详情/187制作API、详情六类审计与旧库读取。冻结目录、原P0、当前两库指针及public资产哈希不变；覆盖脚本退出1，报告incomplete。修改文件、命令、哈希与验证见P3-DATA-ACCEPTANCE.md。
 
-恢复点：[最终验收](../../../../artifacts/rag/p10/p3/event-expansion-v1/acceptance-v1/report.json)、[2795项目标缺口](../../../../artifacts/rag/p10/p3/event-expansion-v1/acceptance-v1/targets.jsonl)及[473项路径候选清单](../../../../artifacts/rag/p10/p3/event-expansion-v1/remaining-path-review.jsonl)。本体376、DLC97项无路径；243项有候选待核验，230项在本轮审阅表无候选。下一步补明确物理位置/发放调用及完整条件，再核验1161项地点；不适用也须依据，未激活待验收库，不跳过后续依赖。没有模型调用、发布或部署。
+恢复点：最终验收（`artifacts/rag/p10/p3/event-expansion-v1/acceptance-v1/report.json`）、2795项目标缺口（`artifacts/rag/p10/p3/event-expansion-v1/acceptance-v1/targets.jsonl`）及473项路径候选清单（`artifacts/rag/p10/p3/event-expansion-v1/remaining-path-review.jsonl`）。本体376、DLC97项无路径；243项有候选待核验，230项在本轮审阅表无候选。下一步补明确物理位置/发放调用及完整条件，再核验1161项地点；不适用也须依据，未激活待验收库，不跳过后续依赖。没有模型调用、发布或部署。
 
 ## 敌人任务本轮恢复点（2026-09-27）
 

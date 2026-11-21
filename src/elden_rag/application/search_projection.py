@@ -10,6 +10,7 @@ from typing import Any
 import unicodedata
 
 from elden_rag.retrieval.query import description_text
+from elden_rag.retrieval.condition_language import requested_effects, supports_effects
 
 
 def evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
@@ -63,12 +64,13 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
     # transport the player or cure it. Require the action in its own prose.
     actions = (
         (r'(?:返回|回到|传送).{0,16}赐福', r'(?<!不能)(?<!无法)(?:返回|回到|传送到|传送至)[^。\n，,、；;]{0,24}赐福'),
-        (r'解除中毒', r'解除中毒'),
         (r'增加记忆空格', r'增加.{0,6}记忆空格'),
         (r'拟态成.{0,12}物体', r'拟态成|化为.{0,12}物体|变成.{0,12}物体'),
     )
     owned = _description_texts(candidate, rows, entity, include_dialogue=False, descriptions_only=True)
-    fall_effect_supported = False
+    explicit_effects = requested_effects(purpose_query)
+    if explicit_effects and not supports_effects(purpose_query, owned):
+        return False
     damage = re.search(r'(?:造成|产生|施加|给予)(火|雷|魔力|圣|物理)(?:属性)?伤害',purpose_query)
     if damage:
         element = re.escape(damage[1])
@@ -77,24 +79,6 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
         if not any(not re.search(r'无法|不能|不会|不造成|不产生|提升|提高|增加|强化|boost|increase',text[max(0,m.start()-12):m.start()])
                    for text in owned for m in re.finditer(effect,text)):
             return False
-    if (re.search(r'落下|高处.{0,8}落|高空.{0,8}落', purpose_query)
-            and re.search(r'减少|减轻|降低|免除|免疫|不受|防止|避免|死亡|救|保命',purpose_query)):
-        fall_texts = tuple(text for text in owned if re.search(r'落下|落地|fall damage|high fall', text))
-        # Damage immunity and protection from lethal falls are different
-        # capabilities. A limitation in the question must not become a goal.
-        prevent_death = r'(?:避免|防止|豁免|免于|免疫)[^。;；\n]{0,24}死亡|(?:不会|不再)[^，,。;；\n]{0,8}死亡'
-        def positive_death_claim(text):
-            return any(not re.search(r'无法|不能|不会|不(?:能)?可|不代表', text[max(0,m.start()-6):m.start()])
-                       for m in re.finditer(prevent_death, text))
-        wants_death_protection = positive_death_claim(purpose_query) or bool(re.search(r'死亡.{0,16}(?:救|保命)|(?:救命|保命)',purpose_query))
-        if wants_death_protection:
-            if not any(positive_death_claim(text) for text in fall_texts):
-                return False
-            if any(re.search(r'(?:无法|不能|不会|不(?:能)?可)(?:避免|防止|豁免).{0,32}死亡|does not prevent death', text, re.S) for text in fall_texts):
-                return False
-        elif not any(re.search(r'(?:不受(?:到)?|免(?:于|疫|除)|减少|减轻|降低).{0,20}(?:损伤|伤害)|(?:immune|immunity).{0,16}fall damage', text) for text in fall_texts):
-            return False
-        fall_effect_supported = True
     for wanted, support in actions:
         if re.search(wanted, purpose_query) and not any(re.search(support, text) for text in owned):
             return False
@@ -129,7 +113,7 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
     semantic_leader = any(0 < int(record.get('vector_rank', 10000)) <= 5 for record in vectors)
     subject_characters = {c for term in terms for c in term if '\u3400' <= c <= '\u9fff'} - set('让从远处来到身边前后之时但自一这种某个可以能会是的有关于并且与及不没无对用上中下把所被成和地得了着过')
     shared_characters = {c for c in subject_characters if any(c in text for text in supported_texts)}
-    relation_supported = fall_effect_supported or description_relation_matches(plan, candidate, rows, entity=entity) > 0
+    relation_supported = bool(explicit_effects) or description_relation_matches(plan, candidate, rows, entity=entity) > 0
     return len(matched) >= required or bool(supported_texts and (semantic_leader or (shared_characters and relation_supported)))
 
 

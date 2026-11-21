@@ -25,11 +25,11 @@ FB-002 的历史重复截图无法在当前版本复原。当前五条开发查�
 
 ## 本地证据索引
 
-- [完整分页修复前](../../../../artifacts/rag/p10/p2/search-before.json) / [T1修复后](../../../../artifacts/rag/p10/p2/search-after-t1.json)：五条查询及完整证据集合。
-- [正式开发重放](../../../../artifacts/rag/p10/baselines/p2-final-20260927/report.json)：5执行、0失败；人工预期仍未审核，任务解决率/命中率为 null，独立评测仍为 incomplete。
-- [最终浏览器报告](../../../../artifacts/rag/p10/p2/final-browser.json)：导航请求数、500px位置/焦点、多页、显式刷新、1440/360布局和支线键盘夹具。
-- [桌面搜索](../../../../artifacts/rag/p10/p2/final-search-1440.png) / [360px搜索](../../../../artifacts/rag/p10/p2/final-search-360.png) / [360px支线展开夹具](../../../../artifacts/rag/p10/p2/final-quest-expanded-360.png)。截图和正文均留在忽略目录，不用于发布。
-- [Web最终验证日志](../../../../artifacts/rag/p10/p2/web-verify-final.log)：16文件、107测试，typecheck/build/audit:release通过；静态发布5文件0违规。
-- [Python全量日志](../../../../artifacts/rag/p10/p2/pytest-final.log) / [JUnit](../../../../artifacts/rag/p10/p2/pytest-final.xml)：597 passed、1 failed、1 skipped、1 warning（315.69s）。最终文档校验结果见 EXECUTION.md 的 P2 阶段完成证据。已有部署测试仍要求先前已授权移除的 Basic Auth，与本次产品修改无关；不修改部署策略来迁就该断言。
+- 完整分页修复前（`artifacts/rag/p10/p2/search-before.json`） / T1修复后（`artifacts/rag/p10/p2/search-after-t1.json`）：五条查询及完整证据集合。
+- 正式开发重放（`artifacts/rag/p10/baselines/p2-final-20260927/report.json`）：5执行、0失败；人工预期仍未审核，任务解决率/命中率为 null，独立评测仍为 incomplete。
+- 最终浏览器报告（`artifacts/rag/p10/p2/final-browser.json`）：导航请求数、500px位置/焦点、多页、显式刷新、1440/360布局和支线键盘夹具。
+- 桌面搜索（`artifacts/rag/p10/p2/final-search-1440.png`） / 360px搜索（`artifacts/rag/p10/p2/final-search-360.png`） / 360px支线展开夹具（`artifacts/rag/p10/p2/final-quest-expanded-360.png`）。截图和正文均留在忽略目录，不用于发布。
+- Web最终验证日志（`artifacts/rag/p10/p2/web-verify-final.log`）：16文件、107测试，typecheck/build/audit:release通过；静态发布5文件0违规。
+- Python全量日志（`artifacts/rag/p10/p2/pytest-final.log`） / JUnit（`artifacts/rag/p10/p2/pytest-final.xml`）：597 passed、1 failed、1 skipped、1 warning（315.69s）。最终文档校验结果见 EXECUTION.md 的 P2 阶段完成证据。已有部署测试仍要求先前已授权移除的 Basic Auth，与本次产品修改无关；不修改部署策略来迁就该断言。
 
 验证用 Edge 禁用自动深色以核对已批准配色；本地服务仅绑定 127.0.0.1，未访问线上服务。P1五条案例属于工程开发重放，不构成独立泛化或真实玩家任务成功率证据。
