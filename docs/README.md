@@ -5,8 +5,7 @@
 | 要看什么 | 入口 |
 |---|---|
 | 已交付能力、最新可确认的发布和已知限制 | [当前状态](project/CURRENT-STATE.md) |
-| 最近交付 | [v0.2.0 · Web 全站升级与检索体验](archive/releases/v0.2.0/PLAN.md) |
-| 本地开发版本 | [v0.2.1 · 口语用途检索与重复词条](releases/v0.2.1/PLAN.md) |
+| 最近交付 | [v0.2.1 · 口语用途检索与重复词条](archive/releases/v0.2.1/PLAN.md) |
 | 跨版本缺口及暂缓事项 | [项目待办](project/BACKLOG.md) |
 | 历次产品需求、设计、执行和发布 | [历史档案](archive/README.md) |
 
