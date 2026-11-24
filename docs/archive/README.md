@@ -8,6 +8,7 @@
 
 | 版本或阶段 | 要找的范围与记录 |
 |---|---|
+| v0.2.2 · 2026-11-25 | [范围查名、方向地点与证据状态](releases/v0.2.2/PLAN.md)（已上线，应用 `b032601`） |
 | v0.2.1 · 2026-11-22 | [口语用途检索与重复词条](releases/v0.2.1/PLAN.md)（已上线，应用 `2c42cdf`） |
 | v0.2.0 · 2026-11-21 | [全站 UI、收藏与对比、描述检索和资料批次](releases/v0.2.0/PLAN.md)（已上线，应用 `602d42e`） |
 | 2026-10-28 · 描述检索与线上优化 | [描述检索、条件组合与结果追加](releases/2026-10-28-search/description-search-20261028/EXECUTION.md)、[排序与运行接续](releases/2026-10-28-search/search-serving-followup-20261028/EXECUTION.md)、[自然条件与用途排序](releases/2026-10-28-search/natural-search-20261028/EXECUTION.md)、[读取加速](releases/2026-10-28-search/search-read-latency-20261028/EXECUTION.md)、[描述排查与页面整理](releases/2026-10-28-search/description-natural-20261028/EXECUTION.md)、[口语修正](releases/2026-10-28-search/description-natural-20261028/FOLLOWUP.md)、[最终描述补丁与发布](releases/2026-10-28-search/description-followup-20261028/EXECUTION.md)（应用 `5f17e31`） |

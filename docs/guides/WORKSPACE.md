@@ -1,6 +1,6 @@
 # 工作区目录与保留规则
 
-更新：2026-11-21。应用现状看[当前状态](../project/CURRENT-STATE.md)，本文只说明目录用途与清理边界。
+更新：2026-11-25。应用现状看[当前状态](../project/CURRENT-STATE.md)，本文只说明目录用途与清理边界。
 
 ## 代码与文档
 
@@ -40,6 +40,7 @@
 | `artifacts/rag/description-search-release-20261028/original/rag/` 与 `artifacts/rag/v0.2.0-location-candidate/` | 当前原版检索与详情配对 |
 | `artifacts/rag/ui-execution-20261027/convergence-complete/` | 法魂历史构建及资料输入，仍供现行法魂构建使用 |
 | `artifacts/rag/entry-dedup-20261121/` | v0.2.1 法魂检索、详情及图集，检查脚本和对照源码放在 `verification/` |
+| `artifacts/rag/v0.2.2-recall-repair-20261125/` | v0.2.2 同一批 100 道原版开发题的 Recall@5、Recall@20 逐题对照及后端测试日志 |
 | `artifacts/rag/_archive/releases/v0.2.0/` | v0.2.0 私有传输归档；现有不可变构建仍留在原路径 |
 | `artifacts/rag/description-search-20261027/development/` | 本轮开发脚本、截图和测量记录；旧测试配对留在上级，临时浏览器资料和缓存已清理 |
 | `artifacts/rag/_archive/` | 已停用浏览器资料与散落历史文件；本次只是归位，没有释放相应磁盘空间 |
@@ -54,3 +55,5 @@
 普通缓存按实际需要处理，不默认另建备份或清单。上次自动审批未允许删除的少量缓存继续保留；它们不影响目录归位。2026-10-23 项目外缓存归档位置见[旧整理记录](../archive/changes/project-maintenance/TASKS.md)，本次没有重排那些文件。
 
 2026-11-21 整理时，历史文档中 76 条已缺失的本地产物链接改为保留仓库相对路径，方便持有旧归档的协作者按原路径追溯。仍可打开的历史资料继续使用链接。
+
+2026-11-25 将项目根目录的 pytest 缓存移入 `artifacts/rag/_archive/local-caches/2026-11-25/`。v0.2.2 的验证产物留在各自的版本目录。
