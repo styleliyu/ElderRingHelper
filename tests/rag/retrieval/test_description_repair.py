@@ -5,6 +5,7 @@ import pytest
 
 from elden_rag.application.search_projection import (
     description_matches, description_has_subject_support, description_coverage_scores, description_relation_matches,
+    directional_place_lookup, hydration_failures,
 )
 from elden_rag.retrieval import FusedCandidate, QueryIntent, QueryPlanner, SearchRequest
 from elden_rag.retrieval.folding import fold_candidates
@@ -15,6 +16,75 @@ def planner():
     return QueryPlanner(mention_resolver=MentionResolver(entities={
         "named": {"entity_id": "named", "name_zh": "逐光的纪念", "entity_type": "item"},
     }))
+
+
+def test_directional_place_lookup_requires_one_linked_location_with_the_right_terrain():
+    rows = {
+        "shore": {"entity_type": "location", "name_zh": "望月湖（西岸）", "is_dlc": False},
+        "valley": {"entity_type": "location", "name_zh": "静语谷（西侧）", "is_dlc": False},
+        "distant": {"entity_type": "location", "name_zh": "云影湖（西岸）", "is_dlc": False},
+        "east": {"entity_type": "location", "name_zh": "望月湖（东岸）", "is_dlc": False},
+    }
+    linked = ["shore", "valley", "east"]
+    repository = SimpleNamespace(get_entities_many=lambda ids: {eid: rows[eid] for eid in ids},
+        find_alias_matches=lambda name, limit: [{"entity_id": "region"}] if name == "白原" else [],
+        enrichments_for_entity=lambda eid: [{"kind": "geography", "data": {"links": [
+            {"relation": "contains", "entity_id": child} for child in linked
+        ]}}] if eid == "region" else [])
+    p = QueryPlanner(mention_resolver=MentionResolver(entities={
+        "region": {"entity_id": "region", "name_zh": "白原", "entity_type": "location"},
+    }))
+    assert directional_place_lookup(p.plan("白原湖泊西侧"), repository) == ("shore", "望月湖（西岸）")
+    assert directional_place_lookup(p.plan("白原雁鸣湖西侧"), repository) is None
+    assert directional_place_lookup(p.plan("白原湖西侧有什么护符"), repository) is None
+    linked.append("distant")
+    assert directional_place_lookup(p.plan("白原湖泊西侧"), repository) is None
+
+
+def test_directional_place_without_region_requires_location_evidence_for_the_landmark():
+    names = (
+        ("marsh", "望月沼泽", "Marsh of Moonrise"),
+        ("south", "望月沼泽（南岸）", "Southern Moonrise Marsh Bank"),
+        ("north", "望月沼泽（北岸）", "Northern Moonrise Marsh Bank"),
+        ("other", "云影沼泽", "Marsh of Cloudshadow"),
+        ("other-south", "云影沼泽（南岸）", "Southern Cloudshadow Marsh Bank"),
+        ("short", "腐败湖", "Lake of Rot"),
+    )
+    rows = {
+        eid: {"entity_id": eid, "name_zh": zh, "name_en": en, "entity_type": "location", "is_dlc": False}
+        for eid, zh, en in names
+    }
+    chunks = [
+        {"title": "Moonrise Marsh", "content_type": "location", "text": "Scarlet rot covers the marsh."},
+        {"title": "Cloudshadow Marsh", "content_type": "dialogue", "text": "I once saw scarlet rot."},
+        {"title": "Cloudshadow Marsh", "content_type": "location", "text": "A marsh with cypress trees."},
+    ]
+    repository = SimpleNamespace(
+        iter_catalog_entities=lambda: iter(rows.values()),
+        enrichments_for_entity=lambda eid: (),
+        search_chunks_fts=lambda query, limit: chunks,
+    )
+    p = QueryPlanner(mention_resolver=MentionResolver(entities=rows))
+    assert directional_place_lookup(p.plan("腐败湖沼南方水岸对应的地点记录"), repository) == ("south", "望月沼泽（南岸）")
+    assert directional_place_lookup(p.plan("腐败的湖沼 南岸在哪里"), repository) == ("south", "望月沼泽（南岸）")
+    assert directional_place_lookup(p.plan("腐败湿地北岸在哪"), repository) == ("north", "望月沼泽（北岸）")
+    chunks[-1]["text"] = "Scarlet rot covers the marsh."
+    assert directional_place_lookup(p.plan("腐败湖沼南岸在哪"), repository) is None
+
+
+def test_only_unavailable_references_and_required_evidence_mark_hydration_as_failed():
+    hydrated = SimpleNamespace(rejected={
+        "irrelevant": "missing_or_invalid_evidence", "no_reference": "missing_or_invalid_evidence",
+        "broken": "missing_or_invalid_evidence", "relationship": "missing_required_relation_evidence",
+        "outside_scope": "entity_scope_mismatch",
+    }, evidence_rows_by_id={})
+    repository = SimpleNamespace(get_evidence_many=lambda ids: {"available": {"evidence_type": "chunk"}})
+    candidates = tuple(SimpleNamespace(entity_id=key, evidence_ids=refs) for key, refs in (
+        ("irrelevant", ("available",)), ("broken", ("missing",)), ("no_reference", ()),
+    ))
+    assert hydration_failures(repository, hydrated, candidates) == {
+        "relationship": "missing_required_relation_evidence", "broken": "missing_referenced_evidence",
+    }
 
 
 def test_colloquial_landing_effects_keep_damage_and_death_distinct():

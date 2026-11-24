@@ -79,6 +79,9 @@ _LOCATION_TERMS: dict[str, tuple[str, ...]] = {
     "小黄金树": ("minor erdtree",),
     "屋": ("shack",),
 }
+_PLACE_DESCRIPTORS = {
+    "火焰": ("火焰", "烈火", "熏火", "燃烧", "fire", "flame", "flames", "smoldering", "smouldering"),
+}
 _STAT_CUES = frozenset({
     "重量", "weight", "fp", "法力", "专注", "耐力", "stamina", "属性", "数值", "攻击力",
     "要求", "需求", "物理", "魔力", "火", "雷", "圣", "出血", "冻伤", "冰冻", "中毒",
@@ -436,6 +439,54 @@ class StructuredRetriever:
 
     def eligible_entity_ids(self, request: SearchRequest) -> frozenset[str]:
         return frozenset(eid for eid in self._entities if self._eligible(request, eid) is not None)
+
+    def acquisition_keyword_matches(
+        self, request: SearchRequest, terms: tuple[str, ...],
+    ) -> tuple[Candidate, ...]:
+        """Require one acquisition row to cover the region and every remaining clue."""
+        regions = set(terms) & _REGION_TERMS.keys()
+        clues = tuple(term for term in terms if term not in regions)
+        if len(regions) != 1 or len(clues) < 2 or request.stat_context == "pvp":
+            return ()
+        region = next(iter(regions))
+        region_names = tuple(_norm(value) for value in (region, *_REGION_TERMS[region]))
+        site_query = any(term in _LOCATION_TERMS for term in clues)
+        postings = self._acquisition_field_indexes["region"]
+        indices = {index for name in region_names for token in _index_tokens(name) for index in postings.get(token, ())}
+
+        def contains(text: str, term: str) -> bool:
+            if term.isascii():
+                return bool(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text))
+            return term in text
+
+        matches: dict[str, Candidate] = {}
+        for index in sorted(indices):
+            row = self._acquisitions[index]
+            eid = str(row["entity_id"])
+            if _norm(row.get("region")) not in region_names or self._eligible(request, eid) is None:
+                continue
+            location = _norm(row.get("location"))
+            if not location:
+                continue
+            site = location.rsplit(" - ", 1)[-1]
+            names = tuple(value for value, _ in self._anchor_values.get(eid, ()))
+            if site_query:
+                covered = all(any(contains(site, variant) for variant in
+                                  (term, *_LOCATION_TERMS.get(term, ()), *_PLACE_DESCRIPTORS.get(term, ())))
+                              for term in clues)
+            else:
+                covered = all(contains(location, term) or any(contains(name, term) for name in names)
+                              for term in clues)
+            if covered:
+                matches.setdefault(eid, Candidate(
+                    entity_id=eid, channel=self.channel,
+                    matched_fields=("acquisition.region", "acquisition.location" if site_query else "acquisition.entity"),
+                    raw_score=self.ranking.weight("structured_acquisition_location"),
+                    evidence_ids=(str(row["acquisition_id"]),), build_id=self.repository.build_id,
+                    reasons=("同一获取记录覆盖区域和其余关键词",),
+                    diagnostics={"acquisition_keyword_match": True, "surface_matched_terms": terms},
+                ))
+        return tuple(matches.values())[:request.limit]
 
     def retrieve(self, request: SearchRequest | str, **kwargs: Any) -> tuple[Candidate, ...]:
         association_only = kwargs.pop("association_only", False)

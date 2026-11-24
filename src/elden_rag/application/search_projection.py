@@ -11,6 +11,152 @@ import unicodedata
 
 from elden_rag.retrieval.query import description_text
 from elden_rag.retrieval.condition_language import requested_effects, supports_effects
+from elden_rag.retrieval.base import content_scope_allows
+
+
+_TERRAIN = (
+    ("湖沼", "沼泽", "湿地", "泥沼"), ("湖泊", "湖"), ("河流", "河川", "河"),
+    ("海岸", "海湾", "海"), ("山谷", "峡谷", "谷"),
+)
+_TERRAIN_WORDS = "|".join(sorted({word for group in _TERRAIN for word in group}, key=lambda word: (-len(word), word)))
+_DIRECTION = r"[东西][南北]|[南北][东西]|[东南西北]"
+_PLACE_SIDE = re.compile(
+    rf"的?(?P<qualifier>[\u3400-\u9fff]{{0,12}}?)\s*(?:的\s*)?(?P<terrain>{_TERRAIN_WORDS})"
+    rf"\s*(?:的|[（(])?\s*(?P<direction>{_DIRECTION})(?:岸|侧|边|面|端|方)[）)]?"
+    r"(?:的)?(?:水边|水岸)?(?:对应)?(?:的)?(?:地点(?:记录)?|赐福)?"
+    r"(?:是哪里|是哪处|在哪(?:里)?|叫什么)?[?？。]?"
+)
+_PLACE_QUALIFIERS = {"", "腐败", "猩红腐败", "猩红", "有毒", "毒", "泥泞", "被腐败侵蚀的"}
+_PLACE_QUALIFIER_TERMS = {
+    "腐败": ("腐败", "scarlet rot"),
+    "猩红腐败": ("猩红腐败", "scarlet rot"),
+    "猩红": ("猩红", "scarlet"),
+    "有毒": ("有毒", "毒", "poison"),
+    "毒": ("毒", "poison"),
+    "泥泞": ("泥泞", "muddy"),
+    "被腐败侵蚀的": ("腐败", "scarlet rot"),
+}
+
+
+def _location_title_words(value: str) -> tuple[str, ...]:
+    words = re.findall(r"[a-z0-9]+|[\u3400-\u9fff]+", value.casefold())
+    return tuple(sorted(word for word in words if word not in {"of", "the"}))
+
+
+def _has_place_qualifier(repository: Any, names: set[str], qualifier: str) -> bool:
+    """Identify descriptive landmarks through matching location titles."""
+    find = getattr(repository, "search_chunks_fts", None)
+    descriptors = _PLACE_QUALIFIER_TERMS.get(qualifier)
+    if not callable(find) or not descriptors:
+        return False
+    titles = {_location_title_words(name) for name in names}
+    for words in sorted(titles):
+        # A reordered bilingual title (for example “X River” / “River of X”)
+        # describes the same feature only when every title word agrees.
+        if len(words) < 2 or not all(word.isascii() for word in words):
+            continue
+        query = " AND ".join(f'"{word}"' for word in words)
+        for chunk in find(query, limit=48):
+            if (chunk.get("content_type") == "location" and
+                    _location_title_words(str(chunk.get("title") or "")) in titles and
+                    any(term in str(chunk.get("text") or "").casefold() for term in descriptors)):
+                return True
+    return False
+
+
+def directional_place_lookup(plan: Any, repository: Any) -> tuple[str, str] | None:
+    """Resolve a directional place using a container or a corroborated landmark."""
+    enrichments = getattr(repository, "enrichments_for_entity", None)
+    if not callable(enrichments):
+        return None
+    region = plan.mention_matches[0] if plan.mention_matches else None
+    names_match = region is not None and region["span"][0] == 0
+    end = region["span"][1] if names_match else 2
+    regional = _PLACE_SIDE.fullmatch(plan.normalized_query[end:].strip())
+    # A partial mention can end inside a terrain word. Parse the full
+    # description before treating that mention as a region constraint.
+    direction = regional or _PLACE_SIDE.fullmatch(plan.normalized_query)
+    if direction is None:
+        return None
+    if regional and names_match:
+        region_ids = region["entity_ids"]
+    elif regional:
+        # The mention resolver intentionally skips short names in prose.
+        # Here the directional tail is already recognized, so verify the
+        # leading short name against exact aliases before reading geography.
+        aliases = getattr(repository, "find_alias_matches", None)
+        region_ids = tuple(dict.fromkeys(row["entity_id"] for row in aliases(
+            plan.normalized_query[:end], limit=50))) if callable(aliases) else ()
+    else:
+        region_ids = ()
+    if not region_ids:
+        direction = _PLACE_SIDE.fullmatch(plan.normalized_query)
+        if direction is None:
+            return None
+
+    def geography(eid):
+        return (link for section in enrichments(eid) if section.get("kind") == "geography"
+                for link in (section.get("data") or {}).get("links", ()))
+
+    if region_ids:
+        child_ids = {link["entity_id"] for eid in region_ids for link in geography(eid)
+                     if link.get("relation") == "contains" and link.get("entity_id")}
+        children = tuple({**row, "entity_id": eid}
+                         for eid, row in repository.get_entities_many(sorted(child_ids)).items())
+    else:
+        read = getattr(repository, "iter_catalog_entities", None)
+        if not callable(read):
+            return None
+        children = tuple(row for row in read() if row.get("entity_type") == "location")
+    terrains = next(group for group in _TERRAIN if direction["terrain"] in group)
+    title_side = re.compile(rf"[（(]?(?P<direction>{_DIRECTION})(?:岸|侧|边|面|端|方)[）)]?$")
+    matched = []
+    allowed = plan.request.allowed_entity_ids
+    for child in children:
+        eid = child.get("entity_id")
+        if not eid or (allowed is not None and eid not in allowed):
+            continue
+        name = child.get("name_zh") or ""
+        if child.get("entity_type") != "location" or not content_scope_allows(child.get("is_dlc"), plan.content_scope):
+            continue
+        side = title_side.search(name)
+        if not side or side["direction"] != direction["direction"]:
+            continue
+        stem = name[:side.start()]
+        if not any(stem.endswith(value) for value in terrains):
+            continue
+        qualifier = direction["qualifier"]
+        recognized = qualifier in stem
+        if region_ids:
+            recognized |= qualifier in _PLACE_QUALIFIERS
+        elif not recognized and qualifier in _PLACE_QUALIFIER_TERMS:
+            # A parent feature may share the official name stem even when
+            # the directional site belongs directly to the larger region.
+            names = {stem, *(str(peer.get("name_en") or "") for peer in children if peer.get("name_zh") == stem)}
+            recognized = _has_place_qualifier(repository, names, qualifier)
+        if recognized:
+            matched.append((eid, name))
+    return matched[0] if len(matched) == 1 else None
+
+
+def hydration_failures(repository: Any, hydration: Any, candidates: Sequence[Any]) -> dict[str, str]:
+    """Report unavailable evidence separately from candidates dropped by admission."""
+    failed = {eid: reason for eid, reason in hydration.rejected.items()
+              if reason in {"unknown_entity", "missing_required_relation_evidence"}}
+    candidates_to_check = {
+        item.entity_id: set(item.evidence_ids) - hydration.evidence_rows_by_id.keys()
+        for item in candidates if item.entity_id in hydration.rejected
+    }
+    unverified = set().union(*candidates_to_check.values())
+    if unverified:
+        read = getattr(repository, "get_evidence_many", None)
+        available = read(sorted(unverified)) if callable(read) else {
+            eid: row for eid in unverified if (row := repository.get_evidence(eid)) is not None
+        }
+        for entity_id, ids in candidates_to_check.items():
+            if ids - available.keys():
+                failed.setdefault(entity_id, "missing_referenced_evidence")
+    return failed
 
 
 def evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:

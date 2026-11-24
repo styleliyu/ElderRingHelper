@@ -40,6 +40,12 @@ def test_unsupported_explicit_requirements_are_visible(query):
     assert parse_conditions(query).issues
 
 
+def test_classification_questions_do_not_trigger_the_colloquial_exclusion_rule():
+    assert not parse_conditions("Marsh Guardian 在资料中属于什么类别").issues
+    assert parse_conditions("护符别带腐败效果").issues
+    assert parse_conditions("别给我推荐火焰祷告").issues
+
+
 def test_names_corrections_and_revocation_preserve_query_meaning():
     planner = QueryPlanner(mention_resolver=MentionResolver(entities={
         'a': {'entity_id': 'a', 'name_zh': '无出血短剑', 'entity_type': 'weapon'},

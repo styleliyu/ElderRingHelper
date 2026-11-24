@@ -260,6 +260,11 @@ class MentionResolver:
         }
         self._ordered_aliases = tuple(sorted(self._aliases, key=lambda value: (-len(_compact(value)), value)))
 
+    def entities_for_ids(self, entity_ids: tuple[str, ...]) -> Mapping[str, Mapping[str, Any]]:
+        if self._repository is not None:
+            return self._repository.get_entities_many(entity_ids)
+        return {key: self.entities[key] for key in entity_ids if key in self.entities}
+
     @staticmethod
     def _optional_text(value: Any) -> str | None:
         text = str(value).strip() if value is not None else ""

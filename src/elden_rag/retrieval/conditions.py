@@ -201,7 +201,9 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
         issues.append("有数值条件未能识别字段或比较方式，请明确字段和数值。")
     if re.search(rf'(?:{_FIELDS})\s*{_NUMBER}|(?:小于|大于|等于|介于|至少|不超过)\s*[一二三四五六七八九十百]', remainder):
         issues.append('数值条件尚未识别，请使用明确字段、大于／小于／等于／介于及阿拉伯数字。')
-    if re.search(r"不要|排除|不带|不含|不需要|无需|并非|不是|没有|必须|只能|仅限|别|避免|不会|不能|不消耗|不造成|不增加|不恢复|不具备|不附带|不属于", normalize_effect_text(remainder)):
+    if re.search(r"不要|排除|不带|不含|不需要|无需|并非|不是|没有|必须|只能|仅限"
+                 r"|(?:^|(?<=[\s，,。；;]))别|别(?=带|用|要|选|加|放|出|给|推荐|显示|包含|出现|算|混)"
+                 r"|避免|不会|不能|不消耗|不造成|不增加|不恢复|不具备|不附带|不属于", normalize_effect_text(remainder).strip()):
         issues.append("现有资料或规则无法可靠核对这部分要求，尚未执行；可撤销自动条件后按完整描述搜索。")
     target = re.search(r"(" + _TARGET_NAMES + r")(?:是什么|叫什么|有哪些|是哪(?:一)?(?:个|种))?[?？。 ]*$", remainder)
     if not target:
@@ -217,10 +219,11 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
         applied.append({"id": "type", "label": target[1]})
     spans.sort(key=lambda value: value[0])
     clauses, interpretation, ambiguous = (), '', False
-    try:
-        clauses, interpretation, ambiguous = grouped_branches(text, spans, or_first='group:or_first' in ignored)
-    except ValueError as exc:
-        issues.append(str(exc))
+    if spans:
+        try:
+            clauses, interpretation, ambiguous = grouped_branches(text, spans, or_first='group:or_first' in ignored)
+        except ValueError as exc:
+            issues.append(str(exc))
     has_or = len(clauses) > 1
     choices = ()
     notices = []

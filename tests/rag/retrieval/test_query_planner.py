@@ -180,6 +180,29 @@ def test_ambiguity_and_empty_results_are_explicit() -> None:
     assert empty.channels == ()
 
 
+def test_scope_only_qualifier_resolves_shared_name_without_guessing_the_dlc_form():
+    rows = {
+        name: {"entity_id": name, "entity_type": "boss", "name_zh": "旧王", "identity_id": "royal",
+               "form_id": name, "is_dlc": scope}
+        for name, scope in (("base", False), ("late", True), ("phase", True), ("unknown", None))
+    }
+    planner = QueryPlanner(mention_resolver=MentionResolver(entities=rows))
+    for query in ("旧王（本体）", "本体的旧王"):
+        plan = planner.plan(query)
+        assert plan.intent is QueryIntent.EXACT_ENTITY
+        assert plan.request.query == "旧王"
+        assert plan.request.allowed_entity_ids == {"base"}
+        assert not plan.diagnostics["query_conditions"]["issues"]
+    assert planner.plan("旧王（DLC）").is_ambiguous
+    manual = planner.plan(SearchRequest("旧王", content_scope="base"))
+    assert manual.request.allowed_entity_ids == {"base"}
+    revoked = planner.plan(SearchRequest("旧王（本体）", ignored_conditions=("scope",)))
+    assert revoked.is_ambiguous and revoked.content_scope == "all"
+    assert revoked.request.query == "旧王"
+    conflict = planner.plan(SearchRequest("旧王（本体）", content_scope="dlc"))
+    assert conflict.diagnostics["query_conditions"]["issues"]
+
+
 def test_relationship_layer_is_opt_in_and_scope_context_are_parsed() -> None:
     planner = QueryPlanner()
 

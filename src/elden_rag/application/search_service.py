@@ -25,6 +25,8 @@ from elden_rag.application.search_projection import (
     description_relation_matches,
     description_purpose_adjustment,
     description_clause_hits,
+    directional_place_lookup,
+    hydration_failures,
     is_credible_name_correction,
     is_fuzzy_name_match,
     evidence_supports_entity as _evidence_supports_entity,
@@ -53,7 +55,7 @@ from elden_rag.retrieval import (
 from elden_rag.retrieval.base import Candidate
 from elden_rag.retrieval.base import allowed_stat_contexts
 from elden_rag.retrieval.conditions import NumericPredicate, conditions_conflict, only_condition_target
-from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator
+from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator, evidence_contract_for_plan
 from elden_rag.retrieval.hybrid import HybridConfig, HybridEngine, vector_route_allowed
 from elden_rag.retrieval.vector import VectorRetriever
 from elden_rag.retrieval.embedding import (
@@ -472,6 +474,18 @@ class SearchService:
         timing = _SearchTiming(self.detailed_timing)
         planning_started = timing.begin()
         plan = self.planner.plan(request)
+        if (plan.request is not None and not plan.diagnostics.get("query_conditions", {}).get("issues")
+                and not request.filters.values() and not request.numeric_conditions and not request.condition_branches
+                and (not request.entity_types or "location" in request.entity_types)):
+            place = directional_place_lookup(plan, self.quest_projection_repository)
+            if place is not None:
+                entity_id, name = place
+                lookup = self.planner.plan(replace(request, query=name, content_scope=plan.content_scope,
+                                                   allowed_entity_ids=frozenset((entity_id,))))
+                plan = replace(lookup, original_query=plan.original_query, diagnostics={
+                    **lookup.diagnostics, "query_conditions": plan.diagnostics["query_conditions"],
+                    "directional_place_match": entity_id,
+                })
         timing.end("planning", planning_started)
         conditions = dict(plan.diagnostics.get('query_conditions') or {})
         automatic_branches = tuple(tuple(NumericPredicate(**p) for p in branch) for branch in conditions.get('branches', ()))
@@ -852,6 +866,20 @@ class SearchService:
             # noise and makes three-term searches several seconds slower.
             if pass_has_candidates:
                 break
+        acquisition_matches = ()
+        acquisition_reader = getattr(self.retrievers.get("structured"), "acquisition_keyword_matches", None)
+        if (callable(acquisition_reader) and plan.intent.value == "multi_keyword" and not numeric_only
+                and not request.filters.values() and not branches
+                and not plan.diagnostics.get("descriptive_context") and not form_boundary_ids):
+            acquisition_matches = acquisition_reader(plan.request, plan.keywords)
+            if acquisition_matches:
+                if bool(getattr(self.repository, "public_only", False)):
+                    acquisition_matches = tuple(
+                        projected for candidate in acquisition_matches
+                        if (projected := self._public_candidate(candidate)) is not None
+                    )
+                raw["structured"][0:0] = self._annotate_admission(acquisition_matches, plan, channel="structured")
+        acquisition_match_ids = {item.entity_id for item in acquisition_matches}
         quest_projection_started = timing.begin()
         quest_candidates = self._quest_projection_candidates(plan)
         if request.allowed_entity_ids is not None:
@@ -1073,6 +1101,7 @@ class SearchService:
         timing.end("fusion", fusion_started)
 
         hydration = None
+        unavailable_evidence = {}
         hydration_started = timing.begin()
         if (
             self.hybrid_engine is not None
@@ -1084,13 +1113,20 @@ class SearchService:
             hydration_kwargs = {}
             if self.detailed_timing and _accepts_keyword(hydration_callable, "collect_timings"):
                 hydration_kwargs["collect_timings"] = True
-            if evidence_contract is not None:
+            hydration_contract = evidence_contract
+            if hydration_contract is None and acquisition_matches:
+                default_contract = evidence_contract_for_plan(plan)
+                hydration_contract = replace(default_contract, evidence_types=tuple(dict.fromkeys(
+                    ("acquisition", *default_contract.evidence_types),
+                )))
+            if hydration_contract is not None:
                 if not _accepts_keyword(hydration_callable, "contract"):
                     raise TypeError("evidence hydrator does not accept an explicit contract")
-                hydration_kwargs["contract"] = evidence_contract
+                hydration_kwargs["contract"] = hydration_contract
+            candidates_to_hydrate = (*main_candidates, *weak_candidates)
             hydration = hydration_callable(
                 plan,
-                tuple((*main_candidates, *weak_candidates)),
+                candidates_to_hydrate,
                 **hydration_kwargs,
             )
             accepted = {candidate.entity_id: candidate for candidate in hydration.candidates}
@@ -1104,8 +1140,10 @@ class SearchService:
                 for candidate in weak_candidates
                 if candidate.entity_id in accepted
             )
-            if hydration.rejected and degraded_reason is None:
-                degraded_reason = "one or more candidates failed evidence hydration"
+            if hydration.rejected:
+                unavailable_evidence = hydration_failures(self.repository, hydration, candidates_to_hydrate)
+                if unavailable_evidence and degraded_reason is None:
+                    degraded_reason = "one or more candidates failed evidence hydration"
         timing.end("evidence_hydration", hydration_started)
         if hydration is not None:
             hydration_stage_timings = hydration.diagnostics.get("stage_timings_ms", {})
@@ -1226,6 +1264,8 @@ class SearchService:
                 tier = 3 if candidate.entity_id in exact_ids or query_key in names else (
                     2 if query_key and any(query_key in name for name in names) else 1
                 )
+                if candidate.entity_id in acquisition_match_ids:
+                    tier = 4
                 # Keep the established order within each player-facing tier.
                 matches = description_counts.get(candidate.entity_id, 0)
                 coverage = description_coverage.get(candidate.entity_id, 0.0)
@@ -1356,6 +1396,7 @@ class SearchService:
                     else "pre_filter"
                 ),
                 "evidence_hydration": hydration.as_dict() if hydration is not None else None,
+                "unavailable_evidence": unavailable_evidence,
                 "unsupported_description_ids": [candidate.entity_id for candidate in unsupported_descriptions],
                 "name_suggestions_only": name_suggestions_only,
                 "suppressed_weak_count": suppressed_weak_count,
@@ -2087,7 +2128,10 @@ class SearchService:
                     "confirmed",
                     "formal",
                 }
-                if direct:
+                if diagnostics.get("acquisition_keyword_match"):
+                    admission = "hard_anchor"
+                    reason = "single acquisition row covers region and every keyword"
+                elif direct:
                     admission = "hard_anchor"
                     reason = "confirmed structured relationship"
                 elif explicit_fields:

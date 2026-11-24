@@ -13,7 +13,7 @@ import re
 import math
 from typing import Any
 
-from elden_rag.retrieval.base import SearchRequest, StructuredFilters
+from elden_rag.retrieval.base import SearchRequest, StructuredFilters, content_scope_allows
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
 from elden_rag.retrieval.condition_language import requested_effects
@@ -360,6 +360,7 @@ class QueryPlanner:
         ) and re.search(r"依据|什么|哪|是否|[?？]", context)
             and not re.search(r"有哪些|有什么|列出|所有|推荐", context))
         parsed_filters, parsed_scope, parsed_context = self._parse_structured(context)
+        scope_words = self.rules.table('content_scope').get(parsed_scope, ())
         if isinstance(request, SearchRequest):
             if not request.automatic_conditions or 'scope' in request.ignored_conditions:
                 parsed_scope = None
@@ -378,6 +379,37 @@ class QueryPlanner:
         final_types = tuple(sorted(set(explicit_types) or set(inferred_types)))
         final_scope = (parsed_scope if explicit_scope in (None, 'all') else explicit_scope) or 'all'
         final_context = (parsed_context if explicit_context in (None, 'any') else explicit_context) or 'any'
+        allowed_ids = request.allowed_entity_ids if isinstance(request, SearchRequest) else None
+        scoped_name = None
+        scoped_count = 0
+        affix_lookup = False
+        if not mentions and scope_words and self.mention_resolver is not None:
+            # A short alias is eligible for exact lookup after isolating an
+            # explicit scope affix. It stays suppressed inside ordinary prose.
+            scopes = '|'.join(re.escape(word) for word in scope_words)
+            scoped = re.fullmatch(rf'(.+?)\s*\(\s*(?:{scopes})\s*\)', normalized)
+            prefixed = re.fullmatch(rf'(?:仅限|仅|只看)?(?:{scopes})(?:的|\s+)(.+)', normalized)
+            if name := scoped or prefixed:
+                resolved = self.mention_resolver.resolve(name[1].strip())
+                if len(resolved.mentions) == 1 and resolved.mentions[0].normalized_text == name[1].strip():
+                    match = resolved.mentions[0]
+                    offset = name.start(1) + len(name[1]) - len(name[1].lstrip())
+                    mentions = (replace(match, start=match.start + offset, end=match.end + offset),)
+                    resolution = replace(resolved, query=normalized, mentions=mentions)
+                    affix_lookup = True
+        qualifier = re.sub(r'^(?:仅限|仅|只看)|的$', '', context.strip(' ()?？。')).strip()
+        if (len(mentions) == 1 and not explicit_filters.values()
+                and (affix_lookup or qualifier in scope_words or full_name and final_scope != 'all')):
+            mention = mentions[0]
+            matches = self.mention_resolver.entities_for_ids(mention.entity_ids)
+            if len(matches) == len(mention.entity_ids):
+                scoped_name = mention.normalized_text
+                eligible = frozenset(eid for eid, entity in matches.items()
+                                     if content_scope_allows(entity.get('is_dlc'), final_scope)
+                                     and (not explicit_types or entity.get('entity_type') in explicit_types))
+                allowed_ids = eligible if allowed_ids is None else allowed_ids & eligible
+                scoped_count = len({(matches[eid].get('identity_id') or eid, matches[eid].get('form_id'))
+                                    for eid in allowed_ids})
 
         decision = self.classifier.classify(
             normalized,
@@ -390,7 +422,14 @@ class QueryPlanner:
         if decision.intent is QueryIntent.EMPTY:
             return self._empty_plan(original, normalized=normalized, decision=decision)
 
-        if not explicit_filters.values() and (full_name or classification_question):
+        if scoped_name:
+            combined_filters = explicit_filters
+            decision = IntentDecision(
+                QueryIntent.AMBIGUOUS if scoped_count > 1 else QueryIntent.EXACT_ENTITY,
+                normalized, ("scoped_name_lookup",), ("explicit content scope filters alias matches",),
+                ambiguous_terms=(scoped_name,) if scoped_count > 1 else (),
+            )
+        elif not explicit_filters.values() and (full_name or classification_question):
             combined_filters = explicit_filters
             if decision.intent is not QueryIntent.AMBIGUOUS:
                 decision = IntentDecision(
@@ -403,7 +442,7 @@ class QueryPlanner:
         # A type word inside a sentence describes context as often as the
         # requested object. Only metadata-free lexical inference is softened;
         # caller-provided filters and types remain authoritative.
-        descriptive = self._is_description(normalized, decision, resolution)
+        descriptive = not scoped_name and self._is_description(normalized, decision, resolution)
         if not full_name and self.mention_resolver is not None and (
             re.search(r'有关|相关|用来|用于|抵抗|释放|恢复|轻一点|死亡|黑焰', normalized)
             or requested_effects(description_text(normalized))
@@ -424,7 +463,7 @@ class QueryPlanner:
                     (*decision.reasons, "descriptive context uses content retrieval rather than a literal name or acquisition lookup"),
                 )
 
-        retrieval_query = normalized
+        retrieval_query = scoped_name or normalized
         if descriptive:
             retrieval_query = normalize_user_query(description_query(original))
             retrieval_query = _description_numbers(retrieval_query)
@@ -477,7 +516,7 @@ class QueryPlanner:
             filters=combined_filters,
             limit_per_group=(request.limit_per_group if isinstance(request, SearchRequest) else 10),
             cursor=(request.cursor if isinstance(request, SearchRequest) else None),
-            allowed_entity_ids=(request.allowed_entity_ids if isinstance(request, SearchRequest) else None),
+            allowed_entity_ids=allowed_ids,
             numeric_conditions=(request.numeric_conditions if isinstance(request, SearchRequest) else ()),
             condition_branches=(request.condition_branches if isinstance(request, SearchRequest) else ()),
             automatic_conditions=(request.automatic_conditions if isinstance(request, SearchRequest) else True),
@@ -488,7 +527,9 @@ class QueryPlanner:
             semantic_queries=semantic_queries if descriptive else (),
         )
         keywords, anchor = self._keywords_and_anchor(retrieval_query, decision, combined_filters)
-        if full_name and not explicit_filters.values():
+        if scoped_name:
+            keywords, anchor = (scoped_name,), scoped_name
+        elif full_name and not explicit_filters.values():
             keywords, anchor = (normalized,), normalized
         elif classification_question and not explicit_filters.values():
             keywords = tuple(dict.fromkeys(match.normalized_text for match in mentions))

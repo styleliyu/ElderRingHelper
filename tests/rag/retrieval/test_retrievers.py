@@ -293,6 +293,27 @@ def test_exact_retriever_hydrates_evidence_only_after_result_limit() -> None:
     assert hydrated == []
 
 
+def test_multi_keyword_acquisition_requires_all_place_clues_in_one_record() -> None:
+    repository = FakeRepository()
+    rows = (
+        {"acquisition_id": "correct", "entity_id": "er:weapon:black-knife",
+         "region": "Liurnia", "location": "Black Knife - in the Smouldering Tower"},
+        {"acquisition_id": "wrong-region", "entity_id": "er:item:flame",
+         "region": "Caelid", "location": "Flame - in the Smouldering Tower"},
+        {"acquisition_id": "item-name-only", "entity_id": "er:item:flame",
+         "region": "Liurnia", "location": "Flame - inside the Tower"},
+        {"acquisition_id": "separate-site", "entity_id": "er:item:flame",
+         "region": "Liurnia", "location": "Flame - near the Smouldering River"},
+    )
+    repository.iter_acquisitions = lambda **kwargs: iter(rows)
+    retriever = StructuredRetriever(repository)
+    request = SearchRequest("利耶尼亚 火焰 塔")
+    matches = retriever.acquisition_keyword_matches(request, ("利耶尼亚", "火焰", "塔"))
+    assert [(match.entity_id, match.evidence_ids) for match in matches] == [
+        ("er:weapon:black-knife", ("correct",)),
+    ]
+
+
 def test_structured_retriever_is_context_safe_and_explains_theme() -> None:
     retriever = StructuredRetriever(FakeRepository())
     result = retriever.retrieve(
