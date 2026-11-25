@@ -84,7 +84,8 @@ describe("Wiki quest reading", () => {
 
   it("opens a direct stage anchor and keyboard directory navigation focuses the stage", async () => {
     const data = response();
-    const api = { entryDetail: vi.fn().mockResolvedValue(data) } as unknown as ApiClient;
+    const diagnostics = vi.fn(() => new Promise(() => {}));
+    const api = { entryDetail: vi.fn().mockResolvedValue(data), diagnostics } as unknown as ApiClient;
     const container = document.createElement("div"); document.body.append(container);
     const oldScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
     const scroll = vi.fn();
@@ -92,10 +93,12 @@ describe("Wiki quest reading", () => {
     const dispose = mountEntryDetailPage(container, { api, entityId: data.entry.entity_id,
       query: new URLSearchParams({ anchor: questStageAnchor(stage().stage_id) }), navigate: vi.fn(), currentUrl: () => "http://localhost/" });
     await vi.waitFor(() => expect(container.querySelector<HTMLDetailsElement>("details")?.open).toBe(true));
+    expect(container.querySelector(".questline-directory")).not.toBeNull();
+    expect(container.querySelector("select")).toBeNull();
     const second = container.querySelectorAll<HTMLAnchorElement>(".questline-directory a")[1]!;
     second.click();
     expect(document.activeElement?.id).toBe(questStageAnchor("er:quest:test:stage:s2"));
-    expect(scroll).toHaveBeenCalled();
+    expect(scroll).toHaveBeenCalledWith({ block: "start", behavior: "instant" });
     dispose();
     if (oldScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", oldScroll);
     else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");

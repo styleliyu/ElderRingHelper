@@ -24,34 +24,68 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
     The source is an in-game guide, not verification of script execution.
     Ambiguous item names, set names and unspecified merchants remain unresolved.
     """
-    by_name = defaultdict(list)
+    by_name, by_en = defaultdict(list), defaultdict(list)
     locations = set()
     for entity in entities:
         if entity.entity_type == "location":
             locations.add(entity.name_zh)
         elif entity.entity_type not in {"npc", "boss", "creature", "character", "skill"} and entity.name_zh:
             by_name[entity.name_zh].append(entity)
+            if entity.name_en:
+                by_en[entity.name_en.casefold()].append(entity)
+
+    def unique(candidates):
+        if len(candidates) == 1:
+            return candidates[0]
+        primary = [row for row in candidates if row.identity_primary and row.identity_id]
+        if len(primary) == 1 and all(row.identity_id == primary[0].identity_id for row in candidates):
+            return primary[0]
+        return None
+
+    def guide_lines(doc):
+        lines = {}
+        for index, line in enumerate(doc.text.splitlines()):
+            match = re.search(r'<font\b[^>]*>([^<>]+)</font>\s*[-－—]\s*(.+)', line, re.IGNORECASE)
+            if match:
+                lines[index] = tuple(html.unescape(re.sub(r"<[^>]+>", "", value)).strip() for value in match.groups())
+        return lines
+
+    english = {doc.id.removesuffix(":en"): doc for doc in documents
+               if doc.language == "en" and doc.id.endswith(":GoodsCaption:en")}
     result, issues = [], []
     for doc in documents:
         if not (doc.id.endswith(":GoodsCaption") and doc.title.startswith("说明：")
                 and doc.title.endswith(("之路", "的武器"))):
             continue
-        for index, line in enumerate(doc.text.splitlines()):
-            match = re.search(r'<font\b[^>]*>([^<>]+)</font>\s*[-－—]\s*(.+)', line, re.IGNORECASE)
-            if not match:
-                continue
-            name, instruction = (html.unescape(re.sub(r"<[^>]+>", "", value)).strip() for value in match.groups())
+        lines = guide_lines(doc)
+        en_doc = english.get(doc.id)
+        en_lines = guide_lines(en_doc) if en_doc else {}
+        paired = {}
+        if len(lines) == len(en_lines):
+            comparison = [(idx, en_idx, unique(by_name.get(name, ())), unique(by_en.get(en_name.casefold(), ())))
+                          for (idx, (name, _)), (en_idx, (en_name, _)) in zip(lines.items(), en_lines.items())]
+            anchors = [zh.entity_id == en.entity_id for _, _, zh, en in comparison if zh and en]
+            # Localizations can omit or reorder entries. Require independent
+            # agreement on nearby resolved entries before using matching rows.
+            if len(anchors) >= 2 and all(anchors):
+                paired = {idx: (en_idx, en) for idx, en_idx, _, en in comparison if en}
+        for index, (name, instruction) in lines.items():
             candidates = by_name.get(name, ())
-            primary = [row for row in candidates if row.identity_primary]
-            if len(candidates) > 1 and len(primary) == 1 and all(
-                row.identity_id == primary[0].identity_id for row in candidates
-            ):
-                candidates = primary
-            if len(candidates) != 1:
+            entity = unique(candidates)
+            english_ref = None
+            if entity is None and index in paired:
+                en_index, en_entity = paired[index]
+                if en_entity.game_id and (not candidates or en_entity in candidates):
+                    entity = en_entity
+                    en_source = en_doc.source
+                    english_ref = SourceRef(source_id=f"{en_doc.id}:line:{en_index}", kind="fact",
+                        path=en_source.url or f"local://convergence/{en_source.file}", revision=en_source.revision,
+                        captured_at="2026-10-26", game_version="convergence-3.0.2.0",
+                        license=en_source.license or "专有游戏与 Mod 原文", usage_restrictions="local-full")
+            if entity is None:
                 issues.append({"kind": "guide_item_unresolved", "document_id": doc.id, "line": index,
                                "name": name, "candidate_count": len(candidates)})
                 continue
-            entity = candidates[0]
             source = doc.source
             ref = SourceRef(source_id=f"{doc.id}:line:{index}", kind="fact",
                 path=source.url or f"local://convergence/{source.file}", revision=source.revision,
@@ -63,15 +97,17 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
             place = re.match(r"于(.+?)击败", instruction)
             if place and place[1] in locations:
                 location = place[1]
-            kind = "merchant" if "购买" in instruction else "unknown"
+            kind = "merchant" if "购买" in instruction else "enemy_drop" if "掉落" in instruction else (
+                "chest" if instruction.endswith("宝箱") else "unknown"
+            )
             key = f"{doc.id}:line:{index}"
             result.append(Acquisition(schema_version=1, acquisition_id=key, entity_id=entity.entity_id,
                 region=None, location=location, acquisition_type=kind, source_entity=None,
-                requirements=None, prerequisites=({"summary_zh": f"Mod 内说明：{instruction}。完整路线和实际触发条件尚未核验。",
+                requirements=None, prerequisites=({"summary_zh": instruction,
                     "mapping_status": "in_game_guide", "document_id": doc.id},),
                 earliest_stage=None, is_repeatable=None, local_param_row_id=str(source.record_ids[0]),
                 source_flag_id=None, source_record_id=key, source_tags=("convergence_in_game_guide",),
-                verification_status="pending_region", source_refs=(ref,)))
+                verification_status="pending_region", source_refs=(ref, english_ref) if english_ref else (ref,)))
     return result, issues
 
 

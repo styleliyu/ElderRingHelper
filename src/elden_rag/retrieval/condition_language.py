@@ -40,6 +40,11 @@ _EFFECT_RULES = {
         r"(?:解除|清除|治愈|消除|驱散)(?:已中的|自身的)?(?:猩红腐败|腐败状态)",
         r"(?:cures?|removes?) scarlet rot\b",
     ),
+    "降低所受伤害": (
+        rf"(?:降低|减轻|减少)(?:自己|自身)?(?:受到|承受|所受)(?:的)?{_DAMAGE}",
+        rf"(?:所受|受到|承受)(?:的)?{_DAMAGE}(?:会)?(?:降低|减轻|减少)",
+        r"(?:reduces?|lessens?) (?:all )?(?:incoming damage|damage taken)\b",
+    ),
 }
 _ANY_HEIGHT = r"(?:无论多高|不论多高|不管多高|任何高度|任意高度|再高)(?:的?(?:地方|位置))?"
 _EFFECT_PATTERN = re.compile("|".join(
@@ -62,12 +67,19 @@ def requested_effects(value: str) -> tuple[str, ...]:
     return tuple(label for label in _EFFECT_RULES if re.search(_ACTIVE + label, value))
 
 
+def requested_attack_boost(value: str) -> str | None:
+    match = re.search(_ACTIVE + r'(?:提升|提高|增加|强化)(火|雷|魔力|圣|物理)(?:属性)?攻击力', value)
+    return match[1] if match else None
+
+
 def supports_effects(query: str, passages: tuple[str, ...]) -> bool:
     """Require evidence of the requested outcome and strength in owned prose."""
     effects = {effect for text in passages for effect in requested_effects(text)}
     for text in passages:
         for mention in _STATUS_REFERENCE.finditer(text):
             effects.update(f"解除{status}" for status in re.split(r"、|和|与|及", mention["statuses"]))
+        if re.search(_ACTIVE + r"(?:提升|提高|增加)(?:物理|魔力|火|雷|圣)?(?:属性)?减伤率", text):
+            effects.add("降低所受伤害")
     if "免除落下伤害" in effects:
         effects.add("减少落下伤害")
     requested = requested_effects(query)

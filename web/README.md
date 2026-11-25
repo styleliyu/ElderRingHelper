@@ -49,6 +49,6 @@ npm --prefix web run verify
 全站反馈从顶栏“更多”进入，搜索无结果时也可以主动带入查询链接。全站反馈和词条修正共用私有收件和额度。接口及收件边界见[初版交付记录](../docs/archive/changes/convergence-import/SEARCH-FEEDBACK-20261026.md)。
 
 
-### 本地手动进度与提示等级
+### 角色支线
 
-`ui.quest_player_enabled`默认false，且受detail与`search.quest_enabled`总开关约束；既有diagnostics能力字段可选，旧服务缺字段仍使用原Wiki。启用后按浏览器记录槽/profile/支线/详情版本保存手动进度，初始未知；仅保存ID/选择，不上传、不读取游戏存档。low隐藏原文；stage需主动选择当前阶段并逐阶段揭示；full明确揭示全部。提示只保护本页支线流程及其依据，不覆盖搜索/随机/关系或词条其他区块。刷新可恢复，撤销限本页30次，重置两次确认且只删当前记录。语义冲突/坏数据不覆盖，存储失败会明示临时模式。关闭恢复原Wiki且不读写进度，原记录保留。详细契约、启用前数据核验、验证和回滚见[P4-PLAYER.md](../docs/archive/changes/p10-player-quality-upgrade/P4-PLAYER.md)。
+角色词条的「支线流程」提供阶段目录、步骤、地点、条件、奖励和后续分支。阶段可以直接分享链接。从流程进入关联词条后，可以返回原步骤。支线资料仍由服务端的 `search.quest_enabled` 控制。

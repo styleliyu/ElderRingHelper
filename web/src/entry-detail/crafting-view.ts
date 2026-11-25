@@ -36,7 +36,7 @@ function unlockCopy(link: CraftingLink): HTMLElement {
   if (link.unlock_status === "not_required") {
     row.textContent = "无需制作笔记";
   } else if (link.unlock_status === "unmapped") {
-    row.textContent = "需要制作笔记；当前资料尚未可靠映射具体笔记。";
+    row.textContent = "需要制作笔记，名称暂无。";
   } else {
     row.append("需要解锁：");
     if (link.unlock_entity_id) {
@@ -63,7 +63,6 @@ function renderCard(link: CraftingLink): HTMLElement {
     ? `需要 ${link.quantity} 份材料，每次制作得到 ${link.output_quantity} 份产物。`
     : `每次消耗 ${link.quantity} 份此材料，制作得到 ${link.output_quantity} 份产物。`;
   card.append(heading, element("p", "crafting-quantity", quantity), unlockCopy(link));
-  card.append(element("p", "muted", `适用游戏版本：${link.game_version}`));
   return card;
 }
 

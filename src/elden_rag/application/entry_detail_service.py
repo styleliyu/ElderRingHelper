@@ -2696,6 +2696,7 @@ class EntryDetailService:
         if kind not in {"fact", "opinion"}:
             kind = None
         captured_at = cls._date_value(value.get("captured_at"))
+        path = cls._safe_text(value.get("path"))
         payload = {
             "source_id": source_id,
             "kind": kind,
@@ -2705,7 +2706,8 @@ class EntryDetailService:
             "license": cls._safe_text(value.get("license")),
             "usage_restrictions": cls._safe_text(value.get("usage_restrictions")),
             "url": cls._safe_text(value.get("url"))
-            or cls._safe_text(value.get("repository_url")),
+            or cls._safe_text(value.get("repository_url"))
+            or (path if path and path.startswith("https://") else None),
         }
         return DetailSourceRef.model_validate(payload)
 

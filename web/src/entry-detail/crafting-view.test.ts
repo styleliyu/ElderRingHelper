@@ -25,7 +25,7 @@ describe("crafting view", () => {
     await vi.waitFor(() => expect(view.container.textContent).toContain("这种材料可以制作"));
     expect(view.container.textContent).toContain("温热石");
     expect(view.container.textContent).toContain("每次消耗 1 份此材料，制作得到 1 份产物");
-    expect(view.container.textContent).toContain("尚未可靠映射具体笔记");
+    expect(view.container.textContent).toContain("需要制作笔记，名称暂无");
     expect(view.container.querySelector<HTMLAnchorElement>(".crafting-card .result-link")?.hash).toContain("demo%3Aconsumable%3Awarming-stone");
     view.dispose();
   });

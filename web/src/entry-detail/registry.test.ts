@@ -19,7 +19,7 @@ describe("entry enrichments", () => {
   it("compares separate same-name configurations without merging values or inventing a form name", () => {
     const root = renderSameNameConfigurations([
       {entity_id:"er:weapon:1",name:"同名之刃",hint:{weapon_type:14,weight:0},stat:{attack_power:{physical:0},requirements:{strength:9}}},
-      {entity_id:"er:weapon:2",name:"同名之刃",hint:{weapon_type:5,weight:3.5},stat:{attack_power:{physical:142},requirements:{strength:17}}},
+      {entity_id:"er:weapon:2",name:"同名之刃",hint:{weapon_type:5,weight:3.5},stat:{attack_power:{physical:142},requirements:{strength:17},status_buildup:{madness:60}}},
     ],"er:weapon:1");
     const rows = [...root.querySelectorAll("li")];
     expect(rows[0]?.querySelector("a")?.textContent).toBe("同名之刃（当前）");
@@ -29,8 +29,9 @@ describe("entry enrichments", () => {
     expect(rows[0]?.textContent).not.toContain("142");
     expect(rows[1]?.textContent).toContain("大剑");
     expect(rows[1]?.textContent).toContain("物理 142");
+    expect(rows[1]?.textContent).toContain("发狂 60");
     expect(rows[1]?.querySelector("a")?.getAttribute("href")).toContain("er%3Aweapon%3A2");
-    expect(root.textContent).toContain("同名的其他记录");
+    expect(root.textContent).toContain("同名装备配置");
     expect(root.textContent).not.toContain("同一装备的不同形态");
   });
 
@@ -48,10 +49,10 @@ describe("entry enrichments", () => {
     expect(root.textContent).not.toContain("-1 FP");
   });
 
-  it("shows the Mod version without exposing the internal regulation identifier in the value card", () => {
+  it("shows player-readable Mod versions when they distinguish multiple stat cards", () => {
     const root = renderDetailSection(section({ stats: [{ game_version: "convergence-3.0.2.0/regulation-11711000",
       projection_version: "p10-equipment-v1", weight: 0, upgrade_level: 0, attack_power: { physical: 0 },
-    }] }, "weapon"), entry);
+    }, { game_version: "convergence-3.0.1.0/regulation-11701000", weight: 10 }] }, "weapon"), entry);
     expect(root.querySelector(".mechanic-card")?.textContent).toContain("法魂 3.0.2.0");
     expect(root.querySelector(".mechanic-card")?.textContent).not.toContain("regulation-");
   });
@@ -69,7 +70,7 @@ describe("entry enrichments", () => {
     expect(root.textContent).toContain("出血0 点");
     expect(root.textContent).toContain("冻伤暂无数据");
     expect(root.textContent).toContain("力气0.44");
-    expect(root.textContent).toContain("不包含玩家属性");
+    expect(root.textContent).toContain("基础攻击力（不含属性加成）");
     const attack = groups.find(group => group.querySelector("h4")?.textContent?.startsWith("基础攻击力"))!;
     expect([...attack.querySelectorAll("dt")].map(node => node.textContent)).toEqual(["物理", "火", "圣"]);
   });
@@ -174,13 +175,26 @@ describe("acquisition conditions", () => {
     expect(node.textContent).not.toMatch(/无法获得|无前置条件|每周目一次/u);
   });
 
-  it("preserves zero and false in structured requirements", () => {
+  it("shows a zero price without exposing unlabeled raw conditions", () => {
     const node = renderDetailSection(section({ records: [
-      { acquisition_type: "merchant", prerequisites: [false], requirements: { quantity: 0 } },
+      { acquisition_type: "merchant", prerequisites: [false], requirements: { currency: "runes", quantity: 0 } },
     ] }, "acquisition"), entry);
-    expect(node.textContent).toContain("false");
-    expect(node.textContent).toContain('"quantity": 0');
-    expect(node.querySelector("details")?.open).toBe(false);
+    expect(node.textContent).toContain("0 卢恩");
+    expect(node.textContent).not.toMatch(/false|quantity/u);
+  });
+
+  it("shows a shared class-guide instruction once and keeps different methods", () => {
+    const guide = (doc: string, summary: string) => ({
+      acquisition_type: "chest", prerequisites: [{ mapping_status: "in_game_guide", document_id: doc, summary_zh: summary }],
+    });
+    const node = renderDetailSection(section({ records: [
+      guide("scout", "摩恩城尖塔宝箱"), guide("wanderer", "摩恩城尖塔宝箱"), guide("knight", "高塔底层宝箱"),
+      { acquisition_type: "unknown", prerequisites: [{ summary_zh: "地图中配置了物品拾取记录；具体位置、宝箱类型、开放条件与路线尚未核验。" }],
+        requirements: [{ summary_zh: "该掉落槽位配置数量 1；实际概率、条件和连续掉落行尚未核验。" }] },
+    ] }, "acquisition"), entry);
+    expect([...node.querySelectorAll(".acquisition-card")].map(card => card.textContent)).toEqual([
+      expect.stringContaining("摩恩城尖塔宝箱"), expect.stringContaining("高塔底层宝箱"),
+    ]);
   });
 });
 
@@ -306,13 +320,13 @@ describe("equipment numeric projection", () => {
       defense: { physical: 0 }, damage_negation: { physical: 12.5, magic: 0, holy: null },
       resistances: { poison: 0, scarlet_rot: 12 }, poise: 23,
     }] }, "armor"), entry);
-    expect(node.textContent).toContain("版本 1.17.1");
+    expect(node.textContent).not.toContain("版本 1.17.1");
     expect(node.textContent).toContain("防御力");
     expect(node.textContent).toContain("12.5%");
     expect(node.textContent).toContain("0%");
     expect(node.textContent).toContain("圣暂无数据");
     expect(node.textContent).toContain("强韧度23");
-    expect(node.textContent).toContain("不适用武器强化与质变");
+    expect(node.textContent).not.toContain("不适用武器强化与质变");
     expect(node.textContent).not.toContain("能力补正");
   });
 

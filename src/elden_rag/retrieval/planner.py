@@ -16,7 +16,7 @@ from typing import Any
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters, content_scope_allows
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
-from elden_rag.retrieval.condition_language import requested_effects
+from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects
 from elden_rag.retrieval.intent import (
     IntentClassifier,
     IntentDecision,
@@ -446,6 +446,7 @@ class QueryPlanner:
         if not full_name and self.mention_resolver is not None and (
             re.search(r'有关|相关|用来|用于|抵抗|释放|恢复|轻一点|死亡|黑焰', normalized)
             or requested_effects(description_text(normalized))
+            or requested_attack_boost(normalized)
         ):
             descriptive = True
         if conditions.has_condition_syntax:

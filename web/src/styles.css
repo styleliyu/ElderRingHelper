@@ -201,7 +201,6 @@ h2 { margin-bottom: var(--space-2); font: 600 1.2rem/1.25 var(--font-display); }
 .detail-tag { display: inline-flex; align-items: center; width: fit-content; padding: 0.2rem 0.6rem; border: 1px solid var(--color-line); border-radius: 999px; color: var(--color-muted); font-size: 0.72rem; font-weight: 750; }
 .entry-name-en, .entry-aliases { margin: 0; color: var(--color-muted); }
 .entry-name-en { font: 500 1.15rem/1.4 var(--font-display); }
-.entry-restricted { margin: 0; padding: var(--space-3); border-left: 0.25rem solid var(--color-restricted); background: #302c3b; color: var(--color-restricted); }
 .detail-controls { display: grid; gap: var(--space-4); padding: var(--space-5); border-radius: var(--radius-md); background: var(--color-canvas); }
 .detail-controls__heading { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); }
 .detail-controls__heading h2, .detail-controls__heading p { margin-bottom: 0; }
@@ -225,7 +224,6 @@ h2 { margin-bottom: var(--space-2); font: 600 1.2rem/1.25 var(--font-display); }
 .acquisition-card p { margin: var(--space-2) 0 0; overflow-wrap: anywhere; }
 .acquisition-card .detail-tag { margin-top: var(--space-3); }
 .acquisition-conditions { padding-left: var(--space-4); overflow-wrap: anywhere; }
-.acquisition-condition-record { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .acquisition-original summary { width: fit-content; margin-top: var(--space-2); color: var(--color-muted); cursor: pointer; font-size: 0.78rem; }
 .mechanic-list { display: grid; gap: var(--space-3); }
 .mechanic-card { min-width: 0; padding: var(--space-4); border-radius: var(--radius-sm); background: var(--color-canvas); }
@@ -623,13 +621,6 @@ button:disabled { cursor: not-allowed; opacity: .6; }
 .feedback-form { display: grid; gap: 1rem; max-width: 48rem; }
 .feedback-form textarea { width: 100%; min-width: 0; box-sizing: border-box; resize: vertical; font: inherit; }
 .feedback-form [role="status"] { overflow-wrap: anywhere; }
-.quest-player { min-width: 0; overflow-wrap: anywhere; }
-.quest-player-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 1rem; }
-.quest-player .field { margin-block: .75rem; }
-.quest-player select { width: 100%; min-width: 0; max-width: 100%; }
-.quest-player button { max-width: 100%; white-space: normal; }
-.quest-player-candidate { padding: .75rem; border: 1px solid var(--border, #766348); margin-block: .75rem; }
-.quest-player .questline-directory { display: flex; flex-wrap: wrap; gap: .5rem; }
 .geography-group, .dialogue-text { margin-block: 0.8rem; }
 .geography-group summary, .dialogue-text summary { cursor: pointer; }
 .geography-group li { margin-block: 0.5rem; overflow-wrap: anywhere; }
@@ -788,7 +779,7 @@ button:disabled { cursor: not-allowed; opacity: .6; }
 .entry-actions, .detail-directory, .record-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
 .detail-directory { padding-block: .75rem 1.25rem; }
 .detail-sections > * { scroll-margin-top: 5.5rem; }
-.questline-stage, .quest-player h3 { scroll-margin-top: 8rem; }
+.questline-stage { scroll-margin-top: 8rem; }
 .questline-stage--current { border-inline-start: .2rem solid var(--color-accent); padding-inline-start: .75rem; }
 .questline-directory [aria-current="step"] { border-color: var(--color-accent); color: var(--color-accent-strong); }
 .search-empty-actions { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; }

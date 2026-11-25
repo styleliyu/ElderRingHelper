@@ -117,7 +117,7 @@ describe("search page", () => {
     const view = mount("q=moon", api);
     await tick();
     expect(view.container.querySelector(".weak-results h2")?.textContent).toBe("你是否想找");
-    expect(view.container.textContent).toContain("没有找到完全匹配的名称");
+    expect(view.container.textContent).toContain("没有找到这个名称");
     expect(view.container.querySelector(".result-groups .result-link")).toBeNull();
     expect(view.container.querySelector(".weak-results .result-link")).not.toBeNull();
     view.dispose();
@@ -255,7 +255,7 @@ describe("search page", () => {
 
   it.each([
     ["无结果", "未找到匹配词条"],
-    ["歧义", "查询存在多个合理解释"],
+    ["歧义", "找到多个可能的词条"],
     ["弱结果", "可能相关"],
     ["降级", "部分资料暂时无法加载"],
   ])("keeps the %s response state distinct", async (query, expected) => {

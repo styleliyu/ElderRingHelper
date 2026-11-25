@@ -10,7 +10,7 @@ from typing import Any
 import unicodedata
 
 from elden_rag.retrieval.query import description_text
-from elden_rag.retrieval.condition_language import requested_effects, supports_effects
+from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects, supports_effects
 from elden_rag.retrieval.base import content_scope_allows
 
 
@@ -217,6 +217,17 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
     explicit_effects = requested_effects(purpose_query)
     if explicit_effects and not supports_effects(purpose_query, owned):
         return False
+    element = requested_attack_boost(purpose_query)
+    if element:
+        boost = rf'(?:提升|提高|增加|强化)[^。！？；;\n]{{0,22}}{element}(?:属性)?攻击力'
+        facts = tuple(
+            str((structured_fact_for_evidence(row) or {}).get("evidence") or "")
+            for evidence_id in candidate.evidence_ids
+            if (row := rows.get(evidence_id, {})).get("fact_type") == "theme_tag"
+            and evidence_supports_entity(row, candidate.entity_id)
+        )
+        if not any(re.search(r'(?<!无法)(?<!不能)(?<!不会)(?<!不)' + boost, text) for text in (*owned, *facts)):
+            return False
     damage = re.search(r'(?:造成|产生|施加|给予)(火|雷|魔力|圣|物理)(?:属性)?伤害',purpose_query)
     if damage:
         element = re.escape(damage[1])

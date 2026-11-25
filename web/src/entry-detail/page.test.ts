@@ -50,7 +50,7 @@ describe("entry detail page", () => {
     const api={entryDetail:vi.fn().mockResolvedValue(detail)} as unknown as ApiClient;
     const {container,dispose}=mount(api);
     await rendered(container);
-    expect(container.querySelector(".entry-badges")?.textContent).toContain("待分类");
+    expect(container.querySelector(".entry-badges")?.textContent).toContain("人物与生物");
     dispose();
   });
   it("keeps a concrete reinforcement link selected and navigates to another preserved level", async () => {
@@ -284,8 +284,8 @@ describe("entry detail page", () => {
     await rendered(container);
 
     expect(container.textContent).toContain("完整对话");
-    expect(container.textContent).toContain("已合并 3 个同文版本");
-    expect(container.textContent).toContain("版本：锋利");
+    expect(container.textContent).not.toContain("已合并");
+    expect(container.textContent).toContain("锋利");
     expect(container.querySelector(".detail-evidence__dialogue")?.textContent)
       .toBe("第一句。\n第二句。\n第三句。");
     dispose();
@@ -432,7 +432,8 @@ describe("entry detail page", () => {
     const unsupported = fixtureEntryDetail("demo:item:map");
     unsupported.schema_version = "entry-detail-v99";
     const schemaView = mount({ entryDetail: vi.fn().mockResolvedValue(unsupported) } as unknown as ApiClient);
-    await vi.waitFor(() => expect(schemaView.container.textContent).toContain("详情格式与当前页面不兼容"));
+    await vi.waitFor(() => expect(schemaView.container.textContent).toContain("详情加载失败"));
+    expect(schemaView.container.textContent).not.toContain("entry-detail-v99");
     schemaView.dispose();
   });
 

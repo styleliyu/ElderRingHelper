@@ -61,6 +61,23 @@ def test_class_guides_bind_only_unambiguous_items_and_keep_actual_trigger_unknow
     assert issues[0]["name"] == "重名刀" and issues[0]["candidate_count"] == 2
     assert guide_acquisitions(rows, [doc.model_copy(update={"title": "普通说明"})]) == ([], [])
 
+    bilingual = [
+        rows[0].model_copy(update={"name_en": "Short Sword"}),
+        rows[1].model_copy(update={"name_en": "Iron Blade", "game_id": "Weapon:2"}),
+        rows[2].model_copy(update={"name_en": "Steel Blade", "game_id": "Weapon:3"}),
+        named("er:weapon:4", "weapon", "刺剑").model_copy(update={"name_en": "Rapier"}),
+    ]
+    zh = doc.model_copy(update={"text": doc.text + "\n<font>刺剑</font> - 旧城"})
+    en = doc.model_copy(update={
+        "id": doc.id + ":en", "language": "en",
+        "text": "<font>Short Sword</font> - Old Town\n<font>Steel Blade</font> - Old Town\n<font>Rapier</font> - Old Town",
+    })
+    paired, unresolved = guide_acquisitions(bilingual, [zh, en])
+    assert not unresolved
+    assert paired[1].entity_id == "er:weapon:3" and len(paired[1].source_refs) == 2
+    reordered = en.model_copy(update={"text": en.text.replace("Rapier", "MOVED").replace("Short Sword", "Rapier").replace("MOVED", "Short Sword")})
+    assert guide_acquisitions(bilingual, [zh, reordered])[1][0]["name"] == "重名刀"
+
 
 def test_quarantines_every_occurrence_of_conflicting_lot_without_losing_other_rows(tmp_path):
     param_file(tmp_path,"ItemLotParam_enemy",{"x":0},[{"id":1,"x":2},{"id":2},{"id":1,"x":3},{"id":1,"x":4}])

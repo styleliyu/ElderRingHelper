@@ -1,0 +1,35 @@
+{
+  "location": "癫火封印",
+  "region": "弃置恶兆的地底",
+  "route": "在弃置恶兆的大教堂击败「恶兆之子」蒙格，击打宝箱后方的祭坛打开暗道，沿下方石棺和平台往下走。若暗道仍被金色封印挡住，先击败「恶兆王」蒙葛特。",
+  "records": [
+    {
+      "id": "er-ap:7772404:35000680:er:goods:7300",
+      "entity_id": "er:goods:7300",
+      "game_row": "35000680",
+      "kind": "pickup",
+      "location": "通往癫火封印的石棺平台",
+      "instruction": "下到赐福前，在较低处的石棺上拾取。",
+      "source": "https://eldenring.wiki.gg/wiki/Inescapable_Frenzy"
+    },
+    {
+      "id": "er-ap:7772407:35000720:er:weapon:32130000",
+      "entity_id": "er:weapon:32130000",
+      "game_row": "35000720",
+      "kind": "pickup",
+      "location": "通往癫火封印的下行平台",
+      "instruction": "从下行途中伸出的石棺跳到侧面的平台拾取。",
+      "source": "https://eldenring.wiki.gg/wiki/Fingerprint_Stone_Shield"
+    },
+    {
+      "id": "p10-placement:unknown:100890:100890:1:er:weapon:34090000",
+      "entity_id": "er:weapon:34090000",
+      "game_row": "100890",
+      "kind": "quest_reward",
+      "actor": "er:npc:131010",
+      "stage": "er:quest:hyetta:stage:s13",
+      "instruction": "推进海妲的支线。接受三指的癫火后回到她身边，继续交谈，按她的请求触碰她。随后拾取癫火圣印记和五颗癫火石。",
+      "source": "https://eldenring.wiki.gg/wiki/Frenzied_Flame_Seal"
+    }
+  ]
+}

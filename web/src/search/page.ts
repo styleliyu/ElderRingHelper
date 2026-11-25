@@ -48,7 +48,7 @@ function renderSearchResult(result: SearchResult, actions?: ResultActions): HTML
     for (const row of result.matching_configurations) {
       const affinity = ({ standard: "普通", heavy: "厚重", keen: "锋利", quality: "优质", fire: "火焰",
         flame_art: "焰术", lightning: "雷电", sacred: "神圣", magic: "魔力", cold: "寒冷", poison: "毒", blood: "血", occult: "神秘" } as Record<string, string>)[row.affinity ?? ""];
-      const label = `${row.entity_name && row.entity_name !== result.display_name ? row.entity_name + " · " : ""}${affinity ?? (row.affinity ? "有据配置" : "原始配置")}${row.upgrade_level == null ? "" : ` +${row.upgrade_level}`} · ${row.context === "pvp" ? "PvP" : row.context === "pve" ? "PvE" : "通用数值"}`;
+      const label = `${row.entity_name && row.entity_name !== result.display_name ? row.entity_name + " · " : ""}${affinity ?? (row.affinity ? "匹配配置" : "原始配置")}${row.upgrade_level == null ? "" : ` +${row.upgrade_level}`} · ${row.context === "pvp" ? "PvP" : row.context === "pve" ? "PvE" : "通用数值"}`;
       const values = Object.entries(row.values ?? {}).flatMap(([key, value]) => {
         if (value == null) return [];
         const names: Record<string, string> = { weight: "重量", fp_cost: "专注值消耗", stamina_cost: "精力消耗",
@@ -111,7 +111,7 @@ function renderResponse(
   target.append(element("h2", undefined, "搜索结果"));
 
   if (response.status === "ambiguous" && !response.query_conditions?.issues?.length) {
-    target.append(statusNotice("ambiguous", "查询存在多个合理解释", "请选择要查找的词条，或增加类型和地点筛选。"));
+    target.append(statusNotice("ambiguous", "找到多个可能的词条", "可以从结果中选择，或按类型和地点缩小范围。"));
   }
   if (response.degraded_reason) {
     target.append(statusNotice("degraded", "部分资料暂时无法加载", "请稍后重新搜索。"));
@@ -120,8 +120,8 @@ function renderResponse(
   if (!main.length) {
     target.append(createStatePanel({
       kind: "empty",
-      title: response.status === "no_results" ? (corrections ? "没有找到完全匹配的名称" : "未找到匹配词条") : "没有可展示的主要结果",
-      message: "尝试减少结构化筛选、切换本体/DLC 范围，或使用实体的中英文名称。",
+      title: corrections ? "没有找到这个名称" : "未找到匹配词条",
+      message: corrections ? "可以试试下方的名称。" : "试试换个关键词，或减少筛选条件。",
     }));
   } else {
     const groups = element("div", "result-groups");
@@ -183,9 +183,9 @@ function errorState(error: unknown): { title: string; message: string } {
     if (error.code === "cursor_mismatch" || error.code === "invalid_cursor") {
       return { title: "更多结果暂不可用", message: "排序结果可能已过期，或资料、条件已变化。已保留现有内容，请重新搜索。" };
     }
-    return { title: "检索请求失败", message: error.message };
+    return { title: "检索请求失败", message: "请重试。" };
   }
-  return { title: "检索请求失败", message: "发生未知错误；当前 URL 状态已保留。" };
+  return { title: "检索请求失败", message: "请重试。" };
 }
 
 export function mountSearchPage(container: HTMLElement, options: SearchPageOptions): () => void {

@@ -129,7 +129,9 @@ export function mountComparison(host: HTMLElement, api: ApiClient, ids: string[]
       const addWeapon = (response: EntryDetailResponse, name: string, row?: DetailStat): void => {
         const card = node("div");
         const link = node("a", name); link.href = entryHash(response.entry.entity_id);
-        card.append(link, node("p", row ? statContext(row) : "此配置缺少唯一可用的数值"));
+        const contextLabel = row ? statContext(row, a?.game_version !== b?.game_version) : "暂无此配置的数值";
+        card.append(link);
+        if (contextLabel) card.append(node("p", contextLabel));
         cards.append(card);
       };
       const a = leftData?.stats.length === 1 ? leftData.stats[0] : undefined;

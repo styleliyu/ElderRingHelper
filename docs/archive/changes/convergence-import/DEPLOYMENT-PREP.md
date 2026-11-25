@@ -65,7 +65,7 @@ uv run python scripts/prepare_source_release.py verify --bundle-root artifacts/r
 
 - [DetailParamImporter](../../../../src/elden_rag/ingest/detail_mechanics.py) 固定原版 `1.17.1`，依赖既有原版来源清单；[equipment.py](../../../../src/elden_rag/ingest/equipment.py) 包含原版质变标志和行号步长假设。Mod 版本标记 `3.0.2.0` 不是可直接替代游戏版本的值，不能通过简单改常量绕过校验。
 - [entry_detail.py](../../../../src/elden_rag/domain/entry_detail.py) 的部分身份契约限定 `er:`；[answer.py](../../../../src/elden_rag/domain/answer.py) 的搜索请求引用没有完整数据集选择契约。需要统一设计选择和绑定，不能仅在首页增加选择器。
-- [SearchCache](../../../../web/src/search/cache.ts) 当前基于 profile/构建版本；[玩家进度](../../../../web/src/quest-player/storage.ts) 基于 profile/任务/版本。`local-full` 是运行模式，不能当作原版/法魂标识；反馈、引用和进度均须一并核查。
+- [SearchCache](../../../../web/src/search/cache.ts) 当前基于 profile/构建版本；[当时的玩家进度实现](https://github.com/styleliyu/ElderRingHelper/blob/b032601dc603a4ba0f89e9d4687bb8d1adfe680e/web/src/quest-player/storage.ts) 基于 profile/任务/版本。`local-full` 是运行模式，不能当作原版/法魂标识；反馈、引用和进度均须一并核查。
 
 ## 完整接入的实施顺序与完成标准
 

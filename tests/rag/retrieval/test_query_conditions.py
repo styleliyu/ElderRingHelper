@@ -32,12 +32,38 @@ def test_conjunction_disjunction_boundaries_and_unknown_values():
 
 
 @pytest.mark.parametrize('query', [
-    '重量小于5或者力量需求小于15并且灵巧需求大于8的武器',
-    '重量至少5的武器', '攻击力大于100的武器', '重量5以下的武器', '重量小于五的武器',
-    '不要做支线才能拿到的武器', '重量小于5或者恢复血量的武器',
+    '攻击力大于100的武器', '不要做支线才能拿到的武器',
 ])
 def test_unsupported_explicit_requirements_are_visible(query):
     assert parse_conditions(query).issues
+
+
+@pytest.mark.parametrize(('query', 'at_five', 'below_five', 'above_five'), [
+    ('重量至少5的武器', True, False, True),
+    ('重量5以下的武器', True, True, False),
+    ('重量小于五的武器', False, True, False),
+])
+def test_spoken_numeric_bounds(query, at_five, below_five, above_five):
+    parsed = parse_conditions(query)
+    assert not parsed.issues and parsed.entity_types == ('weapon',)
+    predicate, = parsed.branches[0]
+    assert [predicate.matches({'weight': value}) for value in (5, 4, 6)] == [at_five, below_five, above_five]
+
+
+def test_mixed_conditions_expose_both_groupings():
+    parsed = parse_conditions('重量小于5或者力量需求小于15并且灵巧需求大于8的武器')
+    assert not parsed.issues and parsed.disjunction
+    assert {choice['id'] for choice in parsed.choices} == {'group:and_first', 'group:or_first'}
+    assert [[predicate.field for predicate in branch] for branch in parsed.branches] == [
+        ['weight'], ['requirements.strength', 'requirements.dexterity'],
+    ]
+
+
+def test_effect_only_branch_does_not_require_the_other_branch_numeric_value():
+    parsed = parse_conditions('重量小于5或者恢复血量的武器')
+    assert not parsed.issues and parsed.disjunction
+    assert parsed.branches == ((NumericPredicate('weight', 'lt', 5),), ())
+    assert parsed.clauses[1][0]['effect'] == 'hp'
 
 
 def test_classification_questions_do_not_trigger_the_colloquial_exclusion_rule():
@@ -77,8 +103,11 @@ def test_manual_and_text_conditions_must_hold_on_the_same_row(monkeypatch):
         assert response.total == response.weak_total == 0
         request = SearchRequest('重量小于5的武器', numeric_conditions=(NumericPredicate('requirements.strength','lt',15),))
         assert service.search(request).total == 0
-        assert service.search(SearchRequest('重量大于7并且不要带出血的武器')).total == 0
-        response = service.search(SearchRequest('重量小于5并且不要带出血的武器'))
+        assert service.search(SearchRequest('重量大于7并且不带出血的武器')).total == 0
+        loose = service.search(SearchRequest('重量大于7并且不要带出血的武器'))
+        assert loose.ordered_result_ids == [WEAPON]
+        assert '包含数值未知的配置。' in loose.query_conditions['notices']
+        response = service.search(SearchRequest('重量小于5并且不带出血的武器'))
         assert response.ordered_result_ids == [WEAPON]
         configuration = response.groups[0].results[0].matching_configurations[0]
         assert configuration['context'] == 'shared' and configuration['values']['status_buildup']['bleed'] == 0

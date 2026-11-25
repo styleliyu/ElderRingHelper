@@ -547,7 +547,7 @@ class ReadOnlyRepository:
             source += " JOIN entities AS e ON e.entity_id = a.entity_id AND e.build_id = a.build_id"
             scope = " AND e.subcategory NOT IN ('arrow', 'bolt')"
         rows = self._connection.execute(
-            f"SELECT a.normalized_alias, a.alias_id FROM {source} WHERE a.build_id = ?{scope}",
+            f"SELECT a.normalized_alias, a.alias_id FROM {source} WHERE a.build_id = ?{scope} ORDER BY a.alias_id",
             (self.build_id,),
         )
         return tuple((compact, str(row[1])) for row in rows if len(compact := str(row[0]).replace(" ", "")) >= 2)
@@ -649,10 +649,9 @@ class ReadOnlyRepository:
             normalized = str(row["normalized_alias"])
             compact = normalized.replace(" ", "")
             if len(compact) >= 2:
-                keys.append((compact, str(row["alias_id"]), normalized, row["alias_type"], row["entity_id"]))
+                keys.append((compact, str(row["alias_id"])))
             yield row
-        keys.sort(key=lambda row: (-len(row[0]), row[2], row[3], row[4], row[1]))
-        self.__dict__["_alias_mention_keys"] = tuple((row[0], row[1]) for row in keys)
+        self.__dict__["_alias_mention_keys"] = tuple(keys)
 
     def random_entry_candidates(
         self, *, entity_type: str | None = None, scope: str = "all",

@@ -17,7 +17,7 @@ export function revealQuestStage(container: HTMLElement, anchor: string): boolea
   const disclosure = stage.closest<HTMLDetailsElement>("details[data-section-kind=questline]");
   if (disclosure) disclosure.open = true;
   stage.focus({ preventScroll: true });
-  stage.scrollIntoView({ block: "start" });
+  stage.scrollIntoView({ block: "start", behavior: "instant" });
   return true;
 }
 

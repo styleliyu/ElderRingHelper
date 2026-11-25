@@ -1,10 +1,8 @@
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { DetailSection, EntryDetailResponse, EntryIdentity } from "../api/types";
+import type { EntryDetailResponse, EntryIdentity } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { mountCraftingView } from "./crafting-view";
 import { mountEntryFeedback } from "./feedback";
-import { mountQuestPlayer } from "../quest-player/view";
-import { semanticFingerprint } from "../quest-player/state";
 import { mountRelationView } from "./relation-view";
 import { hasItemDescription, hasDetailContent, renderDetailSection, renderSameNameConfigurations } from "./registry";
 import { entryHash } from "../router";
@@ -45,7 +43,7 @@ function element<K extends keyof HTMLElementTagNameMap>(
 }
 
 const TYPE_LABELS: Record<string, string> = {
-  npc: "人物 / 生物（待分类）",
+  npc: "人物与生物",
   weapon: "武器", ammo: "弹药", shield: "盾牌", armor: "防具", talisman: "护符",
   sorcery: "魔法", incantation: "祷告", spell: "法术", character: "人物", creature: "生物",
   boss: "首领", material: "材料", consumable: "消耗品", item: "物品", location: "地点",
@@ -54,7 +52,6 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 interface DetailWidgetRoots {
-  players?: { root: HTMLElement; section: DetailSection; fingerprint: string }[];
   relations?: HTMLElement;
   crafting?: HTMLElement;
 }
@@ -79,21 +76,10 @@ function displayAliases(entry: EntryIdentity): string[] {
 function renderResponse(
   container: HTMLElement,
   response: EntryDetailResponse,
-  player: boolean | null = false,
-  fingerprints: Map<DetailSection, string> = new Map(),
   datasetId = "eldenring",
   actions: Pick<EntryDetailPageOptions, "saveEntry" | "compareEntry"> = {},
 ): DetailWidgetRoots {
   container.setAttribute("aria-busy", "false");
-  if (response.schema_version !== "entry-detail-v1" || response.status !== "found" || !response.entry) {
-    container.replaceChildren(createStatePanel({
-      kind: "error",
-      title: "暂时无法显示这条资料",
-      message: "详情格式与当前页面不兼容。请更新页面版本，或稍后再试。",
-    }));
-    return {};
-  }
-
   const entry = response.entry;
   const isCharacter = entry.entity_type === "character" || entry.detail_kind === "character";
   const content = element("div", `entry-detail-content${isCharacter ? " character-detail" : ""}`);
@@ -103,16 +89,13 @@ function renderResponse(
   const badges = element("div", "entry-badges");
   badges.append(
     element("span", "detail-tag", TYPE_LABELS[entry.detail_kind] ?? TYPE_LABELS[entry.entity_type] ?? "词条"),
-    element("span", "detail-tag", datasetId === "convergence" ? "法魂 Mod" : entry.is_dlc === null ? "本体 / DLC 待确认" : entry.is_dlc ? "黄金树幽影" : "游戏原版"),
+    element("span", "detail-tag", datasetId === "convergence" ? "法魂 Mod" : entry.is_dlc ? "黄金树幽影" : entry.is_dlc === false ? "游戏本体" : "原版资料"),
   );
   const name = entry.name_zh ?? entry.name_en ?? "未命名词条";
   hero.append(badges, element("h1", undefined, name));
   if (entry.name_en && entry.name_en !== entry.name_zh) hero.append(element("p", "entry-name-en", entry.name_en));
   const aliases = displayAliases(entry);
   if (aliases.length) hero.append(element("p", "entry-aliases", `也称：${aliases.join("、")}`));
-  if (entry.availability === "restricted_by_profile") {
-    hero.append(element("p", "entry-restricted", "当前资料范围只提供此词条的基础信息。"));
-  }
   const entryActions = element("div", "entry-actions");
   if (actions.saveEntry) entryActions.append(actions.saveEntry(entry.entity_id, name, entry.detail_kind));
   if (actions.compareEntry && entry.detail_kind === "weapon") entryActions.append(actions.compareEntry(entry.entity_id, name));
@@ -153,15 +136,10 @@ function renderResponse(
     if (!hasDetailContent(section, entry)) continue;
     if (section.kind === "relationship_summary") continue;
     if (section.kind === "overview" && !hasItemDescription(section, entry)) continue;
-    if (player !== false && section.kind === "evidence") continue;
-    if (player !== false && section.kind === "questline") {
-      const root = element("div"); sections.append(root);
-      root.dataset.sectionKind = "questline";
-      if (player === true && fingerprints.has(section)) {
-        (widgets.players ??= []).push({ root, section, fingerprint: fingerprints.get(section)! });
-      } else root.append(element("p", "muted", "支线提示保护暂不可用。请重试，确认设置后再阅读。"));
-    } else if (isCharacter && section.kind === "evidence") deferredEvidence.push(renderDetailSection(section, entry));
-    else sections.append(renderDetailSection(section, entry));
+    const rendered = renderDetailSection(section, entry);
+    if (section.kind === "geography" && rendered.childElementCount === 1) continue;
+    if (isCharacter && section.kind === "evidence") deferredEvidence.push(rendered);
+    else sections.append(rendered);
   }
   const hasRelations = response.sections.some((section) => section.kind === "relationship_summary");
   if (response.links.relations && hasRelations) {
@@ -198,12 +176,10 @@ function renderResponse(
     const jump = element("button", "button button--quiet", label);
     jump.type = "button";
     jump.onclick = () => {
-      const target = section.dataset.sectionKind === "questline"
-        ? section.querySelector<HTMLDetailsElement>("details.quest-player") ?? section : section;
-      if (target instanceof HTMLDetailsElement) target.open = true;
-      target.tabIndex = -1;
-      target.focus({ preventScroll: true });
-      target.scrollIntoView({ block: "start" });
+      if (section instanceof HTMLDetailsElement) section.open = true;
+      section.tabIndex = -1;
+      section.focus({ preventScroll: true });
+      section.scrollIntoView({ block: "start" });
     };
     sectionsNav.append(jump);
   }
@@ -225,7 +201,7 @@ function errorCopy(error: unknown): { title: string; message: string } {
     if (error.kind === "timeout") return { title: "加载时间过长", message: "资料库没有及时响应，请稍后重试。" };
     if (error.kind === "network") return { title: "无法连接资料库", message: "请检查网络后重试。" };
   }
-  return { title: "详情加载失败", message: "页面已保留当前链接，可以直接重试。" };
+  return { title: "详情加载失败", message: "请重试。" };
 }
 
 export function mountEntryDetailPage(container: HTMLElement, options: EntryDetailPageOptions): () => void {
@@ -253,7 +229,8 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
   const scrollPosition = (): void => {
     if (container.querySelector<HTMLDetailsElement>("details[data-section-kind=questline]")?.open) {
       const stages = [...container.querySelectorAll<HTMLElement>(".questline-stage")];
-      const closest = stages.filter((stage) => stage.getBoundingClientRect().top <= 120).at(-1) ?? stages[0];
+      const top = stages[0] ? Number.parseFloat(getComputedStyle(stages[0]).scrollMarginTop) || 0 : 0;
+      const closest = stages.filter((stage) => stage.getBoundingClientRect().top <= top + 1).at(-1) ?? stages[0];
       if (closest) activeStage = closest.id;
     }
     // Smooth scrolling fires every frame. Bound history writes so browser
@@ -314,6 +291,9 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         controller.signal,
       );
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+      if (response.schema_version !== "entry-detail-v1" || response.status !== "found" || !response.entry) {
+        throw new Error("Unexpected entry detail response");
+      }
       if (response.entry.detail_kind === "skill") {
         const section = response.sections.find((item) => item.kind === "skill");
         const records = Array.isArray(section?.data?.records) ? section.data.records : [];
@@ -324,21 +304,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           return;
         }
       }
-      let player: boolean | null = false;
-      const fingerprints = new Map<DetailSection, string>();
-      if (response.sections.some(section => section.kind === "questline" && section.data)) {
-        try {
-          const diagnostic = typeof options.api.diagnostics === "function" ? await options.api.diagnostics(controller.signal) : null;
-          player = diagnostic?.capabilities.quest_player_enabled === true;
-          if (player) {
-            for (const section of response.sections.filter(section => section.kind === "questline" && section.data)) {
-              fingerprints.set(section, await semanticFingerprint(section.data as unknown as import("../api/types").QuestlineData));
-            }
-          }
-        } catch { player = null; }
-      }
-      if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
-      const widgetRoots = renderResponse(container, response, player, fingerprints, options.api.datasetId, options);
+      const widgetRoots = renderResponse(container, response, options.api.datasetId, options);
       if (response.weapon_affinities) {
         const field = element("label", "field reinforcement-selector weapon-affinity-selector");
         field.append(element("span", "field__label", "武器质变"));
@@ -402,7 +368,6 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
       restoringQuest = false;
       const widgetDisposers: (() => void)[] = [];
-      for (const item of widgetRoots.players ?? []) widgetDisposers.push(mountQuestPlayer(item.root, item.section, response, item.fingerprint, options.api.datasetId));
       const feedbackRoot = element("div");
       container.querySelector(".detail-sections")?.append(feedbackRoot);
       widgetDisposers.push(mountEntryFeedback(feedbackRoot, options.api, options.entityId, response.build_id,

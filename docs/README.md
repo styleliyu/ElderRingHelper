@@ -6,6 +6,7 @@
 |---|---|
 | 已交付能力、最新可确认的发布和已知限制 | [当前状态](project/CURRENT-STATE.md) |
 | 最近交付 | [v0.2.2 · 范围查名、方向地点与证据状态](archive/releases/v0.2.2/PLAN.md) |
+| 本地发布候选 | [v0.2.3 计划](releases/v0.2.3/PLAN.md)、[候选交付记录](releases/v0.2.3/EXECUTION.md) |
 | 跨版本缺口及暂缓事项 | [项目待办](project/BACKLOG.md) |
 | 历次产品需求、设计、执行和发布 | [历史档案](archive/README.md) |
 

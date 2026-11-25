@@ -60,7 +60,7 @@ function text(value: unknown): string | null {
 const AVAILABILITY_COPY = {
   empty: ["暂无支线资料", "当前词条没有关联的支线流程。"],
   restricted: ["当前资料范围未开放", "此部分支线资料未包含在当前可用的数据范围中。"],
-  unavailable: ["支线资料不可用", "当前构建没有提供可读取的支线投影。"],
+  unavailable: ["支线资料不可用", "请稍后再试。"],
   error: ["支线资料读取失败", "支线区块暂时无法读取，其他词条资料不受影响。"],
   no_data: ["暂无资料", "资料库中还没有可靠内容；这里不会用 0 或猜测补齐。"],
   not_applicable: ["不适用于此词条", "这类词条不需要这部分资料。"],
@@ -146,19 +146,21 @@ function addMechanicGroup(parent: HTMLElement, title: string, value: unknown): n
   return count;
 }
 
-function displayGameVersion(value: string): string {
-  const convergence = /^convergence-([0-9.]+)(?:\/regulation-[0-9]+)?$/.exec(value);
-  return convergence ? `法魂 ${convergence[1]}` : value;
+function displayGameVersion(value: string | null | undefined): string | null {
+  const convergence = /^convergence-([0-9.]+)(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
+  if (convergence) return `法魂 ${convergence[1]}`;
+  return /^\d+(?:\.\d+)+$/.test(value ?? "") ? value! : null;
 }
 
-export function statContext(stat: DetailStat): string {
+export function statContext(stat: DetailStat, showVersion = false): string {
   const parts: string[] = [];
-  if (stat.game_version) parts.push(`版本 ${displayGameVersion(stat.game_version)}`);
+  const version = showVersion ? displayGameVersion(stat.game_version) : null;
+  if (version) parts.push(`版本 ${version}`);
   if (stat.upgrade_level !== null && stat.upgrade_level !== undefined) parts.push(`+${stat.upgrade_level}`);
   if (stat.affinity) parts.push(AFFINITY_LABELS[stat.affinity] ?? stat.affinity);
   if (stat.context === "pve") parts.push("PVE");
   if (stat.context === "pvp") parts.push("PVP");
-  return parts.join(" · ") || "基础数值";
+  return parts.join(" · ");
 }
 
 function equipmentGroup(parent: HTMLElement, title: string, value: Record<string, number | null> | null | undefined, unit = "", truncate = false): number {
@@ -181,13 +183,15 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
   if (section.availability !== "available" && section.availability !== "partial") return shell;
   const stats = Array.isArray(section.data?.stats) ? section.data.stats as DetailStat[] : [];
   if (!stats.length) {
-    shell.append(element("p", "muted", "当前条件下没有可显示的数值。"));
+    shell.append(element("p", "muted", "暂无数值。"));
     return shell;
   }
   const list = element("div", "mechanic-list");
+  const showVersion = new Set(stats.map(stat => displayGameVersion(stat.game_version)).filter(Boolean)).size > 1;
   for (const stat of stats) {
     const card = element("article", "mechanic-card");
-    card.append(element("h3", undefined, statContext(stat)));
+    const context = statContext(stat, showVersion);
+    if (context || stats.length > 1) card.append(element("h3", undefined, context || "基础数值"));
     const grid = element("dl", "detail-stat-grid");
     addDefinition(grid, "重量", stat.weight);
     if (section.kind === "equipment" && section.data?.equipment_type === "spirit_ash") {
@@ -206,7 +210,7 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
         const poise = element("dl", "detail-stat-grid");
         addDefinition(poise, "强韧度", stat.poise ?? "暂无数据");
         card.append(poise);
-        card.append(element("p", "muted", "防具不适用武器强化与质变条件。"));
+        mechanicCount += poise.childElementCount;
       } else {
         mechanicCount += equipmentGroup(card, "基础攻击力（不含属性加成）", stat.attack_power, "", true);
         mechanicCount += addMechanicGroup(card, "能力需求", stat.requirements);
@@ -215,20 +219,20 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
         const guard = element("dl", "detail-stat-grid");
         addDefinition(guard, "防御强度", stat.guard_boost == null ? "暂无数据" : Math.floor(stat.guard_boost));
         card.append(guard);
+        mechanicCount += guard.childElementCount;
         const buildup = { ...stat.status_buildup } as Record<string, number | null>;
         for (const field of stat.not_applicable_fields ?? []) {
           if (field.startsWith("status_buildup.")) delete buildup[field.slice("status_buildup.".length)];
         }
         mechanicCount += equipmentGroup(card, "异常累积（不含属性加成）", buildup, " 点");
       }
-      card.append(element("p", "muted", "以上为装备自身数值；不包含玩家属性、增益或伤害计算。"));
     } else {
       mechanicCount += addMechanicGroup(card, "攻击力与减伤", stat.damage_types);
       mechanicCount += addMechanicGroup(card, "能力需求", stat.requirements);
       mechanicCount += addMechanicGroup(card, "能力补正", stat.scaling);
       mechanicCount += addMechanicGroup(card, "异常累积", stat.status_buildup);
     }
-    if (!mechanicCount) card.append(element("p", "muted", "这一条记录没有适合直接展示的数值。"));
+    if (!mechanicCount) card.append(element("p", "muted", "暂无数值。"));
     list.append(card);
   }
   shell.append(list);
@@ -267,33 +271,26 @@ function overview(section: DetailSection, entry: EntryIdentity): HTMLElement {
 const ACQUISITION_LABELS: Record<string, string> = {
   pickup: "拾取", chest: "宝箱", merchant: "商人购买", enemy_drop: "敌人掉落",
   boss_reward: "首领奖励", remembrance_exchange: "追忆兑换", quest_reward: "任务奖励",
-  crafting: "制作", starting_equipment: "初始装备", unknown: "获取方式待确认",
+  crafting: "制作", starting_equipment: "初始装备", unknown: "获取线索",
   drop: "敌人掉落", purchase: "购买", reward: "奖励", quest: "任务获得", starting: "初始获得",
 };
+const ACQUISITION_INTERNAL = /^(?:(?:配置基础标价|地图中配置了物品拾取记录；|该掉落槽位配置数量).*|尚未核验|未确认|unmapped)$/i;
 
 function acquisitionConditions(card: HTMLElement, label: string, value: unknown): void {
   const items = Array.isArray(value) ? value : value == null ? [] : [value];
-  if (!items.length || items.every((item) => record(item) && !Object.keys(record(item)!).length)) {
-    return;
-  }
   const list = element("ul", "acquisition-conditions");
   for (const item of items) {
     const mapping = record(item);
     const summary = mapping
       ? text(mapping.summary_zh) ?? text(mapping.summary) ?? text(mapping.description) ?? text(mapping.text)
+        ?? (mapping.currency === "runes" && typeof mapping.quantity === "number" ? `${mapping.quantity} 卢恩` : null)
       : text(item);
-    const line = element("li");
-    if (summary) {
-      line.textContent = summary;
-      const target = text(mapping?.entity_id);
-      if (target) { const link = element("a", "text-link", "查看词条"); link.href = entryHash(target); line.append(" ", link); }
-      list.append(line);
-    } else if (typeof item === "boolean" || typeof item === "number" || mapping && Object.values(mapping).some(value => typeof value === "number" || typeof value === "boolean")) {
-      const disclosure = element("details");
-      disclosure.append(element("summary", undefined, "查看条件原始记录"),
-        element("pre", "acquisition-condition-record", JSON.stringify(item, null, 2)));
-      line.append(disclosure); list.append(line);
-    }
+    const target = text(mapping?.entity_id);
+    const readable = summary && !ACQUISITION_INTERNAL.test(summary) ? summary : null;
+    if (!readable && !target) continue;
+    const line = element("li", undefined, readable ?? "");
+    if (target) { const link = element("a", "text-link", "查看词条"); link.href = entryHash(target); line.append(" ", link); }
+    list.append(line);
   }
   if (list.childElementCount) card.append(element("h4", undefined, label), list);
 }
@@ -304,21 +301,36 @@ function usefulAcquisition(item: Record<string, unknown>): boolean {
     ...[item.prerequisites, item.requirements].flatMap(value => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [])];
   if (summaries.some(summary => /商店条目配置；尚未确认|未绑定商店|未确认实际开放的商店/.test(summary))) return false;
   return Boolean(text(item.location) || text(item.location_zh) || text(item.region) || text(item.source_entity_id)
-    || summaries.some(summary => summary && !/^(?:配置基础标价.*|尚未核验|未确认|unmapped)$/i.test(summary))
-    || conditions.some(row => typeof row.entity_id === "string" || Object.values(row).some(value => typeof value === "number" || typeof value === "boolean"))
-    || (Array.isArray(item.prerequisites) && item.prerequisites.some(value => typeof value === "number" || typeof value === "boolean")));
+    || summaries.some(summary => summary && !ACQUISITION_INTERNAL.test(summary))
+    || conditions.some(row => typeof row.entity_id === "string" || row.currency === "runes" && typeof row.quantity === "number"));
 }
 
 function acquisition(section: DetailSection): HTMLElement {
   const shell = sectionShell("如何获得", section);
   if (section.availability !== "available" && section.availability !== "partial") return shell;
-  const items = records(section.data?.records).filter(usefulAcquisition);
+  const guides = new Set<string>();
+  const items = records(section.data?.records).filter(item => {
+    if (!usefulAcquisition(item)) return false;
+    const [condition] = records(item.prerequisites);
+    if (condition?.mapping_status !== "in_game_guide" || !Array.isArray(item.prerequisites)
+      || item.prerequisites.length !== 1 || item.requirements != null) return true;
+    const sourceVersions = [...new Set(records(item.source_refs).map(source => text(source.game_version)).filter(Boolean))].sort();
+    const key = JSON.stringify([item.acquisition_type, item.region_zh ?? item.region, item.location_zh ?? item.location,
+      item.earliest_stage, item.source_entity_id, item.is_repeatable, item.game_version ?? sourceVersions, condition.summary_zh]);
+    if (guides.has(key)) return false;
+    guides.add(key);
+    return true;
+  });
   if (!items.length) {
-    shell.append(element("p", "muted", "暂未收录可靠的获取方式。"));
+    shell.append(element("p", "muted", "暂无获取方式。"));
     return shell;
   }
   const list = element("ol", "acquisition-list");
-  for (const item of items) {
+  // A source version is useful here only when it distinguishes the available methods.
+  const versions = items.map(item => displayGameVersion(text(item.game_version))
+    ?? records(item.source_refs).map(source => displayGameVersion(text(source.game_version))).find(Boolean));
+  const showVersion = new Set(versions.filter(Boolean)).size > 1;
+  for (const [index, item] of items.entries()) {
     const card = element("li", "acquisition-card");
     const kind = text(item.acquisition_type) ?? "unknown";
     card.append(element("strong", undefined, ACQUISITION_LABELS[kind] ?? "获取方式"));
@@ -327,22 +339,32 @@ function acquisition(section: DetailSection): HTMLElement {
     const region = text(item.region_zh) ?? originalRegion;
     const localizedLocation = text(item.location_zh)
       ?? (containsHan(originalLocation) ? originalLocation : null);
-    const location = [region, localizedLocation].filter(Boolean).join(" · ");
+    const location = [...new Set([region, localizedLocation ?? originalLocation].filter(Boolean))].join(" · ");
     if (location) card.append(element("p", undefined, location));
-    if (originalLocation && originalLocation !== localizedLocation) {
+    if (localizedLocation && originalLocation && originalLocation !== localizedLocation) {
       const original = element("details", "acquisition-original");
       original.append(
-        element("summary", undefined, "查看英文原始位置"),
-        element("p", "muted", [originalRegion, originalLocation].filter(Boolean).join(" · ")),
+        element("summary", undefined, "英文地点"),
+        element("p", "muted", [...new Set([originalRegion, originalLocation].filter(Boolean))].join(" · ")),
       );
       card.append(original);
     }
     const stage = text(item.earliest_stage);
-    if (stage) card.append(element("p", "muted", `最早阶段：${stage}`));
+    const stageNumber = stage?.match(/^er:quest:[^:]+:stage:s(\d+)$/)?.[1];
+    const actor = text(item.source_entity_id);
+    if (stageNumber && stage && actor) {
+      const link = element("a", "text-link", `查看支线第 ${stageNumber} 阶段`);
+      link.href = `${entryHash(actor)}?anchor=${encodeURIComponent(questStageAnchor(stage))}`;
+      card.append(link);
+    } else if (stage && !stage.startsWith("er:")) card.append(element("p", "muted", `最早阶段：${stage}`));
     acquisitionConditions(card, "前置条件", item.prerequisites);
     acquisitionConditions(card, "其他要求", item.requirements);
-    const gameVersion = text(item.game_version) ?? records(item.source_refs).map(source => text(source.game_version)).find(Boolean);
-    if (gameVersion) card.append(element("p", "muted", `适用版本：${displayGameVersion(gameVersion)}`));
+    const version = versions[index];
+    if (showVersion && version) card.append(element("p", "muted", `版本 ${version}`));
+    if (records(item.prerequisites).some(row => row.mapping_status === "in_game_guide")) {
+      card.append(element("p", "muted", "来源：法魂职业指南"));
+    }
+    sourceLinks(card, records(item.source_refs).map(source => text(source.url)));
     if (item.is_repeatable === true) card.append(element("span", "detail-tag", "可重复获得"));
     if (item.is_repeatable === false) card.append(element("span", "detail-tag", "不可重复获得"));
     list.append(card);
@@ -383,15 +405,11 @@ function evidence(section: DetailSection): HTMLElement {
     disclosure.append(element("summary", undefined, item.title ?? (item.text ? "查看证据摘录" : "查看结构化依据")));
     const metadata = element("div", "detail-evidence__meta");
     if (item.source_summary) metadata.append(element("span", "detail-tag", item.source_summary));
-    if (item.game_version) metadata.append(element("span", "detail-tag", `游戏版本 ${displayGameVersion(String(item.game_version))}`));
     if (item.upgrade_level !== undefined && item.upgrade_level !== null) metadata.append(element("span", "detail-tag", `强化 +${item.upgrade_level}`));
     const fullDialogue = item.complete_text === true || item.evidence_kind === "对话片段";
     if (fullDialogue) metadata.append(element("span", "detail-tag", "完整对话"));
-    if ((item.merged_evidence_count ?? 1) > 1) {
-      metadata.append(element("span", "detail-tag", `已合并 ${item.merged_evidence_count} 个同文版本`));
-    }
     for (const label of (item.variant_labels ?? []).slice(0, 4)) {
-      metadata.append(element("span", "detail-tag", `版本：${label}`));
+      metadata.append(element("span", "detail-tag", label));
     }
     for (const related of item.related_entities ?? []) {
       const link = element("a", "detail-evidence__entity", related.name_zh ?? related.name_en ?? related.entity_id);
@@ -530,7 +548,7 @@ function renderSkillCard(item: SkillRecord, badge?: string): HTMLElement {
     const reference = element("details", "skill-reference");
     reference.append(element("summary", undefined, "参考战斗数值（玩家整理）"));
     const first = item.reference_values[0]!;
-    reference.append(element("p", "muted", `版本 ${first.game_version} · 来源：${first.source_credit}`));
+    reference.append(element("p", "muted", [displayGameVersion(first.game_version), first.source_credit].filter(Boolean).join(" · ")));
     for (const row of item.reference_values) {
       const grid = element("dl", "detail-stat-grid");
       addDefinition(grid, "动作阶段", row.action_label);
@@ -618,7 +636,7 @@ const QUEST_TRANSITION_LABELS: Record<string, string> = {
   optional: "可选分支",
   exclusive: "互斥分支",
   failure: "失败分支",
-  terminal: "终止分支",
+  terminal: "支线结束",
 };
 
 function questLink(link: QuestEntityLink): HTMLElement {
@@ -628,12 +646,12 @@ function questLink(link: QuestEntityLink): HTMLElement {
   return anchor;
 }
 
-function questEvidenceTags(parent: HTMLElement, values: QuestEvidence[]): void {
+function sourceLinks(parent: HTMLElement, sources: (string | null | undefined)[]): void {
   const urls = new Set<string>();
-  for (const evidence of values) for (const source of evidence.source_refs ?? []) {
+  for (const source of sources) {
     try {
-      const url = new URL(source.url ?? "");
-      if (url.protocol === "https:") urls.add(url.href);
+      const url = new URL(source ?? "");
+      if (url.protocol === "https:" && !url.username && !url.password) urls.add(url.href);
     } catch { /* Only readable web sources belong in the page. */ }
   }
   if (!urls.size) return;
@@ -687,26 +705,23 @@ function questSimpleList<T>(
 
 function questConditionItem(condition: QuestConditionData, path = "", mentions: QuestMention[] = []): HTMLElement {
   const item = element("span");
-  item.append(questTextFragment(questLocalized(condition.summary_zh, condition.summary_en) ?? "触发条件待确认", path, mentions));
+  item.append(questTextFragment(questLocalized(condition.summary_zh, condition.summary_en) ?? "暂无触发条件说明", path, mentions));
   item.className = "questline-list__text";
   return item;
 }
 
 function questStateItem(change: QuestStateChangeData, path = "", mentions: QuestMention[] = []): HTMLElement {
   const item = element("span");
-  item.append(questTextFragment(questLocalized(change.summary_zh, change.summary_en) ?? "状态变化待确认", path, mentions));
+  item.append(questTextFragment(questLocalized(change.summary_zh, change.summary_en) ?? "暂无后续变化说明", path, mentions));
   item.className = "questline-list__text";
   return item;
 }
 
 function questRewardItem(reward: QuestRewardData): HTMLElement {
   const item = element("span", "questline-list__text");
-  const name = reward.entity ? questLink(reward.entity) : element("span", undefined, questLocalized(reward.name_zh, reward.name_en) ?? "奖励名称待确认");
+  const name = reward.entity ? questLink(reward.entity) : element("span", undefined, questLocalized(reward.name_zh, reward.name_en) ?? "暂无奖励名称");
   item.append(name);
   if (reward.amount !== null && reward.amount !== undefined) item.append(element("span", "muted", ` × ${reward.amount}`));
-  if (reward.mapping_status !== "mapped") {
-    item.append(element("span", "detail-tag", "详情暂缺"));
-  }
   return item;
 }
 
@@ -735,13 +750,13 @@ function questDialogueItem(dialogue: QuestDialogueLinkData): HTMLElement {
   return item;
 }
 
-function questTransitionItem(transition: QuestTransitionData, entry: EntryIdentity, stages: Map<string, QuestStageData>): HTMLElement {
-  const item = element("span", "questline-list__text");
-  item.append(
-    element("span", "detail-tag", QUEST_TRANSITION_LABELS[transition.transition_type] ?? "分支"),
-    element("span", undefined, ` ${questLocalized(transition.label_zh, transition.label_en) ?? "按条件继续"}`),
-  );
+function questTransitionItem(transition: QuestTransitionData, entry: EntryIdentity, stages: Map<string, QuestStageData>): HTMLElement | null {
   const target = transition.to_stage_id ? stages.get(transition.to_stage_id) : undefined;
+  const label = questLocalized(transition.label_zh, transition.label_en);
+  if (!target && !label && !transition.condition_ids.length) return null;
+  const item = element("span", "questline-list__text");
+  item.append(element("span", "detail-tag", QUEST_TRANSITION_LABELS[transition.transition_type] ?? "分支"));
+  if (label) item.append(element("span", undefined, ` ${label}`));
   if (target) {
     const link = element("a", "questline-stage-link", ` → ${questLocalized(target.title_zh, target.title_en) ?? "下一阶段"}`);
     link.dataset.questAnchor = questStageAnchor(target.stage_id);
@@ -750,10 +765,9 @@ function questTransitionItem(transition: QuestTransitionData, entry: EntryIdenti
   }
   if (transition.condition_ids.length) {
     const from = stages.get(transition.from_stage_id);
-    for (const id of transition.condition_ids) {
-      const condition = from?.conditions.find((value) => value.condition_id === id);
-      item.append(element("p", "muted", `条件：${condition ? questLocalized(condition.summary_zh, condition.summary_en) ?? "待确认" : "待确认"}`));
-    }
+    const summaries = transition.condition_ids.map(id => from?.conditions.find(value => value.condition_id === id))
+      .map(condition => questLocalized(condition?.summary_zh, condition?.summary_en));
+    for (const summary of new Set(summaries)) item.append(element("p", "muted", summary ?? "暂无分支条件说明"));
   }
   return item;
 }
@@ -778,7 +792,7 @@ export function renderQuestStage(stage: QuestStageData, entry: EntryIdentity, st
   };
   textBlock("next", "步骤");
   textBlock("recap", "阶段回顾");
-  textBlock("hint", "提示");
+  textBlock("hint", "补充");
   textBlock("warning", "注意");
   questSimpleList(card, "触发条件", stage.conditions, (condition) => {
     const index = stage.conditions.indexOf(condition);
@@ -805,7 +819,7 @@ export function renderQuestStage(stage: QuestStageData, entry: EntryIdentity, st
     ...stage.dialogue_links.flatMap((item) => item.field_evidence),
     ...stage.transitions.flatMap((item) => item.field_evidence),
   ];
-  questEvidenceTags(card, evidence);
+  sourceLinks(card, evidence.flatMap((item: QuestEvidence) => (item.source_refs ?? []).map(source => source.url)));
   card.querySelectorAll<HTMLAnchorElement>("a.questline-link").forEach((link, index) => { link.id = `${card.id}-link-${index}`; });
   return card;
 }
@@ -853,7 +867,7 @@ function questline(section: DetailSection, entry: EntryIdentity): HTMLElement {
   } else {
     shell.append(element("p", "muted", "当前只有流程名称，阶段内容尚未接入。"));
   }
-  questEvidenceTags(shell, data.field_evidence);
+  sourceLinks(shell, data.field_evidence.flatMap(item => (item.source_refs ?? []).map(source => source.url)));
   return shell;
 }
 
@@ -1019,8 +1033,7 @@ function geography(section: DetailSection): HTMLElement {
 export function renderSameNameConfigurations(peers: SameNameConfiguration[], selected: string): HTMLElement {
   const panel = element("details", "same-name-configurations");
   panel.open = true;
-  panel.append(element("summary", undefined, `同名装备配置（${peers.length}）`),
-    element("p", "muted", "同名的其他记录"));
+  panel.append(element("summary", undefined, `同名装备配置（${peers.length}）`));
   const list = element("ul", "configuration-peers");
   for (const peer of peers) {
     const item = element("li");
@@ -1030,11 +1043,15 @@ export function renderSameNameConfigurations(peers: SameNameConfiguration[], sel
     item.append(link, element("span", "muted", [weaponTypeLabel(peer.hint.weapon_type), peer.hint.weight == null ? "" : `重量 ${peer.hint.weight}`].filter(Boolean).join(" · ")));
     const values = peer.stat?.attack_power ?? peer.stat?.damage_types;
     const attack = values ? Object.entries(values).filter(([key]) => key in MECHANIC_LABELS)
-      .map(([key, value]) => `${MECHANIC_LABELS[key]} ${typeof value === "number" ? Math.floor(value) : "待核验"}`).join(" / ") : "待核验";
+      .map(([key, value]) => `${MECHANIC_LABELS[key]} ${typeof value === "number" ? Math.floor(value) : "暂无数据"}`).join(" / ") : "暂无数据";
     item.append(element("p", "configuration-peer-values", `基础攻击：${attack}`));
+    const buildup = Object.entries(peer.stat?.status_buildup ?? {})
+      .filter(([key, value]) => MECHANIC_LABELS[key] && typeof value === "number" && value > 0)
+      .map(([key, value]) => `${MECHANIC_LABELS[key]} ${value}`);
+    if (buildup.length) item.append(element("p", "configuration-peer-values", `异常累积：${buildup.join(" / ")}`));
     const requirements = record(peer.stat?.requirements);
     if (requirements) item.append(element("p", "configuration-peer-values", `能力需求：${Object.entries(requirements)
-      .filter(([key]) => key in MECHANIC_LABELS).map(([key, value]) => `${MECHANIC_LABELS[key]} ${value ?? "待核验"}`).join(" / ")}`));
+      .filter(([key]) => key in MECHANIC_LABELS).map(([key, value]) => `${MECHANIC_LABELS[key]} ${value ?? "暂无数据"}`).join(" / ")}`));
     list.append(item);
   }
   panel.append(list);
