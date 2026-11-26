@@ -2,7 +2,7 @@
 
 面向《艾尔登法环》的本地知识检索与证据问答项目，包含数据构建、完整目录、关键词与混合检索、类型化词条、人物与支线资料、Web、REST、CLI 和只读 MCP 接入。
 
-[项目总览](docs/project/OVERVIEW.md) · [当前状态](docs/project/CURRENT-STATE.md) · [v0.2.0 交付](docs/archive/releases/v0.2.0/PLAN.md) · [文档导航](docs/README.md)
+[项目总指导](docs/PROJECT.md) · [文档与交接](docs/README.md) · [当前状态](docs/project/CURRENT-STATE.md) · [服务器与部署](docs/deployment-linux.md)
 
 玩家可以切换原版／法魂资料，浏览目录、按范围检索、查看词条详情和图片，也可以随机探索或提交反馈。项目长期方向和各模块职责见项目总览，具体交付和已知限制见当前状态。
 
@@ -28,7 +28,6 @@ evals/           阶段 dev/acceptance 与冻结计划
 docs/            项目总览、当前状态、版本计划、运行手册和历史档案
 deploy/          部署覆盖配置与 Nginx
 tests/fixtures/  合成测试资产，不能作为运行模式启动
-legacy/bwiki/    停用采集程序归档
 data/            本地来源与整理输入，不提交
 artifacts/       可重建数据库、索引和报告，不提交
 tools/           本地解包工具缓存，不提交

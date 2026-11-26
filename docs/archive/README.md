@@ -1,6 +1,6 @@
 # 历史档案
 
-这里索引已结束阶段的产品需求、设计、执行、发布和资料调查。历史记录中的状态和决定适用于对应版本。继续开发从[项目总览](../project/OVERVIEW.md)和[开发版本](../README.md)进入。
+这里索引已结束阶段的产品需求、设计、执行、发布和资料调查。历史记录中的状态和决定适用于对应版本。继续开发从[项目总指导](../PROJECT.md)和[下一版 PRD](../PRD.md)进入。
 
 ## 按版本或交付阶段查找
 
@@ -32,7 +32,7 @@
 | 首页统一浏览／搜索 | [首页任务](changes/home-search/TASKS.md) |
 | 图片来源与交付 | [图片专题](changes/entry-images/) |
 | 检索质量、模式清理与人物图分离 | [质量专题](changes/retrieval-quality/)、[清理与分离](changes/dataset-and-character-graph/TASKS.md) |
-| 早期系统状态与演示图 | [截至 2026-10-12 的历史](project/HISTORY-THROUGH-2026-10-12.md)、[旧演示图](architecture/demo-public.png) |
+| 早期系统状态与旧演示 | [截至 2026-10-12 的历史](project/HISTORY-THROUGH-2026-10-12.md)、[旧演示图](architecture/demo-public.png)、[演示退役记录](DEMO-RETIREMENT.md) |
 | 历次部署与面板配置操作 | [部署历史](DEPLOYMENT-HISTORY.md) |
 | 2026-10-23 目录及缓存整理 | [整理记录](changes/project-maintenance/TASKS.md)；项目外归档位置仍由该记录维护 |
 

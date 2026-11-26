@@ -1,30 +1,24 @@
-# 项目文档
+# ElderRingHelper 文档与交接
 
-首次协作先读[项目总览](project/OVERVIEW.md)，了解玩家使用路径、资料边界和各模块职责。
+新接手时先读[项目总指导](PROJECT.md)，再按任务查下表。当前已记录的生产版本是 **v0.2.3**，下一版以 **v0.2.4** 作为草案编号，范围待确认。[当前状态](project/CURRENT-STATE.md)
 
-| 要看什么 | 入口 |
+| 要做什么 | 入口 |
 |---|---|
-| 已交付能力、最新可确认的发布和已知限制 | [当前状态](project/CURRENT-STATE.md) |
-| 最近交付 | [v0.2.3 · 地点与获取资料、百科支线及检索验收](archive/releases/v0.2.3/EXECUTION.md) |
-| 跨版本缺口及暂缓事项 | [项目待办](project/BACKLOG.md) |
-| 历次产品需求、设计、执行和发布 | [历史档案](archive/README.md) |
+| 了解玩家使用路径、系统分工和协作约定 | [项目总指导](PROJECT.md) |
+| 接手下一版工作 | [PRD](PRD.md) · [设计](DESIGN.md) |
+| 查生产站、GitHub Actions、服务器目录、数据激活与恢复 | [服务器与部署](deployment-linux.md) |
+| 查已交付能力、资料构建和跨版本缺口 | [当前状态](project/CURRENT-STATE.md) · [项目待办](project/BACKLOG.md) |
+| 查已结束版本及旧设计 | [历史档案](archive/README.md) |
 
-## 开发与运行
+## 按任务查技术资料
 
 | 用途 | 文档 |
 |---|---|
-| 系统结构与数据流 | [架构](architecture/OVERVIEW.md) |
-| 本地运行与页面入口 | [Web 运行](guides/WEB.md)、[前端说明](../web/README.md) |
-| 项目目录与本地资料 | [工作区说明](guides/WORKSPACE.md) |
-| 当前数据层与构建入口 | [数据层](guides/DATA-MODEL.md)、[详情构建](guides/DETAIL-BUILD.md)；早期 P0 规则从数据手册的归档入口追溯 |
-| 本地解包工具 | [WitchyBND 与 SoulsFormats](guides/UNPACKING.md) |
-| MCP 接入 | [MCP](guides/MCP.md) |
-| Linux 部署与恢复 | [部署手册](deployment-linux.md) |
-| 开发集与历史实验复现 | [评测说明](../evals/README.md) |
-
-## 待定方案与历史
-
-- [数据集与原版／Mod 对照方案](plans/DATASETS.md)：切换能力已经交付；跨集对应与差异对照仍是待定方案。
-- [第三方来源许可](licenses/questlines/README.md)：保留来源约束与许可证。
-
-`project/` 维护总览、当前状态和待办，`releases/` 维护开发版本，`plans/` 保留跨版本方案，`guides/` 维护可用方法。版本结束后归入 `archive/releases/`，历史阶段和固定路径文档通过档案索引查找。
+| 代码目录与本地启动 | [仓库 README](../README.md) · [工作区说明](guides/WORKSPACE.md) · [Web 手册](guides/WEB.md) |
+| 服务端模块与数据流 | [系统架构](architecture/OVERVIEW.md) |
+| 运行、数据构建与旧实验配置 | [配置说明](../config/README.md) |
+| 数据来源、投影和详情构建 | [数据层](guides/DATA-MODEL.md) · [详情构建](guides/DETAIL-BUILD.md) · [本地解包](guides/UNPACKING.md) |
+| MCP 接入 | [MCP 手册](guides/MCP.md) |
+| 开发集、历史实验及验收口径 | [评测说明](../evals/README.md) |
+| 跨集对应与差异对照的待定方案 | [数据集方案](plans/DATASETS.md) |
+| 第三方来源许可 | [支线来源与许可](licenses/questlines/README.md) |

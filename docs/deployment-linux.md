@@ -1,6 +1,18 @@
-# Linux 服务器部署与恢复
+# 服务器、部署与恢复
 
-更新：2026-10-28。本页保留部署方法；最近发布见[当前状态](project/CURRENT-STATE.md)与[描述检索发布记录](archive/releases/2026-10-28-search/description-search-20261028/EXECUTION.md#发布与整理2026-10-28)。旧站点操作、网络故障和演练结论集中到[部署历史](archive/DEPLOYMENT-HISTORY.md)，不继续堆在运行手册里。
+## 交接速查
+
+| 要查看什么 | 入口 |
+|---|---|
+| 生产 Web | [ElderRingHelper](https://rag.still-fantasy.com/ui/) |
+| API 状态 | [健康检查](https://rag.still-fantasy.com/v1/health) · [数据集](https://rag.still-fantasy.com/v1/datasets) · [诊断](https://rag.still-fantasy.com/v1/diagnostics) |
+| 代码与自动发布 | [GitHub 仓库](https://github.com/styleliyu/ElderRingHelper) · [发布工作流](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml) · [本地工作流文件](../.github/workflows/deploy.yml) |
+| 最近确认的生产发布 | **2026-11-25，v0.2.3**。应用为 `fd57145`，恢复点为 v0.2.2，发布后磁盘约 **336 MiB**。这是发布当时的记录。[当前状态与构建](project/CURRENT-STATE.md) · [发布记录](archive/releases/v0.2.3/EXECUTION.md#发布--2026-11-25) · [Actions 运行](https://github.com/styleliyu/ElderRingHelper/actions/runs/45585207728) |
+| 宿主机部署入口 | 部署目录 `/opt/elder-rag`，生效组合由该目录的私有 `.env` 中的 `COMPOSE_FILE` 指定。应用回环监听 `127.0.0.1:18081`，对外由 Nginx 提供 HTTPS。 |
+| 私有资料和恢复记录 | 私有根目录为 `/opt/elder-rag-private`，实际两套资料、模型、图集和反馈路径从运行组合查。发布记录位于 `releases/current-release.json` 与 `releases/rollback-release.json`。 |
+| SSH 与账号 | 复用已获授权的部署身份和已核对的主机指纹。CI 由已有 `DEPLOY_*` secrets 提供连接参数。新接手者通过项目维护者获得对应服务器访问权限。 |
+
+日常查看先打开公开入口和对应的 Actions 运行。需要定位服务器问题时，获授权后查实际容器、当前与回滚记录及可用空间。源码发布和私有资料激活各自核验。旧站点操作和历史网络表现见[部署历史](archive/DEPLOYMENT-HISTORY.md)。
 
 现有站点按私有显式 Compose 运行原版／法魂及各自资料、向量、图片、反馈挂载。下面的仓库示例不是该私有组合的完整副本。源码发布使用 `scripts/deploy_source.py` 沿用当前运行组合和已接受的系统／Python 运行时，只替换应用源码与网页资源；具体实施和真实运行结果见[部署接续记录](archive/releases/2026-10-28-search/search-serving-followup-20261028/EXECUTION.md)。私有资料与运行时升级仍需单独处理，不随源码推送更换。
 
@@ -12,7 +24,7 @@
 
 ### 授权后的 local-full 挂载
 
-正式索引应放在部署目录之外，例如 `/opt/elder-rag-private/artifacts/rag/`，目录内至少包含 `current-manifest.json` 及其指向的不可变 build 目录。服务器 `/opt/elder-rag/.env` 使用以下本地配置；该文件不进入 Git，GitHub Actions 更新跟踪文件时也会保留它：
+正式索引应放在部署目录之外，例如 `/opt/elder-rag-private/artifacts/rag/`，目录内至少包含 `current-manifest.json` 及其指向的不可变 build 目录。新实例可参考以下本地配置。生产实际绑定从生效 Compose 核对，服务器的私有 `.env` 留在宿主机：
 
 ```dotenv
 ELDEN_RAG_RUNTIME_CONFIG=/app/config/rag/local-full.toml
@@ -29,14 +41,14 @@ ELDEN_RAG_DATA_HOST_PATH=/opt/elder-rag-private/data
 - Docker Engine；
 - Docker Compose v2（使用 `docker compose` 子命令）；
 - 已有 Nginx 可增加一个独立域名的反向代理；
-- 云安全组/主机防火墙允许 TCP 80/443；SSH 端口应只允许受信来源，不要开放 18080。
+- 云安全组/主机防火墙允许 TCP 80/443；SSH 端口应只允许受信来源，保持应用端口 18081 只监听回环。
 
 ## local-full 上线流程
 
 以下为新实例使用仓库单数据集示例的基本步骤，需先提供配套资料。既有多数据集站点按实际 Compose 与授权更新，不直接执行此示例覆盖现有组合：
 
 ```bash
-cd /opt/elden-rag
+cd /opt/elder-rag
 test -r /opt/elder-rag-private/artifacts/rag/current-manifest.json
 test -r /opt/elder-rag-private/artifacts/detail-v2/current-manifest.json
 docker compose -f deploy/compose.local-full.yaml config >/dev/null
@@ -90,22 +102,22 @@ docker compose -f deploy/compose.local-full.yaml restart elden-rag
 ssh-keygen -t ed25519 -f "$HOME\.ssh\elder-rag-actions" -C "elder-rag-github-actions"
 ```
 
-将公钥追加到服务器（下面命令会要求你当前的 SSH 登录凭据）：
+将 `$ElderDeployTarget` 设为已授权部署用户和主机的 SSH 配置别名，再追加公钥：
 
 ```powershell
 Get-Content "$HOME\.ssh\elder-rag-actions.pub" |
-  ssh root@47.98.36.158 "umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys"
+  ssh $ElderDeployTarget "umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys"
 ```
 
 把私钥内容作为 GitHub 仓库的 **Settings → Secrets and variables → Actions → New repository secret** 保存。需要添加这些 secrets：
 
 | Secret | 内容 |
 | --- | --- |
-| `DEPLOY_HOST` | 服务器 IP 或主机名，例如 `47.98.36.158` |
+| `DEPLOY_HOST` | 已核对的部署服务器地址 |
 | `DEPLOY_PORT` | SSH 端口；默认 `22`，也可以不填 |
-| `DEPLOY_USER` | 能执行 `docker compose` 的部署用户；当前可先使用已有管理用户，后续建议改成专用用户 |
+| `DEPLOY_USER` | 已授权且能执行 `docker compose` 的部署用户 |
 | `DEPLOY_SSH_KEY` | `elder-rag-actions` 私钥的完整内容，包括首尾行 |
-| `DEPLOY_KNOWN_HOSTS` | 在确认指纹后执行 `ssh-keyscan -H -p 22 47.98.36.158` 的完整输出 |
+| `DEPLOY_KNOWN_HOSTS` | 在确认指纹后执行 `ssh-keyscan -H -p <端口> <服务器地址>` 的完整输出 |
 
 `DEPLOY_KNOWN_HOSTS` 是必须项，Action 会启用严格主机密钥校验，避免 runner 被错误服务器劫持。不要直接把 `ssh-keyscan` 的输出当作安全证明，先在可信终端核对服务器 SSH 指纹。
 

@@ -9,21 +9,20 @@
 | `src/elden_rag/` | 领域、导入、投影、检索、应用、问答、协议和评测代码 |
 | `web/` | 前端源码与配置；`web/dist/` 是可重建的忽略产物 |
 | `tests/`、`tests/fixtures/` | 自动测试与显式合成素材，不是可启动的游戏数据集 |
-| `config/`、`schemas/` | 映射、查询、运行配置与数据契约；本机覆盖配置仍忽略 |
+| [`config/`](../../config/README.md)、`schemas/` | 运行、数据构建、评测配置与数据契约；本机覆盖配置仍忽略 |
 | `scripts/` | 数据构建、来源处理与部署恢复工具，不按创建日期批量删除 |
 | `evals/` | 开发集、冻结验收及实验计划，不为适配成绩修改冻结输入 |
 | `deploy/`、`.github/` | 容器、Nginx 与 CI；文档清洗不改运行配置 |
-| `docs/project/` | 项目总览、当前状态和跨版本待办 |
-| `docs/releases/` | 开发版本的范围、设计、实施与验收 |
+| `docs/` 直属文档 | 项目总指导、下一版 PRD 与设计、服务器与部署 |
+| `docs/project/` | 当前交付和跨版本待办。旧阶段设计与台账供冻结评测引用 |
 | `docs/plans/` | 仍需讨论或实施的跨版本方案 |
 | `docs/guides/`、`docs/architecture/` | 运行方法、数据处理说明与系统结构 |
 | `docs/archive/` | 有独立追溯价值的历史；程序固定引用的例外见[档案说明](../archive/README.md#因程序引用保留原位的历史文件) |
 | `docs/licenses/` | 来源许可与约束；`docs/deployment-linux.md` 保留部署手册原路径供现有检查使用 |
-| `legacy/bwiki/` | 停用采集源码，仅作溯源 |
 
-`DESIGN-BRIEF.md`、`demo/README.md` 只说明历史输入或已撤模式，不是新计划或第二套产品入口。
+项目早期输入见[初始设计说明](../../DESIGN-BRIEF.md)，旧演示的去向见[演示退役记录](../archive/DEMO-RETIREMENT.md)。
 
-文档入口和维护方式见[项目总览](../project/OVERVIEW.md#开发怎么对齐)。
+文档入口和维护方式见[项目总览](../PROJECT.md#开发怎么对齐)。
 
 ## 本地资料与生成物
 
@@ -37,7 +36,7 @@
 | `artifacts/rag/home-search-20261023/helpers/` | 历史预览及检查脚本，不是生产工具 |
 | `artifacts/rag/home-search-20261023/` | 首页阶段的日志、浏览器记录与截图，原先散落在 `artifacts/rag/` 根部的同名前缀文件已移入 |
 | `artifacts/rag/convergence-application-20261025/build-logs/` | 法魂早期构建、向量及相关检查日志，已从 `artifacts/rag/` 根部归拢 |
-| `artifacts/rag/description-search-release-20261028/original/rag/` 与 `artifacts/rag/v0.2.0-location-candidate/` | 当前原版检索与详情配对 |
+| `artifacts/rag/description-search-release-20261028/original/rag/` 与 `artifacts/rag/v0.2.0-location-candidate/` | 历史原版检索与详情配对。当前线上配对见[状态页](../project/CURRENT-STATE.md) |
 | `artifacts/rag/ui-execution-20261027/convergence-complete/` | 法魂历史构建及资料输入，仍供现行法魂构建使用 |
 | `artifacts/rag/entry-dedup-20261121/` | v0.2.1 法魂检索、详情及图集，检查脚本和对照源码放在 `verification/` |
 | `artifacts/rag/v0.2.2-recall-repair-20261125/` | v0.2.2 同一批 100 道原版开发题的 Recall@5、Recall@20 逐题对照及后端测试日志 |
