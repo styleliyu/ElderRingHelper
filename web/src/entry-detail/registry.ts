@@ -88,8 +88,11 @@ function sectionShell(title: string, section: DetailSection): HTMLElement {
 function addDefinition(grid: HTMLElement, label: string, value: unknown, unit = ""): void {
   const shown = text(value);
   if (shown === null) return;
-  const item = element("div", "detail-stat");
-  item.append(element("dt", undefined, label), element("dd", undefined, `${shown}${unit}`));
+  const display = `${shown}${unit}`;
+  const isMissing = shown === "暂无数据";
+  const isZero = !isMissing && /^0(?:\.0+)?(?:\s*(?:%|点|FP|HP))?$/.test(display.trim());
+  const item = element("div", `detail-stat${isMissing ? " detail-stat--missing" : isZero ? " detail-stat--zero" : ""}`);
+  item.append(element("dt", undefined, label), element("dd", undefined, display));
   grid.append(item);
 }
 
@@ -325,7 +328,7 @@ function acquisition(section: DetailSection): HTMLElement {
     shell.append(element("p", "muted", "暂无获取方式。"));
     return shell;
   }
-  const list = element("ol", "acquisition-list");
+  const list = element("ol", items.length === 1 ? "acquisition-list acquisition-list--single" : "acquisition-list");
   // A source version is useful here only when it distinguishes the available methods.
   const versions = items.map(item => displayGameVersion(text(item.game_version))
     ?? records(item.source_refs).map(source => displayGameVersion(text(source.game_version))).find(Boolean));

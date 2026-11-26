@@ -83,13 +83,15 @@ function renderResponse(
   const entry = response.entry;
   const isCharacter = entry.entity_type === "character" || entry.detail_kind === "character";
   const content = element("div", `entry-detail-content${isCharacter ? " character-detail" : ""}`);
+  const navBar = element("div", "entry-nav-bar");
   const back = element("a", "text-link entry-back", "← 返回检索");
   back.href = "#/search";
+  navBar.append(back);
   const hero = element("header", "entry-heading");
   const badges = element("div", "entry-badges");
   badges.append(
-    element("span", "detail-tag", TYPE_LABELS[entry.detail_kind] ?? TYPE_LABELS[entry.entity_type] ?? "词条"),
-    element("span", "detail-tag", datasetId === "convergence" ? "法魂 Mod" : entry.is_dlc ? "黄金树幽影" : entry.is_dlc === false ? "游戏本体" : "原版资料"),
+    element("span", "detail-tag detail-tag--kind", TYPE_LABELS[entry.detail_kind] ?? TYPE_LABELS[entry.entity_type] ?? "词条"),
+    element("span", "detail-tag detail-tag--dataset", datasetId === "convergence" ? "法魂 Mod" : entry.is_dlc ? "黄金树幽影" : entry.is_dlc === false ? "游戏本体" : "原版资料"),
   );
   const name = entry.name_zh ?? entry.name_en ?? "未命名词条";
   hero.append(badges, element("h1", undefined, name));
@@ -145,7 +147,7 @@ function renderResponse(
   if (response.links.relations && hasRelations) {
     widgets.relations = element("div", "detail-widget-root");
     widgets.relations.dataset.widget = "relations";
-    const disclosure = element("details", "detail-disclosure");
+    const disclosure = element("details", "detail-section detail-disclosure");
     disclosure.append(element("summary", undefined, "人物关系"), widgets.relations);
     sections.append(disclosure);
   }
@@ -166,12 +168,14 @@ function renderResponse(
   const sectionsNav = element("nav", "detail-directory");
   sectionsNav.setAttribute("aria-label", "词条章节");
   const jumpLabels: Record<string, string> = {
-    overview: "说明", equipment: "装备效果", weapon: "武器数值", armor: "防具数值", spell: "法术需求", acquisition: "获取", geography: "地点",
-    biography: "人物资料", questline: "支线", evidence: "来源",
+    overview: "说明", equipment: "装备效果", weapon: "武器数值", armor: "防具数值", spell: "法术需求",
+    skill: "战技", enemy: "敌人数值", drops: "掉落", acquisition: "获取", geography: "地点",
+    biography: "人物资料", questline: "支线", dialogue_archive: "人物对白", evidence: "来源",
   };
   for (const section of sections.children) {
     if (!(section instanceof HTMLElement)) continue;
-    const label = jumpLabels[section.dataset.sectionKind ?? ""];
+    const label = jumpLabels[section.dataset.sectionKind ?? ""]
+      ?? (section.querySelector('[data-widget="relations"]') ? "人物关系" : section.dataset.widget === "crafting" ? "制作关系" : undefined);
     if (!label) continue;
     const jump = element("button", "button button--quiet", label);
     jump.type = "button";
@@ -183,7 +187,7 @@ function renderResponse(
     };
     sectionsNav.append(jump);
   }
-  content.append(back, hero);
+  content.append(navBar, hero);
   if (sectionsNav.childElementCount > 1) content.append(sectionsNav);
   content.append(sections);
   container.replaceChildren(content);

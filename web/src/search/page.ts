@@ -89,6 +89,7 @@ function renderResponse(
   response: SearchResponse,
   nextPage: (cursor: string) => void,
   actions?: ResultActions,
+  searchedQuery = "",
 ): void {
   target.replaceChildren();
   target.setAttribute("aria-busy", "false");
@@ -108,7 +109,14 @@ function renderResponse(
   const references = response.weak_results.filter(unseen);
   const corrections = references.length > 0 && references.every((result) => result.hit_channels?.includes("fuzzy"));
 
-  target.append(element("h2", undefined, "搜索结果"));
+  const headingBar = element("div", "results-header");
+  const headingTitle = element("div", "results-header__title");
+  headingTitle.append(element("h2", undefined, "搜索结果"));
+  if (main.length) {
+    headingTitle.append(element("span", "count-badge", `${main.length}${response.next_cursor ? "+" : ""}`));
+  }
+  headingBar.append(headingTitle);
+  target.append(headingBar);
 
   if (response.status === "ambiguous" && !response.query_conditions?.issues?.length) {
     target.append(statusNotice("ambiguous", "找到多个可能的词条", "可以从结果中选择，或按类型和地点缩小范围。"));
@@ -118,10 +126,15 @@ function renderResponse(
   }
 
   if (!main.length) {
+    const emptyMsg = corrections
+      ? "可以试试下方的相近名称。"
+      : searchedQuery
+        ? `当前范围下没有与「${searchedQuery}」匹配的词条。可以换个关键词、减少筛选条件，或确认当前资料集。`
+        : "试试换个关键词，或减少筛选条件。";
     target.append(createStatePanel({
       kind: "empty",
       title: corrections ? "没有找到这个名称" : "未找到匹配词条",
-      message: corrections ? "可以试试下方的名称。" : "试试换个关键词，或减少筛选条件。",
+      message: emptyMsg,
     }));
   } else {
     const groups = element("div", "result-groups");
@@ -393,9 +406,12 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       const nextPage = (cursor: string): void => { void run({ ...baseState, cursor }, false, false, true); };
       if (append && displayed) {
         const merged = mergeResponses(displayed, response);
-        const fragment = element("div"); renderResponse(fragment, merged, nextPage, actions);
+        const fragment = element("div"); renderResponse(fragment, merged, nextPage, actions, nextState.query);
         results.querySelector(".pagination")?.remove(); results.querySelector(".result-end")?.remove();
         results.querySelector(".search-append-error")?.remove();
+        const nextCount = fragment.querySelector(".results-header .count-badge");
+        const curCount = results.querySelector(".results-header .count-badge");
+        if (nextCount && curCount) curCount.textContent = nextCount.textContent;
         const grid = results.querySelector(".result-groups .catalog-results");
         const nextMain = fragment.querySelector(".result-groups");
         if (grid && nextMain) {
@@ -421,7 +437,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         firstCursor = response.next_cursor ?? null;
         if (restore && !refresh) response = options.cache?.readView(viewKey, response) ?? response;
         displayed = response;
-        renderResponse(results, response, nextPage, actions);
+        renderResponse(results, response, nextPage, actions, nextState.query);
         if (!response.groups.length) {
           const next = element("div", "search-empty-actions");
           const adjust = element("button", "button button--quiet", "调整筛选"); adjust.type = "button";
@@ -429,9 +445,22 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
             if (filterToggle.getClientRects().length) filterToggle.click();
             else filterPanel.querySelector<HTMLElement>('select, input:checked')?.focus();
           };
+          next.append(adjust);
+          if (selectedFilters.childElementCount > 0) {
+            const clearAll = element("button", "button button--secondary", "清除筛选重试");
+            clearAll.type = "button";
+            clearAll.onclick = () => {
+              const relaxed = { ...parseSearchState(new URLSearchParams()), query: baseState.query };
+              form.dispatchEvent(new Event("clearfilters"));
+              form.querySelector<HTMLInputElement>("[name=query]")!.value = baseState.query;
+              navigate(relaxed);
+              void run(relaxed, true);
+            };
+            next.append(clearAll);
+          }
           const report = element("a", "text-link", "反馈这次搜索");
           report.href = `#/feedback?${new URLSearchParams({ search: searchHash(baseState) })}`;
-          next.append(adjust, report);
+          next.append(report);
           results.querySelector(".state-panel--empty")?.after(next);
         }
         const automatic = element("section", "search-notice automatic-conditions");
@@ -476,11 +505,13 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       }
       options.cache?.saveView(viewKey, displayed, firstCursor);
       results.querySelector("[data-action=refresh-search]")?.remove();
-      const refreshButton = element("button", "button button--quiet", "重新搜索");
+      const refreshButton = element("button", "button button--quiet results-refresh", "重新搜索");
       refreshButton.dataset.action = "refresh-search";
       refreshButton.type = "button";
       refreshButton.addEventListener("click", () => void run(baseState, true));
-      results.append(refreshButton);
+      const headerHost = results.querySelector(".results-header");
+      if (headerHost) headerHost.append(refreshButton);
+      else results.append(refreshButton);
       assignFocusIds();
       if (restore && restored?.hash === searchHash(nextState)) {
         if (restored.focus) document.getElementById(restored.focus)?.focus({ preventScroll: true });

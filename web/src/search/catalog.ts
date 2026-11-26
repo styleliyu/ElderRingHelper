@@ -185,15 +185,24 @@ export function renderCatalogItem(item: CatalogResponse["items"][number], contex
   if (thumbnail) li.append(thumbnail);
   const text = node("div");
   text.className = "catalog-result-text";
+  const topRow = node("div");
+  topRow.className = "catalog-result-top";
   const names = node("div"); names.className = "catalog-result-name";
   names.append(link);
   if (item.name_en?.trim() && item.name_en.trim() !== item.name.trim()) {
     const english = node("small", item.name_en); english.className = "result-name-en"; english.lang = "en";
     names.append(english);
   }
-  text.append(names, node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／")));
+  const typeBadge = node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／"));
+  typeBadge.className = "catalog-result-type";
+  topRow.append(names, typeBadge);
+  text.append(topRow);
   const hint = equipmentHintLabel(item.equipment_hint);
-  if (hint) text.append(node("span", hint));
+  if (hint) {
+    const hintNode = node("span", hint);
+    hintNode.className = "catalog-result-hint";
+    text.append(hintNode);
+  }
   li.append(text);
   if (actions) li.append(actions(item.id, item.name, item.type));
   if (context) {

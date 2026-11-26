@@ -101,9 +101,16 @@ export function savedToggle(library: SavedLibrary, dataset: string, getItem: () 
   return control;
 }
 
+const ENTRY_TYPE_LABELS: Record<string, string> = {
+  ...Object.fromEntries(ENTITY_TYPES),
+  ammo: "箭与弩箭", skill: "战技", npc: "人物与生物", spell: "法术",
+};
+
 export function renderSavedPage(host: HTMLElement, library: SavedLibrary, dataset: string,
   compareEntry?: (id: string, label: string) => HTMLElement): void {
   host.replaceChildren();
+  const grid = document.createElement("div");
+  grid.className = "saved-grid";
   for (const [kind, heading, empty] of [
     ["entry", "词条", "还没有收藏的词条"],
     ["search", "已保存的筛选", "还没有保存的筛选"],
@@ -118,9 +125,19 @@ export function renderSavedPage(host: HTMLElement, library: SavedLibrary, datase
     status.setAttribute("role", "status");
     for (const item of library.list(dataset).filter(item => item.kind === kind)) {
       const row = document.createElement("li");
+      const info = document.createElement("div");
+      info.className = "saved-item__info";
       const link = document.createElement("a");
+      link.className = "saved-item__link";
       link.href = kind === "entry" ? entryHash(item.id) : item.id;
       link.textContent = item.label;
+      info.append(link);
+      if (kind === "entry" && item.entryType) {
+        const badge = document.createElement("span");
+        badge.className = "detail-tag";
+        badge.textContent = ENTRY_TYPE_LABELS[item.entryType] ?? item.entryType;
+        info.append(badge);
+      }
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "button button--quiet";
@@ -137,11 +154,12 @@ export function renderSavedPage(host: HTMLElement, library: SavedLibrary, datase
       actions.className = "record-actions";
       if (kind === "entry" && item.entryType === "weapon" && compareEntry) actions.append(compareEntry(item.id, item.label));
       actions.append(remove);
-      row.append(link, actions);
+      row.append(info, actions);
       list.append(row);
     }
     if (!list.childElementCount) status.textContent = empty;
     section.append(title, list, status);
-    host.append(section);
+    grid.append(section);
   }
+  host.append(grid);
 }

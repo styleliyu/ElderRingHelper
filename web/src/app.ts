@@ -245,7 +245,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const main = element("main", "main-content");
     main.id = "main-content";
     main.tabIndex = -1;
-    if (route.kind !== "entry") main.append(element("h1", "page-title", routeTitle(route)));
+    if (route.kind !== "entry") {
+      const titleClass = route.kind === "search" ? "page-title page-title--search" : "page-title";
+      main.append(element("h1", titleClass, routeTitle(route)));
+    }
     disposeRandom = mountRandomEntry(exploration, api, route.kind === "entry" ? route.entityId : undefined, (id) => {
       history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
       render(); root.querySelector<HTMLElement>("#main-content")?.focus();

@@ -52,8 +52,21 @@ function renderValues(host: HTMLElement, stats: [DetailStat, DetailStat], names:
     const a = numeric(left), b = numeric(right);
     const format = (value: number | null): string => value === null ? "暂无数据" : String(Number(value.toFixed(3)));
     const row = body.insertRow(); const name = node("th", label); name.scope = "row"; row.append(name);
-    for (const value of [a, b]) row.append(node("td", format(value)));
-    if (aligned) row.append(node("td", format(a === null || b === null ? null : b - a)));
+    for (const value of [a, b]) {
+      const cell = node("td", format(value));
+      if (value === null) cell.className = "cell-missing";
+      else if (value === 0) cell.className = "cell-zero";
+      row.append(cell);
+    }
+    if (aligned) {
+      const diff = a === null || b === null ? null : b - a;
+      const cell = node("td", format(diff));
+      if (diff === null) cell.className = "cell-missing";
+      else if (diff > 0) cell.className = "diff-positive";
+      else if (diff < 0) cell.className = "diff-negative";
+      else cell.className = "diff-neutral";
+      row.append(cell);
+    }
   };
   add("重量", stats[0].weight, stats[1].weight);
   const groups = [["requirements", "需求"], ["attack_power", "基础攻击"], ["status_buildup", "异常累积"]] as const;
@@ -141,7 +154,11 @@ export function mountComparison(host: HTMLElement, api: ApiClient, ids: string[]
       results.append(cards);
       const leftMax = base[0]?.available_upgrade_levels?.at(-1), rightMax = base[1]?.available_upgrade_levels?.at(-1);
       const aligned = Boolean(a && b && left.build_id === right.build_id && leftMax === rightMax && matchedContext(a, b, context.value));
-      if (!aligned) results.append(node("p", "当前数值的适用条件未对齐，仅展示各自数据。"));
+      if (!aligned) {
+        const notice = node("p", "当前数值的适用条件未对齐，仅展示各自数据。");
+        notice.className = "search-notice comparison-notice";
+        results.append(notice);
+      }
       renderValues(results, [a ?? {}, b ?? {}], names, aligned);
     } catch {
       if (request.signal.aborted) return;
