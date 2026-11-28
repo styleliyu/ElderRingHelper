@@ -7,7 +7,7 @@
 | 生产 Web | [ElderRingHelper](https://rag.still-fantasy.com/ui/) |
 | API 状态 | [健康检查](https://rag.still-fantasy.com/v1/health) · [数据集](https://rag.still-fantasy.com/v1/datasets) · [诊断](https://rag.still-fantasy.com/v1/diagnostics) |
 | 代码与自动发布 | [GitHub 仓库](https://github.com/styleliyu/ElderRingHelper) · [发布工作流](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml) · [本地工作流文件](../.github/workflows/deploy.yml) |
-| 最近确认的生产发布 | **2026-11-28，v0.2.5**。应用为 `dfe3f6d`（镜像 `b18e1720f70d`），当前数据目录 `/opt/elder-rag-private/releases/data-v025-20261128`，恢复点为 v0.2.4（`release-4sm395te` / `data-v024-20261128`），清理旧 v0.2.3 后系统盘可用约 **15 GiB**（61%）。[当前状态与构建](project/CURRENT-STATE.md) · [v0.2.5 交付记录](archive/releases/v0.2.5/EXECUTION.md) |
+| 最近确认的生产发布 | **2026-11-28，v0.2.6**。应用为 `79e7af5`（镜像 `88dc139ee60f`），当前数据目录 `/opt/elder-rag-private/releases/data-v026-20261128`，恢复点为 v0.2.5（`release-cxv2r55b` / `data-v025-20261128`），清理旧 v0.2.4 后系统盘可用约 **15 GiB**（61%）。[当前状态与构建](project/CURRENT-STATE.md) · [v0.2.5 交付记录](archive/releases/v0.2.5/EXECUTION.md) |
 | 宿主机部署入口 | 部署目录 `/opt/elder-rag`，生效组合由该目录的私有 `.env` 中的 `COMPOSE_FILE` 指定。应用回环监听 `127.0.0.1:18081`，对外由 Nginx 提供 HTTPS。 |
 | 私有资料和恢复记录 | 私有根目录为 `/opt/elder-rag-private`，实际两套资料、模型、图集和反馈路径从运行组合查。发布记录位于 `releases/current-release.json` 与 `releases/rollback-release.json`。 |
 | SSH 与账号 | 复用已获授权的部署身份和已核对的主机指纹。CI 由已有 `DEPLOY_*` secrets 提供连接参数。新接手者通过项目维护者获得对应服务器访问权限。 |

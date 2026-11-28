@@ -109,7 +109,7 @@ def main() -> None:
         v_cat = CatalogService(v_repo)
         try:
             v_total = v_cat.browse(CatalogQuery())["total"]
-            v_classes = v_cat.browse(CatalogQuery(entity_types=("class",)))
+            v_classes = v_cat.browse(CatalogQuery(types=("class",)))
         finally:
             v_cat.close()
 
@@ -118,7 +118,7 @@ def main() -> None:
         c_detail_svc = EntryDetailService(c_repo)
         try:
             c_total = c_cat.browse(CatalogQuery())["total"]
-            c_classes = c_cat.browse(CatalogQuery(entity_types=("class",)))
+            c_classes = c_cat.browse(CatalogQuery(types=("class",)))
             c_changed = c_cat.browse(CatalogQuery(mod_diff="changed"))["total"]
             c_legacy_flask = c_repo.get_entity("er:goods:200")
             c_active_flask = c_repo.get_entity("er:goods:1001")

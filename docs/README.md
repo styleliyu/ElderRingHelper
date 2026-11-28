@@ -1,6 +1,6 @@
 # ElderRingHelper 文档与交接
 
-新接手时先读[项目总指导](PROJECT.md)，再按任务查下表。当前已记录的生产版本是 **v0.2.5**（`dfe3f6d`，已完成法魂职业导引全量可跳转、战技／战灰 8 表跨集对照扩面与残余缺参核查清理），下一版（**v0.2.6**）待按[项目待办](project/BACKLOG.md)确认范围。[当前状态](project/CURRENT-STATE.md)
+新接手时先读[项目总指导](PROJECT.md)，再按任务查下表。当前已记录的生产版本是 **v0.2.6**（`79e7af5`，近期小而实三项已全部清零上线），后续版本待按[项目待办](project/BACKLOG.md)确认范围。[当前状态](project/CURRENT-STATE.md)
 
 | 要做什么 | 入口 |
 |---|---|
