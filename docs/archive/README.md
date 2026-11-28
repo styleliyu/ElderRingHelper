@@ -8,6 +8,7 @@
 
 | 版本或阶段 | 要找的范围与记录 |
 |---|---|
+| v0.2.5 · 2026-11-28 | [交付记录](releases/v0.2.5/EXECUTION.md)（已上线，应用 `dfe3f6d`） |
 | v0.2.4 · 2026-11-28 | [计划与设计](releases/v0.2.4/PLAN.md)及[交付记录](releases/v0.2.4/EXECUTION.md)（已上线，应用 `9600cb3`） |
 | 2026-11-25 · 全站 UI 视觉与导航升级 | [交付记录](releases/2026-11-25-ui/EXECUTION.md)（已合入 `main`，应用 `f8df73b`、`a8e9d7d`，沿用 v0.2.3 资料） |
 | v0.2.3 · 2026-11-25 | [计划](releases/v0.2.3/PLAN.md)及[上线记录](releases/v0.2.3/EXECUTION.md)（已上线，应用 `fd57145`） |
