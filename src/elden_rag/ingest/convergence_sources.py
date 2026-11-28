@@ -22,17 +22,35 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
     """Bind explicit item/location lines in the Mod's own class guides.
 
     The source is an in-game guide, not verification of script execution.
-    Ambiguous item names, set names and unspecified merchants remain unresolved.
+    Ambiguous item names, unresolved set names and unspecified merchants remain unresolved.
     """
+    from elden_rag.ingest.starting_classes import (
+        _VERIFIED_NAME_TYPOS,
+        _armor_set_en_stem,
+        _armor_set_stem,
+        _is_whole_armor_set_name,
+        _split_compound_weapon_parts,
+    )
+
     by_name, by_en = defaultdict(list), defaultdict(list)
+    armor_groups: dict[int, list] = defaultdict(list)
     locations = set()
     for entity in entities:
         if entity.entity_type == "location":
             locations.add(entity.name_zh)
-        elif entity.entity_type not in {"npc", "boss", "creature", "character", "skill"} and entity.name_zh:
+        elif entity.entity_type not in {"npc", "boss", "creature", "character", "skill", "class"} and entity.name_zh:
             by_name[entity.name_zh].append(entity)
             if entity.name_en:
                 by_en[entity.name_en.casefold()].append(entity)
+            if entity.entity_type == "armor" and (not entity.identity_id or entity.identity_primary):
+                zh_s = entity.name_zh or ""
+                en_s = entity.name_en or ""
+                if "（轻装）" not in zh_s and "(Altered)" not in en_s:
+                    tail = entity.entity_id.rsplit(":", 1)[-1]
+                    if tail.isdigit():
+                        armor_groups[int(tail) // 10000].append(entity)
+    for gid in armor_groups:
+        armor_groups[gid].sort(key=lambda row: int(row.entity_id.rsplit(":", 1)[-1]))
 
     def unique(candidates):
         if len(candidates) == 1:
@@ -41,6 +59,53 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
         if len(primary) == 1 and all(row.identity_id == primary[0].identity_id for row in candidates):
             return primary[0]
         return None
+
+    def resolve_multi_targets(name_zh: str, en_name: str | None) -> list:
+        lookup_zh = _VERIFIED_NAME_TYPOS.get(name_zh.strip(), name_zh)
+        cands = by_name.get(lookup_zh, ())
+        single = unique(cands)
+        if single is not None:
+            return [single]
+        # Whole armor set -> base pieces in same EquipParamProtector group
+        if _is_whole_armor_set_name(name_zh):
+            stem_zh = _armor_set_stem(name_zh)
+            scored = []
+            for gid, pieces in armor_groups.items():
+                hits = sum(1 for row in pieces if (row.name_zh or "").startswith(stem_zh))
+                if hits > 0:
+                    scored.append((hits, -len(pieces), -gid, pieces))
+            if scored:
+                scored.sort(reverse=True)
+                return list(scored[0][3])
+            stem_en = _armor_set_en_stem(en_name)
+            if stem_en:
+                stem_en_cf = stem_en.casefold()
+                en_scored = []
+                for gid, pieces in armor_groups.items():
+                    hits = sum(1 for row in pieces if (row.name_en or "").casefold().startswith(stem_en_cf))
+                    if hits > 0:
+                        en_scored.append((hits, -len(pieces), -gid, pieces))
+                if en_scored:
+                    en_scored.sort(reverse=True)
+                    return list(en_scored[0][3])
+            return []
+        # Multi-form same-name weapons (e.g. 王室分刃 x2, 托莉夏香炉 x4)
+        primary_cands = [row for row in cands if (not row.identity_id or row.identity_primary)]
+        if len(primary_cands) > 1 and all(row.entity_type in {"weapon", "shield"} for row in primary_cands):
+            en_names = {(row.name_en or "").casefold() for row in primary_cands}
+            if len(en_names) == 1:
+                return sorted(primary_cands, key=lambda row: row.entity_id)
+        # Compound multi-weapon lines ("石像鬼大剑/戟", "死王子杖与家族头连枷")
+        parts = _split_compound_weapon_parts(name_zh)
+        if len(parts) >= 2:
+            resolved = []
+            for part in parts:
+                part_entity = unique(by_name.get(_VERIFIED_NAME_TYPOS.get(part, part), ()))
+                if part_entity is None or part_entity.entity_type not in {"weapon", "shield", "ammo"}:
+                    return []
+                resolved.append(part_entity)
+            return resolved
+        return []
 
     def guide_lines(doc):
         lines = {}
@@ -60,8 +125,10 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
         lines = guide_lines(doc)
         en_doc = english.get(doc.id)
         en_lines = guide_lines(en_doc) if en_doc else {}
+        en_name_by_idx: dict[int, str] = {}
         paired = {}
         if len(lines) == len(en_lines):
+            en_name_by_idx = {idx: en_name for idx, (_, (en_name, _)) in zip(lines.keys(), en_lines.items())}
             comparison = [(idx, en_idx, unique(by_name.get(name, ())), unique(by_en.get(en_name.casefold(), ())))
                           for (idx, (name, _)), (en_idx, (en_name, _)) in zip(lines.items(), en_lines.items())]
             anchors = [zh.entity_id == en.entity_id for _, _, zh, en in comparison if zh and en]
@@ -82,7 +149,8 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
                         path=en_source.url or f"local://convergence/{en_source.file}", revision=en_source.revision,
                         captured_at="2026-10-26", game_version="convergence-3.0.2.0",
                         license=en_source.license or "专有游戏与 Mod 原文", usage_restrictions="local-full")
-            if entity is None:
+            targets = [entity] if entity is not None else resolve_multi_targets(name, en_name_by_idx.get(index))
+            if not targets:
                 issues.append({"kind": "guide_item_unresolved", "document_id": doc.id, "line": index,
                                "name": name, "candidate_count": len(candidates)})
                 continue
@@ -100,14 +168,15 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
             kind = "merchant" if "购买" in instruction else "enemy_drop" if "掉落" in instruction else (
                 "chest" if instruction.endswith("宝箱") else "unknown"
             )
-            key = f"{doc.id}:line:{index}"
-            result.append(Acquisition(schema_version=1, acquisition_id=key, entity_id=entity.entity_id,
-                region=None, location=location, acquisition_type=kind, source_entity=None,
-                requirements=None, prerequisites=({"summary_zh": instruction,
-                    "mapping_status": "in_game_guide", "document_id": doc.id},),
-                earliest_stage=None, is_repeatable=None, local_param_row_id=str(source.record_ids[0]),
-                source_flag_id=None, source_record_id=key, source_tags=("convergence_in_game_guide",),
-                verification_status="pending_region", source_refs=(ref, english_ref) if english_ref else (ref,)))
+            for target in targets:
+                key = f"{doc.id}:line:{index}" if len(targets) == 1 else f"{doc.id}:line:{index}:{target.entity_id}"
+                result.append(Acquisition(schema_version=1, acquisition_id=key, entity_id=target.entity_id,
+                    region=None, location=location, acquisition_type=kind, source_entity=None,
+                    requirements=None, prerequisites=({"summary_zh": instruction,
+                        "mapping_status": "in_game_guide", "document_id": doc.id},),
+                    earliest_stage=None, is_repeatable=None, local_param_row_id=str(source.record_ids[0]),
+                    source_flag_id=None, source_record_id=key, source_tags=("convergence_in_game_guide",),
+                    verification_status="pending_region", source_refs=(ref, english_ref) if english_ref else (ref,)))
     return result, issues
 
 

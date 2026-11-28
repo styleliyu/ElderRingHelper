@@ -52,10 +52,34 @@ describe("v0.2.4 starting class detail and dataset diff UI", () => {
               { name: "幽影辉石卢恩", entity_id: "er:goods:9005", location_text: "利亚指头遗迹", location_entity_id: "er:place:20" },
             ],
             armor_sets: [
-              { title: null, items: [{ name: "魔法剑士套装", entity_id: null, location_text: "于罗杰尔处获取", location_entity_id: null }] },
+              {
+                title: null,
+                items: [
+                  {
+                    name: "魔法剑士套装",
+                    entity_id: null,
+                    linked_entities: [
+                      { name: "魔法剑士尖帽", entity_id: "er:protector:100" },
+                      { name: "魔法剑士旅行服", entity_id: "er:protector:101" },
+                    ],
+                    location_text: "于罗杰尔处获取",
+                    location_entity_id: null,
+                  },
+                ],
+              },
             ],
             recommended_weapons: [
               { name: "名刀月隐", entity_id: "er:weapon:9060000", location_text: "学院结晶洞窟", location_entity_id: "er:place:30" },
+              {
+                name: "石像鬼大剑/戟",
+                entity_id: null,
+                linked_entities: [
+                  { name: "石像鬼大剑", entity_id: "er:weapon:3190000" },
+                  { name: "石像鬼戟", entity_id: "er:weapon:18150000" },
+                ],
+                location_text: "永恒之城",
+                location_entity_id: null,
+              },
             ],
             guide_note_ids: ["er:goods:8807", "er:goods:8877"],
           },
@@ -83,7 +107,9 @@ describe("v0.2.4 starting class detail and dataset diff UI", () => {
     expect(disclosures[0]!.querySelector("summary")?.textContent).toBe("法术卢恩路线 · 2 阶");
     expect(disclosures[0]!.querySelector("summary")?.textContent).not.toContain("闪光 → 幽影");
     expect(disclosures[1]!.querySelector("summary")?.textContent).toBe("推荐防具套装 · 1 套");
-    expect(disclosures[2]!.querySelector("summary")?.textContent).toBe("推荐武器清单 · 1 件");
+    expect(disclosures[2]!.querySelector("summary")?.textContent).toBe("推荐武器清单 · 2 件");
+    const sublinks = [...container.querySelectorAll<HTMLAnchorElement>(".class-guide-sublink")];
+    expect(sublinks.map((a) => a.textContent)).toEqual(["魔法剑士尖帽", "魔法剑士旅行服", "石像鬼大剑", "石像鬼戟"]);
 
     // Open one guide and simulate return mount -> open state restored
     disclosures[0]!.open = true;

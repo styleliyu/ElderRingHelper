@@ -133,6 +133,66 @@ def test_compare_datasets_classifies_unchanged_modified_added_partial_and_missin
     assert report["counts_by_status"] == {"unchanged": 1, "modified": 3, "partial": 2, "added": 2}
 
 
+def test_compare_datasets_compares_sword_arts_and_gem_params():
+    vanilla_entities = [
+        EntityRecord("er:skill:100", "skill", "狮子斩", "Lion's Claw", "强力下劈。"),
+        EntityRecord("er:skill:101", "skill", "突刺", "Impaling Thrust", "突刺攻击。"),
+        EntityRecord("er:gem:30200", "ash_of_war", "战灰：格挡", "Ash of War: Parry", "格挡战灰。"),
+    ]
+    mod_entities = [
+        EntityRecord("er:skill:100", "skill", "狮子斩", "Lion's Claw", "强力下劈。"),
+        EntityRecord("er:skill:101", "skill", "突刺", "Impaling Thrust", "突刺攻击。"),
+        EntityRecord("er:gem:30200", "ash_of_war", "战灰：格挡", "Ash of War: Parry", "格挡战灰。"),
+    ]
+    vanilla_tables = {
+        "SwordArtsParam": {
+            "100": {"useMagicPoint_L2": 20, "usePoint_L2": 10, "artsSpeedType": 0},
+            "101": {"useMagicPoint_L2": 9, "usePoint_L2": 8, "artsSpeedType": 0},
+        },
+        "EquipParamGem": {
+            "30200": {
+                "swordArtsParamId": 302,
+                "defaultWepAttr": 0,
+                "configurableWepAttr00": 1,
+                "configurableWepAttr01": 1,
+                "canMountWep_ShieldSmall": 1,
+                "canMountWep_ShieldNormal": 1,
+            },
+        },
+    }
+    mod_tables = {
+        "SwordArtsParam": {
+            "100": {"useMagicPoint_L2": 16, "usePoint_L2": 10, "artsSpeedType": 0},
+            "101": {"useMagicPoint_L2": 9, "usePoint_L2": 8, "artsSpeedType": 0},
+        },
+        "EquipParamGem": {
+            "30200": {
+                "swordArtsParamId": 302,
+                "defaultWepAttr": 0,
+                "configurableWepAttr00": 1,
+                "configurableWepAttr01": 1,
+                "configurableWepAttr02": 1,
+                "canMountWep_ShieldSmall": 1,
+                "canMountWep_ShieldNormal": 1,
+            },
+        },
+    }
+    mod_enrich, _, report = compare_datasets(
+        vanilla_entities,
+        mod_entities,
+        vanilla_tables=vanilla_tables,
+        mod_tables=mod_tables,
+    )
+    by_id = {row["entity_id"]: row["section"]["data"] for row in mod_enrich}
+    assert by_id["er:skill:100"]["status"] == "modified"
+    assert by_id["er:skill:100"]["diff_items"][0]["delta"] == "-4"
+    assert by_id["er:skill:101"]["status"] == "unchanged"
+    assert by_id["er:gem:30200"]["status"] == "modified"
+    assert by_id["er:gem:30200"]["diff_items"][0]["field"] == "configurableWepAttrs"
+    assert by_id["er:gem:30200"]["diff_items"][0]["delta"] == "+1 种"
+    assert report["counts_by_status"].get("partial", 0) == 0
+
+
 def test_dataset_diff_enrichment_loads_in_catalog_filter_and_entry_detail(tmp_path):
     root = source_tree(tmp_path / "source")
     param_file(root, "EquipParamWeapon", {

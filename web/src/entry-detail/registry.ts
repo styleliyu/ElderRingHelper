@@ -1103,6 +1103,7 @@ function renderGuideItemRow(item: Record<string, unknown>, index?: number): HTML
   const nameWrap = element("span", "class-guide-name");
   const name = text(item.name) ?? "";
   const entityId = text(item.entity_id);
+  const linkedEntities = records(item.linked_entities).filter(ref => text(ref.entity_id) && text(ref.name));
   if (entityId) {
     const link = element("a", "text-link class-guide-link", name);
     link.href = entryHash(entityId);
@@ -1123,6 +1124,17 @@ function renderGuideItemRow(item: Record<string, unknown>, index?: number): HTML
       locWrap.textContent = locText;
     }
     li.append(locWrap);
+  }
+  if (!entityId && linkedEntities.length) {
+    const subWrap = element("div", "class-guide-sublinks");
+    for (const ref of linkedEntities) {
+      const refId = text(ref.entity_id)!;
+      const refName = text(ref.name)!;
+      const subLink = element("a", "class-guide-link class-guide-sublink", refName);
+      subLink.href = entryHash(refId);
+      subWrap.append(subLink);
+    }
+    li.append(subWrap);
   }
   return li;
 }

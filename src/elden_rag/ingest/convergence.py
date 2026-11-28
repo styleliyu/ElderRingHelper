@@ -354,6 +354,22 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
                         "source_file": title.source_file,
                     })
                     continue
+            if (family == "Goods" and parameter is None and record_id.isdigit()
+                    and 200 <= int(record_id) <= 235):
+                has_active_flask = any(
+                    str(fid) in tables["EquipParamGoods"].rows
+                    and ("GoodsName", str(fid)) in chinese
+                    and display_text(chinese[("GoodsName", str(fid))].text or "") == name
+                    for fid in range(1000, 1036)
+                )
+                if has_active_flask:
+                    issues.append({
+                        "kind": "orphan_legacy_flask_text",
+                        "entity_id": entity_id,
+                        "id": record_id,
+                        "source_file": title.source_file,
+                    })
+                    continue
             values = parameter.values if parameter else {}
             kind, subcategory = default_kind, default_kind
             game_id = f"{family}:{record_id}" if parameter else None

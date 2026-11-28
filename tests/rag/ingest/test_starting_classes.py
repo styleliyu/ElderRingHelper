@@ -76,6 +76,46 @@ def test_parse_convergence_class_notes_preserves_order_and_distinguishes_caster_
     assert martial["recommended_weapons"] == ()
 
 
+def test_parse_convergence_class_notes_expands_armor_sets_multiform_and_compound_weapons():
+    entities = [
+        {"entity_id": "er:protector:510000", "entity_type": "armor", "name_zh": "女王弯月冠", "name_en": "Queen's Crescent Crown"},
+        {"entity_id": "er:protector:510100", "entity_type": "armor", "name_zh": "女王长袍", "name_en": "Queen's Robe"},
+        {"entity_id": "er:protector:511000", "entity_type": "armor", "name_zh": "女王弯月冠（轻装）", "name_en": "Queen's Crescent Crown (Altered)"},
+        {"entity_id": "er:protector:50300", "entity_type": "armor", "name_zh": "凯丹长裤", "name_en": "Kaiden Trousers"},
+        {"entity_id": "er:weapon:3250000", "entity_type": "weapon", "name_zh": "王室分刃", "name_en": "Regal Splitblade"},
+        {"entity_id": "er:weapon:3255000", "entity_type": "weapon", "name_zh": "王室分刃", "name_en": "Regal Splitblade"},
+        {"entity_id": "er:weapon:3190000", "entity_type": "weapon", "name_zh": "石像鬼大剑", "name_en": "Gargoyle's Greatsword"},
+        {"entity_id": "er:weapon:18150000", "entity_type": "weapon", "name_zh": "石像鬼戟", "name_en": "Gargoyle's Halberd"},
+        {"entity_id": "er:weapon:14120000", "entity_type": "weapon", "name_zh": "罗泽司的斧", "name_en": "Rosus' Axe"},
+    ]
+    resolver = _GuideEntityResolver(entities)
+    note1_zh = (
+        "值得注意的防具套装：\n"
+        "满月女王套装 - 击败蕾娜菈后可在解指处购买\n\n"
+        "凯丹腿甲 - 日荫城"
+    )
+    note2_zh = (
+        "值得注意的武器：\n"
+        "王室分刃 - 史东薇尔城\n"
+        "石像鬼大剑/戟 - 永恒之城\n"
+        "罗泽斯的斧 - 黑刀地下墓地"
+    )
+    parsed = parse_convergence_class_notes(note1_zh, None, note2_zh, None, resolver)
+    # Whole armor set expands to base pieces (skipping Altered)
+    queen_item = parsed["armor_sets"][0].items[0]
+    assert queen_item.entity_id is None
+    assert [ref.entity_id for ref in queen_item.linked_entities] == ["er:protector:510000", "er:protector:510100"]
+    # Typo single piece binds cleanly
+    kaiden_item = parsed["armor_sets"][1].items[0]
+    assert kaiden_item.entity_id == "er:protector:50300"
+    # Multi-form, compound, and typo weapons all bind
+    w0, w1, w2 = parsed["recommended_weapons"]
+    assert [ref.entity_id for ref in w0.linked_entities] == ["er:weapon:3250000", "er:weapon:3255000"]
+    assert [ref.entity_id for ref in w1.linked_entities] == ["er:weapon:3190000", "er:weapon:18150000"]
+    assert w2.entity_id == "er:weapon:14120000"
+    assert parsed["bound_items"] == parsed["total_items"] == 5
+
+
 def test_real_local_vanilla_12_classes_if_present():
     v_reg = Path("data/sources/eldenring-local-params/regulation-bin")
     v_game = Path("data/sources/eldenring-local-game/zhocn")

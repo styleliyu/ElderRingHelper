@@ -803,9 +803,15 @@ class StartingClassItemLink(DetailModel):
     quantity: int | None = Field(default=None, ge=1)
 
 
+class ClassGuideEntityRef(DetailModel):
+    name: str = Field(min_length=1)
+    entity_id: str = Field(min_length=1)
+
+
 class ClassGuideItem(DetailModel):
     name: str = Field(min_length=1)
     entity_id: str | None = None
+    linked_entities: tuple[ClassGuideEntityRef, ...] = ()
     location_text: str | None = None
     location_entity_id: str | None = None
     note: str | None = None
@@ -1137,6 +1143,7 @@ __all__ = [
     "StartingClassItemLink",
     "StartingClassSection",
     "ClassArmorSetGroup",
+    "ClassGuideEntityRef",
     "ClassGuideItem",
     "WeaponData",
     "WeaponSection",

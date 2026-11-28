@@ -2317,6 +2317,32 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
 .class-guide-index { font-size: 0.78rem; color: var(--color-muted); min-width: 1.4rem; font-variant-numeric: tabular-nums; }
 .class-guide-name { font-weight: 600; }
 .class-guide-location { font-size: 0.84rem; margin-left: auto; }
+.class-guide-sublinks {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.32rem 0.45rem;
+  margin-top: 0.12rem;
+  padding-left: 0.1rem;
+}
+.class-guide-sublink {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
+  color: var(--color-accent-strong);
+  font-size: 0.78rem;
+  text-decoration: none;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.class-guide-sublink:hover,
+.class-guide-sublink:focus-visible {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft, var(--color-canvas-deep));
+  text-decoration: underline;
+}
 .class-armor-groups { display: grid; gap: 0.75rem; }
 .class-armor-set-card {
   padding: 0.65rem 0.8rem;

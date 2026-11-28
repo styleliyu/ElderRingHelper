@@ -10,6 +10,7 @@ from typing import Any
 
 from elden_rag.domain.entry_detail import (
     ClassArmorSetGroup,
+    ClassGuideEntityRef,
     ClassGuideItem,
     DetailSourceRef,
     StartingClassData,
@@ -211,10 +212,64 @@ def _norm_key(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip().casefold()
 
 
+# Verified single-character translation typos between Convergence class notes and FMG item names.
+_VERIFIED_NAME_TYPOS: dict[str, str] = {
+    "凯丹腿甲": "凯丹长裤",   # Kaiden Trousers (er:protector:50300)
+    "罗泽斯的斧": "罗泽司的斧",  # Rosus' Axe (er:weapon:14120000)
+}
+
+# Verified Chinese armor set stem aliases when the note uses a different Chinese set title than piece names.
+_VERIFIED_ARMOR_SET_STEMS: dict[str, str] = {
+    "满月女王": "女王",     # Queen's Crescent Crown / Robe / Bracelets / Leggings (510000-510300)
+    "幼年狮子": "年少狮子",  # Young Lion's Helm / Armor / Gauntlets / Greaves (5270000-5270300)
+    "马雷家": "玛雷家",     # Marais Mask / Robe (963000-963100)
+}
+
+
+def _is_whole_armor_set_name(name: str) -> bool:
+    return name.endswith("套装") or (
+        name.endswith("套") and not name.endswith(("腕套", "手套", "指套", "护套"))
+    )
+
+
+def _armor_set_stem(name: str) -> str:
+    for suffix in ("套装", "套"):
+        if name.endswith(suffix):
+            stem = name[: -len(suffix)].strip()
+            return _VERIFIED_ARMOR_SET_STEMS.get(stem, stem)
+    return name.strip()
+
+
+def _armor_set_en_stem(name_en: str | None) -> str | None:
+    if not name_en:
+        return None
+    cleaned = re.sub(r"\s+set$", "", name_en.strip(), flags=re.IGNORECASE).strip()
+    return cleaned or None
+
+
+def _split_compound_weapon_parts(name_zh: str) -> list[str]:
+    if "/" in name_zh:
+        parts = [p.strip() for p in name_zh.split("/") if p.strip()]
+        if len(parts) == 2 and len(parts[1]) == 1 and len(parts[0]) >= 3:
+            # e.g. "石像鬼大剑/戟" -> ["石像鬼大剑", "石像鬼戟"] (inherit shared stem before weapon noun)
+            first = parts[0]
+            for noun in ("大剑", "巨剑", "曲剑", "大斧", "双头剑", "战戟", "长枪"):
+                if first.endswith(noun) and len(first) > len(noun):
+                    return [first, first[: -len(noun)] + parts[1]]
+            return [first, first[:-1] + parts[1]]
+        return parts
+    if "与" in name_zh:
+        parts = [p.strip() for p in name_zh.split("与") if p.strip()]
+        if len(parts) >= 2:
+            return parts
+    return []
+
+
 class _GuideEntityResolver:
     def __init__(self, entities: Sequence[Mapping[str, Any]]) -> None:
         self.by_zh: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         self.by_en: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        self.armor_groups: dict[int, list[Mapping[str, Any]]] = defaultdict(list)
         self.locations: list[tuple[str, str]] = []
         loc_map: dict[str, list[str]] = defaultdict(list)
 
@@ -229,6 +284,17 @@ class _GuideEntityResolver:
                     loc_map[str(zh).strip()].append(str(entity["entity_id"]))
             if en:
                 self.by_en[_norm_key(str(en))].append(entity)
+            if entity.get("entity_type") == "armor":
+                zh_s = str(zh or "")
+                en_s = str(en or "")
+                if "（轻装）" in zh_s or "(Altered)" in en_s:
+                    continue
+                eid = str(entity["entity_id"])
+                tail = eid.rsplit(":", 1)[-1]
+                if tail.isdigit():
+                    self.armor_groups[int(tail) // 10000].append(entity)
+        for gid in self.armor_groups:
+            self.armor_groups[gid].sort(key=lambda row: int(str(row["entity_id"]).rsplit(":", 1)[-1]))
         self.unique_locations: dict[str, str] = {
             name: ids[0] for name, ids in loc_map.items() if len(ids) == 1 and len(name) >= 2
         }
@@ -244,9 +310,10 @@ class _GuideEntityResolver:
         name_en: str | None,
         allowed_types: frozenset[str],
     ) -> str | None:
+        lookup_zh = _VERIFIED_NAME_TYPOS.get(name_zh.strip(), name_zh)
         zh_matches = [
             row
-            for row in self.by_zh.get(_norm_key(name_zh), ())
+            for row in self.by_zh.get(_norm_key(lookup_zh), ())
             if row.get("entity_type") in allowed_types
         ]
         if len(zh_matches) == 1:
@@ -267,6 +334,99 @@ class _GuideEntityResolver:
                 if len(narrowed) == 1:
                     return str(narrowed[0]["entity_id"])
         return None
+
+    def resolve_armor_set(
+        self,
+        name_zh: str,
+        name_en: str | None,
+    ) -> tuple[ClassGuideEntityRef, ...]:
+        if not _is_whole_armor_set_name(name_zh):
+            return ()
+        stem_zh = _armor_set_stem(name_zh)
+        scored: list[tuple[int, int, int, list[Mapping[str, Any]]]] = []
+        for gid, pieces in self.armor_groups.items():
+            hits = sum(1 for row in pieces if str(row.get("name_zh") or "").startswith(stem_zh))
+            if hits > 0:
+                scored.append((hits, -len(pieces), -gid, pieces))
+        if scored:
+            scored.sort(reverse=True)
+            best_pieces = scored[0][3]
+            return tuple(
+                ClassGuideEntityRef(
+                    name=str(row.get("name_zh") or row.get("name_en") or row["entity_id"]),
+                    entity_id=str(row["entity_id"]),
+                )
+                for row in best_pieces
+            )
+        stem_en = _armor_set_en_stem(name_en)
+        if stem_en:
+            stem_en_cf = stem_en.casefold()
+            en_scored: list[tuple[int, int, int, list[Mapping[str, Any]]]] = []
+            for gid, pieces in self.armor_groups.items():
+                hits = sum(
+                    1
+                    for row in pieces
+                    if str(row.get("name_en") or "").casefold().startswith(stem_en_cf)
+                )
+                if hits > 0:
+                    en_scored.append((hits, -len(pieces), -gid, pieces))
+            if en_scored:
+                en_scored.sort(reverse=True)
+                best_pieces = en_scored[0][3]
+                return tuple(
+                    ClassGuideEntityRef(
+                        name=str(row.get("name_zh") or row.get("name_en") or row["entity_id"]),
+                        entity_id=str(row["entity_id"]),
+                    )
+                    for row in best_pieces
+                )
+        return ()
+
+    def resolve_item_or_multi(
+        self,
+        name_zh: str,
+        name_en: str | None,
+        allowed_types: frozenset[str],
+    ) -> tuple[str | None, tuple[ClassGuideEntityRef, ...]]:
+        single = self.resolve_item(name_zh, name_en, allowed_types)
+        if single is not None:
+            return single, ()
+        if "armor" in allowed_types and _is_whole_armor_set_name(name_zh):
+            set_refs = self.resolve_armor_set(name_zh, name_en)
+            if set_refs:
+                return None, set_refs
+        # Multi-form same-name weapons (all share exact zh & en names, distinct self-rooted forms)
+        lookup_zh = _VERIFIED_NAME_TYPOS.get(name_zh.strip(), name_zh)
+        zh_matches = [
+            row
+            for row in self.by_zh.get(_norm_key(lookup_zh), ())
+            if row.get("entity_type") in allowed_types
+        ]
+        if len(zh_matches) > 1:
+            en_names = {_norm_key(str(row.get("name_en") or "")) for row in zh_matches}
+            if len(en_names) == 1:
+                ordered = sorted(zh_matches, key=lambda row: str(row["entity_id"]))
+                refs = tuple(
+                    ClassGuideEntityRef(
+                        name=f"{row.get('name_zh') or name_zh}（形态 {idx + 1}）",
+                        entity_id=str(row["entity_id"]),
+                    )
+                    for idx, row in enumerate(ordered)
+                )
+                return None, refs
+        # Compound multi-weapon line (e.g. "石像鬼大剑/戟", "死王子杖与家族头连枷")
+        parts = _split_compound_weapon_parts(name_zh)
+        if len(parts) >= 2:
+            resolved_parts: list[ClassGuideEntityRef] = []
+            for part in parts:
+                part_id = self.resolve_item(part, None, allowed_types)
+                if not part_id:
+                    resolved_parts = []
+                    break
+                resolved_parts.append(ClassGuideEntityRef(name=part, entity_id=part_id))
+            if resolved_parts:
+                return None, tuple(resolved_parts)
+        return None, ()
 
     def resolve_location(self, location_text: str | None) -> str | None:
         if not location_text:
@@ -359,17 +519,18 @@ def parse_convergence_class_notes(
                             )
                         )
                     else:
-                        eid = resolver.resolve_item(
+                        eid, linked = resolver.resolve_item_or_multi(
                             item_name,
                             en_name,
                             frozenset({"armor", "item", "consumable", "talisman"}),
                         )
-                        if eid:
+                        if eid or linked:
                             bound_items += 1
                         para_armor_items.append(
                             ClassGuideItem(
                                 name=item_name,
                                 entity_id=eid,
+                                linked_entities=linked,
                                 location_text=loc_text,
                                 location_entity_id=loc_eid,
                             )
@@ -379,8 +540,7 @@ def parse_convergence_class_notes(
 
             if para_armor_items:
                 is_whole_set_list = any(
-                    item.name.endswith("套装")
-                    or (item.name.endswith("套") and not item.name.endswith(("腕套", "手套", "指套", "护套")))
+                    _is_whole_armor_set_name(item.name)
                     for item in para_armor_items
                 )
                 if is_whole_set_list:
@@ -401,19 +561,20 @@ def parse_convergence_class_notes(
         for idx, line in enumerate(weapon_lines):
             item_name, loc_text = _split_guide_line(line)
             en_name = en_names_n2[idx] if idx < len(en_names_n2) else None
-            eid = resolver.resolve_item(
+            eid, linked = resolver.resolve_item_or_multi(
                 item_name,
                 en_name,
                 frozenset({"weapon", "shield", "ammo"}),
             )
             loc_eid = resolver.resolve_location(loc_text)
             total_items += 1
-            if eid:
+            if eid or linked:
                 bound_items += 1
             recommended_weapons.append(
                 ClassGuideItem(
                     name=item_name,
                     entity_id=eid,
+                    linked_entities=linked,
                     location_text=loc_text,
                     location_entity_id=loc_eid,
                 )

@@ -41,6 +41,8 @@ _PARAM_BACKED_TYPES: frozenset[str] = frozenset({
     "consumable",
     "material",
     "spirit_ash",
+    "skill",
+    "ash_of_war",
 })
 
 _TEXT_ONLY_FULL_TYPES: frozenset[str] = frozenset({"location"})
@@ -114,6 +116,36 @@ _STATUS_LABELS: dict[str, str] = {
     "death_blight": "骤死累积",
 }
 
+_SWORD_ARTS_FIELDS: tuple[tuple[str, str, str, str | None, bool], ...] = (
+    ("useMagicPoint_L1", "轻战技专注消耗", "cost", None, True),
+    ("useMagicPoint_L2", "主战技专注消耗", "cost", None, True),
+    ("useMagicPoint_R1", "衍生轻击专注消耗", "cost", None, True),
+    ("useMagicPoint_R2", "衍生重击专注消耗", "cost", None, True),
+    ("usePoint_L1", "轻战技点数消耗", "cost", None, True),
+    ("usePoint_L2", "主战技点数消耗", "cost", None, True),
+    ("usePoint_R1", "衍生轻击点数消耗", "cost", None, True),
+    ("usePoint_R2", "衍生重击点数消耗", "cost", None, True),
+    ("artsSpeedType", "发动速度类型", "other", None, False),
+    ("isRefRightArts", "引用右手战技", "other", None, False),
+    ("isGrayoutLeftHand", "左手禁用限制", "other", None, False),
+    ("isGrayoutRightHand", "右手禁用限制", "other", None, False),
+    ("isGrayoutBothHand", "双持禁用限制", "other", None, False),
+)
+
+_GEM_FIELDS: tuple[tuple[str, str, str, str | None, bool], ...] = (
+    ("swordArtsParamId", "绑定战技编号", "other", None, True),
+    ("defaultWepAttr", "默认赋予质变", "other", None, True),
+    ("isSpecialSwordArt", "专用战技标记", "other", None, False),
+    ("spEffectId0", "附加效果 1", "other", None, True),
+    ("spEffectId1", "附加效果 2", "other", None, True),
+    ("spEffectId2", "附加效果 3", "other", None, True),
+    ("spEffectId_forAtk0", "攻击附加效果 1", "other", None, True),
+    ("spEffectId_forAtk1", "攻击附加效果 2", "other", None, True),
+    ("spEffectId_forAtk2", "攻击附加效果 3", "other", None, True),
+)
+
+_GEM_ATTR_FIELDS: tuple[str, ...] = tuple(f"configurableWepAttr{i:02d}" for i in range(24))
+
 PARAM_TABLES_FOR_DIFF: tuple[str, ...] = (
     "EquipParamWeapon",
     "EquipParamProtector",
@@ -121,6 +153,8 @@ PARAM_TABLES_FOR_DIFF: tuple[str, ...] = (
     "EquipParamGoods",
     "Magic",
     "SpEffectParam",
+    "SwordArtsParam",
+    "EquipParamGem",
 )
 
 
@@ -404,6 +438,74 @@ def _compare_params(
                 unit=unit,
             )
         return True, ("EquipParamAccessory",)
+
+    if prefix == "skill" and etype == "skill":
+        v_row = _extract_param_rows(vanilla_tables, "SwordArtsParam", record_id)
+        m_row = _extract_param_rows(mod_tables, "SwordArtsParam", record_id)
+        if v_row is None or m_row is None:
+            return False, ()
+        for field, label, category, unit, ignore_neg in _SWORD_ARTS_FIELDS:
+            _compare_numeric_field(
+                items,
+                field=field,
+                label=label,
+                category=category,
+                vanilla=v_row.get(field),
+                mod=m_row.get(field),
+                unit=unit,
+                ignore_negative=ignore_neg,
+            )
+        return True, ("SwordArtsParam",)
+
+    if prefix == "gem" and etype == "ash_of_war":
+        v_row = _extract_param_rows(vanilla_tables, "EquipParamGem", record_id)
+        m_row = _extract_param_rows(mod_tables, "EquipParamGem", record_id)
+        if v_row is None or m_row is None:
+            return False, ()
+        for field, label, category, unit, ignore_neg in _GEM_FIELDS:
+            _compare_numeric_field(
+                items,
+                field=field,
+                label=label,
+                category=category,
+                vanilla=v_row.get(field),
+                mod=m_row.get(field),
+                unit=unit,
+                ignore_negative=ignore_neg,
+            )
+        v_attrs = {f for f in _GEM_ATTR_FIELDS if v_row.get(f) == 1}
+        m_attrs = {f for f in _GEM_ATTR_FIELDS if m_row.get(f) == 1}
+        if v_attrs != m_attrs:
+            items.append(
+                DatasetDiffItem(
+                    field="configurableWepAttrs",
+                    label="可赋予质变组合",
+                    vanilla_value=f"{len(v_attrs)} 种",
+                    mod_value=f"{len(m_attrs)} 种",
+                    delta=_numeric_delta(len(v_attrs), len(m_attrs), " 种") if len(v_attrs) != len(m_attrs) else "组合调整",
+                    category="other",
+                )
+            )
+        v_mounts = {
+            k for k, v in v_row.items()
+            if k.startswith("canMountWep_") and "reserved" not in k.lower() and v == 1
+        }
+        m_mounts = {
+            k for k, v in m_row.items()
+            if k.startswith("canMountWep_") and "reserved" not in k.lower() and v == 1
+        }
+        if v_mounts != m_mounts:
+            items.append(
+                DatasetDiffItem(
+                    field="canMountWepTypes",
+                    label="可装备武器类别",
+                    vanilla_value=f"{len(v_mounts)} 类",
+                    mod_value=f"{len(m_mounts)} 类",
+                    delta=_numeric_delta(len(v_mounts), len(m_mounts), " 类") if len(v_mounts) != len(m_mounts) else "类别调整",
+                    category="other",
+                )
+            )
+        return True, ("EquipParamGem",)
 
     return False, ()
 
