@@ -395,7 +395,7 @@ class _GuideEntityResolver:
             set_refs = self.resolve_armor_set(name_zh, name_en)
             if set_refs:
                 return None, set_refs
-        # Multi-form same-name weapons (all share exact zh & en names, distinct self-rooted forms)
+        # Multi-form same-name weapons (non-empty identical zh & en names + same id // 10000 weapon family)
         lookup_zh = _VERIFIED_NAME_TYPOS.get(name_zh.strip(), name_zh)
         zh_matches = [
             row
@@ -404,7 +404,9 @@ class _GuideEntityResolver:
         ]
         if len(zh_matches) > 1:
             en_names = {_norm_key(str(row.get("name_en") or "")) for row in zh_matches}
-            if len(en_names) == 1:
+            tails = [str(row["entity_id"]).rsplit(":", 1)[-1] for row in zh_matches]
+            families = {int(t) // 10000 for t in tails if t.isdigit()}
+            if len(en_names) == 1 and next(iter(en_names)) and len(families) == 1 and all(t.isdigit() for t in tails):
                 ordered = sorted(zh_matches, key=lambda row: str(row["entity_id"]))
                 refs = tuple(
                     ClassGuideEntityRef(

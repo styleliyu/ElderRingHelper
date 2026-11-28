@@ -89,11 +89,13 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
                     en_scored.sort(reverse=True)
                     return list(en_scored[0][3])
             return []
-        # Multi-form same-name weapons (e.g. 王室分刃 x2, 托莉夏香炉 x4)
+        # Multi-form same-name weapons (same non-empty en name & same id // 10000 weapon family, e.g. 王室分刃 x2, 托莉夏香炉 x4)
         primary_cands = [row for row in cands if (not row.identity_id or row.identity_primary)]
         if len(primary_cands) > 1 and all(row.entity_type in {"weapon", "shield"} for row in primary_cands):
-            en_names = {(row.name_en or "").casefold() for row in primary_cands}
-            if len(en_names) == 1:
+            en_names = {(row.name_en or "").strip().casefold() for row in primary_cands}
+            tails = [row.entity_id.rsplit(":", 1)[-1] for row in primary_cands]
+            families = {int(t) // 10000 for t in tails if t.isdigit()}
+            if len(en_names) == 1 and next(iter(en_names)) and len(families) == 1 and len(tails) == len(primary_cands) and all(t.isdigit() for t in tails):
                 return sorted(primary_cands, key=lambda row: row.entity_id)
         # Compound multi-weapon lines ("石像鬼大剑/戟", "死王子杖与家族头连枷")
         parts = _split_compound_weapon_parts(name_zh)
