@@ -360,7 +360,7 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
                     str(fid) in tables["EquipParamGoods"].rows
                     and ("GoodsName", str(fid)) in chinese
                     and display_text(chinese[("GoodsName", str(fid))].text or "") == name
-                    for fid in range(1000, 1036)
+                    for fid in range(1000, 1076)
                 )
                 if has_active_flask:
                     issues.append({

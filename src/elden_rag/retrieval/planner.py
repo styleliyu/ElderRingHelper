@@ -469,7 +469,7 @@ class QueryPlanner:
         if descriptive:
             retrieval_query = normalize_user_query(description_query(original))
             retrieval_query = _description_numbers(retrieval_query)
-            target = re.search(r"(护符|大盾|盾牌|骨灰|祷告|魔法|露滴|料理|战灰|战技|傀儡|灵魂|追忆)(?:是什么|是哪面|是哪(?:一)?种|叫什么)?[?？]?$", normalized)
+            target = re.search(r"(护符|大盾|盾牌|骨灰|祷告|魔法|露滴|料理|战灰|战技|傀儡|灵魂|追忆)(?:是什么|是哪(?:一)?(?:种|件|个|把|面|颗|张|套|本|枚)|叫什么|叫啥)?[?？]?$", normalized)
             if not target:
                 target = re.search(r"的[^的 ]{0,8}(战灰|傀儡)(?: |$)", normalized)
             if target and not explicit_types:
@@ -632,7 +632,21 @@ class QueryPlanner:
             return True
         # A CJK relative clause has descriptive syntax; it is not evidence of
         # a result type. Keep mixed-script identifiers on the literal route.
-        relative_clause = bool(re.search(r"[\u3400-\u9fff]{2,}的[\u3400-\u9fff]+", query))
+        # Compact possessive proper-noun item names with no descriptive/action/
+        # attribute cues (for example, "雪鸮远征军的战盔") stay on the literal
+        # exact/fuzzy name route rather than falling into broad prose search.
+        possessive_item_name = bool(
+            not mentions
+            and re.fullmatch(
+                r"[\u3400-\u9fff]{2,6}的(?:[\u3400-\u9fff]{0,3}(?:战盔|头盔|兜帽|风帽|面具|铠甲|轻甲|重甲|臂甲|腿甲|长袍|大剑|巨剑|直剑|曲剑|长枪|战戟|大斧|战锤|连枷|匕首|长弓|法杖|圣印记|大盾|圆盾|盾牌|护符|戒指|指环|骨灰|露滴))",
+                query,
+            )
+            and not re.search(
+                r"[能会可让使用打吃喝穿戴拿举放扔抛射砍杀死活摔落掉跳回加减升降提增防免抗解治疗召变传带装给从在有无没不很更最大小长短重轻快慢多少红蓝黑白金银绿紫黄灰发亮光暗火雷冰毒血睡狂圣魔肉药瓶石草花叶果根骨皮毛羽角牙爪尾眼心]",
+                query.split("的", 1)[0],
+            )
+        )
+        relative_clause = bool(re.search(r"[\u3400-\u9fff]{2,}的[\u3400-\u9fff]+", query)) and not possessive_item_name
         if decision.intent is QueryIntent.STRUCTURED_FILTER:
             if re.search(r'(?:有哪些|有什么|列出|所有).*(?:类型|类别|分类)', query):
                 return False

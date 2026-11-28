@@ -257,9 +257,12 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
             return False
     # Reducing the cost of blocking is the opposite role from attacking an
     # enemy who blocks. Shared "防御/精力" terms cannot establish that effect.
-    if re.search(r'(?:举盾|持盾|格挡|挡住|盾挡|防御).{0,24}(?:精力|体力|消耗)', query):
+    if (
+        "增加防御敌人精力消耗" not in explicit_effects
+        and re.search(r'(?:举盾|持盾|格挡|挡住|盾挡|防御).{0,24}(?:精力|体力|消耗)', query)
+    ):
         intros = ('\n\n'.join(text.split('\n\n')[:2]) for text in supported_texts)
-        if any(re.search(r'对(?:于)?防御(?:的)?敌人|attacks? against (?:enemies|blockers)', text) for text in intros):
+        if any(re.search(r'对(?:于)?防御(?:的)?敌人|当敌人防御.{0,12}增加.{0,8}精力|attacks? against (?:enemies|blockers)', text) for text in intros):
             return False
     # Literal overlap cannot be mandatory for a paraphrase: the semantic
     # channel may find owned prose using completely different words.
@@ -335,6 +338,8 @@ def description_relation_matches(plan: Any, candidate: Any, rows: Mapping[str, M
         (r'翻滚.{0,6}(?:后|之后).*(?:攻击|威力|伤害)', r'(?:翻滚|后跃).{0,20}(?:攻击|威力|伤害)'),
         (r'恢复专注值', r'恢复专注值'),
         (r'恢复血量', r'恢复血量'),
+        (r'提升精力恢复速度', r'提升精力恢复速度'),
+        (r'增加防御敌人精力消耗', r'增加防御敌人精力消耗|当敌人防御.{0,12}增加.{0,8}精力|对(?:于)?防御(?:的)?敌人'),
         (r'拟态成', r'拟态成'),
         (r'抛出|扔出|投掷', r'投掷|射向|抛出|扔出'),
         (r'(?:看见|看到|显示|显现).{0,24}记号', r'(?:看见|看到|显示|显现).{0,24}记号'),

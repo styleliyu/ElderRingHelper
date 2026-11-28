@@ -39,6 +39,8 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
         if entity.entity_type == "location":
             locations.add(entity.name_zh)
         elif entity.entity_type not in {"npc", "boss", "creature", "character", "skill", "class"} and entity.name_zh:
+            if entity.identity_id and not entity.identity_primary:
+                continue
             by_name[entity.name_zh].append(entity)
             if entity.name_en:
                 by_en[entity.name_en.casefold()].append(entity)
@@ -139,7 +141,12 @@ def guide_acquisitions(entities: list, documents: list) -> tuple[list[Acquisitio
             if len(anchors) >= 2 and all(anchors):
                 paired = {idx: (en_idx, en) for idx, en_idx, _, en in comparison if en}
         for index, (name, instruction) in lines.items():
-            candidates = by_name.get(name, ())
+            raw_candidates = by_name.get(name, ())
+            if doc.title.endswith("的武器"):
+                weapon_cands = [c for c in raw_candidates if c.entity_type in {"weapon", "shield", "ammo"}]
+                candidates = weapon_cands if weapon_cands else raw_candidates
+            else:
+                candidates = raw_candidates
             entity = unique(candidates)
             english_ref = None
             if entity is None and index in paired:

@@ -110,6 +110,8 @@ def test_colloquial_landing_effects_keep_damage_and_death_distinct():
     ("提升火属性攻击力的祷告", "能提升物理攻击力与火属性攻击力。", "大幅提升火属性减伤率。"),
     ("有没有治愈猩红腐败的道具", "Removes scarlet rot.", "提升猩红腐败抗性。"),
     ("有没有解除猩红腐败的祷告", "减轻中毒、猩红腐败量表的累积，治愈上述异常状态。", "抵抗猩红腐败。治愈中毒。"),
+    ("对手举盾的时候，打上去让他更费精力的护符是哪件", "当敌人防御，攻击时能增加对方消耗的精力。", "血量偏低时，能提升攻击力。"),
+    ("有没有吃下去一阵子耐力回得更快的肉", "能暂时提升精力的恢复速度。浸泡过苦味药水的乌龟脖子肉。", "用于制作道具的其中一项材料。长而壮的乌龟脖子肉块。"),
 ])
 def test_colloquial_effects_require_the_matching_outcome_in_owned_prose(query, supporting, unrelated):
     plan = planner().plan(query)
@@ -120,6 +122,22 @@ def test_colloquial_effects_require_the_matching_outcome_in_owned_prose(query, s
     row = {"evidence_type": "chunk", "entity_ids": ["item"], "content_type": "item_description"}
     assert description_has_subject_support(plan, candidate, {"own": {**row, "text": supporting}})
     assert not description_has_subject_support(plan, candidate, {"own": {**row, "text": unrelated}})
+
+
+def test_fictional_possessive_equipment_name_stays_on_literal_name_route_and_guard_classifier_sets_talisman():
+    p = planner()
+    fictional = p.plan("雪鸮远征军的战盔")
+    assert not fictional.diagnostics["descriptive_context"]
+    assert fictional.intent is QueryIntent.EXACT_ENTITY
+
+    guard = p.plan("对手举盾的时候，打上去让他更费精力的护符是哪件")
+    assert guard.diagnostics["descriptive_context"]
+    assert guard.entity_types == ("talisman",)
+    assert "增加防御敌人精力消耗" in guard.request.query
+
+    meat = p.plan("有没有吃下去一阵子耐力回得更快的肉")
+    assert meat.diagnostics["descriptive_context"]
+    assert "提升精力恢复速度" in meat.request.query
 
 
 def test_resource_effect_relative_clause_is_a_description_not_a_cost_filter():

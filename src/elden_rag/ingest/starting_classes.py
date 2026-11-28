@@ -216,6 +216,8 @@ def _norm_key(value: str) -> str:
 _VERIFIED_NAME_TYPOS: dict[str, str] = {
     "凯丹腿甲": "凯丹长裤",   # Kaiden Trousers (er:protector:50300)
     "罗泽斯的斧": "罗泽司的斧",  # Rosus' Axe (er:weapon:14120000)
+    "龙戟": "龙人戟",         # Dragonkin Halberd (er:weapon:18140000)
+    "灭洛斯之剑": "灭洛斯剑",  # Sword of Milos (er:weapon:3160000)
 }
 
 # Verified Chinese armor set stem aliases when the note uses a different Chinese set title than piece names.
