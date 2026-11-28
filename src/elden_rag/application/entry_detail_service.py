@@ -20,6 +20,7 @@ from elden_rag.domain.text_sources import native_text_prefix
 
 from elden_rag.domain.entry_detail import (
     BiographySection,
+    DatasetDiffSection,
     DialogueArchiveSection,
     GeographySection,
     ReviewedDialogueSection,
@@ -89,6 +90,7 @@ from elden_rag.domain.entry_detail import (
     SkillRecordData,
     SkillReferenceValueData,
     SkillSection,
+    StartingClassSection,
     WeaponSkillSlotData,
     WeaponData,
     WeaponSection,
@@ -110,6 +112,8 @@ class EntryDetailService:
             "biography",
             "dialogue_archive",
             "geography",
+            "dataset_diff",
+            "starting_class",
             "overview",
             "acquisition",
             "weapon",
@@ -331,6 +335,7 @@ class EntryDetailService:
             "ash_of_war",
             "spirit_ash",
             "skill",
+            "class",
         }:
             return normalized_type  # type: ignore[return-value]
         return "unknown"
@@ -497,7 +502,13 @@ class EntryDetailService:
                             "data": quest.data.model_copy(update={"stages": stages}),
                         })
                     continue
-                model = {"biography": BiographySection, "geography": GeographySection, "dialogue_archive": DialogueArchiveSection}.get(raw.get("kind"))
+                model = {
+                    "biography": BiographySection,
+                    "geography": GeographySection,
+                    "dialogue_archive": DialogueArchiveSection,
+                    "dataset_diff": DatasetDiffSection,
+                    "starting_class": StartingClassSection,
+                }.get(raw.get("kind"))
                 if model is not None:
                     section = model.model_validate(raw)
                     sections_by_kind[section.kind] = section

@@ -3,7 +3,7 @@ import { catalogFiltersFromForm, renderCatalogFilters, type CatalogResponse } fr
 import type { SearchState } from "./state";
 
 export const CATEGORIES = [
-  ["all", "全部", []], ["weapons", "武器", ["weapon", "shield", "ammo"]],
+  ["all", "全部", []], ["classes", "职业", ["class"]], ["weapons", "武器", ["weapon", "shield", "ammo"]],
   ["armor", "防具", ["armor"]], ["talismans", "护符", ["talisman"]],
   ["arts", "战灰／战技", ["ash_of_war", "skill"]], ["spells", "法术", ["sorcery", "incantation"]],
   ["spirits", "骨灰", ["spirit_ash"]], ["characters", "人物", ["character"]],
@@ -66,7 +66,7 @@ export function stateFromForm(form: HTMLFormElement): SearchState {
     ...(Object.keys(filters).length ? { catalogFilters: filters } : {}) };
 }
 
-export function createSearchForm(state: SearchState): HTMLFormElement {
+export function createSearchForm(state: SearchState, datasetId = "eldenring"): HTMLFormElement {
   const form = node("form", "search-form"); form.noValidate = true; form.dataset.category = categoryFor(state);
   const primary = node("div", "search-primary");
   const queryLabel = node("label", "search-query");
@@ -86,6 +86,16 @@ export function createSearchForm(state: SearchState): HTMLFormElement {
   const heading = node("div", "filter-heading"); heading.append(node("h2", "", "筛选词条"));
   const close = node("button", "button button--quiet filter-close", "完成"); close.type = "button"; heading.append(close);
   const scopeLabel = node("label", "field"); scopeLabel.append(node("span", "field__label", "内容范围"), select("content_scope", { all: "本体 + DLC", base: "仅本体", dlc: "仅 DLC" }, state.contentScope, "内容范围"));
+  let modDiffInput: HTMLInputElement | null = null;
+  let modDiffField: HTMLLabelElement | null = null;
+  if (datasetId === "convergence") {
+    modDiffField = node("label", "check-field mod-diff-filter");
+    modDiffInput = node("input");
+    modDiffInput.type = "checkbox";
+    modDiffInput.name = "mod_diff_changed";
+    modDiffInput.checked = state.catalogFilters?.mod_diff === "changed";
+    modDiffField.append(modDiffInput, node("span", "", "只看 Mod 新增／改动"));
+  }
   const categories = node("fieldset", "filter-fieldset category-fieldset"); categories.append(node("legend", "", "分类"));
   const grid = node("div", "category-grid");
   for (const [id, label] of CATEGORIES) {
@@ -109,7 +119,7 @@ export function createSearchForm(state: SearchState): HTMLFormElement {
   const copy = node("button", "button button--quiet", "复制当前链接"); copy.type = "button"; copy.dataset.action = "copy-url";
   const copyStatus = node("span", "copy-status"); copyStatus.setAttribute("role", "status");
   actions.append(reset, copy, copyStatus);
-  aside.append(heading, scopeLabel, categories, subtypes, facets, numeric, selected, notice, validation, actions);
+  aside.append(heading, scopeLabel, ...(modDiffField ? [modDiffField] : []), categories, subtypes, facets, numeric, selected, notice, validation, actions);
   form.append(primary, aside);
   let data: CatalogResponse = { total: 0, offset: 0, limit: 30, items: [], facets: {} };
   let fields: Record<string, string> = {};
@@ -127,6 +137,11 @@ export function createSearchForm(state: SearchState): HTMLFormElement {
     if (scope && scope.value !== 'all') {
       const chip = node('button', 'filter-chip', `${scope.selectedOptions[0]?.textContent} ×`); chip.type = 'button';
       chip.onclick = () => { scope.value = 'all'; scope.dispatchEvent(new Event('change', { bubbles: true })); };
+      selected.append(chip);
+    }
+    if (modDiffInput?.checked) {
+      const chip = node("button", "filter-chip", "只看 Mod 新增／改动 ×"); chip.type = "button";
+      chip.onclick = () => { modDiffInput!.checked = false; modDiffInput!.dispatchEvent(new Event("change", { bubbles: true })); };
       selected.append(chip);
     }
     if (allInput.checked) {

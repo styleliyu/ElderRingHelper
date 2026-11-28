@@ -1061,10 +1061,226 @@ export function renderSameNameConfigurations(peers: SameNameConfiguration[], sel
   return panel;
 }
 
+const CLASS_STAT_LABELS: readonly [string, string][] = [
+  ["vigor", "生命力"],
+  ["mind", "集中力"],
+  ["endurance", "耐力"],
+  ["strength", "力气"],
+  ["dexterity", "灵巧"],
+  ["intelligence", "智力"],
+  ["faith", "信仰"],
+  ["arcane", "感应"],
+];
+
+function renderClassGearCard(title: string, items: Record<string, unknown>[]): HTMLElement {
+  const card = element("div", "class-gear-card");
+  card.append(element("h3", undefined, title));
+  const list = element("ul", "class-gear-list");
+  for (const item of items) {
+    const li = element("li");
+    const slotLabel = text(item.slot_label);
+    if (slotLabel) li.append(element("span", "class-gear-slot muted", slotLabel));
+    const name = text(item.name) ?? "";
+    const entityId = text(item.entity_id);
+    if (entityId) {
+      const link = element("a", "text-link class-guide-link", name);
+      link.href = entryHash(entityId);
+      li.append(link);
+    } else {
+      li.append(element("span", undefined, name));
+    }
+    const qty = typeof item.quantity === "number" && item.quantity > 1 ? ` ×${item.quantity}` : "";
+    if (qty) li.append(element("span", "muted", qty));
+    list.append(li);
+  }
+  card.append(list);
+  return card;
+}
+
+function renderGuideItemRow(item: Record<string, unknown>, index?: number): HTMLLIElement {
+  const li = element("li", "class-guide-item");
+  if (index !== undefined) li.append(element("span", "class-guide-index", `${index + 1}.`));
+  const nameWrap = element("span", "class-guide-name");
+  const name = text(item.name) ?? "";
+  const entityId = text(item.entity_id);
+  if (entityId) {
+    const link = element("a", "text-link class-guide-link", name);
+    link.href = entryHash(entityId);
+    nameWrap.append(link);
+  } else {
+    nameWrap.append(element("span", undefined, name));
+  }
+  li.append(nameWrap);
+  const locText = text(item.location_text);
+  const locId = text(item.location_entity_id);
+  if (locText) {
+    const locWrap = element("span", "class-guide-location muted");
+    if (locId) {
+      const locLink = element("a", "text-link class-guide-link class-guide-loc-link", locText);
+      locLink.href = entryHash(locId);
+      locWrap.append(locLink);
+    } else {
+      locWrap.textContent = locText;
+    }
+    li.append(locWrap);
+  }
+  return li;
+}
+
+function startingClass(section: DetailSection): HTMLElement {
+  const shell = sectionShell("职业属性与开局装备", section);
+  shell.classList.add("starting-class-section");
+  if (section.availability !== "available" && section.availability !== "partial") return shell;
+  const data = section.data;
+  if (!data) return shell;
+
+  const summary = text(data.summary);
+  if (summary) shell.append(element("p", "detail-description class-summary", summary));
+
+  const level = typeof data.level === "number" ? data.level : null;
+  const stats = record(data.stats) ?? {};
+  const primarySet = new Set(Array.isArray(data.primary_stats) ? data.primary_stats.map(String) : []);
+  const statGrid = element("dl", "detail-stat-grid class-stat-grid");
+  if (level !== null) addDefinition(statGrid, "初始等级", level);
+  for (const [key, label] of CLASS_STAT_LABELS) {
+    const value = stats[key];
+    if (typeof value !== "number") continue;
+    const item = element("div", `detail-stat${primarySet.has(key) ? " class-stat--primary" : ""}`);
+    item.append(element("dt", undefined, label), element("dd", undefined, String(value)));
+    statGrid.append(item);
+  }
+  if (statGrid.childElementCount) shell.append(statGrid);
+
+  const equipment = records(data.starting_equipment);
+  const spells = records(data.starting_spells);
+  const items = records(data.starting_items);
+  const weapons = equipment.filter(row => ["right_hand", "right_hand_2", "left_hand", "left_hand_2", "ammo"].includes(String(row.slot ?? "")));
+  const armors = equipment.filter(row => ["helm", "chest", "gauntlets", "legs"].includes(String(row.slot ?? "")));
+  const gearGrid = element("div", "class-gear-grid");
+  if (weapons.length) gearGrid.append(renderClassGearCard("初始武器与盾牌", weapons));
+  if (armors.length) gearGrid.append(renderClassGearCard("初始防具", armors));
+  if (spells.length || items.length) gearGrid.append(renderClassGearCard("初始法术与道具", [...spells, ...items]));
+  if (gearGrid.childElementCount) shell.append(gearGrid);
+
+  const runes = records(data.spell_runes);
+  const armorSets = records(data.armor_sets);
+  const recommendedWeapons = records(data.recommended_weapons);
+
+  if (runes.length || armorSets.length || recommendedWeapons.length) {
+    const guidesWrap = element("div", "class-guides");
+    guidesWrap.append(element("h3", "class-guides-heading", "法魂职业导引（按推图顺序，按需展开）"));
+
+    if (runes.length) {
+      const details = element("details", "class-guide-disclosure");
+      details.dataset.guideGroup = "spell_runes";
+      details.append(element("summary", undefined, `法术卢恩路线 · ${runes.length} 阶`));
+      const ol = element("ol", "class-guide-list");
+      runes.forEach((item, index) => ol.append(renderGuideItemRow(item, index)));
+      details.append(ol);
+      guidesWrap.append(details);
+    }
+
+    if (armorSets.length) {
+      const details = element("details", "class-guide-disclosure");
+      details.dataset.guideGroup = "armor_sets";
+      details.append(element("summary", undefined, `推荐防具套装 · ${armorSets.length} 套`));
+      const groupsWrap = element("div", "class-armor-groups");
+      for (const group of armorSets) {
+        const groupItems = records(group.items);
+        if (!groupItems.length) continue;
+        const title = text(group.title);
+        if (title && groupItems.length > 1) {
+          const box = element("div", "class-armor-set-card");
+          box.append(element("h4", undefined, title));
+          const ul = element("ul", "class-guide-list");
+          for (const item of groupItems) ul.append(renderGuideItemRow(item));
+          box.append(ul);
+          groupsWrap.append(box);
+        } else {
+          const ul = element("ul", "class-guide-list class-guide-list--compact");
+          for (const item of groupItems) ul.append(renderGuideItemRow(item));
+          groupsWrap.append(ul);
+        }
+      }
+      details.append(groupsWrap);
+      guidesWrap.append(details);
+    }
+
+    if (recommendedWeapons.length) {
+      const details = element("details", "class-guide-disclosure");
+      details.dataset.guideGroup = "recommended_weapons";
+      details.append(element("summary", undefined, `推荐武器清单 · ${recommendedWeapons.length} 件`));
+      const ol = element("ol", "class-guide-list");
+      recommendedWeapons.forEach((item, index) => ol.append(renderGuideItemRow(item, index)));
+      details.append(ol);
+      guidesWrap.append(details);
+    }
+
+    const noteIds = Array.isArray(data.guide_note_ids) ? data.guide_note_ids.map(String).filter(Boolean) : [];
+    if (noteIds.length) {
+      const foot = element("p", "muted class-guide-sources");
+      foot.append("原始纸条：");
+      noteIds.forEach((nid, idx) => {
+        if (idx > 0) foot.append(" · ");
+        const link = element("a", "text-link class-guide-link", idx === 0 ? "职业之路纸条" : "推荐武器纸条");
+        link.href = entryHash(nid);
+        foot.append(link);
+      });
+      guidesWrap.append(foot);
+    }
+    shell.append(guidesWrap);
+  }
+  return shell;
+}
+
+function datasetDiff(section: DetailSection): HTMLElement {
+  const data = section.data;
+  const items = records(data?.diff_items);
+  const isVanillaSide = text(data?.dataset_id) === "eldenring";
+  const title = isVanillaSide
+    ? `与法魂 Mod 差异对照 · ${items.length} 项改动`
+    : `与原版差异对照 · ${items.length} 项改动`;
+  const shell = sectionShell(title, section);
+  if (!data || !items.length) return shell;
+  const tableWrap = element("div", "dataset-diff-table-wrap");
+  const table = element("table", "dataset-diff-table");
+  const thead = element("thead");
+  const headRow = element("tr");
+  for (const heading of ["字段", "游戏原版", "法魂 Mod", "变化"]) {
+    headRow.append(element("th", undefined, heading));
+  }
+  thead.append(headRow);
+  const tbody = element("tbody");
+  for (const item of items) {
+    const tr = element("tr");
+    const unit = text(item.unit) ?? "";
+    const formatCell = (value: unknown): string => {
+      if (value === null || value === undefined || value === "") return "—";
+      if (typeof value === "number") return `${value}${unit}`;
+      return String(value);
+    };
+    tr.append(
+      element("td", "diff-col-field", text(item.label) ?? text(item.field) ?? ""),
+      element("td", "diff-col-val", formatCell(item.vanilla_value)),
+      element("td", "diff-col-val", formatCell(item.mod_value)),
+      element("td", "diff-col-delta", text(item.delta) ?? "—"),
+    );
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  tableWrap.append(table);
+  shell.append(tableWrap);
+  const note = text(data.coverage_note);
+  if (note) shell.append(element("p", "muted dataset-diff-note", note));
+  return shell;
+}
+
 const SECTION_REGISTRY: Record<string, SectionRenderer> = {
   dialogue_archive: dialogueArchive,
   biography,
   geography,
+  starting_class: startingClass,
+  dataset_diff: datasetDiff,
   overview,
   acquisition,
   weapon: (section) => renderMechanics(section, "武器数值"),
@@ -1085,10 +1301,17 @@ const SECTION_REGISTRY: Record<string, SectionRenderer> = {
 
 export function renderDetailSection(section: DetailSection, entry: EntryIdentity): HTMLElement {
   const content = (SECTION_REGISTRY[section.kind] ?? unknown)(section, entry);
-  if (!["questline", "evidence", "dialogue_archive"].includes(section.kind)) return content;
-  const disclosure = element("details", "detail-section detail-disclosure");
+  if (!["questline", "evidence", "dialogue_archive", "dataset_diff"].includes(section.kind)) return content;
+  const disclosure = element("details", `detail-section detail-disclosure${section.kind === "dataset_diff" ? " dataset-diff-disclosure" : ""}`);
   disclosure.dataset.sectionKind = section.kind;
-  disclosure.append(element("summary", undefined, section.kind === "questline" ? "支线流程" : section.kind === "dialogue_archive" ? "人物对白" : "资料来源"));
+  const summaryTitle = section.kind === "dataset_diff"
+    ? (content.querySelector("h2")?.textContent ?? "与原版差异对照")
+    : section.kind === "questline"
+      ? "支线流程"
+      : section.kind === "dialogue_archive"
+        ? "人物对白"
+        : "资料来源";
+  disclosure.append(element("summary", undefined, summaryTitle));
   content.querySelector("h2")?.remove();
   content.removeAttribute("data-section-kind");
   content.classList.remove("detail-section");
@@ -1101,6 +1324,8 @@ export function hasDetailContent(section: DetailSection, entry: EntryIdentity): 
   if (!["available", "partial"].includes(section.availability)) return true;
   const data = section.data;
   if (!data) return false;
+  if (section.kind === "dataset_diff") return records(data.diff_items).length > 0;
+  if (section.kind === "starting_class") return typeof data.level === "number";
   if (section.kind === "acquisition") return records(data.records).some(usefulAcquisition);
   if (section.kind === "geography") return [data.links, data.positions, data.map_images].some(value => Array.isArray(value) && value.length > 0) || Boolean(data.map_image);
   if (section.kind === "material") return Boolean(text(data.category) && !["material", "item", "consumable"].includes(String(data.category)));

@@ -152,6 +152,7 @@ export interface SearchRequest {
     regions?: string[];
     acquisition_types?: string[];
     factions?: string[];
+    mod_diff?: "all" | "changed" | "added" | "modified" | "unchanged" | "partial";
   };
 }
 
@@ -218,6 +219,7 @@ export interface SearchResult {
   canonical_key?: string | null;
   hit_channels?: string[];
   source_refs?: SourceReference[];
+  mod_diff?: "unchanged" | "modified" | "added" | "partial" | null;
 }
 
 export interface SearchGroup {

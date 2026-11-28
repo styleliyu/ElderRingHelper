@@ -65,6 +65,7 @@ DetailKind: TypeAlias = Literal[
     "ash_of_war",
     "spirit_ash",
     "skill",
+    "class",
     "drops",
     "unknown",
 ]
@@ -73,6 +74,8 @@ DetailSectionKind: TypeAlias = Literal[
     "geography",
     "biography",
     "dialogue_archive",
+    "dataset_diff",
+    "starting_class",
     "overview",
     "acquisition",
     "weapon",
@@ -752,6 +755,87 @@ class BiographyData(DetailModel):
         return self
 
 
+ModDiffStatus: TypeAlias = Literal["unchanged", "modified", "added", "partial"]
+
+
+class DatasetDiffItem(DetailModel):
+    field: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    vanilla_value: str | int | float | None = None
+    mod_value: str | int | float | None = None
+    delta: str | None = None
+    unit: str | None = None
+    category: Literal[
+        "requirement",
+        "attack",
+        "defense",
+        "cost",
+        "weight",
+        "status",
+        "text",
+        "acquisition",
+        "other",
+    ] = "other"
+
+
+class DatasetDiffData(DetailModel):
+    dataset_id: Literal["eldenring", "convergence"]
+    paired_dataset_id: Literal["eldenring", "convergence"]
+    paired_entity_id: str | None = None
+    paired_name_zh: str | None = None
+    paired_name_en: str | None = None
+    status: ModDiffStatus
+    compared_dimensions: tuple[str, ...] = ()
+    diff_items: tuple[DatasetDiffItem, ...] = ()
+    coverage_note: str = Field(min_length=1)
+
+
+class DatasetDiffSection(DetailSectionBase):
+    kind: Literal["dataset_diff"] = "dataset_diff"
+    data: DatasetDiffData | None = None
+
+
+class StartingClassItemLink(DetailModel):
+    slot: str = Field(min_length=1)
+    slot_label: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    entity_id: str | None = None
+    quantity: int | None = Field(default=None, ge=1)
+
+
+class ClassGuideItem(DetailModel):
+    name: str = Field(min_length=1)
+    entity_id: str | None = None
+    location_text: str | None = None
+    location_entity_id: str | None = None
+    note: str | None = None
+
+
+class ClassArmorSetGroup(DetailModel):
+    title: str | None = None
+    items: tuple[ClassGuideItem, ...] = Field(min_length=1)
+
+
+class StartingClassData(DetailModel):
+    dataset_id: Literal["eldenring", "convergence"]
+    level: int = Field(ge=1)
+    stats: dict[str, int]
+    primary_stats: tuple[str, ...] = ()
+    summary: str | None = None
+    starting_equipment: tuple[StartingClassItemLink, ...] = ()
+    starting_spells: tuple[StartingClassItemLink, ...] = ()
+    starting_items: tuple[StartingClassItemLink, ...] = ()
+    spell_runes: tuple[ClassGuideItem, ...] = ()
+    armor_sets: tuple[ClassArmorSetGroup, ...] = ()
+    recommended_weapons: tuple[ClassGuideItem, ...] = ()
+    guide_note_ids: tuple[str, ...] = ()
+
+
+class StartingClassSection(DetailSectionBase):
+    kind: Literal["starting_class"] = "starting_class"
+    data: StartingClassData | None = None
+
+
 class GeographySection(DetailSectionBase):
     kind: Literal["geography"] = "geography"
     data: GeographyData | None = None
@@ -868,6 +952,8 @@ EntryDetailSection: TypeAlias = Annotated[
     | GeographySection
     | BiographySection
     | DialogueArchiveSection
+    | DatasetDiffSection
+    | StartingClassSection
     | AcquisitionSection
     | WeaponSection
     | ArmorSection
@@ -983,6 +1069,9 @@ __all__ = [
     "AvailabilityStatus",
     "CraftingData",
     "CraftingSection",
+    "DatasetDiffData",
+    "DatasetDiffItem",
+    "DatasetDiffSection",
     "DETAIL_SCHEMA_VERSION",
     "DetailAvailability",
     "DetailContext",
@@ -1044,6 +1133,11 @@ __all__ = [
     "SourceRef",
     "SpellData",
     "SpellSection",
+    "StartingClassData",
+    "StartingClassItemLink",
+    "StartingClassSection",
+    "ClassArmorSetGroup",
+    "ClassGuideItem",
     "WeaponData",
     "WeaponSection",
 ]

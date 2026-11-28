@@ -5,7 +5,14 @@ import hashlib
 import json
 from pathlib import Path
 
-from elden_rag.domain.entry_detail import BiographySection, GeographySection, ReviewedDialogueSection, DialogueArchiveSection
+from elden_rag.domain.entry_detail import (
+    BiographySection,
+    DatasetDiffSection,
+    DialogueArchiveSection,
+    GeographySection,
+    ReviewedDialogueSection,
+    StartingClassSection,
+)
 
 
 def load_enrichments(path: Path, entities: set[str], *, stages: set[str] | None = None,
@@ -21,8 +28,14 @@ def load_enrichments(path: Path, entities: set[str], *, stages: set[str] | None 
             raise ValueError("unexpected enrichment fields")
         entity_id = record["entity_id"]
         kind = record["section"].get("kind")
-        model = {"geography": GeographySection, "biography": BiographySection,
-                 "reviewed_dialogue": ReviewedDialogueSection, "dialogue_archive": DialogueArchiveSection}.get(kind)
+        model = {
+            "geography": GeographySection,
+            "biography": BiographySection,
+            "reviewed_dialogue": ReviewedDialogueSection,
+            "dialogue_archive": DialogueArchiveSection,
+            "dataset_diff": DatasetDiffSection,
+            "starting_class": StartingClassSection,
+        }.get(kind)
         if entity_id not in entities or model is None or (entity_id, kind) in seen:
             raise ValueError("unknown entity, invalid kind or duplicate enrichment")
         section = model.model_validate(record["section"])

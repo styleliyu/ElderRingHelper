@@ -6,7 +6,7 @@ import { ENTITY_TYPES, CATALOG_FILTER_KEYS, type SearchState } from "./state";
 interface Option { value: string; count: number; label?:string }
 export interface CatalogResponse {
   total: number; offset: number; limit: number;
-  items: { id: string; name: string; name_en?: string | null; type: string; types?:string[]; dlc: number | null; image?: EntryImage | null; equipment_hint?: EquipmentHint | null }[];
+  items: { id: string; name: string; name_en?: string | null; type: string; types?:string[]; dlc: number | null; image?: EntryImage | null; equipment_hint?: EquipmentHint | null; mod_diff?: string | null }[];
   facets: Record<string, Option[]>;
   numeric_fields?: Record<string, string[]>;
   category_labels?: Record<string, string>;
@@ -170,10 +170,18 @@ export function catalogFiltersFromForm(form: HTMLFormElement): SearchState["cata
     if (values.length) selected[key] = values;
   }
   if (data.get("effect_match") === "on") selected.effect_match = "all";
+  if (data.get("mod_diff_changed") === "on") selected.mod_diff = "changed";
   return Object.keys(selected).length ? selected : undefined;
 }
 
 export type ResultActions = (id: string, name: string, type: string) => HTMLElement;
+
+export const MOD_DIFF_LABELS: Record<string, string> = {
+  added: "Mod 新增",
+  modified: "Mod 改动",
+  unchanged: "沿用原版",
+  partial: "部分对照",
+};
 
 export function renderCatalogItem(item: CatalogResponse["items"][number], context?: HTMLElement, actions?: ResultActions): HTMLLIElement {
   const li = node("li");
@@ -193,9 +201,17 @@ export function renderCatalogItem(item: CatalogResponse["items"][number], contex
     const english = node("small", item.name_en); english.className = "result-name-en"; english.lang = "en";
     names.append(english);
   }
+  const badgeWrap = node("div");
+  badgeWrap.className = "catalog-result-badges";
+  if (item.mod_diff && MOD_DIFF_LABELS[item.mod_diff]) {
+    const diffBadge = node("span", MOD_DIFF_LABELS[item.mod_diff]);
+    diffBadge.className = `mod-diff-badge mod-diff-badge--${item.mod_diff}`;
+    badgeWrap.append(diffBadge);
+  }
   const typeBadge = node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／"));
   typeBadge.className = "catalog-result-type";
-  topRow.append(names, typeBadge);
+  badgeWrap.append(typeBadge);
+  topRow.append(names, badgeWrap);
   text.append(topRow);
   const hint = equipmentHintLabel(item.equipment_hint);
   if (hint) {

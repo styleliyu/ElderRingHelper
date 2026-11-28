@@ -147,6 +147,7 @@ class ResultView(_Model):
     article_name: str | None = None
     matching_configurations: list[dict[str, Any]] = Field(default_factory=list)
     same_name_hint: str | None = None
+    mod_diff: str | None = None
 
 
 class ResultGroup(_Model):

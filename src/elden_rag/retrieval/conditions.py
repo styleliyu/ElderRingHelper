@@ -44,7 +44,7 @@ _TARGETS = {
     "祷告": ("incantation",), "魔法": ("sorcery",), "骨灰": ("spirit_ash",),
     "战灰": ("ash_of_war",), "战技": ("skill",), "防具": ("armor",),
     "道具": ("item", "consumable", "material"), "物品": ("item", "consumable", "material"),
-    "火把": ("weapon",), "弓": ("weapon",), "盾": ("shield",),
+    "火把": ("weapon",), "弓": ("weapon",), "盾": ("shield",), "职业": ("class",),
 }
 # The existing catalogue's weapon_type values, used only for explicit result
 # nouns. This does not infer a type from a word inside a protected name.

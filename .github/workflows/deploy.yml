@@ -71,6 +71,8 @@ jobs:
             tests/rag/ingest/test_convergence_places.py \
             tests/rag/ingest/test_convergence_sources.py \
             tests/rag/ingest/test_convergence_npc_display.py \
+            tests/rag/ingest/test_dataset_diff.py \
+            tests/rag/ingest/test_starting_classes.py \
             tests/rag/ingest/test_entity_linking.py \
             tests/rag/retrieval/test_embedding.py \
             tests/rag/retrieval/test_fuzzy.py \

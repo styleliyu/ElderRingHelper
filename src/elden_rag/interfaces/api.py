@@ -940,6 +940,9 @@ def create_app(
                     updates["image"] = image_store.get(article_id or result.entity_id, build_id=response.build_id)
                 if dataset_id == "convergence" and catalog_service is not None:
                     updates["equipment_hint"] = catalog_service.equipment_hints.get(article_id or result.entity_id)
+                    mod_status = catalog_service.mod_diff_statuses.get(article_id or result.entity_id)
+                    if mod_status:
+                        updates["mod_diff"] = mod_status
                 return result.model_copy(update=updates)
             response = response.model_copy(update={
                 "groups": [group.model_copy(update={"results": [decorate(result) for result in group.results]}) for group in response.groups],

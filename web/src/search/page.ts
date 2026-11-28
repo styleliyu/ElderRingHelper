@@ -71,6 +71,7 @@ function renderSearchResult(result: SearchResult, actions?: ResultActions): HTML
     dlc: null,
     image: result.image,
     equipment_hint: result.equipment_hint,
+    mod_diff: result.mod_diff,
   }, context.childElementCount ? context : undefined, actions);
   row.dataset.groupId = result.group_id;
   row.dataset.articleId = articleId(result);
@@ -213,8 +214,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   let firstCursor: string | null = null;
 
   const workspace = element("div", "search-workspace");
-  const form = createSearchForm(state);
   const dataset = options.api.datasetId ?? "eldenring";
+  const form = createSearchForm(state, dataset);
   const library = options.library;
   const actions = options.resultActions ?? (library ? (id: string, label: string) =>
     savedToggle(library, dataset, () => ({ kind: "entry", id, label })) : undefined);

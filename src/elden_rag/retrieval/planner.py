@@ -53,6 +53,7 @@ _DESCRIPTION_TARGET_TYPES = {
     "露滴": ("item", "consumable"), "料理": ("consumable",),
     "战灰": ("ash_of_war",), "战技": ("skill",),
     "傀儡": ("spirit_ash",), "灵魂": ("spirit_ash",), "追忆": ("item", "consumable"),
+    "职业": ("class",),
 }
 
 

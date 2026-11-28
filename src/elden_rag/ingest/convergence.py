@@ -140,6 +140,40 @@ def validate_manifest(path: Path) -> dict[str, Any]:
     return manifest
 
 
+def prune_non_primary_form_documents(
+    entities: list[Entity],
+    documents: list[TextDocument],
+) -> tuple[list[Entity], list[TextDocument], dict[str, int]]:
+    """Keep primary-identity retrieval docs only; preserve non-primary entities for detail/aliases."""
+    pruned_entities = 0
+    candidate_removed: set[str] = set()
+    kept_referenced: set[str] = set()
+    updated: list[Entity] = []
+    for entity in entities:
+        is_non_primary_form = (
+            entity.identity_id is not None
+            and not entity.identity_primary
+            and (
+                (entity.form_id or "").startswith(("affinity:", "reinforcement:"))
+                or entity.identity_id.startswith("er:identity:entry:convergence:goods-appearance:")
+            )
+        )
+        if is_non_primary_form:
+            pruned_entities += 1
+            candidate_removed.update(entity.evidence_document_ids)
+            updated.append(entity.model_copy(update={"evidence_document_ids": ()}))
+        else:
+            kept_referenced.update(entity.evidence_document_ids)
+            updated.append(entity)
+    removed_ids = candidate_removed - kept_referenced
+    kept_documents = [doc for doc in documents if doc.id not in removed_ids]
+    report = {
+        "pruned_non_primary_form_entities": pruned_entities,
+        "pruned_non_primary_form_documents": len(documents) - len(kept_documents),
+    }
+    return updated, kept_documents, report
+
+
 def group_goods_appearance_replacements(
     entities: list[Entity], table: _ParamTable, parameter_ref: Any,
 ) -> list[Entity]:
@@ -308,6 +342,18 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
                 continue
             entity_id = f"er:{prefix}:{record_id}"
             parameter = tables[param_name].rows.get(record_id) if param_name else None
+            if (family == "Weapon" and parameter is None and record_id.isdigit()
+                    and int(record_id) % 10000 != 0):
+                base_weapon_id = str((int(record_id) // 10000) * 10000)
+                if base_weapon_id in tables["EquipParamWeapon"].rows or ("WeaponName", base_weapon_id) in chinese:
+                    issues.append({
+                        "kind": "orphan_weapon_affinity_text",
+                        "entity_id": entity_id,
+                        "base_id": base_weapon_id,
+                        "id": record_id,
+                        "source_file": title.source_file,
+                    })
+                    continue
             values = parameter.values if parameter else {}
             kind, subcategory = default_kind, default_kind
             game_id = f"{family}:{record_id}" if parameter else None
@@ -438,7 +484,9 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
                     stamina_cost=values.get("stamina"), status_buildup=None, upgrade_level=upgrade, affinity=None, source_refs=tuple(numeric_refs)))
     weapon_names = {e.entity_id.rsplit(":", 1)[1]: e.name_zh for e in entities
                     if e.entity_id.startswith("er:weapon:") and e.name_zh}
-    affinities = affinity_groups(tables["EquipParamWeapon"], weapon_names, issues)
+    weapon_names_en = {e.entity_id.rsplit(":", 1)[1]: e.name_en for e in entities
+                       if e.entity_id.startswith("er:weapon:") and e.name_en}
+    affinities = affinity_groups(tables["EquipParamWeapon"], weapon_names, issues, names_en=weapon_names_en)
     for index, entity in enumerate(entities):
         key = entity.entity_id.rsplit(":", 1)[1]
         affinity = affinities.get(key) if entity.entity_id.startswith("er:weapon:") else None
@@ -481,11 +529,18 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
         refs = {ref.source_id:ref for row in sample for ref in row.source_refs}
         first = next(iter(refs.values()))
         doc_id = f"convergence:entry:{entity_id.removeprefix('er:')}:acquisition:{acquisition_type}"
-        labels = {"merchant":"购买线索","enemy_drop":"NPC 掉落线索","unknown":"获取线索", "remembrance_exchange":"追忆兑换配置"}
+        labels = {
+            "merchant": "购买线索",
+            "enemy_drop": "NPC 掉落线索",
+            "chest": "宝箱线索",
+            "pickup": "拾取线索",
+            "unknown": "获取线索",
+            "remembrance_exchange": "追忆兑换配置",
+        }
         snippets = list(dict.fromkeys(condition["summary_zh"] for row in sample for condition in (*row.prerequisites,*(row.requirements or ()))))
         documents.append(TextDocument(schema_version=1,id=doc_id,category="法魂获取配置",subcategory=entity.entity_type,
             language="zh-CN",title=entity.name_zh or entity.name_en or entity.entity_id,
-            text=f"{entity.name_zh or entity.name_en}：{labels[acquisition_type]}，共有 {len(rows)} 条来源配置。示例：" + "\n".join(snippets),
+            text=f"{entity.name_zh or entity.name_en}：{labels.get(acquisition_type, '获取线索')}，共有 {len(rows)} 条来源配置。示例：" + "\n".join(snippets),
             metadata={"dataset_id":DATASET,"source_refs":[ref.model_dump(mode="json") for ref in refs.values()],"publicly_releasable":False},
             source={"dataset":DATASET,"file":first.path,"record_ids":[row.local_param_row_id for row in sample],
                 "revision":first.revision,"table":"Acquisition","license":first.license,"url":first.path,"repository_url":None}))
@@ -514,6 +569,26 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
             "evidence_document_ids": (*entity.evidence_document_ids, document_id)})
     entities = group_goods_appearance_replacements(entities, tables["EquipParamGoods"], map_parameter_ref)
     entities, documents, geography, npc_display_merge = merge_npc_display(entities, documents, geography)
+    entities, documents, form_doc_prune = prune_non_primary_form_documents(entities, documents)
+    class_report: dict[str, int] = {"classes": 0, "guide_items_total": 0, "guide_items_bound": 0}
+    if (parameter_root / "CharaInitParam.param.xml").is_file():
+        from elden_rag.ingest.starting_classes import build_convergence_starting_classes
+
+        tables["CharaInitParam"] = read_param(parameter_root, "CharaInitParam")
+        class_entities, class_docs, class_enrichments, class_report = build_convergence_starting_classes(
+            tables["CharaInitParam"],
+            chinese,
+            english,
+            entities,
+            reference,
+            map_parameter_ref,
+            text_hash,
+            dataset=DATASET,
+            version=VERSION,
+        )
+        entities.extend(class_entities)
+        documents.extend(class_docs)
+        geography.extend(class_enrichments)
     save_json(output / "npc-display-merge.json", npc_display_merge)
     save_json(output / "data/normalized/enrichments.json", geography)
     p0 = output / "data/p0"
@@ -557,6 +632,8 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
         "npc_source_names_bound":sum(e.entity_id.startswith("er:npc:") and e.entity_id.rsplit(":",1)[1] in npc_links for e in entities),
         "acquisitions":len(acquisitions),"acquisition_entities":len({r.entity_id for r in acquisitions}),
         "affinity_groups":len({root for root,_ in affinities.values()}),"affinity_members":len(affinities),
+        "primary_identity_doc_prune": form_doc_prune,
+        "starting_classes": class_report,
         "npc_display_merge": {key: value for key, value in npc_display_merge.items() if key not in {"groups", "place_to_npc"}},
         "weapon_skill_bindings": len(bindings),
         "issues_by_kind": dict(Counter(row["kind"] for row in issues)), "issues": issues,

@@ -33,7 +33,8 @@ REGION_ALIASES = {
 }
 
 _PROJECTION_FIELDS = ('faction_labels', 'region_labels', 'article_links', 'article_names',
-                      'article_names_en', 'member_ids', 'article_types', 'equipment_hints', 'numeric_fields')
+                      'article_names_en', 'member_ids', 'article_types', 'equipment_hints',
+                      'numeric_fields', 'mod_diff_statuses')
 
 
 def _projection_rules() -> str:
@@ -55,6 +56,7 @@ class CatalogFilters(BaseModel):
     subcategories: list[str] = Field(default_factory=list, max_length=50)
     armor_slots: list[str] = Field(default_factory=list, max_length=4)
     place_regions: list[str] = Field(default_factory=list, max_length=100)
+    mod_diff: Literal["all", "changed", "added", "modified", "unchanged", "partial"] = "all"
     numeric_conditions: list[NumericCondition] = Field(default_factory=list, max_length=20)
 
 
@@ -116,6 +118,7 @@ class CatalogService:
         self.member_ids: dict[str, tuple[str, ...]] = {}
         self.article_types = {}
         self.equipment_hints: dict[str, dict] = {}
+        self.mod_diff_statuses: dict[str, str] = {}
         for members in groups.values():
             npc_display = str(members[0].get('identity_id') or '').startswith('er:identity:entry:convergence:npc:')
             e = min(members, key=lambda row: ((not row.get('identity_primary'), row['entity_id']) if npc_display else
@@ -204,6 +207,22 @@ class CatalogService:
                     for section in enrichments(eid):
                         if section.get('kind') == 'geography':
                             geography[eid] = (section.get('data') or {}).get('links', [])
+            mod_diff_reader = getattr(repository, 'iter_catalog_mod_diff', None)
+            if mod_diff_reader:
+                for eid, status in mod_diff_reader():
+                    if eid in canonical_ids and status:
+                        cid = canonical_ids[eid]
+                        self.mod_diff_statuses[cid] = status
+                        self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (cid, 'mod_diff', status))
+            else:
+                for eid in ids:
+                    for section in enrichments(eid):
+                        if section.get('kind') == 'dataset_diff':
+                            status = (section.get('data') or {}).get('status')
+                            if status:
+                                cid = canonical_ids[eid]
+                                self.mod_diff_statuses[cid] = str(status)
+                                self.db.execute('INSERT OR IGNORE INTO facet VALUES(?,?,?)', (cid, 'mod_diff', str(status)))
             def regions_for(eid: str, visited: frozenset[str] = frozenset()) -> set[str]:
                 if eid in visited:
                     return set()
@@ -432,6 +451,10 @@ class CatalogService:
             if values:
                 predicate = selected('f.value', values)
                 clauses.append("EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='" + kind + "' AND " + predicate + ')')
+        if request.mod_diff != 'all':
+            diff_values = ['added', 'modified'] if request.mod_diff == 'changed' else [request.mod_diff]
+            predicate = selected('f.value', diff_values)
+            clauses.append("EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='mod_diff' AND " + predicate + ')')
         for kind, values in [('weapon_type', request.weapon_types), ('effect', request.effects)]:
             groups = [[v] for v in values] if kind == 'effect' and request.effect_match == 'all' else [values]
             for group in groups:
@@ -490,6 +513,7 @@ class CatalogService:
                 'subcategories': self._options("SELECT value,count(*) FROM facet WHERE kind='subcategory' GROUP BY value"),
                 'armor_slots': self._options("SELECT value,count(*) FROM facet WHERE kind='armor_slot' GROUP BY value"),
                 'place_regions': self._options("SELECT value,count(*) FROM facet WHERE kind='place_region' GROUP BY value"),
+                'mod_diff': self._options("SELECT value,count(*) FROM facet WHERE kind='mod_diff' GROUP BY value"),
             }
             for option in facets['factions']:
                 option['label'] = self.faction_labels.get(option['value'], option['value'])
@@ -498,7 +522,9 @@ class CatalogService:
             for option in facets['place_regions']:
                 option['label'] = self.region_labels.get(option['value'], option['value'])
         return {'build_id': self.build_id, 'total': total, 'offset': request.offset, 'limit': request.limit,
-                'items': [{**dict(r), 'name_en': self.article_names_en[r['id']], 'types': self.article_types[r['id']]} for r in rows], 'facets': facets,
+                'items': [{**dict(r), 'name_en': self.article_names_en[r['id']], 'types': self.article_types[r['id']],
+                           **({'mod_diff': self.mod_diff_statuses[r['id']]} if r['id'] in self.mod_diff_statuses else {})}
+                          for r in rows], 'facets': facets,
                 'numeric_fields': {kind: [field for field in STAT_FIELDS if field in fields]
                                    for kind, fields in self.numeric_fields.items()},
                 'category_labels': {'items.' + key: value for key, value in ITEM_CATEGORY_LABELS.items()}}

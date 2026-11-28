@@ -48,8 +48,21 @@ const TYPE_LABELS: Record<string, string> = {
   sorcery: "魔法", incantation: "祷告", spell: "法术", character: "人物", creature: "生物",
   boss: "首领", material: "材料", consumable: "消耗品", item: "物品", location: "地点",
   ash_of_war: "战灰", spirit_ash: "骨灰",
-  skill: "战技",
+  skill: "战技", class: "职业",
 };
+
+const MOD_DIFF_BADGE_LABELS: Record<string, string> = {
+  added: "Mod 新增",
+  modified: "Mod 改动",
+  unchanged: "沿用原版",
+  partial: "部分对照",
+};
+
+function crossDatasetEntryHref(pairedDatasetId: string, pairedEntityId: string): string {
+  const basePath = typeof window !== "undefined" ? window.location.pathname : "";
+  const search = pairedDatasetId === "eldenring" ? "" : `?dataset=${encodeURIComponent(pairedDatasetId)}`;
+  return `${basePath}${search}${entryHash(pairedEntityId)}`;
+}
 
 interface DetailWidgetRoots {
   relations?: HTMLElement;
@@ -87,12 +100,29 @@ function renderResponse(
   const back = element("a", "text-link entry-back", "← 返回检索");
   back.href = "#/search";
   navBar.append(back);
+  const diffSection = response.sections.find((s) => s.kind === "dataset_diff");
+  const diffData = diffSection?.data as Record<string, unknown> | undefined;
+  const pairedEntityId = typeof diffData?.paired_entity_id === "string" && diffData.paired_entity_id ? diffData.paired_entity_id : null;
+  const pairedDatasetId = typeof diffData?.paired_dataset_id === "string" && diffData.paired_dataset_id ? diffData.paired_dataset_id : null;
+  const modDiffStatus = typeof diffData?.status === "string" ? diffData.status : null;
+  if (pairedEntityId && pairedDatasetId) {
+    const jump = element(
+      "a",
+      "button button--quiet dataset-jump-link",
+      pairedDatasetId === "eldenring" ? "查看原版对应词条 ↗" : "查看法魂版本 ↗",
+    );
+    jump.href = crossDatasetEntryHref(pairedDatasetId, pairedEntityId);
+    navBar.append(jump);
+  }
   const hero = element("header", "entry-heading");
   const badges = element("div", "entry-badges");
   badges.append(
     element("span", "detail-tag detail-tag--kind", TYPE_LABELS[entry.detail_kind] ?? TYPE_LABELS[entry.entity_type] ?? "词条"),
     element("span", "detail-tag detail-tag--dataset", datasetId === "convergence" ? "法魂 Mod" : entry.is_dlc ? "黄金树幽影" : entry.is_dlc === false ? "游戏本体" : "原版资料"),
   );
+  if (datasetId === "convergence" && modDiffStatus && MOD_DIFF_BADGE_LABELS[modDiffStatus]) {
+    badges.append(element("span", `detail-tag detail-tag--mod-diff mod-diff-badge--${modDiffStatus}`, MOD_DIFF_BADGE_LABELS[modDiffStatus]));
+  }
   const name = entry.name_zh ?? entry.name_en ?? "未命名词条";
   hero.append(badges, element("h1", undefined, name));
   if (entry.name_en && entry.name_en !== entry.name_zh) hero.append(element("p", "entry-name-en", entry.name_en));
@@ -130,8 +160,8 @@ function renderResponse(
   }
   const widgets: DetailWidgetRoots = {};
   const priority: Record<string, number> = isCharacter
-    ? { biography: 0, questline: 1, dialogue_archive: 2, geography: 3, evidence: 10 }
-    : { overview: 0, weapon: 1, armor: 1, equipment: 1, spell: 1, acquisition: 2, geography: 3, evidence: 10 };
+    ? { biography: 0, questline: 1, dialogue_archive: 2, geography: 3, dataset_diff: 4, evidence: 10 }
+    : { starting_class: 0, overview: 0, weapon: 1, armor: 1, equipment: 1, spell: 1, acquisition: 2, geography: 3, dataset_diff: 4, evidence: 10 };
   const orderedSections = [...response.sections].sort((a, b) => (priority[a.kind] ?? 5) - (priority[b.kind] ?? 5));
   const deferredEvidence: HTMLElement[] = [];
   for (const section of orderedSections) {
@@ -168,9 +198,9 @@ function renderResponse(
   const sectionsNav = element("nav", "detail-directory");
   sectionsNav.setAttribute("aria-label", "词条章节");
   const jumpLabels: Record<string, string> = {
-    overview: "说明", equipment: "装备效果", weapon: "武器数值", armor: "防具数值", spell: "法术需求",
+    starting_class: "职业属性与导引", overview: "说明", equipment: "装备效果", weapon: "武器数值", armor: "防具数值", spell: "法术需求",
     skill: "战技", enemy: "敌人数值", drops: "掉落", acquisition: "获取", geography: "地点",
-    biography: "人物资料", questline: "支线", dialogue_archive: "人物对白", evidence: "来源",
+    dataset_diff: "差异对照", biography: "人物资料", questline: "支线", dialogue_archive: "人物对白", evidence: "来源",
   };
   for (const section of sections.children) {
     if (!(section instanceof HTMLElement)) continue;
@@ -371,6 +401,35 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         if (!revealQuestStage(container, anchor)) document.getElementById(anchor)?.scrollIntoView({ block: "start" });
       }
       restoringQuest = false;
+      const guideKey = `classGuideState:${options.api.datasetId ?? "eldenring"}:${options.entityId}`;
+      const guideDisclosures = [...container.querySelectorAll<HTMLDetailsElement>(".class-guide-disclosure")];
+      if (guideDisclosures.length && typeof sessionStorage !== "undefined") {
+        try {
+          const raw = sessionStorage.getItem(guideKey);
+          if (raw) {
+            const saved = JSON.parse(raw) as { open?: string[]; scrollY?: number };
+            const openSet = new Set(saved.open ?? []);
+            for (const item of guideDisclosures) {
+              if (item.dataset.guideGroup && openSet.has(item.dataset.guideGroup)) item.open = true;
+            }
+            if (typeof saved.scrollY === "number" && saved.scrollY > 0) {
+              window.scrollTo?.(0, saved.scrollY);
+            }
+          }
+        } catch { /* Ignore storage errors in restricted contexts. */ }
+        const persistGuide = (): void => {
+          try {
+            const open = guideDisclosures
+              .filter((item) => item.open && item.dataset.guideGroup)
+              .map((item) => item.dataset.guideGroup!);
+            sessionStorage.setItem(guideKey, JSON.stringify({ open, scrollY: window.scrollY }));
+          } catch { /* Ignore storage errors. */ }
+        };
+        for (const item of guideDisclosures) item.addEventListener("toggle", persistGuide);
+        for (const link of container.querySelectorAll<HTMLAnchorElement>(".class-guide-link")) {
+          link.addEventListener("click", persistGuide);
+        }
+      }
       const widgetDisposers: (() => void)[] = [];
       const feedbackRoot = element("div");
       container.querySelector(".detail-sections")?.append(feedbackRoot);

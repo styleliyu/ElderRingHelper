@@ -326,6 +326,17 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         ):
             yield row[0], (json.loads(row[1]).get("data") or {}).get("links", [])
 
+    def iter_catalog_mod_diff(self):
+        if self.public_only or not self._table_exists("entry_enrichments"):
+            return
+        for row in self._connection.execute(
+            "SELECT entity_id, json_extract(section_json, '$.data.status') FROM entry_enrichments "
+            "WHERE build_id=? AND visibility='local_only' AND kind='dataset_diff' ORDER BY entity_id",
+            (self.build_id,),
+        ):
+            if row[1]:
+                yield row[0], str(row[1])
+
     def iter_catalog_armor_slots(self):
         if self.public_only:
             return

@@ -19,6 +19,7 @@ export const ENTITY_TYPES = [
   ["ash_of_war", "战灰"],
   ["spirit_ash", "骨灰"],
   ["skill", "战技"],
+  ["class", "职业"],
 ] as const;
 
 export type ContentScope = "all" | "base" | "dlc";
@@ -103,6 +104,10 @@ export function parseSearchState(params: URLSearchParams): SearchState {
     if (values.length) catalogFilters[key] = values;
   }
   if (params.get("effect_match") === "all") catalogFilters.effect_match = "all";
+  const modDiff = params.get("mod_diff");
+  if (modDiff && ["changed", "added", "modified", "unchanged", "partial"].includes(modDiff)) {
+    catalogFilters.mod_diff = modDiff as NonNullable<SearchState["catalogFilters"]>["mod_diff"];
+  }
   return {
     query: params.get("q")?.trim() ?? "",
     entityTypes,
@@ -145,6 +150,9 @@ export function serializeSearchState(state: SearchState): URLSearchParams {
   for (const value of state.ignoredConditions ?? []) params.append("ignore", value);
   for (const key of CATALOG_FILTER_KEYS) for (const value of [...new Set(state.catalogFilters?.[key] ?? [])].sort()) params.append(key, value);
   if (state.catalogFilters?.effect_match === "all") params.set("effect_match", "all");
+  if (state.catalogFilters?.mod_diff && state.catalogFilters.mod_diff !== "all") {
+    params.set("mod_diff", state.catalogFilters.mod_diff);
+  }
   if (state.offset) params.set("offset", String(state.offset));
   return params;
 }

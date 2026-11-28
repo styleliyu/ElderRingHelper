@@ -142,6 +142,78 @@ def test_mod_affinities_need_consistent_origins_matching_type_and_actual_modifie
     assert affinity_groups(read_param(tmp_path/"decoded/regulation-bin","EquipParamWeapon"),names,[])["1000100"]==( "1000000","龙人")
 
 
+def test_mod_affinities_fold_parenthetical_and_english_renamed_base_variants_only(tmp_path):
+    defaults = {"originEquipWep": -1, "originEquipWep1": -1, "wepType": 5, "gemMountType": 2, "disableGemAttr": 0}
+    param_file(tmp_path, "EquipParamWeapon", defaults, [
+        {"id": 3180000, "originEquipWep": 3180000},
+        {"id": 3181500, "originEquipWep": 3180000, "originEquipWep1": 3180000},
+        {"id": 66530000, "originEquipWep": 66530000, "wepType": 55},
+        {"id": 66530100, "originEquipWep": 66530000, "originEquipWep1": 66530000, "wepType": 55},
+        {"id": 66530200, "originEquipWep": 66530000, "originEquipWep1": 66530000, "wepType": 55},
+        {"id": 66570000, "originEquipWep": 66530000, "originEquipWep1": 66530000, "wepType": 55},
+        {"id": 1200000, "originEquipWep": 1200000, "wepType": 1},
+        {"id": 1205000, "originEquipWep": 1205000, "wepType": 1},
+    ])
+    names_zh = {
+        "3180000": "大剑",
+        "3181500": "大剑（狩猎神祇）",
+        "66530000": "鹰之刃",
+        "66530100": "厚重芦苇大刀",
+        "66530200": "锋利芦苇大刀",
+        "66570000": "鹰之刃",
+        "1200000": "王子之刃",
+        "1205000": "王子之刃",
+    }
+    names_en = {
+        "3180000": "Claymore",
+        "3181500": "Godslayer Claymore",
+        "66530000": "Reed Great Katana",
+        "66530100": "Heavy Reed Great Katana",
+        "66530200": "Keen Reed Great Katana",
+        "66570000": "Eagle's Edge",
+        "1200000": "Blades of the Prince",
+        "1205000": "Blades of the Prince",
+    }
+    issues: list[dict] = []
+    grouped = affinity_groups(
+        read_param(tmp_path / "decoded/regulation-bin", "EquipParamWeapon"),
+        names_zh,
+        issues,
+        names_en=names_en,
+    )
+    assert not issues
+    assert grouped["3180000"] == ("3180000", "standard")
+    assert grouped["3181500"] == ("3180000", "狩猎神祇")
+    assert grouped["66530000"] == ("66530000", "standard")
+    assert grouped["66530100"] == ("66530000", "厚重")
+    assert grouped["66530200"] == ("66530000", "锋利")
+    assert "66570000" not in grouped
+    assert "1205000" not in grouped
+
+
+def test_orphan_weapon_affinity_text_without_param_row_is_filtered_and_recorded(tmp_path):
+    from elden_rag.ingest.convergence import normalize
+    root = source_tree(tmp_path / "source")
+    text_file(root, "WeaponName", [
+        (1000000, "晨星剑"),
+        (1000300, "优质晨星剑"),
+        (2000000, "无参数底武器"),
+        (2000300, "优质无参数底武器"),
+    ])
+    output = tmp_path / "candidate"
+    normalize(root, output)
+    rows = {
+        row["entity_id"]: row
+        for row in map(json.loads, (output / "data/p0/entities.jsonl").read_text(encoding="utf-8").splitlines())
+    }
+    assert "er:weapon:1000000" in rows
+    assert "er:weapon:2000000" in rows
+    assert "er:weapon:1000300" not in rows
+    assert "er:weapon:2000300" not in rows
+    report = json.loads((output / "normalization-report.json").read_text(encoding="utf-8"))
+    assert report["issues_by_kind"]["orphan_weapon_affinity_text"] == 2
+
+
 def test_exchange_requires_complete_material_references_and_own_remembrance_text(tmp_path):
     source_tree(tmp_path)
     param_file(tmp_path, 'ShopLineupParam', {'equipType': 0, 'equipId': 1, 'setNum': 1, 'sellQuantity': -1, 'costType': 1, 'mtrlId': 50}, [{'id': 10}, {'id': 11, 'mtrlId': 51}])
@@ -178,11 +250,24 @@ def test_normalization_binds_npc_sources_and_affinity_identity_without_inventing
     assert rows["er:weapon:1000000"]["identity_primary"]
     assert rows["er:weapon:1000100"]["form_id"]=="affinity:龙人"
     assert rows["er:weapon:1000100"]["identity_id"]==rows["er:weapon:1000000"]["identity_id"]
+    assert rows["er:weapon:1000100"]["evidence_document_ids"] == []
+    docs = [json.loads(line) for line in (tmp_path/"candidate/data/normalized/documents.jsonl").read_text(encoding="utf8").splitlines()]
+    assert not any(doc["id"].startswith("convergence:entry:weapon:1000100:") for doc in docs)
+    assert any(doc["id"].startswith("convergence:entry:weapon:1000000:") for doc in docs)
     with DetailReadOnlyRepository.open_current(tmp_path/"candidate/detail") as repository:
         catalog=CatalogService(repository)
         try:
             listing=catalog.browse(CatalogQuery(query="匕首"))
             assert listing["total"]==1 and listing["items"][0]["id"]=="er:weapon:1000000"
+            alias_listing=catalog.browse(CatalogQuery(query="龙人匕首"))
+            assert alias_listing["total"]==1 and alias_listing["items"][0]["id"]=="er:weapon:1000000"
+            from elden_rag.retrieval.base import SearchRequest
+            search_result = SearchService(repository).search(SearchRequest(query="龙人匕首"))
+            assert any(
+                item.entity_id in {"er:weapon:1000000", "er:weapon:1000100"}
+                for group in search_result.groups
+                for item in group.results
+            )
             detail=EntryDetailService(SearchService(repository)).get_detail("er:weapon:1000100")
             assert detail.entry.entity_id=="er:weapon:1000100"
             assert detail.weapon_affinities.canonical_entity_id=="er:weapon:1000000"
