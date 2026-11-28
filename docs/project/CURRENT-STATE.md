@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新至 2026-11-28。最近一次完整核验并上线的生产版本为 **v0.2.4**（`9600cb3`），已在 [ElderRingHelper](https://rag.still-fantasy.com/ui/) 启用。历史版本见 [v0.2.3 版本记录](../archive/releases/v0.2.3/EXECUTION.md) 与 [UI 升级记录](../archive/releases/2026-11-25-ui/EXECUTION.md)。
+更新至 2026-11-28。最近一次完整核验并上线的生产版本为 **v0.2.4**（`9600cb3`），已在 [ElderRingHelper](https://rag.still-fantasy.com/ui/) 启用。本版归档见 [v0.2.4 计划与设计](../archive/releases/v0.2.4/PLAN.md)与[v0.2.4 交付记录](../archive/releases/v0.2.4/EXECUTION.md)；历史版本见 [v0.2.3 版本记录](../archive/releases/v0.2.3/EXECUTION.md)与[UI 升级记录](../archive/releases/2026-11-25-ui/EXECUTION.md)。
 
 ## 当前交付
 
