@@ -161,7 +161,7 @@ jobs:
             echo "DEPLOY_KNOWN_HOSTS_FILE=$known_hosts_file"
           } >> "$GITHUB_ENV"
 
-      - name: Build source artifact image
+      - name: Build and pack the source release
         env:
           TARGET_SHA: ${{ github.sha }}
         run: |
@@ -169,11 +169,13 @@ jobs:
           image="elden-rag:source-$TARGET_SHA"
           archive_file="$RUNNER_TEMP/elder-rag-source-$TARGET_SHA.tar.gz"
           docker build --build-arg "GIT_REVISION=$TARGET_SHA" --tag "$image" .
-          docker save "$image" | gzip > "$archive_file"
+          PYTHONPATH=scripts python3 -c 'import sys; from deploy_source import pack_source_bundle; pack_source_bundle(*sys.argv[1:])' \
+            "$image" "$TARGET_SHA" "$archive_file"
           test -s "$archive_file"
+          du -h "$archive_file"
           echo "DEPLOY_ARCHIVE=$archive_file" >> "$GITHUB_ENV"
 
-      - name: Upload image and private-runtime deployment helpers
+      - name: Upload source bundle and private-runtime deployment helpers
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
@@ -207,7 +209,7 @@ jobs:
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "python3 -B '$incoming/deploy_source.py' --image-archive '$incoming/elder-rag-source-$TARGET_SHA.tar.gz' --revision '$TARGET_SHA' --workdir '$DEPLOY_PATH'"
+            "python3 -B '$incoming/deploy_source.py' --source-bundle '$incoming/elder-rag-source-$TARGET_SHA.tar.gz' --revision '$TARGET_SHA' --workdir '$DEPLOY_PATH'"
           ssh -i "$DEPLOY_KEY_FILE" -p "$deploy_port" \
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$DEPLOY_KNOWN_HOSTS_FILE" \

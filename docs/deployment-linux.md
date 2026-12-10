@@ -121,6 +121,8 @@ Get-Content "$HOME\.ssh\elder-rag-actions.pub" |
 
 `DEPLOY_KNOWN_HOSTS` 是必须项，Action 会启用严格主机密钥校验，避免 runner 被错误服务器劫持。不要直接把 `ssh-keyscan` 的输出当作安全证明，先在可信终端核对服务器 SSH 指纹。
 
+Action 在 runner 构建源码镜像，从中提取应用源码、编译后的前端文件和 Python 运行时签名，再上传压缩包。服务器先核对提交号和现有运行时签名，然后复用已上线的运行镜像和数据挂载构建源码层。
+
 配置完成后，向 `main` 推送一次提交，或在 GitHub 的 **Actions → Verify and deploy → Run workflow** 手动执行。Action 不会修改 Nginx、证书、域名或服务器上的 `data/`、`artifacts/`；它只更新应用代码和 Docker 容器。
 
 如果服务器上的部署目录不是 `/opt/elder-rag`，请先修改 workflow 顶部的 `DEPLOY_PATH`。服务器不需要能访问 GitHub，也不需要 Git checkout；Action 通过 SSH 上传本次提交的镜像。部署用户需要有该目录和私有发布目录的读写权限，并能执行 `docker load` 和 `docker compose`。前提是已有健康运行的私有组合，且部署目录 `.env` 有唯一显式 `COMPOSE_FILE`；它不负责第一次创建站点。

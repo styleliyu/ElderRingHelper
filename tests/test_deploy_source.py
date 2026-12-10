@@ -138,6 +138,45 @@ def test_source_layer_uses_artifact_code_and_existing_runtime_without_touching_p
     assert ('docker', 'rm', 'source-container') in calls
 
 
+def test_source_bundle_transfers_only_application_and_preserves_runtime_check(tmp_path, monkeypatch):
+    revision = 'a' * 40
+    bundle = tmp_path / 'source.tar.gz'
+    releases = tmp_path / 'releases'
+    signature = {'python': '3.11', 'packages': {'numpy': '1.0'}}
+
+    def copy_sources(image, context):
+        assert image == 'runner-artifact'
+        for name, contents in (
+            ('src/elden_rag/interfaces/cli.py', 'app source'),
+            ('dist/index.html', 'frontend'),
+            ('private.txt', 'must not be packaged'),
+        ):
+            target = context / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(contents, encoding='utf-8')
+
+    def build(context, runtime, target_revision):
+        assert runtime == 'accepted-runtime'
+        assert target_revision == revision
+        assert {entry.name for entry in context.iterdir()} == {'src', 'dist'}
+        assert (context / 'src/elden_rag/interfaces/cli.py').read_text(encoding='utf-8') == 'app source'
+        assert (context / 'dist/index.html').read_text(encoding='utf-8') == 'frontend'
+        return 'sha256:layer'
+
+    monkeypatch.setattr(deploy_source, 'copy_artifact_sources', copy_sources)
+    monkeypatch.setattr(deploy_source, 'runtime_signature', lambda image: signature)
+    monkeypatch.setattr(deploy_source, 'build_source_layer', build)
+
+    deploy_source.pack_source_bundle('runner-artifact', revision, bundle)
+    with pytest.raises(ValueError, match='revision differs'):
+        deploy_source.source_bundle_layer(releases, bundle, 'accepted-runtime', 'b' * 40)
+    assert deploy_source.source_bundle_layer(releases, bundle, 'accepted-runtime', revision) == 'sha256:layer'
+
+    monkeypatch.setattr(deploy_source, 'runtime_signature', lambda image: {'python': '3.12', 'packages': {}})
+    with pytest.raises(ValueError, match='separate runtime upgrade'):
+        deploy_source.source_bundle_layer(releases, bundle, 'accepted-runtime', revision)
+
+
 def test_startup_wait_checks_http_without_launching_docker_for_each_request(monkeypatch):
     elapsed = [0.0]
     monkeypatch.setattr(deploy_source.time, 'monotonic', lambda: elapsed[0])

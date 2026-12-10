@@ -3,10 +3,11 @@ import argparse
 import datetime
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -76,12 +77,70 @@ def source_layer(root, artifact_image, runtime_image, revision):
         raise ValueError("Runtime dependencies changed; a separate runtime upgrade is required")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     context = Path(tempfile.mkdtemp(prefix="source-layer-" + revision[:12] + "-", dir=str(root)))
+    copy_artifact_sources(artifact_image, context)
+    return build_source_layer(context, runtime_image, revision)
+
+
+def copy_artifact_sources(artifact_image, context):
     source = state.command("docker", "create", artifact_image)
     try:
         state.command("docker", "cp", source + ":/app/src", str(context / "src"))
         state.command("docker", "cp", source + ":/app/web/dist", str(context / "dist"))
     finally:
         state.command("docker", "rm", source)
+
+
+def pack_source_bundle(artifact_image, revision, destination):
+    with tempfile.TemporaryDirectory(prefix="elder-rag-source-") as directory:
+        context = Path(directory)
+        copy_artifact_sources(artifact_image, context)
+        manifest = {"revision": revision, "runtime": runtime_signature(artifact_image)}
+        (context / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with tarfile.open(str(destination), "w:gz") as archive:
+            for name in ("manifest.json", "src", "dist"):
+                archive.add(str(context / name), arcname=name)
+
+
+def source_bundle_layer(root, bundle, runtime_image, revision):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="source-bundle-") as directory:
+        staging = Path(directory)
+        with tarfile.open(str(bundle), "r:gz") as archive:
+            members = archive.getmembers()
+            names = set()
+            for member in members:
+                relative = PurePosixPath(member.name)
+                if (
+                    not relative.parts or relative.is_absolute() or ".." in relative.parts
+                    or "\\" in member.name or ":" in member.name or relative in names
+                    or relative.parts[0] not in ("manifest.json", "src", "dist")
+                    or (relative.parts[0] == "manifest.json" and (len(relative.parts) != 1 or not member.isfile()))
+                    or not (member.isfile() or member.isdir())
+                ):
+                    raise ValueError("Unexpected path or file type in source bundle")
+                names.add(relative)
+            manifest_stream = archive.extractfile("manifest.json")
+            with manifest_stream:
+                manifest = json.load(manifest_stream)
+            if manifest["revision"] != revision:
+                raise ValueError("Source bundle revision differs from the requested source commit")
+            if manifest["runtime"] != runtime_signature(runtime_image):
+                raise ValueError("Runtime dependencies changed; a separate runtime upgrade is required")
+            for member in members:
+                destination = staging.joinpath(*PurePosixPath(member.name).parts)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if member.isdir():
+                    destination.mkdir(exist_ok=True)
+                else:
+                    with archive.extractfile(member) as source, destination.open("xb") as target:
+                        shutil.copyfileobj(source, target)
+        context = Path(tempfile.mkdtemp(prefix="source-layer-" + revision[:12] + "-", dir=str(root)))
+        for name in ("src", "dist"):
+            shutil.move(str(staging / name), str(context / name))
+    return build_source_layer(context, runtime_image, revision)
+
+
+def build_source_layer(context, runtime_image, revision):
     if not (context / "src/elden_rag/interfaces/cli.py").is_file() or not (context / "dist/index.html").is_file():
         raise ValueError("Source image does not contain the application and built Web assets")
     base = "elden-rag:runtime-" + runtime_image.split(":")[-1][:12]
@@ -236,6 +295,7 @@ def main():
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--image-archive", type=Path)
     choice.add_argument("--image")
+    choice.add_argument("--source-bundle", type=Path)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--root", type=Path, default=Path("/opt/elder-rag-private/releases"))
     parser.add_argument("--workdir", type=Path, default=Path("/opt/elder-rag"))
@@ -247,16 +307,22 @@ def main():
     if args.image_archive:
         image = "elden-rag:source-" + args.revision
         subprocess.check_call(["docker", "load", "--input", str(args.image_archive)])
-    metadata = json.loads(state.command("docker", "image", "inspect", image))[0]
-    if metadata["Config"].get("Labels", {}).get("org.opencontainers.image.revision") != args.revision:
-        raise ValueError("Image revision differs from the requested source commit")
+    artifact = None
+    if image:
+        metadata = json.loads(state.command("docker", "image", "inspect", image))[0]
+        if metadata["Config"].get("Labels", {}).get("org.opencontainers.image.revision") != args.revision:
+            raise ValueError("Image revision differs from the requested source commit")
+        artifact = metadata["Id"]
     os.chdir(str(args.workdir.resolve()))
     current = current_container(["docker", "compose"])
     if current["State"].get("Health", {}).get("Status") != "healthy":
         raise ValueError("The accepted runtime must be healthy before a source release")
-    image = source_layer(args.root.resolve(), metadata["Id"], current["Image"], args.revision)
+    if args.source_bundle:
+        image = source_bundle_layer(args.root.resolve(), args.source_bundle, current["Image"], args.revision)
+    else:
+        image = source_layer(args.root.resolve(), artifact, current["Image"], args.revision)
     print(json.dumps(activate(args.root.resolve(), args.workdir.resolve(), image, args.revision,
-                             source_artifact=metadata["Id"], runtime_base=current["Image"])))
+                             source_artifact=artifact, runtime_base=current["Image"])))
 
 
 if __name__ == "__main__":
