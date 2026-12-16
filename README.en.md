@@ -72,20 +72,6 @@ See [docs/guides/MCP.md](docs/guides/MCP.md) for full configuration and transpor
 
 ---
 
-## 📊 Verified Benchmarks & Honest Boundaries
-
-All numbers below are tied to frozen evaluation splits or versioned release records in this repository:
-
-| Evaluation Suite | Scope | Verified Result | Reference |
-|---|---|---|---|
-| **P1 Frozen Retrieval Gate** | 64 frozen acceptance queries (8 strata) | Name Recall@5 **100%** · Overall Recall@20 **98.31%** · Macro MRR **0.9718** · warm p95 **51.53 ms** | [P3-FINAL.md](docs/evaluation/P3-FINAL.md) |
-| **P3 Citation & Grounding Gate** | 64 offline deterministic cases (conflict / insufficient / forged citations) | Citation coverage **100%** · Unsupported claims **0** · Failures **0/64** | [P3-FINAL.md](docs/evaluation/P3-FINAL.md) |
-| **v0.2.3–v0.2.6 Regression** | 100 dev queries + 20 Base/Convergence acceptance queries | 100-query Recall@5 **100%** / MRR **0.9395** (91/100 rank-1); v0.2.6 fixed colloquial stamina/guard-break & fabricated-item false positives | [v0.2.3](docs/archive/releases/v0.2.3/EXECUTION.md) · [CURRENT-STATE.md](docs/project/CURRENT-STATE.md) |
-
-> **Honest Scope**: Offline gates verify retrieval recall, evidence integrity, and citation-audit contracts; live human grading of hosted commercial LLMs is intentionally deferred while focusing on the retrieval & evidence foundation. Some acquisition routes, boss/enemy scaling multipliers, and non-weapon cross-dataset diffs (`boss`/`npc`/`creature`) remain explicitly tracked in [BACKLOG.md](docs/project/BACKLOG.md).
-
----
-
 ## 🏗️ Architecture
 
 ```text
