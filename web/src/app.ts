@@ -215,10 +215,15 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     }
     applyRouteRedirect(resolution, location, history);
     const route = resolution.route;
-    document.title = t(
-      `${routeTitle(route)} · 交界地手记`,
-      `${routeTitle(route)} · Lands Between Compendium`,
-    );
+    document.title = route.kind === "search"
+      ? t(
+        "交界地手记 · 艾尔登法环原版与法魂 Mod 中文资料库",
+        "Lands Between Compendium · Elden Ring & Convergence Mod",
+      )
+      : t(
+        `${routeTitle(route)} · 交界地手记`,
+        `${routeTitle(route)} · Lands Between Compendium`,
+      );
     root.replaceChildren();
 
     const shell = element("div", "app-shell");
@@ -277,9 +282,12 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const service = element("span", "service-chip", t("检查服务…", "Checking…"));
     service.dataset.status = "loading";
     const datasetHost = element("div", "dataset-selector-host");
-    const langToggle = element("button", "auxiliary-button lang-toggle", getLocale() === "en" ? "中文" : "EN");
+    const langToggle = element("button", "lang-toggle");
     langToggle.type = "button";
-    langToggle.setAttribute("aria-label", getLocale() === "en" ? "切换到中文" : "Switch to English");
+    const zhTag = element("span", getLocale() === "zh" ? "lang-toggle__opt lang-toggle__opt--active" : "lang-toggle__opt", "中");
+    const enTag = element("span", getLocale() === "en" ? "lang-toggle__opt lang-toggle__opt--active" : "lang-toggle__opt", "EN");
+    langToggle.append(zhTag, enTag);
+    langToggle.setAttribute("aria-label", getLocale() === "en" ? "Switch language to Chinese" : "切换语言为 English");
     langToggle.onclick = () => switchLocale(getLocale() === "en" ? "zh" : "en");
     const menu = element("details", "header-menu");
     const tools = element("nav", "auxiliary-tools");

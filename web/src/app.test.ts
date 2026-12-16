@@ -268,13 +268,14 @@ describe("application shell", () => {
     const dispose = createApp(root, { api });
     await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")?.textContent).toBe("暗月大剑"));
     const langToggle = root.querySelector<HTMLButtonElement>(".lang-toggle")!;
-    expect(langToggle.textContent).toBe("EN");
+    expect(langToggle.querySelector(".lang-toggle__opt--active")?.textContent).toBe("中");
     langToggle.click();
     expect(window.location.search).toContain("lang=en");
     expect(document.documentElement.lang).toBe("en");
+    expect(root.querySelector(".lang-toggle__opt--active")?.textContent).toBe("EN");
     expect(root.querySelector(".brand")?.textContent).toContain("Lands Between");
     await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")?.textContent).toBe("Dark Moon Greatsword"));
-    expect(root.querySelector(".entry-name-en")?.textContent).toBe("暗月大剑");
+    expect(root.querySelector(".entry-name-en")).toBeNull();
     // Reset back to Chinese so later tests start cleanly.
     root.querySelector<HTMLButtonElement>(".lang-toggle")!.click();
     expect(document.documentElement.lang).toBe("zh-CN");

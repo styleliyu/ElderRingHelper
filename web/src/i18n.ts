@@ -50,7 +50,7 @@ export function displayEntryNames(
   const zh = nameZh?.trim() || "";
   const en = nameEn?.trim() || "";
   if (activeLocale === "en") {
-    if (en) return { primary: en, secondary: zh && zh !== en ? zh : null };
+    if (en) return { primary: en, secondary: null };
     return { primary: zh || "Untitled Entry", secondary: null };
   }
   if (zh) return { primary: zh, secondary: en && en !== zh ? en : null };

@@ -2,46 +2,38 @@
 
 # ⚔️ ElderRingHelper · 交界地手记
 
-**面向《艾尔登法环》原版（含黄金树幽影 DLC）与《法魂 Mod》（The Convergence）的证据优先本地知识检索、跨库参数差异对照与只读 MCP 外挂引擎**
+**面向《艾尔登法环》原版（含黄金树幽影 DLC）与《法魂 Mod》（The Convergence）的中英双语资料检索站 & 大模型只读 MCP 外挂库**
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![FastAPI](https://img.shields.io/badge/FastAPI-REST%20%2B%20SSR-009688?logo=fastapi&logoColor=white)](src/elden_rag/interfaces/api.py)
-[![MCP Ready](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-6E40C9)](docs/guides/MCP.md)
-[![Vite + TypeScript](https://img.shields.io/badge/Web-Vite%20%2B%20TypeScript-646CFF?logo=vite&logoColor=white)](web/)
-[![Datasets](https://img.shields.io/badge/Datasets-Base%2BDLC%20(3%2C951)%20%7C%20Convergence%20(5%2C754)-C8A45D)](docs/project/CURRENT-STATE.md)
+[![MCP Ready](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-6E40C9)](docs/guides/MCP.md)
+[![Datasets](https://img.shields.io/badge/Datasets-原版%2BDLC%20(3%2C951)%20%7C%20法魂%20Mod%20(5%2C754)-C8A45D)](https://rag.still-fantasy.com/ui/)
 
 **简体中文** · [English](README.en.md)
 
-[在线体验（游戏原版）](https://rag.still-fantasy.com/ui/) · [在线体验（法魂 Mod）](https://rag.still-fantasy.com/ui/?dataset=convergence) · [SSR 词条目录](https://rag.still-fantasy.com/entries/) · [MCP 接入指南](docs/guides/MCP.md) · [评测口径](evals/README.md)
+[打开在线网站（游戏原版）](https://rag.still-fantasy.com/ui/) · [打开在线网站（法魂 Mod）](https://rag.still-fantasy.com/ui/?dataset=convergence) · [English Site](https://rag.still-fantasy.com/ui/?lang=en) · [MCP 接入说明](docs/guides/MCP.md)
 
 <br />
 
-<img src="docs/assets/showcase-dual-theme.png" alt="ElderRingHelper 双主题界面与跨库参数差异对照展示" width="100%" />
+<img src="docs/assets/showcase-dual-theme.png" alt="ElderRingHelper 双主题界面与原版/法魂差异对照" width="100%" />
 
-<sub>左上：游戏原版鎏金主题检索与目录 · 右上：原版词条高清图与结构化分区 · 左下：法魂 Mod 翡翠绿主题双向跳转 · 右下：原版 ↔ 法魂参数级逐项差异对照表</sub>
+<sub>原版鎏金主题检索与词条详情 · 法魂 Mod 翡翠绿主题与原版数值差异对照</sub>
 
 </div>
 
 ---
 
-## ✨ 为什么做 ElderRingHelper？
+## ✨ 核心特色
 
-常规 Wiki 只能按准确词名查找且鲜少覆盖中文大型 Mod；普通切片 RAG 塞给大模型又容易在**数值、同名装备、Mod 改动和虚构物品**上编造答案。**ElderRingHelper** 将解包参数、审核获取资料与混合检索引擎合为一体，既服务玩家查表，也作为大模型的**只读证据型外挂知识库**：
-
-| 核心能力 | 实际交付亮点 |
-|---|---|
-| **双库隔离与跨 Mod 参数 Diff** | 覆盖**原版 + DLC（3,951 条，含 12 职业与褪色者包）**与**法魂 Mod（5,754 条，含 27 职业）**；完成 8 张核心参数表跨库对比（**3,704 条 Mod 新增／改动**）、**907/907** 单件获取指南全绑定、**581/581** 职业导引全量可跳转。 |
-| **证据优先检索与防幻觉** | 范围前置 + 精确匹配 + 结构化数值／排除条件 + FTS5 BM25 + 可选 NumPy mmap ONNX 向量 RRF；严格区分「数值为 0」与「资料缺失」，虚构词条直接拒答，问答层带 `EvidenceBundle` 逐条引用审计与安全降级。 |
-| **大模型只读 MCP 外挂** | 原生提供 `stdio` 与 Streamable HTTP（`/mcp`）两种传输，统一暴露 **6 个只读工具**与 **2 类 JSON/Schema 资源**，内置 **64 KiB 输出预算**、只读隔离与异常脱敏，可直接接入 Claude Desktop、Cursor、Cherry Studio 等客户端。 |
-| **双主题前端 + GEO 友好 SSR** | Vite + TypeScript 交互前端（原版鎏金／法魂翡翠绿 Design Tokens、武器对比、收藏、百科支线），同时由 FastAPI 提供无 JS 可直抓的 `/entries/`、`/datasets/convergence/entries/` 干净 URL 与动态 `/sitemap.xml`、`/llms.txt`。 |
+- **原版 + 法魂 Mod 双资料库与数值对照**：完整收录原版 + 黄金树幽影 DLC（3,951 条，含 12 初始职业与褪色者包）及法魂 Mod（5,754 条，含 27 职业与 907 条单件获取指南），支持一键切换鎏金／翡翠绿双主题，直接查看 **3,704 条 Mod 新增与参数改动**。
+- **不用记全名，按描述与条件精准查表**：支持中英文关键词、口语效果描述、分类范围与数值条件组合筛选；支持同名装备区分、武器强化数值对比、本地收藏与随机词条探索。
+- **中英双语界面**：网站顶栏支持一键切换中文／English，英文模式下自动优先展示英文词条名，方便海内外玩家查阅。
+- **支持作为大模型只读外挂库（MCP）**：原生提供只读 MCP 服务（`stdio` / Streamable HTTP），可直接挂给 Claude Desktop、Cursor 等 AI 客户端查真实数值、获取方式、配方与 Mod 差异，显著减少大模型胡编。
 
 ---
 
-## 🔌 3 步给大模型挂上只读 MCP
+## 🔌 接入大模型（MCP）
 
-同时支持 **本地子进程（`stdio`）** 与 **Streamable HTTP（`http://127.0.0.1:8000/mcp`）**。
-
-### Claude Desktop / Cursor / MCP 客户端配置（`stdio`）
+支持本地 `stdio` 与 Streamable HTTP（`http://127.0.0.1:8000/mcp`）。以 Claude Desktop / Cursor 为例：
 
 ```json
 {
@@ -55,46 +47,13 @@
 }
 ```
 
-### 暴露的只读工具与资源
-
-- **6 个工具**：`search_knowledge`（范围与条件检索）、`get_entry_detail`（结构化数值／获取／跨库差异详情）、`get_entry_graph`（词条关系图谱）、`get_crafting_links`（制作配方与材料链路）、`answer_question`（带引用审计的证据问答）、`get_service_status`（健康与构建诊断）
-- **2 类资源**：`eldenring://entries/{entity_id}`（实体详情 JSON）与 `eldenring://schema/entry-detail`（JSON Schema）
-
-完整接入参数与安全约束见 [MCP 手册](docs/guides/MCP.md)。
-
----
-
-## 🏗️ 架构与目录
-
-```text
-Web / REST / CLI / MCP (stdio & HTTP)
-        │
-        ▼
-  KnowledgeFacade  ───► CatalogService（全量目录分页 & 范围谓词）
-        │          ───► SearchService（精确 + 结构化条件 + FTS5 BM25 + 可选 ONNX 向量 RRF）
-        │          ───► EntryDetailService / RelationGraph / Crafting
-        │          ───► AnswerService（EvidenceBundle 预算 + 引用审计 + 安全降级）
-        ▼
-  只读 SQLite 投影（检索库 + 详情库 v2）+ 可选 NumPy mmap 向量 sidecar + 静态 WebP 图集
-```
-
-```text
-src/elden_rag/   domain、ingest、storage、retrieval、application、answering、interfaces、evaluation
-web/             Vite + TypeScript 双主题前端
-scripts/         数据构建、来源处理、部署与恢复工具
-config/          数据映射、查询与排序规则、运行配置
-schemas/         数据、评测和回答 JSON Schema 契约
-tests/           自动化测试（含契约、MCP、SSR/SEO 与回滚演练）
-evals/           分层 dev / acceptance 黄金评测集与冻结计划
-deploy/          Docker Compose 覆盖配置与 Nginx 反向代理
-docs/            项目总览、当前状态、运维手册与版本归档
-```
+提供 6 个只读工具：`search_knowledge`（检索）、`get_entry_detail`（词条详情与 Mod 差异）、`get_entry_graph`（关联图谱）、`get_crafting_links`（制作配方）、`answer_question`（证据问答）、`get_service_status`（服务状态）。详情见 [MCP 接入说明](docs/guides/MCP.md)。
 
 ---
 
 ## 本地运行
 
-需要 **Python 3.11**（`uv`）与 **Node.js**（版本要求见 `web/package.json`）。完整运行需要本地游戏数据与已构建的检索／详情索引；克隆代码和安装依赖不会自动包含受版权保护的游戏原文或索引文件。
+需要 Python 3.11（`uv`）与 Node.js。本仓库开源程序与前端代码，不包含游戏原始文本与已构建索引，需自行准备本地数据目录：
 
 ```powershell
 uv sync
@@ -104,33 +63,20 @@ $env:ELDEN_RAG_DATA_ROOT = (Resolve-Path .\data).Path
 uv run elden-rag serve --config config/rag/local-full.toml --host 127.0.0.1 --port 8000
 ```
 
-- 交互 Web 入口：`http://127.0.0.1:8000/ui/`
-- 无 JS 干净词条目录：`http://127.0.0.1:8000/entries/` · `http://127.0.0.1:8000/sitemap.xml`
-- 只读 MCP 端点：`http://127.0.0.1:8000/mcp`
-
-本地构建与验证命令：
-
-```powershell
-uv run elden-rag --help
-uv run pytest -q
-npm --prefix web run verify
-```
+启动后访问 `http://127.0.0.1:8000/ui/`（MCP 端点为 `http://127.0.0.1:8000/mcp`）。
 
 ---
 
-## 🗺️ 后续路线图（多数据源生态）
+## 🗺️ 后续计划
 
-- [x] 原版 + 黄金树幽影 DLC + 褪色者包双库检索与详情
-- [x] 法魂 Mod（The Convergence）独立数据集、双主题与 8 表跨库参数 Diff
-- [x] 只读 MCP（stdio / HTTP）、SSR 干净词条页、动态 Sitemap 与 `llms.txt`
-- [ ] **更多大型同源 Mod 接入**（如 *Elden Ring Reforged* 重铸 Mod，复用现有跨库参数 Diff 管线实现多 Mod 横向对比）
-- [ ] **《艾尔登法环：黑夜君临》（Nightreign）独立数据集**（独立 Schema 与遗物／角色机制适配）
-- [ ] **MCP 生态集成与公开轻量演示集**
+- [x] 原版 + 黄金树幽影 DLC + 褪色者包完整目录与详情
+- [x] 法魂 Mod（The Convergence）独立资料库、双主题与原版数值差异对照
+- [x] 网站中英双语切换与只读 MCP 接入
+- [ ] 收录更多热门大型 Mod（如 *Elden Ring Reforged* 重铸 Mod），实现多 Mod 横向对比
+- [ ] 收录《艾尔登法环：黑夜君临》（*Elden Ring: Nightreign*）独立资料库
 
 ---
 
-## 📄 文档、数据来源与合规边界
+## 📄 说明
 
-- 核心导航：[项目总指导](docs/PROJECT.md) · [文档索引](docs/README.md) · [当前状态](docs/project/CURRENT-STATE.md) · [系统架构](docs/architecture/OVERVIEW.md) · [服务器与部署](docs/deployment-linux.md) · [历史档案](docs/archive/README.md)
-- 专题手册：[数据模型](docs/guides/DATA-MODEL.md) · [详情构建](docs/guides/DETAIL-BUILD.md) · [Web 手册](docs/guides/WEB.md) · [MCP 手册](docs/guides/MCP.md)
-- **版权与隐私边界**：本仓库仅开源检索／详情／对比／MCP 工程代码与公开契约，**不重新分发**专有游戏文本转储、原始参数文件、私有模型权重、用户反馈与密钥。`ELDEN_RAG_DATA_ROOT` 显式指向本地受控目录，合成夹具仅用于离线自动化测试。
+本仓库仅包含检索服务、数据处理管线、Web 界面与 MCP 接入代码，不分发任何受版权保护的游戏原文、原始参数文件、模型权重或密钥。

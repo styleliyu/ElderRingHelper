@@ -266,7 +266,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   results.setAttribute("aria-live", "polite");
   workspace.append(form, results);
   container.replaceChildren(workspace);
-  const filterToggle = element("button", "filter-orb", "筛选");
+  const filterToggle = element("button", "filter-orb", t("筛选", "Filters"));
   filterToggle.type = "button";
   filterToggle.setAttribute("aria-controls", "search-filter-panel");
   filterToggle.setAttribute("aria-expanded", "false");
@@ -275,7 +275,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   const selectedFilters = form.querySelector(".selected-filters")!;
   const updateFilterCount = (): void => {
     const count = selectedFilters.childElementCount;
-    filterToggle.textContent = count ? `筛选 (${count})` : "筛选";
+    filterToggle.textContent = count ? `${t("筛选", "Filters")} (${count})` : t("筛选", "Filters");
   };
   const filterObserver = new MutationObserver(updateFilterCount);
   filterObserver.observe(selectedFilters, { childList: true });
@@ -384,7 +384,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     const sequence = ++requestSequence;
     results.setAttribute("aria-busy", "true");
     results.querySelector<HTMLButtonElement>(".pagination button")?.setAttribute("disabled", "");
-    if (!results.childElementCount) results.replaceChildren(createStatePanel({ kind: "loading", title: "正在检索", message: "正在查询词条资料。" }));
+    if (!results.childElementCount) results.replaceChildren(createStatePanel({ kind: "loading", title: t("正在检索", "Loading"), message: t("正在查询词条资料。", "Fetching entries…") }));
     try {
       if (!nextState.query) {
         if (!options.api.catalog) {
@@ -452,14 +452,14 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         renderResponse(results, response, nextPage, actions, nextState.query);
         if (!response.groups.length) {
           const next = element("div", "search-empty-actions");
-          const adjust = element("button", "button button--quiet", "调整筛选"); adjust.type = "button";
+          const adjust = element("button", "button button--quiet", t("调整筛选", "Adjust filters")); adjust.type = "button";
           adjust.onclick = () => {
             if (filterToggle.getClientRects().length) filterToggle.click();
             else filterPanel.querySelector<HTMLElement>('select, input:checked')?.focus();
           };
           next.append(adjust);
           if (selectedFilters.childElementCount > 0) {
-            const clearAll = element("button", "button button--secondary", "清除筛选重试");
+            const clearAll = element("button", "button button--secondary", t("清除筛选重试", "Clear filters & retry"));
             clearAll.type = "button";
             clearAll.onclick = () => {
               const relaxed = { ...parseSearchState(new URLSearchParams()), query: baseState.query };

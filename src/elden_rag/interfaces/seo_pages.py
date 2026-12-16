@@ -550,7 +550,7 @@ def _render_entry_html(
     name_zh = str(entry.get("name_zh") or entry.get("name_en") or entity_id)
     name_en = str(entry.get("name_en") or "")
     primary_name = name_en if (is_en and name_en) else name_zh
-    secondary_name = name_zh if (is_en and name_en and name_zh != name_en) else (name_en if (not is_en and name_en and name_en != name_zh) else "")
+    secondary_name = "" if (is_en and name_en) else (name_en if (not is_en and name_en and name_en != name_zh) else "")
     entity_type = entry.get("entity_type")
     type_label = _type_label(entity_type, lang)
     ds_label = _dataset_label(dataset_id, lang)
@@ -801,7 +801,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             name_zh = str(item.get("name") or eid)
             name_en = catalog.article_names_en.get(eid) or ""
             primary = name_en if (is_en and name_en) else name_zh
-            secondary = name_zh if (is_en and name_en and name_zh != name_en) else (name_en if (not is_en and name_en and name_en != name_zh) else "")
+            secondary = "" if (is_en and name_en) else (name_en if (not is_en and name_en and name_en != name_zh) else "")
             t_label = _type_label(item.get("entity_type"), active_lang)
             sub_span = f' <span class="muted">{_escape(secondary)}</span>' if secondary else ""
             rows_html.append(
