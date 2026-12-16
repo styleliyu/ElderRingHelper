@@ -617,6 +617,29 @@ def create_app(
             return RedirectResponse(url="/ui/", status_code=307)
 
     if ui_available:
+        for _public_name, _media_type in (
+            ("robots.txt", "text/plain; charset=utf-8"),
+            ("sitemap.xml", "application/xml; charset=utf-8"),
+            ("llms.txt", "text/plain; charset=utf-8"),
+        ):
+            _public_file = ui_dist_path / _public_name
+            if _public_file.is_file():
+
+                def _make_root_static_handler(
+                    target: Path, media_type: str
+                ):
+                    async def _serve_root_static() -> FileResponse:
+                        return FileResponse(target, media_type=media_type)
+
+                    return _serve_root_static
+
+                app.add_api_route(
+                    f"/{_public_name}",
+                    _make_root_static_handler(_public_file, _media_type),
+                    methods=["GET"],
+                    include_in_schema=False,
+                )
+
         app.mount(
             "/ui",
             StaticFiles(directory=ui_dist_path, html=True),
