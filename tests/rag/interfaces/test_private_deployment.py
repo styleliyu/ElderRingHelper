@@ -24,12 +24,15 @@ def test_private_compose_is_local_full_loopback_single_worker_and_read_only() ->
     assert "api_key" not in compose.casefold()
 
 
-def test_nginx_serves_https_without_basic_auth_and_marks_it_noindex() -> None:
+def test_nginx_serves_https_without_basic_auth_and_allows_indexing() -> None:
     nginx = _read("deploy/nginx/rag.still-fantasy.com.conf")
+    entry_images_nginx = _read("deploy/nginx/entry-images.location.conf")
 
     assert "listen 443 ssl" in nginx
     assert "auth_basic" not in nginx
-    assert 'add_header X-Robots-Tag "noindex, nofollow, noarchive" always;' in nginx
+    assert "X-Robots-Tag" not in nginx
+    assert "noindex" not in nginx
+    assert "X-Robots-Tag" not in entry_images_nginx
     assert "proxy_pass http://127.0.0.1:18081;" in nginx
     assert "return 301 https://$host$request_uri;" in nginx
     assert "location /v1" not in nginx
@@ -43,7 +46,7 @@ def test_image_and_ui_contain_no_private_data_or_shared_key_configuration() -> N
     assert "COPY data/" not in dockerfile
     assert "COPY artifacts/" not in dockerfile
     assert "PROVIDER_CREDENTIAL" not in dockerfile
-    assert 'name="robots" content="noindex, nofollow, noarchive"' in html
+    assert 'name="robots" content="index, follow"' in html
 
 
 def test_runbook_contains_security_rotation_session_clear_and_saved_runtime_restore() -> None:

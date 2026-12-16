@@ -163,6 +163,7 @@ def test_missing_ui_build_never_breaks_rest(
         "random_entry": True,
         "entry_feedback": False,
         "site_feedback": False,
+        "ui_answering": True,
     }
     assert str(tmp_path) not in diagnostics.text
 

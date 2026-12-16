@@ -30,6 +30,7 @@ services:
     environment:
       ELDEN_RAG_DATA_ROOT: /app/data
       FORWARDED_ALLOW_IPS: "127.0.0.1"
+      ELDEN_RAG_UI_ANSWERING_ENABLED: "${ELDEN_RAG_UI_ANSWERING_ENABLED:-false}"
     volumes:
       - ../config/rag:/app/config/rag:ro
       - "${ELDEN_RAG_ARTIFACTS_HOST_PATH:?set private RAG artifacts path}:/app/artifacts/rag:ro"

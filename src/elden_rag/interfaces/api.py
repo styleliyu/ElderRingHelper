@@ -157,6 +157,7 @@ class IntegrationCapabilities(BaseModel):
     random_entry: bool = False
     entry_feedback: bool = False
     site_feedback: bool = False
+    ui_answering: bool = True
 
 
 class DiagnosticsResponse(BaseModel):
@@ -480,6 +481,13 @@ def create_app(
     ui_config = runtime_config.ui if runtime_config is not None else UiConfig()
     feedback_config = feedback_config or (runtime_config.feedback if runtime_config is not None else FeedbackConfig())
     effective_random_enabled = ui_config.random_entry_enabled if random_enabled is None else random_enabled
+    _ui_answering_env = os.environ.get("ELDEN_RAG_UI_ANSWERING_ENABLED", "").strip().lower()
+    if _ui_answering_env in {"0", "false", "no", "off"}:
+        effective_ui_answering_enabled = False
+    elif _ui_answering_env in {"1", "true", "yes", "on"}:
+        effective_ui_answering_enabled = True
+    else:
+        effective_ui_answering_enabled = ui_config.answering_enabled
     effective_mcp_enabled = mcp_config.enabled if mcp_enabled is None else mcp_enabled
     effective_mcp_http_enabled = (
         mcp_config.http_enabled if mcp_http_enabled is None else mcp_http_enabled
@@ -608,6 +616,7 @@ def create_app(
     ).resolve()
     ui_available = effective_ui_enabled and (ui_dist_path / "index.html").is_file()
     app.state.ui_available = ui_available
+    app.state.ui_answering_enabled = effective_ui_answering_enabled
     app.state.entry_images = image_store
     app.state.ui_default_active = ui_available and effective_ui_default_entry
     if app.state.ui_default_active:
@@ -616,12 +625,19 @@ def create_app(
         async def ui_default_entry_redirect() -> RedirectResponse:
             return RedirectResponse(url="/ui/", status_code=307)
 
+    if effective_detail_enabled or catalog_service is not None:
+        from elden_rag.interfaces.seo_pages import install_seo_routes
+
+        install_seo_routes(app, dataset_id=dataset_id)
+
     if ui_available:
-        for _public_name, _media_type in (
+        _static_root_files: list[tuple[str, str]] = [
             ("robots.txt", "text/plain; charset=utf-8"),
-            ("sitemap.xml", "application/xml; charset=utf-8"),
             ("llms.txt", "text/plain; charset=utf-8"),
-        ):
+        ]
+        if catalog_service is None:
+            _static_root_files.append(("sitemap.xml", "application/xml; charset=utf-8"))
+        for _public_name, _media_type in _static_root_files:
             _public_file = ui_dist_path / _public_name
             if _public_file.is_file():
 
@@ -1190,6 +1206,7 @@ def create_app(
                     "random_entry": effective_random_enabled and effective_detail_enabled,
                     "entry_feedback": feedback_config.enabled and effective_detail_enabled,
                     "site_feedback": feedback_config.enabled,
+                    "ui_answering": bool(app.state.ui_answering_enabled),
                 },
             }
         )

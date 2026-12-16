@@ -7,6 +7,14 @@ import { mountRelationView } from "./relation-view";
 import { hasItemDescription, hasDetailContent, renderDetailSection, renderSameNameConfigurations } from "./registry";
 import { entryHash } from "../router";
 import { entryPicture } from "../components/entry-image";
+import {
+  displayEntryNames,
+  ENTITY_TYPE_LABELS_EN,
+  getLocale,
+  isEn,
+  MOD_DIFF_BADGE_LABELS_EN,
+  t,
+} from "../i18n";
 import { revealQuestStage, restoreQuestPosition, type QuestPosition } from "./quest-navigation";
 import {
   parseDetailState,
@@ -60,7 +68,10 @@ const MOD_DIFF_BADGE_LABELS: Record<string, string> = {
 
 function crossDatasetEntryHref(pairedDatasetId: string, pairedEntityId: string): string {
   const basePath = typeof window !== "undefined" ? window.location.pathname : "";
-  const search = pairedDatasetId === "eldenring" ? "" : `?dataset=${encodeURIComponent(pairedDatasetId)}`;
+  const params = new URLSearchParams();
+  if (pairedDatasetId !== "eldenring") params.set("dataset", pairedDatasetId);
+  if (getLocale() === "en") params.set("lang", "en");
+  const search = params.size ? `?${params.toString()}` : "";
   return `${basePath}${search}${entryHash(pairedEntityId)}`;
 }
 
@@ -97,7 +108,7 @@ function renderResponse(
   const isCharacter = entry.entity_type === "character" || entry.detail_kind === "character";
   const content = element("div", `entry-detail-content${isCharacter ? " character-detail" : ""}`);
   const navBar = element("div", "entry-nav-bar");
-  const back = element("a", "text-link entry-back", "← 返回检索");
+  const back = element("a", "text-link entry-back", t("← 返回检索", "← Back to Search"));
   back.href = "#/search";
   navBar.append(back);
   const diffSection = response.sections.find((s) => s.kind === "dataset_diff");
@@ -109,25 +120,38 @@ function renderResponse(
     const jump = element(
       "a",
       "button button--quiet dataset-jump-link",
-      pairedDatasetId === "eldenring" ? "查看原版对应词条 ↗" : "查看法魂版本 ↗",
+      pairedDatasetId === "eldenring"
+        ? t("查看原版对应词条 ↗", "View Base Game Entry ↗")
+        : t("查看法魂版本 ↗", "View Convergence Mod ↗"),
     );
     jump.href = crossDatasetEntryHref(pairedDatasetId, pairedEntityId);
     navBar.append(jump);
   }
   const hero = element("header", "entry-heading");
   const badges = element("div", "entry-badges");
+  const kindLabel = isEn()
+    ? (ENTITY_TYPE_LABELS_EN[entry.detail_kind] ?? ENTITY_TYPE_LABELS_EN[entry.entity_type] ?? "Entry")
+    : (TYPE_LABELS[entry.detail_kind] ?? TYPE_LABELS[entry.entity_type] ?? "词条");
+  const datasetBadgeLabel = datasetId === "convergence"
+    ? t("法魂 Mod", "Convergence Mod")
+    : entry.is_dlc
+      ? t("黄金树幽影", "Shadow of the Erdtree")
+      : entry.is_dlc === false
+        ? t("游戏本体", "Base Game")
+        : t("原版资料", "Base Game");
   badges.append(
-    element("span", "detail-tag detail-tag--kind", TYPE_LABELS[entry.detail_kind] ?? TYPE_LABELS[entry.entity_type] ?? "词条"),
-    element("span", "detail-tag detail-tag--dataset", datasetId === "convergence" ? "法魂 Mod" : entry.is_dlc ? "黄金树幽影" : entry.is_dlc === false ? "游戏本体" : "原版资料"),
+    element("span", "detail-tag detail-tag--kind", kindLabel),
+    element("span", "detail-tag detail-tag--dataset", datasetBadgeLabel),
   );
   if (datasetId === "convergence" && modDiffStatus && MOD_DIFF_BADGE_LABELS[modDiffStatus]) {
-    badges.append(element("span", `detail-tag detail-tag--mod-diff mod-diff-badge--${modDiffStatus}`, MOD_DIFF_BADGE_LABELS[modDiffStatus]));
+    const diffLabel = isEn() ? (MOD_DIFF_BADGE_LABELS_EN[modDiffStatus] ?? MOD_DIFF_BADGE_LABELS[modDiffStatus]) : MOD_DIFF_BADGE_LABELS[modDiffStatus];
+    badges.append(element("span", `detail-tag detail-tag--mod-diff mod-diff-badge--${modDiffStatus}`, diffLabel));
   }
-  const name = entry.name_zh ?? entry.name_en ?? "未命名词条";
+  const { primary: name, secondary: secondaryName } = displayEntryNames(entry.name_zh, entry.name_en);
   hero.append(badges, element("h1", undefined, name));
-  if (entry.name_en && entry.name_en !== entry.name_zh) hero.append(element("p", "entry-name-en", entry.name_en));
+  if (secondaryName) hero.append(element("p", "entry-name-en", secondaryName));
   const aliases = displayAliases(entry);
-  if (aliases.length) hero.append(element("p", "entry-aliases", `也称：${aliases.join("、")}`));
+  if (aliases.length) hero.append(element("p", "entry-aliases", `${t("也称：", "Also known as: ")}${aliases.join(isEn() ? ", " : "、")}`));
   const entryActions = element("div", "entry-actions");
   if (actions.saveEntry) entryActions.append(actions.saveEntry(entry.entity_id, name, entry.detail_kind));
   if (actions.compareEntry && entry.detail_kind === "weapon") entryActions.append(actions.compareEntry(entry.entity_id, name));
@@ -178,7 +202,7 @@ function renderResponse(
     widgets.relations = element("div", "detail-widget-root");
     widgets.relations.dataset.widget = "relations";
     const disclosure = element("details", "detail-section detail-disclosure");
-    disclosure.append(element("summary", undefined, "人物关系"), widgets.relations);
+    disclosure.append(element("summary", undefined, t("人物关系", "Relationships")), widgets.relations);
     sections.append(disclosure);
   }
   if (response.links.crafting) {
@@ -196,16 +220,23 @@ function renderResponse(
     if (places.childElementCount === 1) places.remove();
   }
   const sectionsNav = element("nav", "detail-directory");
-  sectionsNav.setAttribute("aria-label", "词条章节");
-  const jumpLabels: Record<string, string> = {
-    starting_class: "职业属性与导引", overview: "说明", equipment: "装备效果", weapon: "武器数值", armor: "防具数值", spell: "法术需求",
-    skill: "战技", enemy: "敌人数值", drops: "掉落", acquisition: "获取", geography: "地点",
-    dataset_diff: "差异对照", biography: "人物资料", questline: "支线", dialogue_archive: "人物对白", evidence: "来源",
-  };
+  sectionsNav.setAttribute("aria-label", t("词条章节", "Entry sections"));
+  const jumpLabels: Record<string, string> = isEn()
+    ? {
+      starting_class: "Class Guide", overview: "Description", equipment: "Equipment", weapon: "Weapon Stats",
+      armor: "Armor Stats", spell: "Spell Stats", skill: "Skill", enemy: "Enemy Stats", drops: "Drops",
+      acquisition: "Acquisition", geography: "Locations", dataset_diff: "Mod Diff", biography: "Biography",
+      questline: "Questline", dialogue_archive: "Dialogue", evidence: "Sources",
+    }
+    : {
+      starting_class: "职业属性与导引", overview: "说明", equipment: "装备效果", weapon: "武器数值", armor: "防具数值", spell: "法术需求",
+      skill: "战技", enemy: "敌人数值", drops: "掉落", acquisition: "获取", geography: "地点",
+      dataset_diff: "差异对照", biography: "人物资料", questline: "支线", dialogue_archive: "人物对白", evidence: "来源",
+    };
   for (const section of sections.children) {
     if (!(section instanceof HTMLElement)) continue;
     const label = jumpLabels[section.dataset.sectionKind ?? ""]
-      ?? (section.querySelector('[data-widget="relations"]') ? "人物关系" : section.dataset.widget === "crafting" ? "制作关系" : undefined);
+      ?? (section.querySelector('[data-widget="relations"]') ? t("人物关系", "Relationships") : section.dataset.widget === "crafting" ? t("制作关系", "Crafting") : undefined);
     if (!label) continue;
     const jump = element("button", "button button--quiet", label);
     jump.type = "button";
@@ -227,15 +258,18 @@ function renderResponse(
 function errorCopy(error: unknown): { title: string; message: string } {
   if (error instanceof ApiClientError) {
     if (error.status === 404 || error.code === "not_found") {
-      return { title: "没有找到这个词条", message: "它可能已改名、不在当前资料范围内，或链接不完整。" };
+      return {
+        title: t("没有找到这个词条", "Entry Not Found"),
+        message: t("它可能已改名、不在当前资料范围内，或链接不完整。", "It may not exist in this dataset or the link is incomplete."),
+      };
     }
     if (error.status === 422) {
-      return { title: "资料条件无法使用", message: "请刷新页面后重试。" };
+      return { title: t("资料条件无法使用", "Invalid Parameters"), message: t("请刷新页面后重试。", "Refresh the page and try again.") };
     }
-    if (error.kind === "timeout") return { title: "加载时间过长", message: "资料库没有及时响应，请稍后重试。" };
-    if (error.kind === "network") return { title: "无法连接资料库", message: "请检查网络后重试。" };
+    if (error.kind === "timeout") return { title: t("加载时间过长", "Request Timed Out"), message: t("资料库没有及时响应，请稍后重试。", "The knowledge base took too long to respond.") };
+    if (error.kind === "network") return { title: t("无法连接资料库", "Connection Error"), message: t("请检查网络后重试。", "Check your network connection and retry.") };
   }
-  return { title: "详情加载失败", message: "请重试。" };
+  return { title: t("详情加载失败", "Failed to Load Details"), message: t("请重试。", "Please try again.") };
 }
 
 export function mountEntryDetailPage(container: HTMLElement, options: EntryDetailPageOptions): () => void {

@@ -1,6 +1,14 @@
 import { entryHash } from "../router";
 import type { EntryImage, EquipmentHint } from "../api/types";
 import { entryThumbnail } from "../components/entry-image";
+import {
+  displayEntryNames,
+  FACET_LABELS_EN,
+  isEn,
+  MOD_DIFF_BADGE_LABELS_EN,
+  t,
+  WEAPON_TYPE_LABELS_EN,
+} from "../i18n";
 import { ENTITY_TYPES, CATALOG_FILTER_KEYS, type SearchState } from "./state";
 
 interface Option { value: string; count: number; label?:string }
@@ -18,18 +26,21 @@ const WEAPONS: Record<string, string> = {
   88:"格斗术",89:"调香瓶",91:"投掷剑",92:"反手剑",93:"轻大剑",94:"大刀",95:"兽爪",
 };
 export function weaponTypeLabel(value: number | null | undefined): string | undefined {
-  return value == null ? undefined : WEAPONS[String(value)];
+  if (value == null) return undefined;
+  return isEn() ? (WEAPON_TYPE_LABELS_EN[String(value)] ?? WEAPONS[String(value)]) : WEAPONS[String(value)];
 }
 export function equipmentHintLabel(hint: EquipmentHint | null | undefined): string {
   if (!hint) return "";
-  const attackLabels: Record<string, string> = { physical: "物理", magic: "魔力", fire: "火", lightning: "雷", holy: "圣" };
+  const attackLabels: Record<string, string> = isEn()
+    ? { physical: "Phys", magic: "Magic", fire: "Fire", lightning: "Ltn", holy: "Holy" }
+    : { physical: "物理", magic: "魔力", fire: "火", lightning: "雷", holy: "圣" };
   const attacks = Object.keys(attackLabels).filter(key => (hint.attack_power?.[key] ?? 0) > 0)
     .map(key => `${attackLabels[key]} ${hint.attack_power?.[key]}`);
   const statuses = Object.entries(hint.status_buildup ?? {}).filter(([key, value]) => LABELS[key] && value > 0)
-    .map(([key, value]) => `${LABELS[key]} ${value}`);
-  return [weaponTypeLabel(hint.weapon_type), typeof hint.weight === "number" && hint.weight >= 0 ? `重量 ${hint.weight}` : "",
-    attacks.length ? `基础攻击 ${attacks.join(" / ")}` : "",
-    statuses.length ? `异常累积 ${statuses.join(" / ")}` : ""].filter(Boolean).join(" · ");
+    .map(([key, value]) => `${isEn() ? (FACET_LABELS_EN[key] ?? key) : LABELS[key]} ${value}`);
+  return [weaponTypeLabel(hint.weapon_type), typeof hint.weight === "number" && hint.weight >= 0 ? `${t("重量", "Weight")} ${hint.weight}` : "",
+    attacks.length ? `${t("基础攻击", "Base Attack")} ${attacks.join(" / ")}` : "",
+    statuses.length ? `${t("异常累积", "Status")} ${statuses.join(" / ")}` : ""].filter(Boolean).join(" · ");
 }
 const LABELS: Record<string,string> = {
   head: "头部", body: "身体", arms: "手部", legs: "腿部",
@@ -71,8 +82,13 @@ export function syncCatalogFilterVisibility(host: HTMLElement, types: string[], 
 
 export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, state: SearchState): void {
   host.replaceChildren();
-  for (const [key, title] of [["weapon_types", "武器类型"], ["effects", "武器固有效果"],
-    ["factions", "已知阵营"], ["armor_slots", "防具部位"], ["place_regions", "所在区域"]] as const) {
+  for (const [key, title] of [
+    ["weapon_types", t("武器类型", "Weapon Type")],
+    ["effects", t("武器固有效果", "Passive Effects")],
+    ["factions", t("已知阵营", "Factions")],
+    ["armor_slots", t("防具部位", "Armor Slot")],
+    ["place_regions", t("所在区域", "Region")],
+  ] as const) {
     const selected = state.catalogFilters?.[key] ?? [];
     const available = [...(data.facets[key] ?? [])];
     // Selected conditions remain removable even if a later build lacks the facet.
@@ -95,7 +111,9 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
       check.name = key;
       check.value = option.value;
       check.checked = selected.includes(option.value);
-      check.dataset.label = option.label ?? (key === "weapon_types" ? WEAPONS[option.value] : LABELS[option.value]) ?? option.value;
+      check.dataset.label = isEn()
+        ? (key === "weapon_types" ? WEAPON_TYPE_LABELS_EN[option.value] : key === "place_regions" ? option.value : FACET_LABELS_EN[option.value]) ?? option.label ?? option.value
+        : option.label ?? (key === "weapon_types" ? WEAPONS[option.value] : LABELS[option.value]) ?? option.value;
       label.append(check, node("span", `${check.dataset.label} (${option.count})`));
       choices.append(label);
     }
@@ -108,7 +126,7 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
   }
   if (subcategories.length && state.entityTypes.some(type => ["item", "material", "consumable"].includes(type))) {
     const group = node("section"); group.className = "item-category-tree";
-    group.append(node("h3", "物品类别"));
+    group.append(node("h3", t("物品类别", "Item Category")));
     const selected = state.catalogFilters?.subcategories ?? [];
     const labels = data.category_labels ?? {};
     const renderLevel = (parent: string, target: HTMLElement): void => {
@@ -150,7 +168,7 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
     renderLevel("items", group); host.append(group);
   }
   if (data.facets.effects?.length || state.catalogFilters?.effects?.length) {
-    const label = node("label", "同时具备所有已选效果");
+    const label = node("label", t("同时具备所有已选效果", "Match all selected effects"));
     label.dataset.facetTypes = "weapon,shield,ammo";
     const check = node("input");
     check.type = "checkbox";
@@ -185,11 +203,12 @@ export const MOD_DIFF_LABELS: Record<string, string> = {
 
 export function renderCatalogItem(item: CatalogResponse["items"][number], context?: HTMLElement, actions?: ResultActions): HTMLLIElement {
   const li = node("li");
-  const link = node("a", item.name);
+  const { primary, secondary } = displayEntryNames(item.name, item.name_en);
+  const link = node("a", primary);
   link.className = "result-link";
   link.id = `search-result-${item.id}`;
   link.href = entryHash(item.id);
-  const thumbnail = entryThumbnail(item.image, item.name);
+  const thumbnail = entryThumbnail(item.image, primary);
   if (thumbnail) li.append(thumbnail);
   const text = node("div");
   text.className = "catalog-result-text";
@@ -197,18 +216,22 @@ export function renderCatalogItem(item: CatalogResponse["items"][number], contex
   topRow.className = "catalog-result-top";
   const names = node("div"); names.className = "catalog-result-name";
   names.append(link);
-  if (item.name_en?.trim() && item.name_en.trim() !== item.name.trim()) {
-    const english = node("small", item.name_en); english.className = "result-name-en"; english.lang = "en";
-    names.append(english);
+  if (secondary) {
+    const sub = node("small", secondary); sub.className = "result-name-en"; sub.lang = isEn() ? "zh-CN" : "en";
+    names.append(sub);
   }
   const badgeWrap = node("div");
   badgeWrap.className = "catalog-result-badges";
   if (item.mod_diff && MOD_DIFF_LABELS[item.mod_diff]) {
-    const diffBadge = node("span", MOD_DIFF_LABELS[item.mod_diff]);
+    const diffText = isEn() ? (MOD_DIFF_BADGE_LABELS_EN[item.mod_diff] ?? MOD_DIFF_LABELS[item.mod_diff]) : MOD_DIFF_LABELS[item.mod_diff];
+    const diffBadge = node("span", diffText);
     diffBadge.className = `mod-diff-badge mod-diff-badge--${item.mod_diff}`;
     badgeWrap.append(diffBadge);
   }
-  const typeBadge = node("span", (item.types ?? [item.type]).map(type => LABELS[type] ?? type).join("／"));
+  const typeBadge = node(
+    "span",
+    (item.types ?? [item.type]).map(type => (isEn() ? (FACET_LABELS_EN[type] ?? type) : (LABELS[type] ?? type))).join(isEn() ? " / " : "／"),
+  );
   typeBadge.className = "catalog-result-type";
   badgeWrap.append(typeBadge);
   topRow.append(names, badgeWrap);
@@ -220,7 +243,7 @@ export function renderCatalogItem(item: CatalogResponse["items"][number], contex
     text.append(hintNode);
   }
   li.append(text);
-  if (actions) li.append(actions(item.id, item.name, item.type));
+  if (actions) li.append(actions(item.id, primary, item.type));
   if (context) {
     li.classList.add("catalog-result--context");
     context.classList.add("catalog-result-context");
@@ -231,17 +254,17 @@ export function renderCatalogItem(item: CatalogResponse["items"][number], contex
 }
 
 export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, page: (offset: number) => void, actions?: ResultActions): void {
-  host.replaceChildren(node("h2", `共 ${data.total} 个词条`));
+  host.replaceChildren(node("h2", isEn() ? `${data.total} entries` : `共 ${data.total} 个词条`));
   const list = node("ul");
   list.className = "catalog-results";
   for (const item of data.items) list.append(renderCatalogItem(item, undefined, actions));
   host.append(list);
-  if (!data.items.length) host.append(node("p", "没有符合条件的词条。"));
+  if (!data.items.length) host.append(node("p", t("没有符合条件的词条。", "No matching entries.")));
   const pagination = node("nav");
   pagination.className = "catalog-pagination";
-  pagination.setAttribute("aria-label", "词条分页");
-  for (const [label, offset, disabled] of [["上一页", data.offset - data.limit, data.offset === 0],
-    ["下一页", data.offset + data.limit, data.offset + data.limit >= data.total]] as const) {
+  pagination.setAttribute("aria-label", t("词条分页", "Pagination"));
+  for (const [label, offset, disabled] of [[t("上一页", "Previous"), data.offset - data.limit, data.offset === 0],
+    [t("下一页", "Next"), data.offset + data.limit, data.offset + data.limit >= data.total]] as const) {
     const button = node("button", label);
     button.type = "button";
     button.className = "button button--quiet";
@@ -251,14 +274,14 @@ export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, p
   }
   const pageCount = Math.max(1, Math.ceil(data.total / data.limit));
   const currentPage = Math.floor(data.offset / data.limit) + 1;
-  const status = node("span", `第 ${currentPage} 页，共 ${pageCount} 页`);
+  const status = node("span", isEn() ? `Page ${currentPage} of ${pageCount}` : `第 ${currentPage} 页，共 ${pageCount} 页`);
   status.className = "catalog-page-status";
-  const jump = node("label", "跳至"); jump.className = "catalog-page-jump";
+  const jump = node("label", t("跳至", "Go to")); jump.className = "catalog-page-jump";
   const pageNumber = node("input"); pageNumber.type = "number"; pageNumber.inputMode = "numeric";
   pageNumber.min = "1"; pageNumber.max = String(pageCount); pageNumber.step = "1";
   pageNumber.value = String(currentPage); pageNumber.required = true;
-  pageNumber.setAttribute("aria-label", "跳转页码");
-  const go = node("button", "跳转"); go.type = "button"; go.className = "button button--quiet";
+  pageNumber.setAttribute("aria-label", t("跳转页码", "Page number"));
+  const go = node("button", t("跳转", "Go")); go.type = "button"; go.className = "button button--quiet";
   const goToPage = (): void => {
     if (!pageNumber.reportValidity()) return;
     const offset = (pageNumber.valueAsNumber - 1) * data.limit;
@@ -269,7 +292,7 @@ export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, p
     if (event.key === "Enter") { event.preventDefault(); goToPage(); }
   });
   pageNumber.disabled = go.disabled = data.total === 0;
-  jump.append(pageNumber, node("span", "页"));
+  jump.append(pageNumber, ...(isEn() ? [] : [node("span", "页")]));
   pagination.append(status, jump, go);
   host.append(pagination);
 }

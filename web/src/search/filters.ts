@@ -1,4 +1,5 @@
 import type { NumericCondition } from "../api/types";
+import { CATEGORY_LABELS_EN, ENTITY_TYPE_LABELS_EN, STAT_FILTER_LABELS_EN, isEn, t } from "../i18n";
 import { catalogFiltersFromForm, renderCatalogFilters, type CatalogResponse } from "./catalog";
 import type { SearchState } from "./state";
 
@@ -66,26 +67,37 @@ export function stateFromForm(form: HTMLFormElement): SearchState {
     ...(Object.keys(filters).length ? { catalogFilters: filters } : {}) };
 }
 
+function categoryLabel(id: string, zh: string): string {
+  return isEn() ? (CATEGORY_LABELS_EN[id] ?? zh) : zh;
+}
+function statLabel(key: string): string {
+  return isEn() ? (STAT_FILTER_LABELS_EN[key] ?? STAT_LABELS[key] ?? key) : (STAT_LABELS[key] ?? key);
+}
+function operatorLabels(): Record<string, string> {
+  return isEn()
+    ? { gt: ">", lt: "<", eq: "=", between: "Between" }
+    : OPERATORS;
+}
 export function createSearchForm(state: SearchState, datasetId = "eldenring"): HTMLFormElement {
   const form = node("form", "search-form"); form.noValidate = true; form.dataset.category = categoryFor(state);
   const primary = node("div", "search-primary");
   const queryLabel = node("label", "search-query");
-  queryLabel.append(node("span", "field__label", "检索词"));
+  queryLabel.append(node("span", "field__label", t("检索词", "Search")));
   const query = node("input"); query.type = "search"; query.name = "query"; query.value = state.query;
-  query.placeholder = "名称或描述，例如：月、腐败、恢复专注值"; query.autocomplete = "off";
+  query.placeholder = t("名称或描述，例如：月、腐败、恢复专注值", "Name or description, e.g. Moonveil, Scarlet Rot, FP"); query.autocomplete = "off";
   queryLabel.append(query);
-  const submit = node("button", "button button--primary", "搜索"); submit.type = "submit";
+  const submit = node("button", "button button--primary", t("搜索", "Search")); submit.type = "submit";
   const all = node("label", "check-field search-all-terms");
   const allInput = node("input"); allInput.type = "checkbox"; allInput.name = "require_all_terms"; allInput.checked = state.requireAllTerms;
-  all.append(allInput, node("span", "", "要求全部检索词命中"));
-  const hint = node("p", "muted search-query-hint", "留空浏览所选范围；多个关键词用空格分开");
+  all.append(allInput, node("span", "", t("要求全部检索词命中", "Match all terms")));
+  const hint = node("p", "muted search-query-hint", t("留空浏览所选范围；多个关键词用空格分开", "Leave blank to browse; separate keywords with spaces"));
   hint.id = "search-query-hint"; query.setAttribute("aria-describedby", hint.id);
   primary.append(queryLabel, submit, all, hint);
 
-  const aside = node("aside", "search-filters"); aside.id = "search-filter-panel"; aside.setAttribute("aria-label", "筛选词条");
-  const heading = node("div", "filter-heading"); heading.append(node("h2", "", "筛选词条"));
-  const close = node("button", "button button--quiet filter-close", "完成"); close.type = "button"; heading.append(close);
-  const scopeLabel = node("label", "field"); scopeLabel.append(node("span", "field__label", "内容范围"), select("content_scope", { all: "本体 + DLC", base: "仅本体", dlc: "仅 DLC" }, state.contentScope, "内容范围"));
+  const aside = node("aside", "search-filters"); aside.id = "search-filter-panel"; aside.setAttribute("aria-label", t("筛选词条", "Filters"));
+  const heading = node("div", "filter-heading"); heading.append(node("h2", "", t("筛选词条", "Filters")));
+  const close = node("button", "button button--quiet filter-close", t("完成", "Done")); close.type = "button"; heading.append(close);
+  const scopeLabel = node("label", "field"); scopeLabel.append(node("span", "field__label", t("内容范围", "Scope")), select("content_scope", { all: t("本体 + DLC", "Base + DLC"), base: t("仅本体", "Base Game Only"), dlc: t("仅 DLC", "DLC Only") }, state.contentScope, t("内容范围", "Scope")));
   let modDiffInput: HTMLInputElement | null = null;
   let modDiffField: HTMLLabelElement | null = null;
   if (datasetId === "convergence") {
@@ -94,29 +106,29 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
     modDiffInput.type = "checkbox";
     modDiffInput.name = "mod_diff_changed";
     modDiffInput.checked = state.catalogFilters?.mod_diff === "changed";
-    modDiffField.append(modDiffInput, node("span", "", "只看 Mod 新增／改动"));
+    modDiffField.append(modDiffInput, node("span", "", t("只看 Mod 新增／改动", "Mod Added / Changed Only")));
   }
-  const categories = node("fieldset", "filter-fieldset category-fieldset"); categories.append(node("legend", "", "分类"));
+  const categories = node("fieldset", "filter-fieldset category-fieldset"); categories.append(node("legend", "", t("分类", "Category")));
   const grid = node("div", "category-grid");
   for (const [id, label] of CATEGORIES) {
     const choice = node("label", "category-chip"); const input = node("input");
     input.type = "radio"; input.name = "category"; input.value = id; input.checked = id === form.dataset.category;
-    choice.append(input, node("span", "", label)); grid.append(choice);
+    choice.append(input, node("span", "", categoryLabel(id, label))); grid.append(choice);
   }
   categories.append(grid);
   const subtypes = node("div", "category-subtypes");
   const facets = node("div", "catalog-facets");
   const numeric = node("section", "numeric-filters");
-  numeric.append(node("h3", "", "数值条件"), node("p", "muted", "同时满足以下条件"));
+  numeric.append(node("h3", "", t("数值条件", "Stat Filters")), node("p", "muted", t("同时满足以下条件", "Must satisfy all conditions")));
   const shortcuts = node("div", "numeric-shortcuts"), rows = node("div", "numeric-rows");
-  const add = node("button", "button button--quiet", "＋ 添加条件"); add.type = "button";
+  const add = node("button", "button button--quiet", t("＋ 添加条件", "+ Add condition")); add.type = "button";
   numeric.append(shortcuts, rows, add);
-  const selected = node("div", "selected-filters"); selected.setAttribute("aria-label", "已选筛选条件");
+  const selected = node("div", "selected-filters"); selected.setAttribute("aria-label", t("已选筛选条件", "Active filters"));
   const notice = node("p", "filter-notice muted"); notice.setAttribute("role", "status"); notice.hidden = true;
   const validation = node("p", "form-error"); validation.id = "search-form-error"; validation.setAttribute("role", "alert"); validation.hidden = true;
   const actions = node("div", "search-actions");
-  const reset = node("button", "button button--quiet", "清除筛选"); reset.type = "reset";
-  const copy = node("button", "button button--quiet", "复制当前链接"); copy.type = "button"; copy.dataset.action = "copy-url";
+  const reset = node("button", "button button--quiet", t("清除筛选", "Clear filters")); reset.type = "reset";
+  const copy = node("button", "button button--quiet", t("复制当前链接", "Copy link")); copy.type = "button"; copy.dataset.action = "copy-url";
   const copyStatus = node("span", "copy-status"); copyStatus.setAttribute("role", "status");
   actions.append(reset, copy, copyStatus);
   aside.append(heading, scopeLabel, ...(modDiffField ? [modDiffField] : []), categories, subtypes, facets, numeric, selected, notice, validation, actions);
@@ -129,7 +141,7 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
     selected.replaceChildren();
     const category = CATEGORIES.find(([id]) => id === form.dataset.category);
     if (category && category[0] !== "all") {
-      const chip = node("button", "filter-chip", `${category[1]} ×`); chip.type = "button";
+      const chip = node("button", "filter-chip", `${categoryLabel(category[0], category[1])} ×`); chip.type = "button";
       chip.onclick = () => form.querySelector<HTMLInputElement>('[name=category][value=all]')!.click();
       selected.append(chip);
     }
@@ -140,12 +152,12 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
       selected.append(chip);
     }
     if (modDiffInput?.checked) {
-      const chip = node("button", "filter-chip", "只看 Mod 新增／改动 ×"); chip.type = "button";
+      const chip = node("button", "filter-chip", `${t("只看 Mod 新增／改动", "Mod Added / Changed Only")} ×`); chip.type = "button";
       chip.onclick = () => { modDiffInput!.checked = false; modDiffInput!.dispatchEvent(new Event("change", { bubbles: true })); };
       selected.append(chip);
     }
     if (allInput.checked) {
-      const chip = node('button', 'filter-chip', '全部检索词命中 ×'); chip.type = 'button';
+      const chip = node('button', 'filter-chip', `${t('全部检索词命中', 'Match all terms')} ×`); chip.type = 'button';
       chip.onclick = () => { allInput.checked = false; allInput.dispatchEvent(new Event('change', { bubbles: true })); };
       selected.append(chip);
     }
@@ -172,12 +184,12 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
   }
   function addRow(condition?: NumericCondition, field = Object.keys(fields)[0] ?? ""): void {
     const row = node("div", "numeric-row");
-    const fieldInput = select("numeric_field", { "": "选择字段", ...fields }, condition?.field ?? field, "数值字段");
-    const operator = select("numeric_operator", OPERATORS, condition?.operator ?? "gt", "比较方式");
-    const value = node("input"); value.type = "number"; value.name = "numeric_value"; value.step = "any"; value.setAttribute("aria-label", "数值"); value.value = condition ? String(condition.value) : "";
-    const upper = node("input"); upper.type = "number"; upper.name = "numeric_upper"; upper.step = "any"; upper.setAttribute("aria-label", "上限（包含）"); upper.value = condition?.upper === undefined ? "" : String(condition.upper);
+    const fieldInput = select("numeric_field", { "": t("选择字段", "Select stat"), ...fields }, condition?.field ?? field, t("数值字段", "Stat field"));
+    const operator = select("numeric_operator", operatorLabels(), condition?.operator ?? "gt", t("比较方式", "Operator"));
+    const value = node("input"); value.type = "number"; value.name = "numeric_value"; value.step = "any"; value.setAttribute("aria-label", t("数值", "Value")); value.value = condition ? String(condition.value) : "";
+    const upper = node("input"); upper.type = "number"; upper.name = "numeric_upper"; upper.step = "any"; upper.setAttribute("aria-label", t("上限（包含）", "Upper bound")); upper.value = condition?.upper === undefined ? "" : String(condition.upper);
     upper.hidden = operator.value !== "between"; upper.disabled = upper.hidden;
-    const remove = node("button", "numeric-remove", "×"); remove.type = "button"; remove.setAttribute("aria-label", "删除此数值条件");
+    const remove = node("button", "numeric-remove", "×"); remove.type = "button"; remove.setAttribute("aria-label", t("删除此数值条件", "Remove condition"));
     remove.onclick = () => { row.remove(); changed(); };
     operator.addEventListener("change", () => { upper.hidden = operator.value !== "between"; upper.disabled = upper.hidden; });
     row.append(fieldInput, operator, value, upper, remove); rows.append(row);
@@ -187,20 +199,22 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
     const category = CATEGORIES.find(([id]) => id === form.dataset.category)!;
     const previous = [...subtypes.querySelectorAll<HTMLInputElement>("input:checked")].map(input => input.value);
     subtypes.replaceChildren();
-    const labels: Record<string, string> = { sorcery: "魔法", incantation: "祷告", ash_of_war: "战灰", skill: "战技", creature: "生物", boss: "首领" };
+    const labels: Record<string, string> = isEn()
+      ? ENTITY_TYPE_LABELS_EN
+      : { sorcery: "魔法", incantation: "祷告", ash_of_war: "战灰", skill: "战技", creature: "生物", boss: "首领" };
     if (["spells", "arts", "creatures"].includes(category[0])) for (const type of category[2]) {
       const label = node("label", "check-field"); const input = node("input"); input.type = "checkbox"; input.name = "entity_type"; input.value = type;
       input.checked = !clear && (initialCategory ? state.entityTypes.length === 1 && state.entityTypes.includes(type) : previous.includes(type));
       label.append(input, node("span", "", labels[type] ?? type)); subtypes.append(label);
     }
     const activeTypes = [...category[2]] as string[];
-    fields = Object.fromEntries(Object.entries(STAT_LABELS).filter(([key]) => activeTypes.some(type => data.numeric_fields?.[type]?.includes(key))));
+    fields = Object.fromEntries(Object.keys(STAT_LABELS).filter(key => activeTypes.some(type => data.numeric_fields?.[type]?.includes(key))).map(key => [key, statLabel(key)]));
     const dropped: string[] = [];
     for (const row of rows.querySelectorAll<HTMLElement>(".numeric-row")) {
       const input = row.querySelector<HTMLSelectElement>("[name=numeric_field]")!;
       const saved = input.value;
-      if (saved && !fields[saved] && data.numeric_fields) { dropped.push(STAT_LABELS[saved] ?? saved); row.remove(); }
-      else if (fields[saved]) input.replaceWith(select("numeric_field", { "": "选择字段", ...fields }, saved, "数值字段"));
+      if (saved && !fields[saved] && data.numeric_fields) { dropped.push(statLabel(saved)); row.remove(); }
+      else if (fields[saved]) input.replaceWith(select("numeric_field", { "": t("选择字段", "Select stat"), ...fields }, saved, t("数值字段", "Stat field")));
     }
     numeric.hidden = !Object.keys(fields).length && !rows.childElementCount;
     add.disabled = !Object.keys(fields).length;

@@ -1,4 +1,5 @@
 import { entryHash } from "./router";
+import { ENTITY_TYPE_LABELS_EN, isEn, t } from "./i18n";
 import { ENTITY_TYPES, parseSearchState, searchHash } from "./search/state";
 
 export type SavedItem = { kind: "entry" | "search"; id: string; label: string; entryType?: string };
@@ -82,16 +83,16 @@ export function savedToggle(library: SavedLibrary, dataset: string, getItem: () 
   const update = (): void => {
     const item = getItem();
     const selected = library.has(dataset, item);
-    const label = item.kind === "search" ? "保存筛选" : "收藏";
-    button.textContent = selected ? (item.kind === "search" ? "已保存" : "已收藏") : label;
-    button.setAttribute("aria-label", `${label}：${item.label}`);
+    const label = item.kind === "search" ? t("保存筛选", "Save filter") : t("收藏", "Save");
+    button.textContent = selected ? (item.kind === "search" ? t("已保存", "Saved") : t("已收藏", "Saved")) : label;
+    button.setAttribute("aria-label", `${label}${isEn() ? ": " : "："}${item.label}`);
     button.setAttribute("aria-pressed", String(selected));
   };
   button.onclick = () => {
     const item = getItem();
     const saved = !library.has(dataset, item);
     const persisted = library.set(dataset, item, saved);
-    status.textContent = persisted ? "" : "更改仅在本次使用中生效";
+    status.textContent = persisted ? "" : t("更改仅在本次使用中生效", "Saved for this session only");
     control.dispatchEvent(new CustomEvent("savedchange", { bubbles: true, detail: item }));
     update();
   };
@@ -112,8 +113,8 @@ export function renderSavedPage(host: HTMLElement, library: SavedLibrary, datase
   const grid = document.createElement("div");
   grid.className = "saved-grid";
   for (const [kind, heading, empty] of [
-    ["entry", "词条", "还没有收藏的词条"],
-    ["search", "已保存的筛选", "还没有保存的筛选"],
+    ["entry", t("词条", "Entries"), t("还没有收藏的词条", "No saved entries yet")],
+    ["search", t("已保存的筛选", "Saved Filters"), t("还没有保存的筛选", "No saved filters yet")],
   ] as const) {
     const section = document.createElement("section");
     section.className = "saved-section";
@@ -135,19 +136,21 @@ export function renderSavedPage(host: HTMLElement, library: SavedLibrary, datase
       if (kind === "entry" && item.entryType) {
         const badge = document.createElement("span");
         badge.className = "detail-tag";
-        badge.textContent = ENTRY_TYPE_LABELS[item.entryType] ?? item.entryType;
+        badge.textContent = isEn()
+          ? (ENTITY_TYPE_LABELS_EN[item.entryType] ?? ENTRY_TYPE_LABELS[item.entryType] ?? item.entryType)
+          : (ENTRY_TYPE_LABELS[item.entryType] ?? item.entryType);
         info.append(badge);
       }
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "button button--quiet";
-      remove.textContent = "移除";
-      remove.setAttribute("aria-label", `移除：${item.label}`);
+      remove.textContent = t("移除", "Remove");
+      remove.setAttribute("aria-label", `${t("移除：", "Remove: ")}${item.label}`);
       remove.onclick = () => {
         const next = (row.nextElementSibling ?? row.previousElementSibling)?.querySelector("button");
         const persisted = library.set(dataset, item, false);
         row.remove();
-        status.textContent = [list.childElementCount ? "" : empty, persisted ? "" : "更改仅在本次使用中生效"].filter(Boolean).join("。 ");
+        status.textContent = [list.childElementCount ? "" : empty, persisted ? "" : t("更改仅在本次使用中生效", "Saved for this session only")].filter(Boolean).join(isEn() ? ". " : "。 ");
         if (next) next.focus(); else { title.tabIndex = -1; title.focus(); }
       };
       const actions = document.createElement("div");

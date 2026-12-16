@@ -236,4 +236,49 @@ describe("application shell", () => {
     expect(link?.rel).toContain("noopener");
     dispose();
   });
+
+  it("hides Q&A nav and API settings when ui_answering is disabled (online mode)", async () => {
+    window.history.replaceState(null, "", "#/integrations");
+    const api = new ApiClient({ mode: "fixture" });
+    const diagnostics = await api.diagnostics();
+    vi.spyOn(api, "diagnostics").mockResolvedValue({
+      ...diagnostics,
+      capabilities: { ...diagnostics.capabilities, ui_answering: false },
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    await vi.waitFor(() => {
+      const labels = [...root.querySelectorAll(".site-nav a:not([hidden])")].map((node) => node.textContent);
+      expect(labels).toEqual(["搜索", "收藏"]);
+    });
+    expect(window.location.hash).toBe("#/search");
+    root.querySelector<HTMLButtonElement>(".settings-orb")!.click();
+    expect(root.querySelector("#settings-tab-api")).toBeNull();
+    expect(root.querySelector('[name="sendShortcut"]')).toBeNull();
+    dispose();
+    window.history.replaceState(null, "", "#/search");
+  });
+
+  it("switches to English UI via header toggle and displays English entry names first", async () => {
+    window.history.replaceState(null, "", "#/entry/er%3Aweapon%3Adark-moon-greatsword");
+    const api = new ApiClient({ mode: "fixture" });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api });
+    await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")?.textContent).toBe("暗月大剑"));
+    const langToggle = root.querySelector<HTMLButtonElement>(".lang-toggle")!;
+    expect(langToggle.textContent).toBe("EN");
+    langToggle.click();
+    expect(window.location.search).toContain("lang=en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(root.querySelector(".brand")?.textContent).toContain("Lands Between");
+    await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")?.textContent).toBe("Dark Moon Greatsword"));
+    expect(root.querySelector(".entry-name-en")?.textContent).toBe("暗月大剑");
+    // Reset back to Chinese so later tests start cleanly.
+    root.querySelector<HTMLButtonElement>(".lang-toggle")!.click();
+    expect(document.documentElement.lang).toBe("zh-CN");
+    dispose();
+    window.history.replaceState(null, "", "#/search");
+  });
 });

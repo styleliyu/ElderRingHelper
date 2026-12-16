@@ -1,0 +1,954 @@
+"""Server-side rendered clean-URL HTML pages and dynamic sitemaps for SEO/GEO.
+
+Crawlers and AI search engines often skip JavaScript execution and ignore URL
+fragments (``#/entry/...``).  This module renders zero-JS semantic HTML pages
+with JSON-LD structured data, canonical links, and dynamic XML sitemaps directly
+from the active read-only ``CatalogService`` and ``KnowledgeFacade``.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+import html
+import json
+import os
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, Response
+
+from elden_rag.application.catalog import CatalogQuery, CatalogService
+from elden_rag.application.facade import EntryDetailRequest, FacadeErrorCode, KnowledgeFacadeError
+
+_SITE_NAME = "交界地手记 · 艾尔登法环资料库"
+_SITE_NAME_EN = "Lands Between Compendium · Elden Ring Knowledge Base"
+_DATASET_LABELS = {
+    "eldenring": "游戏原版",
+    "convergence": "法魂 Mod（The Convergence）",
+}
+_DATASET_LABELS_EN = {
+    "eldenring": "Base Game",
+    "convergence": "The Convergence Mod",
+}
+_TYPE_LABELS_EN = {
+    "weapon": "Weapon",
+    "shield": "Shield",
+    "ammo": "Ammo",
+    "armor": "Armor",
+    "talisman": "Talisman",
+    "sorcery": "Sorcery",
+    "incantation": "Incantation",
+    "spell": "Spell",
+    "ash_of_war": "Ash of War",
+    "skill": "Skill",
+    "spirit_ash": "Spirit Ash",
+    "consumable": "Consumable",
+    "material": "Material",
+    "item": "Item",
+    "character": "Character",
+    "npc": "NPC",
+    "boss": "Boss",
+    "creature": "Creature",
+    "location": "Location",
+    "class": "Starting Class",
+}
+_DIFF_STATUS_LABELS_EN = {
+    "added": "Mod Added",
+    "modified": "Mod Changed",
+    "unchanged": "Unchanged",
+    "partial": "Partial Diff",
+}
+_DIFF_FIELD_LABELS_EN = {
+    "attackBasePhysics": "Base Physical Attack",
+    "attackBaseMagic": "Base Magic Attack",
+    "attackBaseFire": "Base Fire Attack",
+    "attackBaseThunder": "Base Lightning Attack",
+    "attackBaseDark": "Base Holy Attack",
+    "correctStrength": "Strength Scaling",
+    "correctAgility": "Dexterity Scaling",
+    "correctMagic": "Intelligence Scaling",
+    "correctFaith": "Faith Scaling",
+    "correctLuck": "Arcane Scaling",
+    "properStrength": "Strength Req",
+    "properAgility": "Dexterity Req",
+    "properMagic": "Intelligence Req",
+    "properFaith": "Faith Req",
+    "properLuck": "Arcane Req",
+    "weight": "Weight",
+    "bleed": "Blood Loss Buildup",
+    "frost": "Frostbite Buildup",
+    "poison": "Poison Buildup",
+    "scarlet_rot": "Scarlet Rot Buildup",
+    "sleep": "Sleep Buildup",
+    "madness": "Madness Buildup",
+    "death_blight": "Death Blight Buildup",
+}
+_TYPE_LABELS = {
+    "weapon": "武器",
+    "shield": "盾牌",
+    "ammo": "箭矢／弩箭",
+    "armor": "防具",
+    "talisman": "护符",
+    "sorcery": "魔法",
+    "incantation": "祷告",
+    "spell": "法术",
+    "ash_of_war": "战灰",
+    "skill": "战技",
+    "spirit_ash": "骨灰",
+    "consumable": "消耗品",
+    "material": "制作材料",
+    "item": "物品",
+    "character": "人物",
+    "npc": "NPC",
+    "boss": "首领",
+    "creature": "生物／敌人",
+    "location": "地点",
+    "class": "初始职业",
+}
+_DIFF_STATUS_LABELS = {
+    "added": "Mod 新增",
+    "modified": "Mod 改动",
+    "unchanged": "与原版一致",
+    "partial": "部分对照",
+}
+_STAT_LABELS = {
+    "physical": "物理",
+    "magic": "魔力",
+    "fire": "火",
+    "lightning": "雷",
+    "holy": "圣",
+    "strength": "力气",
+    "dexterity": "灵巧",
+    "intelligence": "智力",
+    "faith": "信仰",
+    "arcane": "感应",
+    "weight": "重量",
+    "fp_cost": "专注值消耗",
+    "stamina_cost": "精力消耗",
+    "slots": "记忆空格",
+    "poise": "强韧度",
+    "critical": "致命一击",
+}
+
+
+def _public_base_url(request: Request) -> str:
+    configured = os.environ.get("ELDEN_RAG_PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}".rstrip("/")
+
+
+def _escape(value: Any) -> str:
+    return html.escape(str(value or ""), quote=True)
+
+
+def _json_ld_script(payload: dict[str, Any]) -> str:
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    return f'<script type="application/ld+json">{serialized}</script>'
+
+
+def _dataset_label(dataset_id: str, lang: str = "zh") -> str:
+    if lang == "en":
+        return _DATASET_LABELS_EN.get(dataset_id, dataset_id)
+    return _DATASET_LABELS.get(dataset_id, dataset_id)
+
+
+def _type_label(entity_type: str | None, lang: str = "zh") -> str:
+    if not entity_type:
+        return "Entry" if lang == "en" else "词条"
+    if lang == "en":
+        return _TYPE_LABELS_EN.get(entity_type, entity_type)
+    return _TYPE_LABELS.get(entity_type, entity_type)
+
+
+def _with_lang(path: str, lang: str) -> str:
+    if lang != "en":
+        return path
+    sep = "&" if "?" in path else "?"
+    return f"{path}{sep}lang=en"
+
+
+def _entry_path(dataset_id: str, entity_id: str, lang: str = "zh") -> str:
+    encoded = quote(entity_id, safe="")
+    base = f"/entries/{encoded}" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/entries/{encoded}"
+    return _with_lang(base, lang)
+
+
+def _catalog_path(dataset_id: str, lang: str = "zh") -> str:
+    base = "/entries/" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/entries/"
+    return _with_lang(base, lang)
+
+
+def _spa_entry_url(dataset_id: str, entity_id: str, lang: str = "zh") -> str:
+    encoded = quote(entity_id, safe="")
+    params = []
+    if dataset_id != "eldenring":
+        params.append(f"dataset={quote(dataset_id, safe='')}")
+    if lang == "en":
+        params.append("lang=en")
+    query = f"?{'&'.join(params)}" if params else ""
+    return f"/ui/{query}#/entry/{encoded}"
+
+
+def _spa_home_url(dataset_id: str, lang: str = "zh") -> str:
+    params = []
+    if dataset_id != "eldenring":
+        params.append(f"dataset={quote(dataset_id, safe='')}")
+    if lang == "en":
+        params.append("lang=en")
+    query = f"?{'&'.join(params)}" if params else ""
+    return f"/ui/{query}"
+
+
+def _base_styles(dataset_id: str) -> str:
+    accent = "#4cd3a5" if dataset_id == "convergence" else "#d9b76c"
+    accent_bg = "rgba(76,211,165,0.12)" if dataset_id == "convergence" else "rgba(217,183,108,0.12)"
+    return (
+        f":root{{--bg:#0e0f10;--card:#15171a;--border:#262a30;--text:#e8e6df;--muted:#9ca3af;--accent:{accent};--accent-bg:{accent_bg};}}"
+        "*{box-sizing:border-box}"
+        "body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans SC',sans-serif;line-height:1.65}"
+        "a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}"
+        "header{border-bottom:1px solid var(--border);background:#121417;padding:14px 20px}"
+        ".wrap{max-width:960px;margin:0 auto;padding:0 16px}"
+        ".topbar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}"
+        ".brand{font-weight:700;color:var(--text);font-size:1.05rem}"
+        ".nav{display:flex;flex-wrap:wrap;gap:14px;font-size:.92rem}"
+        "main{padding:24px 16px 48px}"
+        ".crumb{font-size:.88rem;color:var(--muted);margin-bottom:16px}"
+        ".card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:18px 20px;margin-bottom:16px}"
+        ".hero{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-start;justify-content:space-between}"
+        ".hero img{width:144px;height:144px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:#0b0c0e}"
+        "h1{margin:6px 0 4px;font-size:1.75rem;color:var(--accent);line-height:1.25}"
+        "h2{margin:0 0 12px;font-size:1.15rem;color:var(--text);border-bottom:1px solid var(--border);padding-bottom:6px}"
+        ".en{color:var(--muted);font-size:1rem;margin:0 0 12px}"
+        ".badges{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px}"
+        ".badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:.8rem;background:var(--accent-bg);color:var(--accent);border:1px solid var(--border)}"
+        ".actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}"
+        ".btn{display:inline-block;padding:6px 14px;border-radius:6px;border:1px solid var(--accent);background:var(--accent-bg);color:var(--accent);font-size:.9rem;font-weight:600}"
+        ".btn-secondary{border-color:var(--border);background:transparent;color:var(--text)}"
+        "table{width:100%;border-collapse:collapse;font-size:.92rem;margin-top:6px}"
+        "th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border)}"
+        "th{color:var(--muted);font-weight:600}"
+        "ul.list{list-style:none;padding:0;margin:0;display:grid;gap:8px}"
+        "ul.list li{display:flex;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:#121417}"
+        ".muted{color:var(--muted)}"
+        ".pager{display:flex;gap:12px;align-items:center;margin-top:18px;font-size:.92rem}"
+        "footer{border-top:1px solid var(--border);padding:18px 16px;color:var(--muted);font-size:.85rem;text-align:center}"
+    )
+
+
+def _render_shell(
+    *,
+    dataset_id: str,
+    title: str,
+    description: str,
+    canonical_url: str,
+    body_html: str,
+    lang: str = "zh",
+    alternate_zh_url: str | None = None,
+    alternate_en_url: str | None = None,
+    robots: str = "index, follow",
+    og_image: str | None = None,
+    json_ld: dict[str, Any] | None = None,
+    extra_head: str = "",
+) -> str:
+    is_en = lang == "en"
+    site_name = _SITE_NAME_EN if is_en else _SITE_NAME
+    og_image_tags = ""
+    if og_image:
+        og_image_tags = (
+            f'<meta property="og:image" content="{_escape(og_image)}" />'
+            f'<meta name="twitter:image" content="{_escape(og_image)}" />'
+        )
+    hreflang_tags = ""
+    if alternate_zh_url:
+        hreflang_tags += f'<link rel="alternate" hreflang="zh-CN" href="{_escape(alternate_zh_url)}" />'
+    if alternate_en_url:
+        hreflang_tags += f'<link rel="alternate" hreflang="en" href="{_escape(alternate_en_url)}" />'
+    ld_html = _json_ld_script(json_ld) if json_ld else ""
+    ds_label = _dataset_label(dataset_id, lang)
+    switch_href = alternate_zh_url if is_en else alternate_en_url
+    switch_link = (
+        f'<a href="{_escape(switch_href)}">{"简体中文" if is_en else "English"}</a>'
+        if switch_href
+        else ""
+    )
+    return (
+        "<!doctype html>"
+        f'<html lang="{"en" if is_en else "zh-CN"}">'
+        "<head>"
+        '<meta charset="UTF-8" />'
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0" />'
+        f'<meta name="robots" content="{_escape(robots)}" />'
+        f"<title>{_escape(title)}</title>"
+        f'<meta name="description" content="{_escape(description)}" />'
+        f'<link rel="canonical" href="{_escape(canonical_url)}" />'
+        f"{hreflang_tags}"
+        '<meta property="og:type" content="article" />'
+        f'<meta property="og:locale" content="{"en_US" if is_en else "zh_CN"}" />'
+        f'<meta property="og:site_name" content="{_escape(site_name)}" />'
+        f'<meta property="og:url" content="{_escape(canonical_url)}" />'
+        f'<meta property="og:title" content="{_escape(title)}" />'
+        f'<meta property="og:description" content="{_escape(description)}" />'
+        f"{og_image_tags}"
+        '<meta name="twitter:card" content="summary" />'
+        f'<meta name="twitter:title" content="{_escape(title)}" />'
+        f'<meta name="twitter:description" content="{_escape(description)}" />'
+        f"{extra_head}"
+        f"{ld_html}"
+        f"<style>{_base_styles(dataset_id)}</style>"
+        "</head>"
+        "<body>"
+        "<header><div class=\"wrap topbar\">"
+        f'<a class="brand" href="{_escape(_spa_home_url(dataset_id, lang))}">{_escape(site_name)} · {_escape(ds_label)}</a>'
+        '<nav class="nav">'
+        f'<a href="{_escape(_spa_home_url(dataset_id, lang))}">{"Interactive Search" if is_en else "交互检索界面"}</a>'
+        f'<a href="{_escape(_catalog_path(dataset_id, lang))}">{"Directory" if is_en else "词条目录"}</a>'
+        f'<a href="{_escape(_catalog_path("eldenring", lang))}">{"Base Game" if is_en else "游戏原版目录"}</a>'
+        f'<a href="{_escape(_catalog_path("convergence", lang))}">{"Convergence Mod" if is_en else "法魂 Mod 目录"}</a>'
+        f"{switch_link}"
+        "</nav>"
+        "</div></header>"
+        f'<main class="wrap">{body_html}</main>'
+        "<footer><div class=\"wrap\">"
+        f"{_escape(site_name)} · "
+        '<a href="https://beian.miit.gov.cn/">皖ICP备2026039197号-2</a>'
+        "</div></footer>"
+        "</body></html>"
+    )
+
+
+def _format_kv_table(pairs: list[tuple[str, Any]]) -> str:
+    rows = [
+        f"<tr><th>{_escape(k)}</th><td>{_escape(v)}</td></tr>"
+        for k, v in pairs
+        if v is not None and v != "" and v != []
+    ]
+    if not rows:
+        return ""
+    return f"<table><tbody>{''.join(rows)}</tbody></table>"
+
+
+def _render_dataset_diff_section(data: dict[str, Any], dataset_id: str, lang: str = "zh") -> str:
+    is_en = lang == "en"
+    status = data.get("status")
+    status_label = (
+        _DIFF_STATUS_LABELS_EN.get(str(status), str(status or ""))
+        if is_en
+        else _DIFF_STATUS_LABELS.get(str(status), str(status or ""))
+    )
+    diff_items = data.get("diff_items") or []
+    paired_ds = data.get("paired_dataset_id")
+    paired_id = data.get("paired_entity_id")
+    paired_name = (
+        (data.get("paired_name_en") or data.get("paired_name_zh") or paired_id)
+        if is_en
+        else (data.get("paired_name_zh") or data.get("paired_name_en") or paired_id)
+    )
+    parts: list[str] = []
+    if status_label:
+        parts.append(f"<p>{'Status: ' if is_en else '对比状态：'}<strong>{_escape(status_label)}</strong>")
+        if paired_ds and paired_id:
+            parts.append(
+                f' · {"Paired entry: " if is_en else "对应条目："}'
+                f'<a href="{_escape(_entry_path(str(paired_ds), str(paired_id), lang))}">'
+                f"{_escape(_dataset_label(str(paired_ds), lang))} - {_escape(paired_name)}</a>"
+            )
+        parts.append("</p>")
+    if diff_items:
+        rows = []
+        for item in diff_items:
+            if not isinstance(item, dict):
+                continue
+            field_key = str(item.get("field") or "")
+            label = (
+                (_DIFF_FIELD_LABELS_EN.get(field_key) or item.get("label") or field_key)
+                if is_en
+                else (item.get("label") or field_key)
+            )
+            vanilla = item.get("vanilla_value")
+            mod_val = item.get("mod_value")
+            delta = item.get("delta") or ""
+            rows.append(
+                "<tr>"
+                f"<td>{_escape(label)}</td>"
+                f"<td>{_escape('-' if vanilla is None else vanilla)}</td>"
+                f"<td>{_escape('-' if mod_val is None else mod_val)}</td>"
+                f"<td>{_escape(delta)}</td>"
+                "</tr>"
+            )
+        if rows:
+            headers = ("Field", "Base Game", "Convergence Mod", "Delta") if is_en else ("字段", "游戏原版", "法魂 Mod", "变化")
+            parts.append(
+                f"<table><thead><tr><th>{headers[0]}</th><th>{headers[1]}</th><th>{headers[2]}</th><th>{headers[3]}</th></tr></thead>"
+                f"<tbody>{''.join(rows)}</tbody></table>"
+            )
+    if not parts:
+        return ""
+    if is_en:
+        heading = "Diff vs. Base Game" if dataset_id == "convergence" else "Diff vs. Convergence Mod"
+    else:
+        heading = "与原版差异对照" if dataset_id == "convergence" else "与法魂 Mod 差异对照"
+    return f'<section class="card"><h2>{heading}</h2>{"".join(parts)}</section>'
+
+
+def _render_stats_section(kind: str, data: dict[str, Any]) -> str:
+    stats = data.get("stats")
+    if not isinstance(stats, list) or not stats:
+        return ""
+    first = stats[0]
+    if not isinstance(first, dict):
+        return ""
+    pairs: list[tuple[str, Any]] = []
+    for group_key, prefix in (
+        ("damage_types", "攻击 - "),
+        ("attack", "攻击 - "),
+        ("defense", "防御 - "),
+        ("negation", "减伤率 - "),
+        ("resistance", "抗性 - "),
+        ("requirements", "能力需求 - "),
+        ("scaling", "能力补正 - "),
+    ):
+        group = first.get(group_key)
+        if isinstance(group, dict):
+            for k, v in group.items():
+                if v is not None and v != 0 and v != 0.0 and v != "":
+                    val_str = f"{v:.1f}" if isinstance(v, float) else str(v)
+                    pairs.append((f"{prefix}{_STAT_LABELS.get(k, k)}", val_str))
+    for scalar_key in ("weight", "fp_cost", "stamina_cost", "slots", "poise", "critical"):
+        v = first.get(scalar_key)
+        if v is not None and v != "":
+            pairs.append((_STAT_LABELS.get(scalar_key, scalar_key), v))
+    table = _format_kv_table(pairs)
+    if not table:
+        return ""
+    titles = {
+        "weapon": "武器基础数值",
+        "armor": "防具基础数值",
+        "spell": "法术基础数值",
+        "equipment": "装备基础数值",
+    }
+    return f'<section class="card"><h2>{titles.get(kind, "基础数值")}</h2>{table}</section>'
+
+
+def _render_acquisition_section(data: dict[str, Any]) -> str:
+    records = data.get("records")
+    if not isinstance(records, list) or not records:
+        return ""
+    items: list[str] = []
+    for rec in records[:25]:
+        if not isinstance(rec, dict):
+            continue
+        loc = rec.get("location_zh") or rec.get("location") or ""
+        reg = rec.get("region_zh") or rec.get("region") or ""
+        req = rec.get("requirements") or ""
+        notes = rec.get("notes") or ""
+        prereqs = rec.get("prerequisites") or []
+        summary_parts = [p for p in (reg, loc, req, notes) if p]
+        if not summary_parts and isinstance(prereqs, list):
+            for pr in prereqs:
+                if isinstance(pr, dict) and pr.get("summary_zh"):
+                    summary_parts.append(str(pr["summary_zh"]))
+        if summary_parts:
+            items.append(f"<li>{_escape(' · '.join(summary_parts))}</li>")
+    if not items:
+        return ""
+    return f'<section class="card"><h2>获取方式</h2><ul>{"".join(items)}</ul></section>'
+
+
+def _render_skill_section(data: dict[str, Any], dataset_id: str) -> str:
+    records = data.get("records")
+    if not isinstance(records, list) or not records:
+        return ""
+    blocks: list[str] = []
+    for rec in records[:10]:
+        if not isinstance(rec, dict):
+            continue
+        name = rec.get("name_zh") or rec.get("name_en") or ""
+        name_en = rec.get("name_en") or ""
+        desc = rec.get("description") or ""
+        eid = rec.get("entity_id")
+        title_html = (
+            f'<a href="{_escape(_entry_path(dataset_id, str(eid)))}">{_escape(name)}</a>'
+            if eid and name
+            else _escape(name)
+        )
+        en_html = f' <span class="muted">({_escape(name_en)})</span>' if name_en and name_en != name else ""
+        desc_html = f"<p>{_escape(desc).replace(chr(10), '<br />')}</p>" if desc else ""
+        if title_html or desc_html:
+            blocks.append(f"<div><strong>{title_html}</strong>{en_html}{desc_html}</div>")
+    if not blocks:
+        return ""
+    return f'<section class="card"><h2>关联战技</h2>{"".join(blocks)}</section>'
+
+
+def _render_relationships_section(data: dict[str, Any], dataset_id: str) -> str:
+    rels = data.get("relations") or data.get("items") or []
+    if not isinstance(rels, list) or not rels:
+        return ""
+    items: list[str] = []
+    for rel in rels[:20]:
+        if not isinstance(rel, dict):
+            continue
+        target_id = rel.get("target_entity_id") or rel.get("entity_id")
+        target_name = rel.get("target_name_zh") or rel.get("name_zh") or target_id or ""
+        rel_type = rel.get("relation_type") or rel.get("kind") or ""
+        summary = rel.get("summary") or ""
+        if not target_name:
+            continue
+        link = (
+            f'<a href="{_escape(_entry_path(dataset_id, str(target_id)))}">{_escape(target_name)}</a>'
+            if target_id
+            else _escape(target_name)
+        )
+        extra = f"（{_escape(rel_type)}）" if rel_type else ""
+        desc = f"：{_escape(summary)}" if summary else ""
+        items.append(f"<li>{link}{extra}{desc}</li>")
+    if not items:
+        return ""
+    return f'<section class="card"><h2>关联词条</h2><ul>{"".join(items)}</ul></section>'
+
+
+def _render_starting_class_section(data: dict[str, Any], dataset_id: str) -> str:
+    parts: list[str] = []
+    summary = data.get("summary") or data.get("description")
+    if summary:
+        parts.append(f"<p>{_escape(summary).replace(chr(10), '<br />')}</p>")
+    for list_key, label in (("equipment", "初始装备"), ("guide_items", "职业导引推荐")):
+        entries = data.get(list_key)
+        if isinstance(entries, list) and entries:
+            li = []
+            for item in entries[:30]:
+                if isinstance(item, dict):
+                    name = item.get("name_zh") or item.get("name") or item.get("label") or ""
+                    eid = item.get("entity_id")
+                    if eid and name:
+                        li.append(f'<li><a href="{_escape(_entry_path(dataset_id, str(eid)))}">{_escape(name)}</a></li>')
+                    elif name:
+                        li.append(f"<li>{_escape(name)}</li>")
+            if li:
+                parts.append(f"<h3>{label}</h3><ul>{''.join(li)}</ul>")
+    if not parts:
+        return ""
+    return f'<section class="card"><h2>初始职业导引</h2>{"".join(parts)}</section>'
+
+
+def _render_entry_html(
+    *,
+    detail_dict: dict[str, Any],
+    dataset_id: str,
+    base_url: str,
+    lang: str = "zh",
+) -> str:
+    is_en = lang == "en"
+    site_name = _SITE_NAME_EN if is_en else _SITE_NAME
+    entry = detail_dict.get("entry") or {}
+    entity_id = str(entry.get("entity_id") or "")
+    name_zh = str(entry.get("name_zh") or entry.get("name_en") or entity_id)
+    name_en = str(entry.get("name_en") or "")
+    primary_name = name_en if (is_en and name_en) else name_zh
+    secondary_name = name_zh if (is_en and name_en and name_zh != name_en) else (name_en if (not is_en and name_en and name_en != name_zh) else "")
+    entity_type = entry.get("entity_type")
+    type_label = _type_label(entity_type, lang)
+    ds_label = _dataset_label(dataset_id, lang)
+    is_dlc = entry.get("is_dlc")
+
+    zh_url = f"{base_url}{_entry_path(dataset_id, entity_id, 'zh')}"
+    en_url = f"{base_url}{_entry_path(dataset_id, entity_id, 'en')}"
+    canonical_url = en_url if is_en else zh_url
+    title_name = f"{primary_name} ({secondary_name})" if secondary_name else primary_name
+    title = f"{title_name} - {ds_label} {type_label} | {site_name}"
+
+    raw_desc = str(entry.get("description") or "").strip()
+    sections = detail_dict.get("sections") or []
+    paired_link_html = ""
+    diff_count = 0
+    for sec in sections:
+        if sec.get("kind") == "dataset_diff" and isinstance(sec.get("data"), dict):
+            d = sec["data"]
+            diff_items = d.get("diff_items") or []
+            diff_count = len(diff_items)
+            p_ds = d.get("paired_dataset_id")
+            p_id = d.get("paired_entity_id")
+            if p_ds and p_id:
+                if is_en:
+                    label = "View Convergence Mod Version" if p_ds == "convergence" else "View Base Game Entry"
+                else:
+                    label = "查看法魂 Mod 版本" if p_ds == "convergence" else "查看游戏原版对应词条"
+                paired_link_html = (
+                    f'<a class="btn btn-secondary" href="{_escape(_entry_path(str(p_ds), str(p_id), lang))}">'
+                    f"{_escape(label)}</a>"
+                )
+        if not raw_desc and sec.get("kind") in ("overview", "biography") and isinstance(sec.get("data"), dict):
+            raw_desc = str(sec["data"].get("description") or sec["data"].get("summary") or "").strip()
+
+    flat_desc = " ".join(raw_desc.split())
+    if is_en:
+        if diff_count > 0:
+            meta_desc = f"Elden Ring {ds_label} {type_label}: {title_name}, with {diff_count} parameter changes compared across datasets. {flat_desc}"
+        else:
+            meta_desc = f"Elden Ring {ds_label} {type_label}: {title_name} — structured stats, acquisition, and references. {flat_desc}"
+    else:
+        if diff_count > 0:
+            meta_desc = f"艾尔登法环{ds_label}「{title_name}」（{type_label}），含 {diff_count} 项跨版本参数差异对照。{flat_desc}"
+        else:
+            meta_desc = f"艾尔登法环{ds_label}「{title_name}」（{type_label}）结构化资料、数值与获取方式。{flat_desc}"
+    meta_desc = meta_desc[:220]
+
+    image_obj = detail_dict.get("image")
+    og_image: str | None = None
+    hero_img_html = ""
+    if isinstance(image_obj, dict):
+        img_url = (image_obj.get("detail") or {}).get("url") or (image_obj.get("thumbnail") or {}).get("url")
+        if img_url:
+            og_image = img_url if str(img_url).startswith("http") else f"{base_url}{img_url}"
+            hero_img_html = f'<img src="{_escape(img_url)}" alt="{_escape(primary_name)}" loading="eager" />'
+
+    badges = [f'<span class="badge">{_escape(ds_label)}</span>', f'<span class="badge">{_escape(type_label)}</span>']
+    if is_dlc is True:
+        badges.append(f'<span class="badge">{"Shadow of the Erdtree DLC" if is_en else "黄金树幽影 DLC"}</span>')
+    elif is_dlc is False:
+        badges.append(f'<span class="badge">{"Base Game" if is_en else "游戏本体"}</span>')
+    if diff_count > 0:
+        badges.append(f'<span class="badge">{f"Mod Changed · {diff_count}" if is_en else f"Mod 改动 · {diff_count} 项"}</span>')
+
+    hero_html = (
+        '<nav class="crumb">'
+        f'<a href="{_escape(_spa_home_url(dataset_id, lang))}">{"Home" if is_en else "首页"}</a> / '
+        f'<a href="{_escape(_catalog_path(dataset_id, lang))}">{f"{_escape(ds_label)} Directory" if is_en else f"{_escape(ds_label)}目录"}</a> / '
+        f"<span>{_escape(primary_name)}</span>"
+        "</nav>"
+        '<section class="card hero">'
+        "<div>"
+        f'<div class="badges">{"".join(badges)}</div>'
+        f"<h1>{_escape(primary_name)}</h1>"
+        f'{f"<p class=en>{_escape(secondary_name)}</p>" if secondary_name else ""}'
+        '<div class="actions">'
+        f'<a class="btn" href="{_escape(_spa_entry_url(dataset_id, entity_id, lang))}">{"Open in Interactive App" if is_en else "在交互检索界面中打开"}</a>'
+        f"{paired_link_html}"
+        "</div>"
+        "</div>"
+        f"{hero_img_html}"
+        "</section>"
+    )
+
+    section_html_parts: list[str] = []
+    if raw_desc:
+        section_html_parts.append(
+            f'<section class="card"><h2>{"Description" if is_en else "物品说明"}</h2><p>{_escape(raw_desc).replace(chr(10), "<br />")}</p></section>'
+        )
+
+    for sec in sections:
+        if not isinstance(sec, dict) or sec.get("availability") not in ("available", "partial"):
+            continue
+        kind = str(sec.get("kind") or "")
+        data = sec.get("data")
+        if not isinstance(data, dict):
+            continue
+        if kind == "dataset_diff":
+            section_html_parts.append(_render_dataset_diff_section(data, dataset_id, lang))
+        elif kind in ("weapon", "armor", "spell", "equipment"):
+            section_html_parts.append(_render_stats_section(kind, data))
+        elif kind == "acquisition":
+            section_html_parts.append(_render_acquisition_section(data))
+        elif kind == "skill":
+            section_html_parts.append(_render_skill_section(data, dataset_id))
+        elif kind == "relationship_summary":
+            section_html_parts.append(_render_relationships_section(data, dataset_id))
+        elif kind == "starting_class":
+            section_html_parts.append(_render_starting_class_section(data, dataset_id))
+
+    json_ld = {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "Article",
+                "headline": title_name,
+                "name": title_name,
+                "inLanguage": "en" if is_en else "zh-CN",
+                "description": meta_desc,
+                "url": canonical_url,
+                "isPartOf": {"@type": "WebSite", "name": site_name, "url": f"{base_url}{_spa_home_url(dataset_id, lang)}"},
+                **({"image": og_image} if og_image else {}),
+            },
+            {
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                    {"@type": "ListItem", "position": 1, "name": "Home" if is_en else "首页", "item": f"{base_url}{_spa_home_url(dataset_id, lang)}"},
+                    {"@type": "ListItem", "position": 2, "name": f"{ds_label} Directory" if is_en else f"{ds_label}目录", "item": f"{base_url}{_catalog_path(dataset_id, lang)}"},
+                    {"@type": "ListItem", "position": 3, "name": primary_name, "item": canonical_url},
+                ],
+            },
+        ],
+    }
+
+    return _render_shell(
+        dataset_id=dataset_id,
+        title=title,
+        description=meta_desc,
+        canonical_url=canonical_url,
+        alternate_zh_url=zh_url,
+        alternate_en_url=en_url,
+        lang=lang,
+        body_html=hero_html + "".join(part for part in section_html_parts if part),
+        og_image=og_image,
+        json_ld=json_ld,
+    )
+
+
+def _iter_catalog_entity_ids(catalog: CatalogService) -> list[str]:
+    with catalog.lock:
+        rows = catalog.db.execute("SELECT id FROM entity ORDER BY name, id").fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def _build_urlset_xml(urls: list[tuple[str, str, str]]) -> str:
+    today = date.today().isoformat()
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+    for loc, changefreq, priority in urls:
+        lines.append(
+            f"  <url><loc>{_escape(loc)}</loc><lastmod>{today}</lastmod>"
+            f"<changefreq>{changefreq}</changefreq><priority>{priority}</priority></url>"
+        )
+    lines.append("</urlset>")
+    return "\n".join(lines) + "\n"
+
+
+def _build_sitemapindex_xml(sitemap_urls: list[str]) -> str:
+    today = date.today().isoformat()
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+    for loc in sitemap_urls:
+        lines.append(f"  <sitemap><loc>{_escape(loc)}</loc><lastmod>{today}</lastmod></sitemap>")
+    lines.append("</sitemapindex>")
+    return "\n".join(lines) + "\n"
+
+
+def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
+    """Register clean-URL SSR entry/catalog pages and dynamic XML sitemaps."""
+
+    @app.get("/entries", include_in_schema=False)
+    @app.get("/entries/", include_in_schema=False)
+    def seo_catalog_page(
+        request: Request,
+        page: int = Query(default=1, ge=1, le=1000),
+        entity_type: str | None = Query(default=None, alias="type"),
+        mod_diff: str = Query(default="all"),
+        lang: str = Query(default="zh"),
+    ) -> HTMLResponse:
+        active_lang = "en" if lang == "en" else "zh"
+        is_en = active_lang == "en"
+        catalog: CatalogService | None = getattr(app.state, "catalog_service", None)
+        if catalog is None:
+            raise HTTPException(status_code=503, detail="catalog is not ready")
+        limit = 100
+        offset = (page - 1) * limit
+        allowed_diff = mod_diff if mod_diff in ("all", "changed", "added", "modified", "unchanged", "partial") else "all"
+        query_obj = CatalogQuery(
+            types=[entity_type] if entity_type else [],
+            mod_diff=allowed_diff,  # type: ignore[arg-type]
+            offset=offset,
+            limit=limit,
+        )
+        result = catalog.browse(query_obj)
+        items = result.get("items") or []
+        total = int(result.get("total") or 0)
+        total_pages = max(1, (total + limit - 1) // limit)
+        base_url = _public_base_url(request)
+        ds_label = _dataset_label(dataset_id, active_lang)
+
+        query_suffix_parts = []
+        if entity_type:
+            query_suffix_parts.append(f"type={quote(entity_type, safe='')}")
+        if allowed_diff != "all":
+            query_suffix_parts.append(f"mod_diff={quote(allowed_diff, safe='')}")
+        raw_catalog_path = "/entries/" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/entries/"
+
+        def _page_href(p: int, target_lang: str = active_lang) -> str:
+            parts = list(query_suffix_parts)
+            if p > 1:
+                parts.append(f"page={p}")
+            if target_lang == "en":
+                parts.append("lang=en")
+            return f"{raw_catalog_path}?{'&'.join(parts)}" if parts else raw_catalog_path
+
+        zh_url = f"{base_url}{_page_href(page, 'zh')}"
+        en_url = f"{base_url}{_page_href(page, 'en')}"
+        canonical_url = en_url if is_en else zh_url
+        extra_head_parts = []
+        if page > 1:
+            extra_head_parts.append(f'<link rel="prev" href="{_escape(base_url + _page_href(page - 1))}" />')
+        if page < total_pages:
+            extra_head_parts.append(f'<link rel="next" href="{_escape(base_url + _page_href(page + 1))}" />')
+
+        filter_links = [
+            f'<a class="badge" href="{_escape(_with_lang(raw_catalog_path, active_lang))}">{"All" if is_en else "全部"} ({total})</a>',
+        ]
+        for t_key in ("weapon", "armor", "talisman", "sorcery", "incantation", "ash_of_war", "spirit_ash", "boss", "character", "class"):
+            filter_links.append(
+                f'<a class="badge" href="{_escape(_with_lang(f"{raw_catalog_path}?type={t_key}", active_lang))}">{_escape(_type_label(t_key, active_lang))}</a>'
+            )
+        if dataset_id == "convergence":
+            filter_links.append(
+                f'<a class="badge" href="{_escape(_with_lang(f"{raw_catalog_path}?mod_diff=changed", active_lang))}">{"Mod Added / Changed Only" if is_en else "只看 Mod 新增／改动"}</a>'
+            )
+
+        rows_html = []
+        for item in items:
+            eid = str(item.get("id") or "")
+            name_zh = str(item.get("name") or eid)
+            name_en = catalog.article_names_en.get(eid) or ""
+            primary = name_en if (is_en and name_en) else name_zh
+            secondary = name_zh if (is_en and name_en and name_zh != name_en) else (name_en if (not is_en and name_en and name_en != name_zh) else "")
+            t_label = _type_label(item.get("entity_type"), active_lang)
+            sub_span = f' <span class="muted">{_escape(secondary)}</span>' if secondary else ""
+            rows_html.append(
+                "<li>"
+                f'<span><a href="{_escape(_entry_path(dataset_id, eid, active_lang))}">{_escape(primary)}</a>{sub_span}</span>'
+                f'<span class="badge">{_escape(t_label)}</span>'
+                "</li>"
+            )
+
+        pager_parts = []
+        if page > 1:
+            pager_parts.append(f'<a class="btn btn-secondary" href="{_escape(_page_href(page - 1))}">{"Previous" if is_en else "上一页"}</a>')
+        pager_parts.append(
+            f'<span class="muted">{f"Page {page} / {total_pages} ({total} entries)" if is_en else f"第 {page} / {total_pages} 页（共 {total} 条）"}</span>'
+        )
+        if page < total_pages:
+            pager_parts.append(f'<a class="btn btn-secondary" href="{_escape(_page_href(page + 1))}">{"Next" if is_en else "下一页"}</a>')
+
+        body = (
+            '<section class="card">'
+            f"<h1>{f'Elden Ring · {_escape(ds_label)} Entry Directory' if is_en else f'艾尔登法环 · {_escape(ds_label)}词条目录'}</h1>"
+            f'<p class="muted">{f"Browse all {total} structured entries for {_escape(ds_label)} with zero-JS crawler support." if is_en else f"收录 {_escape(ds_label)} 结构化中文词条共 {total} 条，支持搜索引擎与 AI 爬虫直接索引阅读。"}</p>'
+            f'<div class="badges">{"".join(filter_links)}</div>'
+            "</section>"
+            f'<section class="card"><ul class="list">{"".join(rows_html)}</ul>'
+            f'<div class="pager">{"".join(pager_parts)}</div></section>'
+        )
+        site_name = _SITE_NAME_EN if is_en else _SITE_NAME
+        title = f"{ds_label} Directory (Page {page}) | {site_name}" if is_en else f"{ds_label}词条目录（第 {page} 页）| {site_name}"
+        desc = (
+            f"Browse all {total} structured entries in Elden Ring {ds_label}: weapons, armor, talismans, spells, ashes of war, classes, and cross-mod diffs."
+            if is_en
+            else f"浏览艾尔登法环{ds_label}全部 {total} 条结构化中文词条，涵盖武器、防具、护符、法术、战灰、职业导引与跨版本差异对照。"
+        )
+        return HTMLResponse(
+            _render_shell(
+                dataset_id=dataset_id,
+                title=title,
+                description=desc,
+                canonical_url=canonical_url,
+                alternate_zh_url=zh_url,
+                alternate_en_url=en_url,
+                lang=active_lang,
+                body_html=body,
+                extra_head="".join(extra_head_parts),
+            )
+        )
+
+    @app.get("/entries/{entity_id:path}", include_in_schema=False)
+    def seo_entry_page(
+        entity_id: str,
+        request: Request,
+        lang: str = Query(default="zh"),
+    ) -> HTMLResponse:
+        active_lang = "en" if lang == "en" else "zh"
+        is_en = active_lang == "en"
+        facade = getattr(app.state, "knowledge_facade", None)
+        if facade is None:
+            raise HTTPException(status_code=503, detail="knowledge service is not ready")
+        base_url = _public_base_url(request)
+        try:
+            detail = facade.get_entry_detail(EntryDetailRequest(entity_id=entity_id))
+        except KnowledgeFacadeError as exc:
+            if exc.code == FacadeErrorCode.NOT_FOUND:
+                site_name = _SITE_NAME_EN if is_en else _SITE_NAME
+                not_found_html = _render_shell(
+                    dataset_id=dataset_id,
+                    title=f"{'Entry Not Found' if is_en else '词条未找到'} | {site_name}",
+                    description="The requested entry could not be found." if is_en else "请求的词条不存在或已下线。",
+                    canonical_url=f"{base_url}{_catalog_path(dataset_id, active_lang)}",
+                    lang=active_lang,
+                    robots="noindex, follow",
+                    body_html=(
+                        f'<section class="card"><h1>{"Entry Not Found" if is_en else "词条未找到"}</h1>'
+                        f'<p>{"Entry not found. Return to " if is_en else "未找到指定词条。你可以返回 "}'
+                        f'<a href="{_escape(_catalog_path(dataset_id, active_lang))}">{_escape(_dataset_label(dataset_id, active_lang))}{" Directory" if is_en else "词条目录"}</a>'
+                        f'{" or " if is_en else " 或 "}'
+                        f'<a href="{_escape(_spa_home_url(dataset_id, active_lang))}">{"Interactive Search" if is_en else "交互检索首页"}</a>.</p></section>'
+                    ),
+                )
+                return HTMLResponse(not_found_html, status_code=404)
+            raise HTTPException(status_code=503, detail=exc.message) from exc
+
+        image_store = getattr(app.state, "entry_images", None)
+        if image_store is not None:
+            detail = detail.model_copy(
+                update={"image": image_store.get(detail.entry.entity_id, build_id=detail.build_id)}
+            )
+        html_doc = _render_entry_html(
+            detail_dict=detail.model_dump(mode="json"),
+            dataset_id=dataset_id,
+            base_url=base_url,
+            lang=active_lang,
+        )
+        return HTMLResponse(html_doc, headers={"Cache-Control": "public, max-age=3600"})
+
+    if dataset_id == "eldenring":
+
+        @app.get("/sitemap-{target_dataset}.xml", include_in_schema=False)
+        def dynamic_dataset_sitemap(target_dataset: str, request: Request) -> Response:
+            base_url = _public_base_url(request)
+            if target_dataset == "eldenring":
+                target_app = app
+            else:
+                dataset_apps = getattr(app.state, "dataset_apps", {})
+                target_app = dataset_apps.get(target_dataset)
+                if target_app is None:
+                    raise HTTPException(status_code=404, detail="dataset sitemap not found")
+            catalog: CatalogService | None = getattr(target_app.state, "catalog_service", None)
+            if catalog is None:
+                raise HTTPException(status_code=503, detail="catalog is not ready")
+            urls: list[tuple[str, str, str]] = [
+                (f"{base_url}{_spa_home_url(target_dataset)}", "weekly", "1.0" if target_dataset == "eldenring" else "0.9"),
+                (f"{base_url}{_catalog_path(target_dataset)}", "weekly", "0.9"),
+            ]
+            for eid in _iter_catalog_entity_ids(catalog):
+                urls.append((f"{base_url}{_entry_path(target_dataset, eid)}", "monthly", "0.8"))
+            return Response(
+                content=_build_urlset_xml(urls),
+                media_type="application/xml; charset=utf-8",
+                headers={"Cache-Control": "public, max-age=3600"},
+            )
+
+        @app.get("/sitemap.xml", include_in_schema=False)
+        def dynamic_root_sitemap(request: Request) -> Response:
+            base_url = _public_base_url(request)
+            catalog: CatalogService | None = getattr(app.state, "catalog_service", None)
+            if catalog is None:
+                raise HTTPException(status_code=503, detail="catalog is not ready")
+            dataset_apps = getattr(app.state, "dataset_apps", {})
+            if dataset_apps:
+                sitemap_urls = [f"{base_url}/sitemap-eldenring.xml"]
+                for key in sorted(dataset_apps.keys()):
+                    sitemap_urls.append(f"{base_url}/sitemap-{key}.xml")
+                return Response(
+                    content=_build_sitemapindex_xml(sitemap_urls),
+                    media_type="application/xml; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=3600"},
+                )
+            urls: list[tuple[str, str, str]] = [
+                (f"{base_url}/ui/", "weekly", "1.0"),
+                (f"{base_url}/entries/", "weekly", "0.9"),
+            ]
+            for eid in _iter_catalog_entity_ids(catalog):
+                urls.append((f"{base_url}{_entry_path('eldenring', eid)}", "monthly", "0.8"))
+            return Response(
+                content=_build_urlset_xml(urls),
+                media_type="application/xml; charset=utf-8",
+                headers={"Cache-Control": "public, max-age=3600"},
+            )

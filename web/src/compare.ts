@@ -2,6 +2,7 @@ import type { ApiClient } from "./api/client";
 import type { DetailStat, EntryDetailResponse, WeaponDetailData } from "./api/types";
 import { createStatePanel } from "./components/state-panel";
 import { AFFINITY_LABELS, MECHANIC_LABELS, statContext } from "./entry-detail/registry";
+import { isEn, MECHANIC_LABELS_EN, t } from "./i18n";
 import { entryHash } from "./router";
 
 export type ComparisonEntry = { id: string; label: string };
@@ -37,9 +38,9 @@ function statValue(value: unknown): number | null {
 
 function renderValues(host: HTMLElement, stats: [DetailStat, DetailStat], names: [string, string], aligned: boolean): void {
   const table = node("table"); table.className = "comparison-table";
-  const caption = node("caption", "武器基础数值"); table.append(caption);
+  const caption = node("caption", t("武器基础数值", "Base Weapon Stats")); table.append(caption);
   const header = node("tr");
-  for (const label of ["指标", ...names, ...(aligned ? ["右 − 左"] : [])]) {
+  for (const label of [t("指标", "Stat"), ...names, ...(aligned ? [t("右 − 左", "Right − Left")] : [])]) {
     const cell = node("th", label); cell.scope = "col"; header.append(cell);
   }
   table.createTHead().append(header);
@@ -68,8 +69,12 @@ function renderValues(host: HTMLElement, stats: [DetailStat, DetailStat], names:
       row.append(cell);
     }
   };
-  add("重量", stats[0].weight, stats[1].weight);
-  const groups = [["requirements", "需求"], ["attack_power", "基础攻击"], ["status_buildup", "异常累积"]] as const;
+  add(t("重量", "Weight"), stats[0].weight, stats[1].weight);
+  const groups = [
+    ["requirements", t("需求", " Req")],
+    ["attack_power", t("基础攻击", " Attack")],
+    ["status_buildup", t("异常累积", " Buildup")],
+  ] as const;
   for (const [field, label] of groups) {
     const [left, right] = stats.map(stat => stat[field] as Record<string, unknown> | null | undefined);
     const keys = new Set([...Object.keys(left ?? {}), ...Object.keys(right ?? {})]);
@@ -77,7 +82,8 @@ function renderValues(host: HTMLElement, stats: [DetailStat, DetailStat], names:
       if (!MECHANIC_LABELS[key]) continue;
       const a = stats[0].not_applicable_fields?.includes(`${field}.${key}`) ? undefined : left?.[key];
       const b = stats[1].not_applicable_fields?.includes(`${field}.${key}`) ? undefined : right?.[key];
-      if (statValue(a) !== null || statValue(b) !== null) add(`${MECHANIC_LABELS[key]}${label}`, a, b, field === "attack_power");
+      const mechLabel = isEn() ? (MECHANIC_LABELS_EN[key] ?? MECHANIC_LABELS[key]) : MECHANIC_LABELS[key];
+      if (statValue(a) !== null || statValue(b) !== null) add(`${mechLabel}${label}`, a, b, field === "attack_power");
     }
   }
   host.append(table);
@@ -86,7 +92,12 @@ function renderValues(host: HTMLElement, stats: [DetailStat, DetailStat], names:
 export function mountComparison(host: HTMLElement, api: ApiClient, ids: string[]): () => void {
   const [leftId = "", rightId = ""] = ids;
   if (ids.length !== 2 || !leftId?.trim() || !rightId?.trim() || leftId === rightId) {
-    host.append(createStatePanel({ kind: "empty", title: "请选择两件不同的武器", message: "可从搜索结果或武器详情加入对比。", action: { label: "返回搜索", href: "#/search" } }));
+    host.append(createStatePanel({
+      kind: "empty",
+      title: t("请选择两件不同的武器", "Select Two Different Weapons"),
+      message: t("可从搜索结果或武器详情加入对比。", "Add weapons from search results or detail pages to compare."),
+      action: { label: t("返回搜索", "Back to Search"), href: "#/search" },
+    }));
     return () => {};
   }
   let controller: AbortController;
@@ -97,12 +108,12 @@ export function mountComparison(host: HTMLElement, api: ApiClient, ids: string[]
     const field = node("label", label); field.className = "field";
     const input = node("select"); field.append(input); controls.append(field); return input;
   };
-  const context = select("适用场景");
+  const context = select(t("适用场景", "Context"));
   for (const [id, text] of [["pve", "PvE"], ["pvp", "PvP"]] as const) {
     const option = node("option", text); option.value = id; context.append(option);
   }
-  const level = select("强化等级");
-  const affinity = select("质变");
+  const level = select(t("强化等级", "Upgrade"));
+  const affinity = select(t("质变", "Affinity"));
   const populate = (input: HTMLSelectElement, choices: [string, string][], fallback: string): void => {
     const value = input.value;
     input.replaceChildren();
@@ -112,8 +123,8 @@ export function mountComparison(host: HTMLElement, api: ApiClient, ids: string[]
     }
     if (choices.some(([key]) => key === value)) input.value = value;
   };
-  populate(level, [], "基础等级");
-  populate(affinity, [], "原始质变");
+  populate(level, [], t("基础等级", "Base Level"));
+  populate(affinity, [], t("原始质变", "Default"));
   let base: [WeaponDetailData | null, WeaponDetailData | null] | undefined;
   async function load(): Promise<void> {
     controller?.abort();

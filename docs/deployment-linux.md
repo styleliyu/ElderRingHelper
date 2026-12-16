@@ -61,9 +61,12 @@ ss -ltnp | grep '127.0.0.1:18081'
 
 `deploy/compose.local-full.yaml` 使用 Linux host network，使 Uvicorn 严格监听 `127.0.0.1:18081`；CLI 不提供 worker 参数，单个容器只启动一个 Uvicorn worker。不得增加副本或使用 `--workers`，除非先另行设计共享会话存储。
 
-## HTTPS 与临时会话
+## HTTPS、公开收录与线上裁剪
 
-现有入口关闭 Basic Auth，保留 HTTPS、noindex 和宿主机回环监听。面板管理的站点只调整需要的配置，不用仓库示例覆盖整份文件；变更后先执行 `nginx -t`，成功后再 reload。源站健康与公网可用分别判断，不沿用旧 TLS／备案故障作为当前结论。
+线上公网版与线下本地版共用同一套源码，仅通过运行开关做轻量裁剪：
+
+- **线上网页隐藏问答入口**：`compose.yaml` 与 `deploy/compose.local-full.yaml` 默认注入 `ELDEN_RAG_UI_ANSWERING_ENABLED=false`（前端在非回环公网域名下也会默认隐藏顶栏「问答」与设置中的「API 与模型」），后端 `/v1/answer` 与只读 MCP 保持同源可用；线下本地运行默认 `ui.answering_enabled = true`，保留完整问答界面。
+- **开放 SEO / GEO 收录**：现有入口关闭 Basic Auth，保留 HTTPS 与宿主机回环监听，**不再附加 `X-Robots-Tag: noindex, nofollow, noarchive`**；由 FastAPI 直接提供无 JS 可读的 `/entries/`、`/datasets/convergence/entries/`（支持 `?lang=en` 与 `hreflang`）及动态 `/sitemap.xml`。面板管理的站点只调整需要的配置，不用仓库示例覆盖整份文件；变更后先执行 `nginx -t`，成功后再 reload。源站健康与公网可用分别判断，不沿用旧 TLS／备案故障作为当前结论。
 
 临时模型 Key 仅在服务端会话内存中使用。凭据疑似泄漏时在对应服务商轮换密钥；若另行启用共享入口密码，再按那套访问控制处理。清空全部问答会话可重启实际运行的应用容器；仓库示例命令如下，私有部署替换为实际 Compose：
 

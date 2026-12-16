@@ -102,6 +102,7 @@ class UiConfig:
     default_entry: bool = False
     random_entry_enabled: bool = True
     quest_player_enabled: bool = False
+    answering_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,7 +190,7 @@ _ANSWERING_KEYS = {
 _MCP_KEYS = {"enabled", "http_enabled", "stdio_enabled"}
 _DETAIL_KEYS = {"enabled", "output_root"}
 _SEARCH_KEYS = {"quest_enabled", "quest_search_enabled", "player_results_enabled", "hybrid_enabled"}
-_UI_KEYS = {"enabled", "default_entry", "random_entry_enabled", "quest_player_enabled"}
+_UI_KEYS = {"enabled", "default_entry", "random_entry_enabled", "quest_player_enabled", "answering_enabled"}
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 
 
@@ -439,9 +440,13 @@ def _load_ui_config(raw: object, *, config_path: Path) -> UiConfig:
     quest_player_enabled = raw.get("quest_player_enabled", False)
     if type(quest_player_enabled) is not bool:
         raise _error(config_path, "ui.quest_player_enabled", "must be a boolean")
+    answering_enabled = raw.get("answering_enabled", True)
+    if type(answering_enabled) is not bool:
+        raise _error(config_path, "ui.answering_enabled", "must be a boolean")
     return UiConfig(enabled=enabled, default_entry=default_entry,
                     random_entry_enabled=random_entry_enabled,
-                    quest_player_enabled=quest_player_enabled)
+                    quest_player_enabled=quest_player_enabled,
+                    answering_enabled=answering_enabled)
 
 
 def _load_feedback_config(raw: object, *, config_path: Path) -> FeedbackConfig:

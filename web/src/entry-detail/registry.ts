@@ -20,6 +20,7 @@ import type {
   SameNameConfiguration,
 } from "../api/types";
 import { entryHash } from "../router";
+import { DIFF_FIELD_LABELS_EN, isEn, MECHANIC_LABELS_EN, t } from "../i18n";
 import { weaponTypeLabel } from "../search/catalog";
 import { evidenceOwner, orderedEvidence, sourceGroup } from "./evidence-order";
 import { questStageAnchor, questTextFragment } from "./quest-text";
@@ -186,7 +187,7 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
   if (section.availability !== "available" && section.availability !== "partial") return shell;
   const stats = Array.isArray(section.data?.stats) ? section.data.stats as DetailStat[] : [];
   if (!stats.length) {
-    shell.append(element("p", "muted", "暂无数值。"));
+    shell.append(element("p", "muted", t("暂无数值。", "No stat records available.")));
     return shell;
   }
   const list = element("div", "mechanic-list");
@@ -194,48 +195,48 @@ function renderMechanics(section: DetailSection, title: string): HTMLElement {
   for (const stat of stats) {
     const card = element("article", "mechanic-card");
     const context = statContext(stat, showVersion);
-    if (context || stats.length > 1) card.append(element("h3", undefined, context || "基础数值"));
+    if (context || stats.length > 1) card.append(element("h3", undefined, context || t("基础数值", "Base Stats")));
     const grid = element("dl", "detail-stat-grid");
-    addDefinition(grid, "重量", stat.weight);
+    addDefinition(grid, t("重量", "Weight"), stat.weight);
     if (section.kind === "equipment" && section.data?.equipment_type === "spirit_ash") {
       const cost = typeof stat.fp_cost === "number" && stat.fp_cost >= 0 ? stat.fp_cost : null;
-      addDefinition(grid, "专注消耗", cost ?? "暂无数据", cost === null ? "" : " FP");
-    } else addDefinition(grid, "专注消耗", stat.fp_cost, " FP");
-    addDefinition(grid, "精力消耗", stat.stamina_cost);
+      addDefinition(grid, t("专注消耗", "FP Cost"), cost ?? t("暂无数据", "N/A"), cost === null ? "" : " FP");
+    } else addDefinition(grid, t("专注消耗", "FP Cost"), stat.fp_cost, " FP");
+    addDefinition(grid, t("精力消耗", "Stamina Cost"), stat.stamina_cost);
     if (grid.childElementCount) card.append(grid);
     let mechanicCount = grid.childElementCount;
     if (stat.projection_version === "p10-equipment-v1") {
       const armor = section.kind === "armor";
       if (armor) {
-        mechanicCount += equipmentGroup(card, "防御力", stat.defense);
-        mechanicCount += equipmentGroup(card, "伤害减伤率", stat.damage_negation, "%");
-        mechanicCount += equipmentGroup(card, "异常抗性", stat.resistances, " 点");
+        mechanicCount += equipmentGroup(card, t("防御力", "Defense"), stat.defense);
+        mechanicCount += equipmentGroup(card, t("伤害减伤率", "Damage Negation"), stat.damage_negation, "%");
+        mechanicCount += equipmentGroup(card, t("异常抗性", "Resistances"), stat.resistances, isEn() ? "" : " 点");
         const poise = element("dl", "detail-stat-grid");
-        addDefinition(poise, "强韧度", stat.poise ?? "暂无数据");
+        addDefinition(poise, t("强韧度", "Poise"), stat.poise ?? t("暂无数据", "N/A"));
         card.append(poise);
         mechanicCount += poise.childElementCount;
       } else {
-        mechanicCount += equipmentGroup(card, "基础攻击力（不含属性加成）", stat.attack_power, "", true);
-        mechanicCount += addMechanicGroup(card, "能力需求", stat.requirements);
-        mechanicCount += equipmentGroup(card, "能力补正系数", stat.scaling_coefficients);
-        mechanicCount += equipmentGroup(card, "防御减伤率", stat.guard_absorption, "%");
+        mechanicCount += equipmentGroup(card, t("基础攻击力（不含属性加成）", "Base Attack Power (Excl. Scaling)"), stat.attack_power, "", true);
+        mechanicCount += addMechanicGroup(card, t("能力需求", "Attribute Requirements"), stat.requirements);
+        mechanicCount += equipmentGroup(card, t("能力补正系数", "Attribute Scaling"), stat.scaling_coefficients);
+        mechanicCount += equipmentGroup(card, t("防御减伤率", "Guarded Damage Negation"), stat.guard_absorption, "%");
         const guard = element("dl", "detail-stat-grid");
-        addDefinition(guard, "防御强度", stat.guard_boost == null ? "暂无数据" : Math.floor(stat.guard_boost));
+        addDefinition(guard, t("防御强度", "Guard Boost"), stat.guard_boost == null ? t("暂无数据", "N/A") : Math.floor(stat.guard_boost));
         card.append(guard);
         mechanicCount += guard.childElementCount;
         const buildup = { ...stat.status_buildup } as Record<string, number | null>;
         for (const field of stat.not_applicable_fields ?? []) {
           if (field.startsWith("status_buildup.")) delete buildup[field.slice("status_buildup.".length)];
         }
-        mechanicCount += equipmentGroup(card, "异常累积（不含属性加成）", buildup, " 点");
+        mechanicCount += equipmentGroup(card, t("异常累积（不含属性加成）", "Status Buildup (Base)"), buildup, isEn() ? "" : " 点");
       }
     } else {
-      mechanicCount += addMechanicGroup(card, "攻击力与减伤", stat.damage_types);
-      mechanicCount += addMechanicGroup(card, "能力需求", stat.requirements);
-      mechanicCount += addMechanicGroup(card, "能力补正", stat.scaling);
-      mechanicCount += addMechanicGroup(card, "异常累积", stat.status_buildup);
+      mechanicCount += addMechanicGroup(card, t("攻击力与减伤", "Attack & Negation"), stat.damage_types);
+      mechanicCount += addMechanicGroup(card, t("能力需求", "Requirements"), stat.requirements);
+      mechanicCount += addMechanicGroup(card, t("能力补正", "Scaling"), stat.scaling);
+      mechanicCount += addMechanicGroup(card, t("异常累积", "Status Buildup"), stat.status_buildup);
     }
-    if (!mechanicCount) card.append(element("p", "muted", "暂无数值。"));
+    if (!mechanicCount) card.append(element("p", "muted", t("暂无数值。", "No stat records available.")));
     list.append(card);
   }
   shell.append(list);
@@ -250,7 +251,7 @@ export function hasItemDescription(section: DetailSection, entry: EntryIdentity)
 
 function overview(section: DetailSection, entry: EntryIdentity): HTMLElement {
   const isItemDescription = ITEM_DESCRIPTION_KINDS.has(entry.detail_kind);
-  const shell = sectionShell(isItemDescription ? "物品说明" : "概览", section);
+  const shell = sectionShell(isItemDescription ? t("物品说明", "Description") : t("概览", "Overview"), section);
   if (section.availability !== "available") return shell;
   const description = text(section.data?.description) ?? entry.description ?? null;
   if (description) shell.append(element("p", "detail-description", description));
@@ -309,7 +310,7 @@ function usefulAcquisition(item: Record<string, unknown>): boolean {
 }
 
 function acquisition(section: DetailSection): HTMLElement {
-  const shell = sectionShell("如何获得", section);
+  const shell = sectionShell(t("如何获得", "Acquisition"), section);
   if (section.availability !== "available" && section.availability !== "partial") return shell;
   const guides = new Set<string>();
   const items = records(section.data?.records).filter(item => {
@@ -394,7 +395,7 @@ function location(section: DetailSection): HTMLElement {
 }
 
 function evidence(section: DetailSection): HTMLElement {
-  const shell = sectionShell("依据与出处", section);
+  const shell = sectionShell(t("依据与出处", "Sources & Evidence"), section);
   if (section.availability !== "available") return shell;
   const items = orderedEvidence(Array.isArray(section.data?.items) ? section.data.items as EvidenceItem[] : []);
   if (!items.length) {
@@ -1250,15 +1251,15 @@ function datasetDiff(section: DetailSection): HTMLElement {
   const items = records(data?.diff_items);
   const isVanillaSide = text(data?.dataset_id) === "eldenring";
   const title = isVanillaSide
-    ? `与法魂 Mod 差异对照 · ${items.length} 项改动`
-    : `与原版差异对照 · ${items.length} 项改动`;
+    ? (isEn() ? `Diff vs. Convergence Mod · ${items.length} changes` : `与法魂 Mod 差异对照 · ${items.length} 项改动`)
+    : (isEn() ? `Diff vs. Base Game · ${items.length} changes` : `与原版差异对照 · ${items.length} 项改动`);
   const shell = sectionShell(title, section);
   if (!data || !items.length) return shell;
   const tableWrap = element("div", "dataset-diff-table-wrap");
   const table = element("table", "dataset-diff-table");
   const thead = element("thead");
   const headRow = element("tr");
-  for (const heading of ["字段", "游戏原版", "法魂 Mod", "变化"]) {
+  for (const heading of isEn() ? ["Field", "Base Game", "Convergence Mod", "Delta"] : ["字段", "游戏原版", "法魂 Mod", "变化"]) {
     headRow.append(element("th", undefined, heading));
   }
   thead.append(headRow);
@@ -1271,8 +1272,12 @@ function datasetDiff(section: DetailSection): HTMLElement {
       if (typeof value === "number") return `${value}${unit}`;
       return String(value);
     };
+    const fieldKey = text(item.field) ?? "";
+    const fieldLabel = isEn()
+      ? (DIFF_FIELD_LABELS_EN[fieldKey] ?? MECHANIC_LABELS_EN[fieldKey] ?? text(item.label) ?? fieldKey)
+      : (text(item.label) ?? fieldKey);
     tr.append(
-      element("td", "diff-col-field", text(item.label) ?? text(item.field) ?? ""),
+      element("td", "diff-col-field", fieldLabel),
       element("td", "diff-col-val", formatCell(item.vanilla_value)),
       element("td", "diff-col-val", formatCell(item.mod_value)),
       element("td", "diff-col-delta", text(item.delta) ?? "—"),
@@ -1295,10 +1300,10 @@ const SECTION_REGISTRY: Record<string, SectionRenderer> = {
   dataset_diff: datasetDiff,
   overview,
   acquisition,
-  weapon: (section) => renderMechanics(section, "武器数值"),
-  armor: (section) => renderMechanics(section, "防具数值"),
-  spell: (section) => renderMechanics(section, "法术消耗与需求"),
-  equipment: (section) => renderMechanics(section, "装备效果"),
+  weapon: (section) => renderMechanics(section, t("武器数值", "Weapon Stats")),
+  armor: (section) => renderMechanics(section, t("防具数值", "Armor Stats")),
+  spell: (section) => renderMechanics(section, t("法术消耗与需求", "Spell Stats & Requirements")),
+  equipment: (section) => renderMechanics(section, t("装备效果", "Equipment Stats")),
   material,
   location,
   relationship_summary: relationshipSummary,
@@ -1317,12 +1322,12 @@ export function renderDetailSection(section: DetailSection, entry: EntryIdentity
   const disclosure = element("details", `detail-section detail-disclosure${section.kind === "dataset_diff" ? " dataset-diff-disclosure" : ""}`);
   disclosure.dataset.sectionKind = section.kind;
   const summaryTitle = section.kind === "dataset_diff"
-    ? (content.querySelector("h2")?.textContent ?? "与原版差异对照")
+    ? (content.querySelector("h2")?.textContent ?? t("与原版差异对照", "Mod Diff"))
     : section.kind === "questline"
-      ? "支线流程"
+      ? t("支线流程", "Questline")
       : section.kind === "dialogue_archive"
-        ? "人物对白"
-        : "资料来源";
+        ? t("人物对白", "Dialogue Archive")
+        : t("资料来源", "Sources");
   disclosure.append(element("summary", undefined, summaryTitle));
   content.querySelector("h2")?.remove();
   content.removeAttribute("data-section-kind");

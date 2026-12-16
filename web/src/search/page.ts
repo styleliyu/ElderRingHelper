@@ -2,6 +2,7 @@ import { createSearchForm, stateFromForm } from "./filters";
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { SearchResponse, SearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
+import { isEn, t } from "../i18n";
 import { SearchCache, type SearchPosition } from "./cache";
 import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse, type ResultActions } from "./catalog";
 import { type SavedLibrary, savedSearch, savedToggle } from "../saved";
@@ -112,7 +113,7 @@ function renderResponse(
 
   const headingBar = element("div", "results-header");
   const headingTitle = element("div", "results-header__title");
-  headingTitle.append(element("h2", undefined, "搜索结果"));
+  headingTitle.append(element("h2", undefined, t("搜索结果", "Search Results")));
   if (main.length) {
     headingTitle.append(element("span", "count-badge", `${main.length}${response.next_cursor ? "+" : ""}`));
   }
@@ -120,21 +121,31 @@ function renderResponse(
   target.append(headingBar);
 
   if (response.status === "ambiguous" && !response.query_conditions?.issues?.length) {
-    target.append(statusNotice("ambiguous", "找到多个可能的词条", "可以从结果中选择，或按类型和地点缩小范围。"));
+    target.append(statusNotice(
+      "ambiguous",
+      t("找到多个可能的词条", "Multiple possible entries found"),
+      t("可以从结果中选择，或按类型和地点缩小范围。", "Pick from the matches below or narrow by category and filters."),
+    ));
   }
   if (response.degraded_reason) {
-    target.append(statusNotice("degraded", "部分资料暂时无法加载", "请稍后重新搜索。"));
+    target.append(statusNotice(
+      "degraded",
+      t("部分资料暂时无法加载", "Some data is temporarily unavailable"),
+      t("请稍后重新搜索。", "Please try searching again later."),
+    ));
   }
 
   if (!main.length) {
     const emptyMsg = corrections
-      ? "可以试试下方的相近名称。"
+      ? t("可以试试下方的相近名称。", "Try one of the similar names below.")
       : searchedQuery
-        ? `当前范围下没有与「${searchedQuery}」匹配的词条。可以换个关键词、减少筛选条件，或确认当前资料集。`
-        : "试试换个关键词，或减少筛选条件。";
+        ? (isEn()
+          ? `No entries matched "${searchedQuery}" in the current scope. Try another keyword, clear filters, or switch datasets.`
+          : `当前范围下没有与「${searchedQuery}」匹配的词条。可以换个关键词、减少筛选条件，或确认当前资料集。`)
+        : t("试试换个关键词，或减少筛选条件。", "Try a different keyword or fewer filters.");
     target.append(createStatePanel({
       kind: "empty",
-      title: corrections ? "没有找到这个名称" : "未找到匹配词条",
+      title: corrections ? t("没有找到这个名称", "Entry name not found") : t("未找到匹配词条", "No matching entries"),
       message: emptyMsg,
     }));
   } else {
@@ -148,7 +159,7 @@ function renderResponse(
   if (references.length) {
     const weak = element("section", "weak-results");
     const heading = element("div", "result-group__heading");
-    heading.append(element("h2", undefined, corrections ? "你是否想找" : "可能相关"));
+    heading.append(element("h2", undefined, corrections ? t("你是否想找", "Did you mean") : t("可能相关", "Related")));
     weak.append(heading);
     const grid = element("ul", "catalog-results");
     for (const result of references) grid.append(renderSearchResult(result, actions));
