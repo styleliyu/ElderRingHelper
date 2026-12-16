@@ -31,7 +31,6 @@ export interface IntegrationCapabilities {
   random_entry?: boolean;
   entry_feedback?: boolean;
   site_feedback?: boolean;
-  ui_answering?: boolean;
 }
 
 export interface SiteFeedbackBody {

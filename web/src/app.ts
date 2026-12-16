@@ -306,7 +306,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     });
     void api.diagnostics().then(diagnostics => {
       if (disposed) return;
-      const serverAllowsUiAnswering = diagnostics.capabilities.ui_answering !== false
+      const serverAllowsUiAnswering = diagnostics.answering?.ui_enabled !== false
         && (localHost || diagnostics.answering?.status !== "disabled");
       if (serverAllowsUiAnswering !== uiAnsweringEnabled) {
         uiAnsweringEnabled = serverAllowsUiAnswering;

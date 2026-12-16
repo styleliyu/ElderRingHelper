@@ -113,11 +113,11 @@ def test_ui_answering_capability_distinguishes_local_and_online_env(
     service = SearchService(repository)
     try:
         local_client = TestClient(create_app(service, mcp_enabled=False, ui_enabled=False))
-        assert local_client.get("/v1/diagnostics").json()["capabilities"]["ui_answering"] is True
+        assert local_client.get("/v1/diagnostics").json()["answering"]["ui_enabled"] is True
 
         monkeypatch.setenv("ELDEN_RAG_UI_ANSWERING_ENABLED", "false")
         online_client = TestClient(create_app(service, mcp_enabled=False, ui_enabled=False))
-        assert online_client.get("/v1/diagnostics").json()["capabilities"]["ui_answering"] is False
+        assert online_client.get("/v1/diagnostics").json()["answering"]["ui_enabled"] is False
     finally:
         repository.close()
 

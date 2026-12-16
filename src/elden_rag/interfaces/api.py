@@ -157,7 +157,6 @@ class IntegrationCapabilities(BaseModel):
     random_entry: bool = False
     entry_feedback: bool = False
     site_feedback: bool = False
-    ui_answering: bool = True
 
 
 class DiagnosticsResponse(BaseModel):
@@ -1173,6 +1172,7 @@ def create_app(
             else active_facade.profile
         )
         answering = dict(payload.get("answering") or {})
+        answering["ui_enabled"] = bool(app.state.ui_answering_enabled)
         if profile == Profile.LOCAL_FULL.value:
             session_status, session_config = resolve_answer_session(request)
             answering["session_status"] = session_status
@@ -1206,7 +1206,6 @@ def create_app(
                     "random_entry": effective_random_enabled and effective_detail_enabled,
                     "entry_feedback": feedback_config.enabled and effective_detail_enabled,
                     "site_feedback": feedback_config.enabled,
-                    "ui_answering": bool(app.state.ui_answering_enabled),
                 },
             }
         )

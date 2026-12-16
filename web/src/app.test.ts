@@ -243,7 +243,7 @@ describe("application shell", () => {
     const diagnostics = await api.diagnostics();
     vi.spyOn(api, "diagnostics").mockResolvedValue({
       ...diagnostics,
-      capabilities: { ...diagnostics.capabilities, ui_answering: false },
+      answering: { ...diagnostics.answering, ui_enabled: false },
     });
     const root = document.createElement("div");
     document.body.append(root);
