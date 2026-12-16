@@ -222,4 +222,18 @@ describe("application shell", () => {
     expect(root.textContent).not.toContain("schema");
     dispose();
   });
+
+  it("renders the ICP beian link in the site footer", () => {
+    window.location.hash = "#/search";
+    const root = document.createElement("div");
+    document.body.append(root);
+    const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
+    const link = root.querySelector<HTMLAnchorElement>("footer.site-footer a.site-footer__beian");
+    expect(link).not.toBeNull();
+    expect(link?.textContent).toBe("皖ICP备2026039197号-2");
+    expect(link?.href).toBe("https://beian.miit.gov.cn/");
+    expect(link?.target).toBe("_blank");
+    expect(link?.rel).toContain("noopener");
+    dispose();
+  });
 });

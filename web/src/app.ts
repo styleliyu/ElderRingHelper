@@ -362,7 +362,15 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     }
     main.append(content);
 
-    shell.append(header, main);
+    const footer = element("footer", "site-footer");
+    footer.setAttribute("aria-label", "站点页脚");
+    const beianLink = element("a", "site-footer__beian", "皖ICP备2026039197号-2");
+    beianLink.href = "https://beian.miit.gov.cn/";
+    beianLink.target = "_blank";
+    beianLink.rel = "noopener noreferrer";
+    footer.append(beianLink);
+
+    shell.append(header, main, footer);
     root.append(shell);
     if (route.kind === "integrations" && route.query.get("settings") === "1") settings.open("api");
 
