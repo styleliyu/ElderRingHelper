@@ -74,3 +74,27 @@ def test_detailed_selected_range_precedes_every_sql_budget(repository, method, q
     assert [row[id_key] for row in rows] == ["weapon"]
     assert search(query, limit=1, allowed_entity_ids=frozenset()) == ()
     assert search(query, allowed_entity_ids=frozenset({"weapon') OR 1=1 --"})) == ()
+
+
+@pytest.mark.parametrize("public", [False, True])
+def test_alias_mentions_filter_before_limit_and_preserve_longest_first(repository, public):
+    db = repository._connection
+    for column in ("identity_id", "form_id", "identity_primary"):
+        db.execute(f"ALTER TABLE entities ADD COLUMN {column} TEXT")
+    db.executescript("""
+        DELETE FROM aliases;
+        CREATE UNIQUE INDEX test_alias_key ON aliases(alias_id);
+        CREATE INDEX test_alias_entity ON aliases(build_id,entity_id);
+        UPDATE entities SET subcategory='arrow' WHERE entity_id='dlc';
+        INSERT INTO aliases VALUES
+        ('test','a','actor','Mark','mark','name_en'),
+        ('test','b','weapon','Ember Mark','ember mark','name_en'),
+        ('test','c','dlc','Rare Ember Mark','rare ember mark','name_en'),
+        ('other','d','actor','Find Rare Ember Mark','find rare ember mark','name_en');
+    """)
+    repository.public_only = public
+    query = "Find RARE Ember Mark"
+    expected = ["weapon", "actor"] if public else ["dlc", "weapon", "actor"]
+    assert [r["entity_id"] for r in repository.find_alias_mentions(query)] == expected
+    assert [r["entity_id"] for r in repository.find_alias_mentions(query, limit=1)] == expected[:1]
+    assert repository.find_alias_mentions("absent") == ()

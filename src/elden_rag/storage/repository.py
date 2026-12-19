@@ -472,7 +472,7 @@ class ReadOnlyRepository:
     def _name_contains_rows(self) -> tuple[tuple[Any, ...], ...]:
         rows = self._connection.execute(
             "SELECT entity_id, name_zh_normalized, name_en_normalized, entity_type, is_dlc "
-            "FROM entities WHERE build_id=? AND (?=0 OR subcategory NOT IN ('arrow', 'bolt'))",
+            "FROM entities NOT INDEXED WHERE build_id=? AND (?=0 OR subcategory NOT IN ('arrow', 'bolt'))",
             (self.build_id, int(self.public_only)),
         )
         return tuple((row[0], str(row[1] or "").replace(" ", ""),
@@ -495,6 +495,7 @@ class ReadOnlyRepository:
         alias_ids = tuple(alias_id for compact, alias_id in self._alias_mention_keys if compact in normalized)
         if not alias_ids:
             return ()
+        # A file holds one build. Hint that the small alias-ID set is the selective predicate.
         rows = self._connection.execute(
             """
             SELECT a.entity_id AS matched_entity_id,
@@ -509,7 +510,7 @@ class ReadOnlyRepository:
                    e.name_en
             FROM aliases AS a
             JOIN entities AS e ON e.entity_id = a.entity_id
-            WHERE a.build_id = ?
+            WHERE likely(a.build_id = ?)
               AND a.alias_id IN (SELECT value FROM json_each(?))
             ORDER BY length(replace(a.normalized_alias, ' ', '')) DESC,
                      a.normalized_alias,
@@ -539,9 +540,8 @@ class ReadOnlyRepository:
 
     @cached_property
     def _alias_mention_keys(self) -> tuple[tuple[str, str], ...]:
-        # Only matching aliases require ordering. The cold request otherwise
-        # sorts the whole name dictionary, including irrelevant aliases.
-        source = "aliases AS a"
+        # Read all keys sequentially, preserving the stable order used by iter_alias_records.
+        source = "aliases AS a NOT INDEXED"
         scope = ""
         if self.public_only:
             source += " JOIN entities AS e ON e.entity_id = a.entity_id AND e.build_id = a.build_id"
