@@ -82,6 +82,6 @@ def test_fuzzy_benchmark_cli_returns_gate_status(
         },
         "gates": {"passed": passed},
     }
-    monkeypatch.setattr(cli, "run_fuzzy_benchmark", lambda **_: report)
+    monkeypatch.setattr("elden_rag.retrieval.fuzzy_benchmark.run_fuzzy_benchmark", lambda **_: report)
 
     assert cli.main(["benchmark-fuzzy"]) == expected_code
