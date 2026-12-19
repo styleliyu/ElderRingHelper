@@ -62,5 +62,6 @@
     "dev/convergence/en/results": 37,
     "independent/convergence/zh/empty": 6
   },
-  "scorer": "4cce66acdb738b105d13ba97fb8bad107a095d8f69250be752017c13891ec79f"
+  "scorer": "4cce66acdb738b105d13ba97fb8bad107a095d8f69250be752017c13891ec79f",
+  "scorer_lf": "5345624d37fe7d40d126381f1348825ec2c78c73716679776fc07e5eb0c944f9"
 }

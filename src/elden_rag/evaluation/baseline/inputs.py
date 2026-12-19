@@ -17,6 +17,11 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def lf_digest(path: Path) -> str:
+    """Git normalizes text to LF. Keep the actual file hash in each run too."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
 def read(path: Path) -> dict:
     return json.loads(path.read_bytes())
 

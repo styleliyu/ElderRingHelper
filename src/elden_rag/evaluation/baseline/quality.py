@@ -9,7 +9,7 @@ from elden_rag.retrieval import SearchRequest
 from elden_rag.retrieval.base import content_scope_allows
 
 from . import scoring
-from .inputs import DATASETS, database, digest, inventory, read, service, write
+from .inputs import DATASETS, database, inventory, lf_digest, read, service, write
 from .performance import start_run
 from .suite import assemble, load_entities
 
@@ -17,7 +17,8 @@ from .suite import assemble, load_entities
 def locked_cases(entities: dict) -> tuple[list[dict], dict]:
     cases, meta = assemble(entities)
     locked = read(Path("evals/v0.2.8/suite.json"))
-    if any(locked[k] != value for k, value in meta.items()) or digest(Path(scoring.__file__)) != locked["scorer"]:
+    scorer = Path(scoring.__file__)
+    if any(locked[k] != value for k, value in meta.items()) or lf_digest(scorer) != locked["scorer_lf"]:
         raise ValueError("suite or scoring drift")
     return cases, locked
 

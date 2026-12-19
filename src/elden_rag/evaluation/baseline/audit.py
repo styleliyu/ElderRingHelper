@@ -59,7 +59,9 @@ def audit(out: Path) -> None:
     source = out.parent / "quality"
     tables = {name: load_entities(name) for name in DATASETS}
     cases, locked = locked_cases(tables)
-    if read(source / "suite.json") != locked or read(source / "cases.json") != cases:
+    previous = read(source / "suite.json")
+    previous.setdefault("scorer_lf", locked["scorer_lf"])
+    if previous != locked or read(source / "cases.json") != cases:
         raise ValueError("quality suite mismatch")
     rows = [json.loads(line) for line in (source / "rows.jsonl").read_text("utf8").splitlines()]
     expected = {(c["id"], m) for c in cases for m in ("serving", "p1", "no_auto", "vector", "bm25")

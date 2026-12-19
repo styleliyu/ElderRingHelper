@@ -88,3 +88,20 @@ def test_numeric_audit_rejects_mixed_or_unknown_stats() -> None:
         assert not any(row["ok"] for row in numeric_checks(instance, db))
         db.execute("ROLLBACK TO old")
     db.close()
+
+def test_lf_checkout_preserves_pinned_text_hashes(tmp_path: Path) -> None:
+    from elden_rag.evaluation.baseline import scoring
+    from elden_rag.evaluation.baseline.inputs import CONFIG, LOCK, digest, lf_digest, read
+
+    hashes = read(Path("evals/v0.2.8/suite.json"))
+    assert lf_digest(Path(scoring.__file__)) == hashes["scorer_lf"]
+    assert lf_digest(CONFIG) == read(LOCK)["config_lf"]
+    for source, expected in hashes["sources"].items():
+        assert digest(Path("evals") / (source + ".jsonl")) == expected
+    path = tmp_path / "sample.txt"
+    path.write_bytes(b"first\r\nsecond\n")
+    original = lf_digest(path)
+    path.write_bytes(b"first\nsecond\n")
+    assert original == lf_digest(path)
+    path.write_bytes(b"first\nchanged\n")
+    assert original != lf_digest(path)

@@ -9,7 +9,7 @@ import time
 from math import ceil
 from pathlib import Path
 
-from .inputs import CONFIG, DATASETS, HYBRID, LOCK, bindings, digest, read, service, write
+from .inputs import CONFIG, DATASETS, HYBRID, LOCK, bindings, digest, lf_digest, read, service, write
 
 QUERIES = {
     "full": "名刀月隐", "alias": "月隐", "typo": "名刀月影",
@@ -74,7 +74,11 @@ def worker(name: str, key: str, idle: int) -> dict:
 
 def verify_inputs() -> dict:
     actual = dict(config=digest(CONFIG), hybrid=digest(HYBRID), datasets={n: bindings(n) for n in DATASETS})
-    if actual != read(LOCK):
+    expected = read(LOCK)
+    canonical = expected.pop("config_lf")
+    if actual["config"] != expected["config"] and lf_digest(CONFIG) == canonical:
+        expected["config"] = actual["config"]
+    if actual != expected:
         raise ValueError("unmatched candidate or config")
     return actual
 
@@ -82,9 +86,14 @@ def verify_inputs() -> dict:
 def start_run(out: Path) -> None:
     if subprocess.check_output(["git", "status", "--porcelain"]):
         raise ValueError("commit the candidate before measuring")
+    if any(os.environ.get(key) for key in ("ELDEN_RAG_ONNX_MANIFEST", "ELDEN_RAG_VECTOR_MANIFEST",
+                                            "ELDEN_RAG_ENTRY_IMAGES_ROOT", "ELDEN_RAG_DATASETS_CONFIG")):
+        raise ValueError("clear external runtime overrides before measuring")
     actual = verify_inputs()
     out.mkdir(parents=True, exist_ok=False)
-    write(out / "run.json", dict(inputs=actual, start=time.time(), argv=sys.argv, python=sys.version,
+    write(out / "run.json", dict(inputs=actual, threads_env={k: os.environ.get(k) for k in
+                                 ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")},
+                                 scorer_sha256=digest(Path(__file__).with_name("scoring.py")), start=time.time(), argv=sys.argv, python=sys.version,
                                  platform=platform.platform(), cpu=platform.processor(), threads=os.cpu_count(),
                                  commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                                  lock=digest(Path("uv.lock")), cache="OS cache retained", memory=memory()))
