@@ -1,5 +1,23 @@
 # 检索评测资产
 
+## v0.2.7 资产使用索引
+
+当前双库绑定与测试结论见[本地验证记录](../docs/archive/releases/v0.2.7/EXECUTION.md)。下面各阶段的命令、默认 profile、门禁和成绩只描述当时配置。现行服务使用 `config/rag/hybrid-serving.toml`，历史实验配置不得直接替换它。
+
+| 用途 | 资产与使用限制 |
+|---|---|
+| 可重放开发与回归 | `p1/dev.jsonl` 96 行、`p2_5/dev.jsonl` 16 行、`p8/p3-fuzzy-dev.jsonl` 15 行及 P10 工程案例。行数未经跨集去重，不能相加当作独立题数。历史固定 100 题须复核选题与评分脚本 |
+| 已曝光的验收与挑战 | v0.2.3 两库各 10 题与 `p2_5/self-authored-challenge.jsonl` 分列。后续可作回归参考，不计入新独立验收 |
+| 一次性冻结输入 | P1、P2、P2.1、P3 的 acceptance 留在原目录，与 manifest 和原始报告一起保留。P2.2–P2.5 按各自协议核对外部封存条件，不补造、不为日常回归重开门禁 |
+| 旧实验 | P2、P2.1 dev 各 32 行，P2.2–P2.5 计划、向量与运行时依赖按阶段查找。P3 dev 6 行涉及问答，不能折算为检索成绩或真实模型通过率 |
+| 退役与未验收 | [旧公开演示已退役](../docs/archive/DEMO-RETIREMENT.md)，合成 fixtures 仅用于测试。真实回答质量、当前双库独立成绩与性能基线仍未验收 |
+
+### 如何判断旧测试失败
+
+先看首个失败读取点。P2.1 的 `tests/rag/retrieval/test_p21_admission.py` 同时含合成用例和通过 `ReadOnlyRepository.open_manifest` 打开 `artifacts/rag/p1-4529453fc01e697b/build-manifest.json` 的用例。缺文件只说明依赖该读取的路径无法验收。保留全量测试的非零退出码，不整文件跳过。恢复时需要原构建和匹配的数据库、侧车与阶段报告，核对摘要后再重跑。
+
+调整路径前用 `git grep -n -E '4529453fc01e697b|P3-FINAL|p2-[1-5]-hybrid|DESIGN.md|EXECUTION.md' -- src scripts tests evals` 查调用方。特别注意 `p21_benchmark.py`、`p25_repair.py`、`final_audit.py` 和[固定路径清单](../docs/archive/README.md#因程序引用保留原位的历史文件)。历史结论与文件哈希原样保存。
+
 ## v0.2.3 扩大验收
 
 [独立样本](v0.2.3/acceptance.jsonl)包含原版和法魂各 10 题，覆盖名称、口语、获取线索、同名和无匹配。正例使用下方的必需、可接受和排除项口径，另看首个相关排名。歧义题核对独立选项是否齐全，空结果题核对有无误召。获取线索的证据还需在实体详情中核对。固定 100 题来自原有 P1 与 P2.5 开发集。两组结果分别记录。[候选交付记录](../docs/archive/releases/v0.2.3/EXECUTION.md#检索与网页验收)
