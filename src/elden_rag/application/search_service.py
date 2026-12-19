@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from functools import cached_property
 import inspect
@@ -69,6 +70,7 @@ from elden_rag.retrieval.pagination import filter_hash
 from elden_rag.retrieval.query import normalize_user_query
 from elden_rag.storage import (
     DetailReadOnlyRepository,
+    NumpyVectorStore,
     ReadOnlyRepository,
     RepositoryVersionError,
 )
@@ -327,56 +329,212 @@ class SearchService:
         if config_path is not None:
             resolve_data_access(config, project_root=project_root,
                 environ={**os.environ, config.root_env: str(Path(data_root).resolve())} if data_root is not None else None)
-        repository = ReadOnlyRepository.open_current(output_root)
+
+        detail_root: Path | None = None
         if config_path is not None and config.detail.enabled:
-            detail_root = Path(detail_output_root).resolve() if detail_output_root is not None else (Path(project_root) / config.detail.output_root).resolve()
-            try:
-                quest_projection_repository = DetailReadOnlyRepository.open_current(
-                    detail_root
-                )
-                owns_quest_projection_repository = True
-            except (RepositoryVersionError, FileNotFoundError, OSError, ValueError):
-                # The optional v2 projection must never prevent the
-                # established v1 search path from starting.
-                quest_projection_repository = None
-                owns_quest_projection_repository = False
+            detail_root = (
+                Path(detail_output_root).resolve()
+                if detail_output_root is not None
+                else (Path(project_root) / config.detail.output_root).resolve()
+            )
+
+        auto_hybrid = (
+            config_path is not None
+            and profile is Profile.LOCAL_FULL
+            and config.search.hybrid_enabled
+            and hybrid_config_path is None
+            and hybrid_enabled is not False
+        )
+        if auto_hybrid:
+            hybrid_config_path = Path(project_root) / "config/rag/hybrid-serving.toml"
+            vector_manifest_path = vector_manifest_path or os.environ.get("ELDEN_RAG_VECTOR_MANIFEST")
+            runtime_manifest_path = runtime_manifest_path or os.environ.get("ELDEN_RAG_ONNX_MANIFEST")
+            if vector_manifest_path is None:
+                # Peek current-manifest.json so vector store / ONNX loading can
+                # overlap with SQLite SHA-256 verification.
+                try:
+                    root_resolved = Path(output_root).resolve()
+                    current_manifest = json.loads((root_resolved / "current-manifest.json").read_text(encoding="utf-8"))
+                    db_rel = current_manifest.get("database_path")
+                    if isinstance(db_rel, str) and db_rel:
+                        db_resolved = (root_resolved / db_rel).resolve()
+                        if db_resolved.is_relative_to(root_resolved):
+                            vector_manifest_path = db_resolved.parent / "hybrid/vector-manifest.json"
+                except (OSError, UnicodeError, ValueError, TypeError):
+                    pass
+
         hybrid_engine: HybridEngine | None = None
         vector_retriever: VectorRetriever | None = None
-        if config_path is not None and profile is Profile.LOCAL_FULL and config.search.hybrid_enabled and hybrid_config_path is None and hybrid_enabled is not False:
-            hybrid_config_path = Path(project_root) / "config/rag/hybrid-serving.toml"
-            vector_manifest_path = vector_manifest_path or os.environ.get("ELDEN_RAG_VECTOR_MANIFEST") or repository.database_path.parent / "hybrid/vector-manifest.json"
-            runtime_manifest_path = runtime_manifest_path or os.environ.get("ELDEN_RAG_ONNX_MANIFEST")
         if hybrid_config_path is not None:
             hybrid_config = HybridConfig.from_toml(hybrid_config_path)
             hybrid_engine = HybridEngine(hybrid_config, enabled=hybrid_enabled)
-            if vector_manifest_path is not None and hybrid_engine.enabled:
-                # A disabled experiment must not initialize an optional model
-                # or backend merely because a manifest was supplied.
+
+        preparse_error: Exception | None = None
+        manifest_path: Path | None = None
+        manifest: dict[str, Any] | None = None
+        candidate: EmbeddingCandidate | None = None
+        protocol: EmbeddingProtocol | None = None
+        effective_runtime_manifest = runtime_manifest_path
+        want_vector = (
+            hybrid_engine is not None
+            and hybrid_engine.enabled
+            and vector_manifest_path is not None
+        )
+        if want_vector:
+            try:
+                manifest_path = Path(vector_manifest_path).resolve()
+                parsed_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if not isinstance(parsed_manifest, dict) or not isinstance(parsed_manifest.get("selection", {}), dict):
+                    raise ValueError("invalid vector manifest metadata")
+                manifest = parsed_manifest
+                if embedding_adapter is None:
+                    effective_runtime_manifest = (
+                        effective_runtime_manifest
+                        or manifest.get("selection", {}).get("runtime_manifest_path")
+                    )
+                    candidate = EmbeddingCandidate.from_mapping(manifest["candidate"])
+                    protocol = EmbeddingProtocol.from_mapping(manifest["protocol"])
+            except (EmbeddingError, ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
+                preparse_error = exc
+
+        def _build_adapter() -> Any:
+            assert candidate is not None and protocol is not None
+            if effective_runtime_manifest is not None:
+                return OnnxEmbeddingAdapter(
+                    candidate,
+                    protocol,
+                    runtime_manifest_path=effective_runtime_manifest,
+                )
+            return SentenceTransformerEmbeddingAdapter(
+                candidate,
+                protocol,
+                model_cache_dir=model_cache_dir,
+            )
+
+        need_adapter_task = (
+            want_vector and preparse_error is None and embedding_adapter is None and manifest is not None
+        )
+        need_numpy_store_task = (
+            want_vector
+            and preparse_error is None
+            and manifest is not None
+            and manifest_path is not None
+            and str(manifest.get("backend") or "") == "numpy_mmap_sidecar"
+        )
+
+        # Overlap independent GIL-releasing I/O and SHA-256 verification across
+        # RAG SQLite, detail SQLite, ONNX runtime, and NumPy vector sidecar.
+        task_count = 1 + int(detail_root is not None) + int(need_adapter_task) + int(need_numpy_store_task)
+        detail_future: Future[DetailReadOnlyRepository] | None = None
+        adapter_future: Future[Any] | None = None
+        store_future: Future[NumpyVectorStore] | None = None
+        if task_count > 1:
+            with ThreadPoolExecutor(max_workers=task_count) as pool:
+                repo_future = pool.submit(ReadOnlyRepository.open_current, output_root)
+                if detail_root is not None:
+                    detail_future = pool.submit(DetailReadOnlyRepository.open_current, detail_root)
+                if need_adapter_task:
+                    adapter_future = pool.submit(_build_adapter)
+                if need_numpy_store_task:
+                    assert manifest_path is not None
+                    store_future = pool.submit(NumpyVectorStore.open, manifest_path)
+                try:
+                    repository = repo_future.result()
+                except Exception:
+                    for pending in (detail_future, store_future):
+                        if pending is not None:
+                            try:
+                                opened = pending.result()
+                                opened.close()
+                            except Exception:
+                                pass
+                    if adapter_future is not None:
+                        try:
+                            adapter_future.result()
+                        except Exception:
+                            pass
+                    raise
+                if detail_future is not None:
+                    try:
+                        quest_projection_repository = detail_future.result()
+                        owns_quest_projection_repository = True
+                    except (RepositoryVersionError, FileNotFoundError, OSError, ValueError):
+                        quest_projection_repository = None
+                        owns_quest_projection_repository = False
+                if want_vector:
+                    preopened_store: NumpyVectorStore | None = None
+                    try:
+                        if preparse_error is not None:
+                            raise preparse_error
+                        adapter = adapter_future.result() if adapter_future is not None else embedding_adapter
+                        if store_future is not None:
+                            preopened_store = store_future.result()
+                            selected_mode = str(preopened_store.manifest.get("query_instruction_mode") or "plain")
+                            vector_retriever = VectorRetriever(
+                                repository,
+                                store=preopened_store,
+                                adapter=adapter,
+                                enabled=True,
+                                instruction_mode=selected_mode,
+                            )
+                            preopened_store = None
+                        else:
+                            vector_retriever = VectorRetriever.open(
+                                repository,
+                                manifest_path=str(vector_manifest_path),
+                                adapter=adapter,
+                            )
+                    except (EmbeddingError, ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
+                        if preopened_store is not None:
+                            preopened_store.close()
+                        elif store_future is not None:
+                            try:
+                                store_future.result().close()
+                            except Exception:
+                                pass
+                        vector_retriever = None
+                        logging.getLogger(__name__).warning("Hybrid unavailable; using lexical/structured retrieval: %s", exc)
+        else:
+            repository = ReadOnlyRepository.open_current(output_root)
+            if detail_root is not None:
+                try:
+                    quest_projection_repository = DetailReadOnlyRepository.open_current(
+                        detail_root
+                    )
+                    owns_quest_projection_repository = True
+                except (RepositoryVersionError, FileNotFoundError, OSError, ValueError):
+                    quest_projection_repository = None
+                    owns_quest_projection_repository = False
+            if auto_hybrid and vector_manifest_path is None:
+                vector_manifest_path = repository.database_path.parent / "hybrid/vector-manifest.json"
+            if hybrid_engine is not None and hybrid_engine.enabled and vector_manifest_path is not None:
                 adapter = embedding_adapter
                 try:
+                    if preparse_error is not None:
+                        raise preparse_error
                     if adapter is None:
-                        manifest_path = Path(vector_manifest_path).resolve()
-                        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                        if not isinstance(manifest, dict) or not isinstance(manifest.get("selection", {}), dict):
-                            raise ValueError("invalid vector manifest metadata")
-                        runtime_manifest_path = runtime_manifest_path or manifest.get("selection", {}).get("runtime_manifest_path")
-                        candidate = EmbeddingCandidate.from_mapping(manifest["candidate"])
-                        protocol = EmbeddingProtocol.from_mapping(manifest["protocol"])
-                        if runtime_manifest_path is not None:
-                            adapter = OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=runtime_manifest_path)
-                        else:
-                            adapter = SentenceTransformerEmbeddingAdapter(candidate, protocol, model_cache_dir=model_cache_dir)
+                        if candidate is None or protocol is None:
+                            fallback_path = Path(vector_manifest_path).resolve()
+                            fallback_manifest = json.loads(fallback_path.read_text(encoding="utf-8"))
+                            if not isinstance(fallback_manifest, dict) or not isinstance(fallback_manifest.get("selection", {}), dict):
+                                raise ValueError("invalid vector manifest metadata")
+                            effective_runtime_manifest = (
+                                effective_runtime_manifest
+                                or fallback_manifest.get("selection", {}).get("runtime_manifest_path")
+                            )
+                            candidate = EmbeddingCandidate.from_mapping(fallback_manifest["candidate"])
+                            protocol = EmbeddingProtocol.from_mapping(fallback_manifest["protocol"])
+                        adapter = _build_adapter()
                     vector_retriever = VectorRetriever.open(
                         repository,
                         manifest_path=str(vector_manifest_path),
                         adapter=adapter,
                     )
                 except (EmbeddingError, ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
-                    # Optional vector initialization is an atomic boundary:
-                    # an absent model, bad sidecar or binding mismatch leaves
-                    # the service alive on the validated P1 path.
                     vector_retriever = None
                     logging.getLogger(__name__).warning("Hybrid unavailable; using lexical/structured retrieval: %s", exc)
+
+        if hybrid_config_path is not None:
             active = cls(
                 repository,
                 player_results_enabled=player_results_enabled is not False,

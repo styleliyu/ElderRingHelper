@@ -67,11 +67,8 @@ def _sha256_text(value: str) -> str:
 
 
 def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _sha256_sequence(values: Sequence[str]) -> str:
@@ -424,12 +421,13 @@ class OnnxEmbeddingAdapter:
             tokenizer_file = self.runtime_manifest_path.parent / tokenizer_file
         self.model_path = model_file.resolve()
         self.tokenizer_path = tokenizer_file.resolve()
-        self._verify_file(
+        self._verified_file_stats: dict[Path, tuple[int, int, int, int, str]] = {}
+        self.verify_cached_file(
             self.model_path,
             str(manifest.get("model_sha256") or ""),
             name="model",
         )
-        self._verify_file(
+        self.verify_cached_file(
             self.tokenizer_path,
             str(manifest.get("tokenizer_sha256") or ""),
             name="tokenizer",
@@ -479,6 +477,38 @@ class OnnxEmbeddingAdapter:
             raise EmbeddingModelUnavailable(f"P2.3 ONNX {name} hash is invalid")
         if _sha256_file(path) != expected_sha256:
             raise EmbeddingModelUnavailable(f"P2.3 ONNX {name} hash mismatch")
+
+    def verify_cached_file(self, path: Path, expected_sha256: str, *, name: str) -> None:
+        """Skip re-hashing an identical already-verified file on this adapter instance."""
+
+        resolved = path.resolve()
+        verified = getattr(self, "_verified_file_stats", None)
+        if verified is not None:
+            cached = verified.get(resolved)
+            if cached is not None:
+                try:
+                    stat = resolved.stat()
+                except OSError:
+                    stat = None
+                if (
+                    stat is not None
+                    and (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, expected_sha256)
+                    == cached
+                ):
+                    return
+        self._verify_file(resolved, expected_sha256, name=name)
+        if verified is not None:
+            try:
+                stat = resolved.stat()
+            except OSError:
+                return
+            verified[resolved] = (
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                expected_sha256,
+            )
 
     def encode(
         self,

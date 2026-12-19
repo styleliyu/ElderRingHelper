@@ -17,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
+import threading
 from types import MappingProxyType
 import uuid
 from typing import Any
@@ -81,10 +82,61 @@ def _sha256_json_sequence(values: Sequence[Mapping[str, Any]]) -> str:
 def _sha256_vectors(vectors: Any) -> str:
     digest = hashlib.sha256()
     # Keep integrity validation without copying the complete mmap into bytes.
-    # Row slices preserve C ordering even for non-contiguous input arrays.
+    # C-contiguous slices feed hashlib directly via memoryview without extra copies.
     for start in range(0, len(vectors), 1024):
-        digest.update(vectors[start : start + 1024].tobytes(order="C"))
+        block = vectors[start : start + 1024]
+        digest.update(memoryview(block) if block.flags.c_contiguous else block.tobytes(order="C"))
     return digest.hexdigest()
+
+
+def _verify_canonical_sidecar(
+    sidecar_bytes: bytes,
+    *,
+    build_id: str,
+    chunk_ids_sha256: str,
+    point_ids_sha256: str,
+    payload_sha256: str,
+) -> bool:
+    """Fast-path SHA-256 verification for canonically written sidecar.json files.
+
+    Because SHA-256 is collision-resistant, matching all three raw UTF-8 array
+    slices together with exact canonical envelope bytes cryptographically proves
+    every byte of the file without re-serializing tens of thousands of dicts.
+    Returns False for any non-canonical formatting or mismatch so callers fall
+    back to canonical re-serialization and standard error reporting.
+    """
+
+    raw = sidecar_bytes.rstrip(b"\r\n")
+    prefix = b'{"build_id":' + _canonical(build_id).encode("utf-8") + b',"chunk_ids":'
+    suffix = b',"schema_version":1}'
+    if not raw.startswith(prefix) or not raw.endswith(suffix):
+        return False
+    body = raw[len(prefix) : len(raw) - len(suffix)]
+    payload_marker = b',"payloads":'
+    point_marker = b',"point_ids":'
+    payload_idx = body.find(payload_marker)
+    if payload_idx <= 0:
+        return False
+    point_idx = body.find(point_marker, payload_idx + len(payload_marker))
+    if point_idx <= payload_idx:
+        return False
+    chunk_slice = body[:payload_idx]
+    payload_slice = body[payload_idx + len(payload_marker) : point_idx]
+    point_slice = body[point_idx + len(point_marker) :]
+    if not (
+        chunk_slice.startswith(b"[")
+        and chunk_slice.endswith(b"]")
+        and payload_slice.startswith(b"[")
+        and payload_slice.endswith(b"]")
+        and point_slice.startswith(b"[")
+        and point_slice.endswith(b"]")
+    ):
+        return False
+    return (
+        hashlib.sha256(chunk_slice).hexdigest() == chunk_ids_sha256
+        and hashlib.sha256(point_slice).hexdigest() == point_ids_sha256
+        and hashlib.sha256(payload_slice).hexdigest() == payload_sha256
+    )
 
 
 def _write_json_atomic(path: Path, value: Any) -> None:
@@ -1098,6 +1150,7 @@ class NumpyVectorStore:
         chunk_ids: Sequence[str],
         point_ids: Sequence[str],
         payloads: Sequence[Mapping[str, Any]],
+        _copy_payloads: bool = True,
     ) -> None:
         self.vectors_path = vectors_path
         self.sidecar_path = sidecar_path
@@ -1106,10 +1159,22 @@ class NumpyVectorStore:
         self.vectors = vectors
         self.chunk_ids = tuple(str(value) for value in chunk_ids)
         self.point_ids = tuple(str(value) for value in point_ids)
-        self.payloads = tuple(dict(value) for value in payloads)
+        self.payloads = tuple(dict(value) for value in payloads) if _copy_payloads else tuple(payloads)
         self.dimension = int(manifest["dimension"])
         self.collection_name = "numpy_mmap_sidecar"
-        self._filter_index = _NumpyFilterIndex(self.payloads)
+        self._filter_index_lock = threading.Lock()
+        self._filter_index_cache: _NumpyFilterIndex | None = None
+
+    @property
+    def _filter_index(self) -> _NumpyFilterIndex:
+        index = self._filter_index_cache
+        if index is None:
+            with self._filter_index_lock:
+                index = self._filter_index_cache
+                if index is None:
+                    index = _NumpyFilterIndex(self.payloads)
+                    self._filter_index_cache = index
+        return index
 
     @classmethod
     def open(cls, manifest_path: Path | str) -> "NumpyVectorStore":
@@ -1152,16 +1217,22 @@ class NumpyVectorStore:
             raise VectorStoreIntegrityError("NumPy vector files do not exist")
         try:
             vectors = np.load(vectors_path, mmap_mode="r", allow_pickle=False)
-            sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            sidecar_bytes = sidecar_path.read_bytes()
+            sidecar = json.loads(sidecar_bytes.decode("utf-8"))
         except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
             raise VectorStoreIntegrityError(f"invalid NumPy vector files: {exc}") from exc
         if vectors.dtype != np.float32 or vectors.shape != (int(manifest["point_count"]), int(manifest["dimension"])):
             raise VectorStoreIntegrityError("NumPy vectors do not match manifest shape or dtype")
-        # Bound the temporary boolean array instead of allocating one for the
-        # whole mmap. Every value is still checked before enabling retrieval.
+        # Bound the temporary boolean array and fuse the SHA-256 pass into one
+        # sequential scan of the mmap before enabling retrieval.
+        vectors_digest = hashlib.sha256()
         for start in range(0, len(vectors), 1024):
-            if not np.isfinite(vectors[start : start + 1024]).all():
+            block = vectors[start : start + 1024]
+            if not np.isfinite(block).all():
                 raise VectorStoreIntegrityError("NumPy vectors contain non-finite values")
+            vectors_digest.update(
+                memoryview(block) if block.flags.c_contiguous else block.tobytes(order="C")
+            )
         if not isinstance(sidecar, Mapping) or sidecar.get("build_id") != manifest.get("build_id"):
             raise VectorStoreIntegrityError("NumPy sidecar build ID mismatch")
         chunk_ids = tuple(str(value) for value in sidecar.get("chunk_ids") or ())
@@ -1174,13 +1245,20 @@ class NumpyVectorStore:
             raise VectorStoreIntegrityError("NumPy sidecar length does not match vectors")
         if chunk_ids != tuple(sorted(chunk_ids)) or len(set(chunk_ids)) != len(chunk_ids):
             raise VectorStoreIntegrityError("NumPy sidecar chunk IDs are not unique and sorted")
-        if _sha256_sequence(chunk_ids) != str(manifest["chunk_ids_sha256"]):
-            raise VectorStoreIntegrityError("NumPy chunk IDs differ from manifest")
-        if _sha256_sequence(point_ids) != str(manifest["point_ids_sha256"]):
-            raise VectorStoreIntegrityError("NumPy point IDs differ from manifest")
-        if _sha256_json_sequence(payloads) != str(manifest["payload_sha256"]):
-            raise VectorStoreIntegrityError("NumPy payload sidecar differs from manifest")
-        if _sha256_vectors(np.asarray(vectors, dtype=np.float32)) != str(manifest["vectors_sha256"]):
+        if not _verify_canonical_sidecar(
+            sidecar_bytes,
+            build_id=str(manifest["build_id"]),
+            chunk_ids_sha256=str(manifest["chunk_ids_sha256"]),
+            point_ids_sha256=str(manifest["point_ids_sha256"]),
+            payload_sha256=str(manifest["payload_sha256"]),
+        ):
+            if _sha256_sequence(chunk_ids) != str(manifest["chunk_ids_sha256"]):
+                raise VectorStoreIntegrityError("NumPy chunk IDs differ from manifest")
+            if _sha256_sequence(point_ids) != str(manifest["point_ids_sha256"]):
+                raise VectorStoreIntegrityError("NumPy point IDs differ from manifest")
+            if _sha256_json_sequence(payloads) != str(manifest["payload_sha256"]):
+                raise VectorStoreIntegrityError("NumPy payload sidecar differs from manifest")
+        if vectors_digest.hexdigest() != str(manifest["vectors_sha256"]):
             raise VectorStoreIntegrityError("NumPy vectors differ from manifest")
         return cls(
             vectors_path=vectors_path,
@@ -1191,6 +1269,7 @@ class NumpyVectorStore:
             chunk_ids=chunk_ids,
             point_ids=point_ids,
             payloads=payloads,
+            _copy_payloads=False,
         )
 
     @property
@@ -1739,11 +1818,8 @@ class FlatQdrantVectorStore:
 
 
 def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def build_p22_vector_index_from_repository(

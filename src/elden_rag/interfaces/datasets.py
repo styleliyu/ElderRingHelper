@@ -33,7 +33,7 @@ def _shared_encoder(service: Any, runtime_path: Path) -> Any | None:
     # Keep the selected dataset's own runtime files under the same integrity
     # contract even though inference can use the already loaded session.
     for key, digest in (("model_file", "model_sha256"), ("tokenizer_file", "tokenizer_sha256")):
-        adapter._verify_file((runtime_path.parent / runtime[key]).resolve(), runtime[digest], name=key)
+        adapter.verify_cached_file((runtime_path.parent / runtime[key]).resolve(), runtime[digest], name=key)
     return adapter
 
 

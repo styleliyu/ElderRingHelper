@@ -7,6 +7,7 @@ from collections.abc import Iterator, Mapping
 from array import array
 from dataclasses import dataclass
 import hashlib
+from itertools import accumulate, chain
 import json
 import mmap
 import os
@@ -150,10 +151,11 @@ def _delete_signatures(value: str, distance: int, *, limit: int) -> tuple[str, .
     for _ in range(distance):
         next_frontier: set[str] = set()
         for item in sorted(frontier):
-            next_frontier.update(item[:index] + item[index + 1 :] for index in range(len(item)))
+            next_frontier.update([item[:index] + item[index + 1 :] for index in range(len(item))])
             if len(signatures) + len(next_frontier) >= limit:
                 break
-        additions = set(sorted(next_frontier - signatures)[: max(0, limit - len(signatures))])
+        remaining = limit - len(signatures)
+        additions = set(sorted(next_frontier - signatures)[: remaining if remaining > 0 else 0])
         signatures.update(additions)
         frontier = additions
         if not frontier or len(signatures) >= limit:
@@ -165,15 +167,13 @@ class _PackedDeletionBuckets(Mapping[str, tuple[int, ...]]):
     """Sorted UTF-8 signatures and postings without a Python object per bucket."""
 
     def __init__(self, buckets: Mapping[str, list[int]]) -> None:
-        self._keys = bytearray()
-        self._key_offsets = array("I", [0])
-        self._postings = array("I")
-        self._posting_offsets = array("I", [0])
-        for key in sorted(buckets):
-            self._keys.extend(key.encode("utf-8"))
-            self._key_offsets.append(len(self._keys))
-            self._postings.extend(buckets[key])
-            self._posting_offsets.append(len(self._postings))
+        sorted_keys = sorted(buckets)
+        encoded_keys = [key.encode("utf-8") for key in sorted_keys]
+        self._keys = bytearray(b"".join(encoded_keys))
+        self._key_offsets = array("I", accumulate((len(key) for key in encoded_keys), initial=0))
+        posting_lists = [buckets[key] for key in sorted_keys]
+        self._postings = array("I", chain.from_iterable(posting_lists))
+        self._posting_offsets = array("I", accumulate((len(items) for items in posting_lists), initial=0))
 
     def __len__(self) -> int:
         return len(self._key_offsets) - 1

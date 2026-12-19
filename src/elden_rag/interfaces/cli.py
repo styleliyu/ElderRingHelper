@@ -18,66 +18,14 @@ from elden_rag.application import (
 )
 from elden_rag.config import ConfigurationError, load_config, resolve_data_access
 from elden_rag.domain.answer import AnswerRequest, EvidenceBundle, SearchRequestRef
-from elden_rag.evaluation.acceptance import run_p1_acceptance
-from elden_rag.evaluation.hybrid_benchmark import (
-    HybridBenchmarkError,
-    run_hybrid_acceptance,
-    run_hybrid_dev,
-)
-from elden_rag.evaluation.p21_benchmark import (
-    P21BenchmarkError,
-    run_p21_acceptance,
-    run_p21_dev,
-)
-from elden_rag.evaluation.p21_freeze import P21FreezeError, freeze_p21
-from elden_rag.evaluation.p22_benchmark import (
-    P22BenchmarkError,
-    run_p22_acceptance,
-    run_p22_dev,
-)
-from elden_rag.evaluation.p22_freeze import P22FreezeError, freeze_p22
-from elden_rag.evaluation.p23_feasibility import (
-    P23FeasibilityError,
-    run_p23_dev,
-    run_p23_feasibility,
-)
-from elden_rag.evaluation.p24_warm_path import (
-    P24WarmPathError,
-    run_p24_dev,
-    run_p24_diagnostics,
-    run_p24_performance,
-)
-from elden_rag.evaluation.p25_repair import (
-    P25RepairError,
-    run_p25_acceptance,
-    run_p25_dev,
-    run_p25_performance,
-)
-from elden_rag.evaluation.p2_freeze import P2FreezeError, freeze_p2
-from elden_rag.evaluation.p2_evidence import P2EvidenceAuditError, audit_p2_evidence
-from elden_rag.evaluation.release_audit import audit_release
-from elden_rag.evaluation.detail_migration import audit_detail_migration
-from elden_rag.evaluation.final_audit import FinalAuditError, run_final_audit
 from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
-from elden_rag.storage import (
-    BuildIntegrityError,
-    VectorStoreIntegrityError,
-    activate_detail_build,
-    build_crafting_sqlite,
-    build_p22_vector_index_from_repository,
-    build_sqlite,
-)
-from elden_rag.storage import RepositoryVersionError
-from elden_rag.storage.fts_benchmark import run_fts_benchmark
-from elden_rag.retrieval.benchmark import run_retriever_benchmark
-from elden_rag.retrieval.fuzzy_benchmark import (
-    FuzzyBenchmarkError,
-    run_fuzzy_benchmark,
-)
+from elden_rag.storage.repository import RepositoryVersionError
 
 
 def _load_p24_samples(path: Path) -> list[dict[str, object]]:
+    from elden_rag.evaluation.p24_warm_path import P24WarmPathError
+
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
@@ -88,6 +36,8 @@ def _load_p24_samples(path: Path) -> list[dict[str, object]]:
 
 
 def _load_p25_samples(path: Path) -> list[dict[str, object]]:
+    from elden_rag.evaluation.p25_repair import P25RepairError
+
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
@@ -817,6 +767,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if all(row["status"] in {"replayed", "feature_request_not_trial", "manual_journey_pending"} for row in report["results"]) else 1
 
     if args.command == "build-detail-v2":
+        from elden_rag.storage import BuildIntegrityError, build_crafting_sqlite
+
         try:
             result = build_crafting_sqlite(
                 p0_root=args.p0_root,
@@ -839,6 +791,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "audit-detail-v2":
+        from elden_rag.evaluation.detail_migration import audit_detail_migration
+
         report = audit_detail_migration(
             args.output_root,
             project_root=args.project_root,
@@ -855,6 +809,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report.ok else 2
 
     if args.command == "activate-detail-v2":
+        from elden_rag.storage import BuildIntegrityError, activate_detail_build
+
         try:
             current = activate_detail_build(args.output_root, args.build_id)
         except (ValueError, BuildIntegrityError, FileNotFoundError, OSError) as exc:
@@ -864,6 +820,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "build":
+        from elden_rag.storage import BuildIntegrityError, build_sqlite
+
         try:
             result = build_sqlite(
                 p0_root=args.p0_root,
@@ -884,6 +842,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"build-vector-p2-2", "build-vector-p22"}:
+        from elden_rag.storage import VectorStoreIntegrityError, build_p22_vector_index_from_repository
+
         try:
             result = build_p22_vector_index_from_repository(
                 output_root=args.output_root,
@@ -903,6 +863,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "benchmark-fts":
+        from elden_rag.storage.fts_benchmark import run_fts_benchmark
+
         try:
             report = run_fts_benchmark(
                 output_root=args.output_root,
@@ -918,6 +880,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "benchmark-retrieval":
+        from elden_rag.retrieval.benchmark import run_retriever_benchmark
+
         try:
             report = run_retriever_benchmark(
                 output_root=args.output_root,
@@ -939,6 +903,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "benchmark-fuzzy":
+        from elden_rag.retrieval.fuzzy_benchmark import FuzzyBenchmarkError, run_fuzzy_benchmark
+
         try:
             report = run_fuzzy_benchmark(
                 output_root=args.output_root,
@@ -963,6 +929,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report["gates"]["passed"] else 1
 
     if args.command == "benchmark-hybrid":
+        from elden_rag.evaluation.hybrid_benchmark import (
+            HybridBenchmarkError,
+            run_hybrid_acceptance,
+            run_hybrid_dev,
+        )
+
         try:
             if args.split == "dev":
                 report = run_hybrid_dev(
@@ -1000,6 +972,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"benchmark-hybrid-p2-1", "benchmark-p2-1"}:
+        from elden_rag.evaluation.p21_benchmark import (
+            P21BenchmarkError,
+            run_p21_acceptance,
+            run_p21_dev,
+        )
+
         try:
             if args.split == "dev":
                 manifests = {}
@@ -1047,6 +1025,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"benchmark-hybrid-p2-2", "benchmark-p2-2", "benchmark-p22"}:
+        from elden_rag.evaluation.p22_benchmark import (
+            P22BenchmarkError,
+            run_p22_acceptance,
+            run_p22_dev,
+        )
+
         try:
             if args.split == "dev":
                 report = run_p22_dev(
@@ -1095,6 +1079,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"probe-hybrid-p2-3", "probe-p2-3", "probe-p23"}:
+        from elden_rag.evaluation.p23_feasibility import P23FeasibilityError, run_p23_feasibility
+
         try:
             report = run_p23_feasibility(
                 plan_path=args.plan,
@@ -1123,6 +1109,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"benchmark-hybrid-p2-3", "benchmark-p2-3", "benchmark-p23"}:
+        from elden_rag.evaluation.p23_feasibility import P23FeasibilityError, run_p23_dev
+
         try:
             report = run_p23_dev(
                 feasibility_report_path=args.feasibility_report,
@@ -1151,6 +1139,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"probe-hybrid-p2-4", "probe-p2-4", "probe-p24"}:
+        from elden_rag.evaluation.p24_warm_path import P24WarmPathError, run_p24_diagnostics
+
         try:
             report = run_p24_diagnostics(
                 plan_path=args.plan,
@@ -1179,6 +1169,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"benchmark-hybrid-p2-4", "benchmark-p2-4", "benchmark-p24"}:
+        from elden_rag.evaluation.p24_warm_path import P24WarmPathError, run_p24_dev
+
         try:
             report = run_p24_dev(
                 f1_report_path=args.f1_report,
@@ -1212,6 +1204,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "benchmark-p2-4-performance",
         "benchmark-p24-performance",
     }:
+        from elden_rag.evaluation.p24_warm_path import P24WarmPathError, run_p24_performance
+
         try:
             warm_samples = (
                 _load_p24_samples(args.warm_samples)
@@ -1252,6 +1246,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"benchmark-hybrid-p2-5", "benchmark-p2-5", "benchmark-p25"}:
+        from elden_rag.evaluation.p25_repair import P25RepairError, run_p25_dev
+
         try:
             report = run_p25_dev(
                 output_root=args.output_root,
@@ -1284,6 +1280,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "benchmark-p2-5-performance",
         "benchmark-p25-performance",
     }:
+        from elden_rag.evaluation.p25_repair import P25RepairError, run_p25_performance
+
         try:
             warm_samples = (
                 _load_p25_samples(args.warm_samples)
@@ -1329,6 +1327,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "benchmark-p2-5-acceptance",
         "benchmark-p25-acceptance",
     }:
+        from elden_rag.evaluation.p25_repair import P25RepairError, run_p25_acceptance
+
         try:
             report = run_p25_acceptance(
                 dev_report_path=args.dev_report,
@@ -1364,6 +1364,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "freeze-p2":
+        from elden_rag.evaluation.p2_freeze import P2FreezeError, freeze_p2
+
         try:
             frozen = freeze_p2(
                 project_root=args.project_root,
@@ -1379,6 +1381,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"freeze-p2-1", "freeze-p21"}:
+        from elden_rag.evaluation.p21_freeze import P21FreezeError, freeze_p21
+
         try:
             frozen = freeze_p21(
                 project_root=args.project_root,
@@ -1397,6 +1401,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"freeze-p2-2", "freeze-p22"}:
+        from elden_rag.evaluation.p22_freeze import P22FreezeError, freeze_p22
+
         try:
             frozen = freeze_p22(
                 project_root=args.project_root,
@@ -1415,6 +1421,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "audit-p2-evidence":
+        from elden_rag.evaluation.p2_evidence import P2EvidenceAuditError, audit_p2_evidence
+
         try:
             report = audit_p2_evidence(
                 project_root=args.project_root,
@@ -1433,6 +1441,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "evaluate":
+        from elden_rag.evaluation.acceptance import run_p1_acceptance
+        from elden_rag.storage import BuildIntegrityError
+
         try:
             report = run_p1_acceptance(
                 output_root=args.output_root,
@@ -1493,6 +1504,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "audit-public-fixtures":
+        from elden_rag.evaluation.release_audit import audit_release
+
         report = audit_release(args.project_root)
         payload = report.as_dict()
         if args.report is not None:
@@ -1505,6 +1518,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report.ok else 1
 
     if args.command == "audit-final":
+        from elden_rag.evaluation.final_audit import FinalAuditError, run_final_audit
+
         try:
             report = run_final_audit(
                 args.project_root,
