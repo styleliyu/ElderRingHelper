@@ -27,7 +27,10 @@ _RULES = hashlib.sha256((''.join(path.read_text(encoding='utf-8') for path in (
     + json.dumps(_FIELDS)).encode('utf-8')).hexdigest()
 # The 2026-10-28 projection contains the same v1 payloads and selection
 # metadata. The v0.2 reader changes only how those rows are queried.
-_PREVIOUS_V1_RULES = '64db62a2e53bc57c9ecc3be632b76192c93c36cc95ce6a5291dcdc3ff7a645ef'
+_COMPATIBLE_V1_RULES = (
+    '64db62a2e53bc57c9ecc3be632b76192c93c36cc95ce6a5291dcdc3ff7a645ef',
+    '84f4340451007c18418e2d319bcd94a7b1638e94822407681081b9b2d68a82c4',
+)
 
 
 def _binding(repository: Any) -> dict[str, Any]:
@@ -141,7 +144,7 @@ class ServingReads:
                 raise ValueError('invalid serving read projection metadata')
             expected = _binding(repository)
             actual = {key: metadata.get(key) for key in expected}
-            if actual not in (expected, {**expected, 'rules': _PREVIOUS_V1_RULES}):
+            if actual != expected and not any(actual == {**expected, 'rules': rules} for rules in _COMPATIBLE_V1_RULES):
                 db.close()
                 logging.getLogger(__name__).info('Serving read projection binding changed; using source repository')
                 return None
@@ -150,6 +153,12 @@ class ServingReads:
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
             if not required or not required <= tables:
                 raise ValueError('incomplete serving read projection')
+            if kind == 'rag':
+                # SQLite falls back to ordinary reads for unmapped pages.
+                try:
+                    db.execute('PRAGMA mmap_size=134217728').fetchone()
+                except sqlite3.OperationalError:
+                    logging.getLogger(__name__).debug('SQLite memory mapping unavailable')
             return cls(db,kind)
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
             if db is not None:
