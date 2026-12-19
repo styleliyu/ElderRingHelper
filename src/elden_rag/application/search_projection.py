@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from functools import lru_cache
 import json
 import math
 import re
@@ -171,6 +172,11 @@ def evidence_supports_entity(row: Mapping[str, Any], entity_id: str) -> bool:
     return str(row.get("entity_id") or "") == entity_id
 
 
+@lru_cache(maxsize=2048)
+def _normalized_passage(text: str) -> str:
+    return description_text(text)
+
+
 def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], entity=None, *, include_dialogue: bool = True, descriptions_only: bool = False) -> tuple[str, ...]:
     texts = []
     names = {unicodedata.normalize('NFKC', str((entity or {}).get(key) or '')).casefold() for key in ('name_zh', 'name_en')} - {''}
@@ -190,7 +196,8 @@ def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], en
             own_description = unicodedata.normalize('NFKC', str((entity or {}).get('description') or '')).casefold()
             if title not in names and not (own_description and own_description in text):
                 continue
-        texts.append(description_text(text))
+        # Share only the pure transform of bounded source text, never ownership or user queries.
+        texts.append(_normalized_passage(text) if len(text) <= 2048 else description_text(text))
     return tuple(texts)
 
 
