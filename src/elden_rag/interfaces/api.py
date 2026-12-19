@@ -17,6 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from mcp.server import MCPServer
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.staticfiles import StaticFiles
 
 from elden_rag.application import (
@@ -281,6 +282,39 @@ class _McpNoSlashMiddleware:
             await self.mcp_app(forwarded, receive, send)
             return
         await self.app(scope, receive, send)
+
+
+class _ConditionalGZipMiddleware:
+    """Compress JSON/HTML/JS/CSS responses while leaving MCP streams untouched."""
+
+    def __init__(self, app: Any, *, minimum_size: int = 1024) -> None:
+        self.app = app
+        self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            path = str(scope.get("path") or "")
+            if path == MCP_HTTP_PATH or path.startswith(f"{MCP_HTTP_PATH}/"):
+                await self.app(scope, receive, send)
+                return
+        await self._gzip(scope, receive, send)
+
+
+class _CachedUiStaticFiles(StaticFiles):
+    """Apply immutable caching to Vite hashed assets and revalidation to index.html."""
+
+    async def get_response(self, path: str, scope: Any) -> Any:
+        response = await super().get_response(path, scope)
+        if getattr(response, "status_code", 0) == 200:
+            normalized = path.lstrip("/")
+            if normalized.startswith("assets/"):
+                response.headers.setdefault(
+                    "Cache-Control",
+                    "public, max-age=31536000, immutable",
+                )
+            elif normalized in {"", ".", "index.html"}:
+                response.headers.setdefault("Cache-Control", "no-cache")
+        return response
 
 
 def _error(
@@ -657,9 +691,12 @@ def create_app(
 
         app.mount(
             "/ui",
-            StaticFiles(directory=ui_dist_path, html=True),
+            _CachedUiStaticFiles(directory=ui_dist_path, html=True),
             name="web-ui",
         )
+
+    if dataset_id == "eldenring":
+        app.add_middleware(_ConditionalGZipMiddleware, minimum_size=1024)
 
     if mcp_http_app is not None:
         # The inner SDK app uses ``/``; this fixed outer mount is the public
