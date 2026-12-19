@@ -2,7 +2,7 @@ import type { ApiClient } from "./api/client";
 import type { DetailStat, EntryDetailResponse, WeaponDetailData } from "./api/types";
 import { createStatePanel } from "./components/state-panel";
 import { AFFINITY_LABELS, MECHANIC_LABELS, statContext } from "./entry-detail/registry";
-import { isEn, MECHANIC_LABELS_EN, t } from "./i18n";
+import { AFFINITY_LABELS_EN, displayEntryNames, isEn, MECHANIC_LABELS_EN, t } from "./i18n";
 import { entryHash } from "./router";
 
 export type ComparisonEntry = { id: string; label: string };
@@ -51,7 +51,7 @@ function renderValues(host: HTMLElement, stats: [DetailStat, DetailStat], names:
       return floor && amount !== null ? Math.floor(amount) : amount;
     };
     const a = numeric(left), b = numeric(right);
-    const format = (value: number | null): string => value === null ? "暂无数据" : String(Number(value.toFixed(3)));
+    const format = (value: number | null): string => value === null ? t("暂无数据", "N/A") : String(Number(value.toFixed(3)));
     const row = body.insertRow(); const name = node("th", label); name.scope = "row"; row.append(name);
     for (const value of [a, b]) {
       const cell = node("td", format(value));
@@ -130,7 +130,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, ids: string[]
     controller?.abort();
     const request = new AbortController(); controller = request;
     results.setAttribute("aria-busy", "true");
-    results.replaceChildren(node("p", "正在读取两件武器的数值…"));
+    results.replaceChildren(node("p", t("正在读取两件武器的数值…", "Loading weapon stats…")));
     try {
       const q = new URLSearchParams({ context: context.value });
       if (level.value) q.set("upgrade_level", level.value);
@@ -144,16 +144,20 @@ export function mountComparison(host: HTMLElement, api: ApiClient, ids: string[]
       base ??= [leftData, rightData];
       const levels = base[0]?.available_upgrade_levels?.filter(value => base?.[1]?.available_upgrade_levels?.includes(value)) ?? [];
       const affinities = base[0]?.available_affinities?.filter(value => base?.[1]?.available_affinities?.includes(value)) ?? [];
-      populate(level, levels.map(value => [String(value), `+${value}`]), "基础等级");
-      populate(affinity, affinities.map(value => [value, AFFINITY_LABELS[value] ?? value]), "原始质变");
-      const displayName = ({ entry }: EntryDetailResponse): string => entry.name_zh ?? entry.name_en ?? entry.entity_id;
+      populate(level, levels.map(value => [String(value), `+${value}`]), t("基础等级", "Base Level"));
+      populate(
+        affinity,
+        affinities.map(value => [value, isEn() ? (AFFINITY_LABELS_EN[value] ?? AFFINITY_LABELS[value] ?? value) : (AFFINITY_LABELS[value] ?? value)]),
+        t("原始质变", "Default"),
+      );
+      const displayName = ({ entry }: EntryDetailResponse): string => displayEntryNames(entry.name_zh, entry.name_en).primary || entry.entity_id;
       const names: [string, string] = [displayName(left), displayName(right)];
       results.replaceChildren();
       const cards = node("div"); cards.className = "comparison-headings";
       const addWeapon = (response: EntryDetailResponse, name: string, row?: DetailStat): void => {
         const card = node("div");
         const link = node("a", name); link.href = entryHash(response.entry.entity_id);
-        const contextLabel = row ? statContext(row, a?.game_version !== b?.game_version) : "暂无此配置的数值";
+        const contextLabel = row ? statContext(row, a?.game_version !== b?.game_version) : t("暂无此配置的数值", "No stats for this configuration");
         card.append(link);
         if (contextLabel) card.append(node("p", contextLabel));
         cards.append(card);
@@ -166,16 +170,16 @@ export function mountComparison(host: HTMLElement, api: ApiClient, ids: string[]
       const leftMax = base[0]?.available_upgrade_levels?.at(-1), rightMax = base[1]?.available_upgrade_levels?.at(-1);
       const aligned = Boolean(a && b && left.build_id === right.build_id && leftMax === rightMax && matchedContext(a, b, context.value));
       if (!aligned) {
-        const notice = node("p", "当前数值的适用条件未对齐，仅展示各自数据。");
+        const notice = node("p", t("当前数值的适用条件未对齐，仅展示各自数据。", "Selected stat conditions are not aligned; showing each weapon separately."));
         notice.className = "search-notice comparison-notice";
         results.append(notice);
       }
       renderValues(results, [a ?? {}, b ?? {}], names, aligned);
     } catch {
       if (request.signal.aborted) return;
-      const retry = node("button", "重试"); retry.type = "button"; retry.className = "button button--quiet";
+      const retry = node("button", t("重试", "Retry")); retry.type = "button"; retry.className = "button button--quiet";
       retry.onclick = () => { void load(); };
-      results.replaceChildren(node("p", "暂时无法读取这两件武器，可能有词条已失效。"), retry);
+      results.replaceChildren(node("p", t("暂时无法读取这两件武器，可能有词条已失效。", "Could not load both weapons; an entry may no longer be available.")), retry);
     } finally {
       if (!request.signal.aborted) results.setAttribute("aria-busy", "false");
     }

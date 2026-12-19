@@ -1,6 +1,11 @@
 import type { EvidenceItem } from "../api/types";
+import { isEn, SOURCE_GROUP_LABELS_EN } from "../i18n";
 
 export const SOURCE_GROUPS = ["游戏文本", "物品说明", "结构化数值", "攻略流程", "其他", "未归属"] as const;
+
+export function sourceGroupLabel(group: string): string {
+  return isEn() ? (SOURCE_GROUP_LABELS_EN[group] ?? group) : group;
+}
 
 export function evidenceOwner(item: EvidenceItem): string | null {
   // Absence in an old response may use explicit roles; a new explicit null

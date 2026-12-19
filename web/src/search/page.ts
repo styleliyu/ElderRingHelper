@@ -2,7 +2,7 @@ import { createSearchForm, stateFromForm } from "./filters";
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { SearchResponse, SearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
-import { isEn, t } from "../i18n";
+import { AFFINITY_LABELS_EN, isEn, MECHANIC_LABELS_EN, t } from "../i18n";
 import { SearchCache, type SearchPosition } from "./cache";
 import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse, type ResultActions } from "./catalog";
 import { type SavedLibrary, savedSearch, savedToggle } from "../saved";
@@ -39,34 +39,56 @@ function articleId(result: SearchResult): string {
 
 function renderSearchResult(result: SearchResult, actions?: ResultActions): HTMLLIElement {
   const context = element("div");
-  if (result.same_name_hint) context.append(element("p", "result-same-name-hint", `同名词条说明：${result.same_name_hint}`));
+  if (result.same_name_hint) context.append(element("p", "result-same-name-hint", `${t("同名词条说明：", "Same-name note: ")}${result.same_name_hint}`));
   if (result.article_name && result.article_name !== result.display_name) {
-    context.append(element("p", "muted result-matched-configuration", `匹配配置：${result.display_name}`));
+    context.append(element("p", "muted result-matched-configuration", `${t("匹配配置：", "Matched config: ")}${result.display_name}`));
   }
   if (result.matching_configurations?.length) {
     const configurations = element("details", "result-matched-configuration");
-    configurations.append(element("summary", undefined, "匹配配置"));
+    configurations.append(element("summary", undefined, t("匹配配置", "Matching Configurations")));
     for (const row of result.matching_configurations) {
-      const affinity = ({ standard: "普通", heavy: "厚重", keen: "锋利", quality: "优质", fire: "火焰",
-        flame_art: "焰术", lightning: "雷电", sacred: "神圣", magic: "魔力", cold: "寒冷", poison: "毒", blood: "血", occult: "神秘" } as Record<string, string>)[row.affinity ?? ""];
-      const label = `${row.entity_name && row.entity_name !== result.display_name ? row.entity_name + " · " : ""}${affinity ?? (row.affinity ? "匹配配置" : "原始配置")}${row.upgrade_level == null ? "" : ` +${row.upgrade_level}`} · ${row.context === "pvp" ? "PvP" : row.context === "pve" ? "PvE" : "通用数值"}`;
+      const affinityZh: Record<string, string> = {
+        standard: "普通", heavy: "厚重", keen: "锋利", quality: "优质", fire: "火焰",
+        flame_art: "焰术", lightning: "雷电", sacred: "神圣", magic: "魔力", cold: "寒冷", poison: "毒", blood: "血", occult: "神秘",
+      };
+      const affinity = row.affinity
+        ? (isEn() ? (AFFINITY_LABELS_EN[row.affinity] ?? affinityZh[row.affinity]) : affinityZh[row.affinity])
+        : undefined;
+      const contextLabel = row.context === "pvp" ? "PvP" : row.context === "pve" ? "PvE" : t("通用数值", "General Stats");
+      const label = `${row.entity_name && row.entity_name !== result.display_name ? row.entity_name + " · " : ""}${affinity ?? (row.affinity ? t("匹配配置", "Matched Config") : t("原始配置", "Base Config"))}${row.upgrade_level == null ? "" : ` +${row.upgrade_level}`} · ${contextLabel}`;
+      const namesZh: Record<string, string> = {
+        weight: "重量", fp_cost: "专注值消耗", stamina_cost: "精力消耗",
+        strength: "力量", dexterity: "灵巧", intelligence: "智力", faith: "信仰", arcane: "感应",
+        bleed: "出血", frost: "冻伤", poison: "中毒", scarlet_rot: "猩红腐败", sleep: "催眠", madness: "发狂", death_blight: "死诞",
+      };
+      const namesEn: Record<string, string> = {
+        weight: "Weight", fp_cost: "FP Cost", stamina_cost: "Stamina Cost",
+        ...MECHANIC_LABELS_EN,
+      };
+      const fieldName = (k: string): string => (isEn() ? (namesEn[k] ?? k) : (namesZh[k] ?? k));
       const values = Object.entries(row.values ?? {}).flatMap(([key, value]) => {
         if (value == null) return [];
-        const names: Record<string, string> = { weight: "重量", fp_cost: "专注值消耗", stamina_cost: "精力消耗",
-          strength: "力量", dexterity: "灵巧", intelligence: "智力", faith: "信仰", arcane: "感应",
-          bleed: "出血", frost: "冻伤", poison: "中毒", scarlet_rot: "猩红腐败", sleep: "催眠", madness: "发狂", death_blight: "死诞" };
-        if (typeof value === "object") return Object.entries(value).filter(([, n]) => typeof n === "number")
-          .map(([field, n]) => `${names[field] ?? field}${key === "requirements" ? "需求" : "积累"} ${n}`);
-        return [`${names[key] ?? key} ${value}`];
+        if (typeof value === "object") {
+          return Object.entries(value)
+            .filter(([, n]) => typeof n === "number")
+            .map(([field, n]) => isEn()
+              ? `${fieldName(field)} ${key === "requirements" ? "Req" : "Buildup"} ${n}`
+              : `${fieldName(field)}${key === "requirements" ? "需求" : "积累"} ${n}`);
+        }
+        return [`${fieldName(key)} ${value}`];
       });
-      const branch = row.branches?.length ? ` · 命中自动条件分支 ${row.branches.map(i => i + 1).join("、")}` : "";
-      configurations.append(element("p", "muted", `${label}${branch}：${values.join(" · ")}`));
+      const branch = row.branches?.length
+        ? (isEn()
+          ? ` · Matched auto-filter branch ${row.branches.map(i => i + 1).join(", ")}`
+          : ` · 命中自动条件分支 ${row.branches.map(i => i + 1).join("、")}`)
+        : "";
+      configurations.append(element("p", "muted", `${label}${branch}${isEn() ? ": " : "："}${values.join(" · ")}`));
     }
     context.append(configurations);
   }
   const row = renderCatalogItem({
     id: articleId(result),
-    name: result.article_name || result.display_name || "未命名词条",
+    name: result.article_name || result.display_name || t("未命名词条", "Untitled Entry"),
     name_en: result.name_en,
     type: result.entity_type,
     dlc: null,
@@ -169,19 +191,19 @@ function renderResponse(
 
   if (response.next_cursor) {
     const pagination = element("nav", "pagination");
-    pagination.setAttribute("aria-label", "搜索结果分页");
-    const next = element("button", "button button--secondary", "查看更多");
+    pagination.setAttribute("aria-label", t("搜索结果分页", "Search results pagination"));
+    const next = element("button", "button button--secondary", t("查看更多", "Load more"));
     next.type = "button";
     next.addEventListener("click", () => nextPage(response.next_cursor as string));
     pagination.append(next);
     target.append(pagination);
   } else if (response.query_conditions?.retention_unavailable) {
-    target.append(element("p", "muted result-end", "请缩小范围重新搜索。"));
+    target.append(element("p", "muted result-end", t("请缩小范围重新搜索。", "Narrow your filters and search again.")));
   }
 }
 
 function mergeResponses(before: SearchResponse, after: SearchResponse): SearchResponse {
-  if (before.build_id !== after.build_id) throw new ApiClientError("资料已变化，请重新搜索。", "http", 409, "cursor_mismatch");
+  if (before.build_id !== after.build_id) throw new ApiClientError(t("资料已变化，请重新搜索。", "Dataset updated; please search again."), "http", 409, "cursor_mismatch");
   const seen = new Set(before.groups.flatMap(group => group.results).map(row => row.group_id));
   const groups = before.groups.map(group => ({ ...group, results: [...group.results] }));
   for (const group of after.groups) {
@@ -203,14 +225,27 @@ function mergeResponses(before: SearchResponse, after: SearchResponse): SearchRe
 
 function errorState(error: unknown): { title: string; message: string } {
   if (error instanceof ApiClientError) {
-    if (error.kind === "timeout") return { title: "检索超时", message: "请稍后重试，当前检索条件已保留。" };
-    if (error.kind === "network") return { title: "无法连接资料库", message: "请检查网络后重试，当前检索条件已保留。" };
-    if (error.code === "cursor_mismatch" || error.code === "invalid_cursor") {
-      return { title: "更多结果暂不可用", message: "排序结果可能已过期，或资料、条件已变化。已保留现有内容，请重新搜索。" };
+    if (error.kind === "timeout") {
+      return {
+        title: t("检索超时", "Search Timed Out"),
+        message: t("请稍后重试，当前检索条件已保留。", "Please try again; your filters have been kept."),
+      };
     }
-    return { title: "检索请求失败", message: "请重试。" };
+    if (error.kind === "network") {
+      return {
+        title: t("无法连接资料库", "Connection Error"),
+        message: t("请检查网络后重试，当前检索条件已保留。", "Check your network connection and retry; your filters have been kept."),
+      };
+    }
+    if (error.code === "cursor_mismatch" || error.code === "invalid_cursor") {
+      return {
+        title: t("更多结果暂不可用", "Cannot Load More Results"),
+        message: t("排序结果可能已过期，或资料、条件已变化。已保留现有内容，请重新搜索。", "The pagination state expired or filters changed. Existing results are kept; please search again."),
+      };
+    }
+    return { title: t("检索请求失败", "Search Failed"), message: t("请重试。", "Please try again.") };
   }
-  return { title: "检索请求失败", message: "请重试。" };
+  return { title: t("检索请求失败", "Search Failed"), message: t("请重试。", "Please try again.") };
 }
 
 export function mountSearchPage(container: HTMLElement, options: SearchPageOptions): () => void {
@@ -237,7 +272,11 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   });
   if (scopeAdjusted) {
     const notice = form.querySelector<HTMLElement>(".filter-notice")!;
-    notice.hidden = false; notice.textContent = "当前数据集没有可靠的本体／DLC范围资料，已改为全部内容。";
+    notice.hidden = false;
+    notice.textContent = t(
+      "当前数据集没有可靠的本体／DLC范围资料，已改为全部内容。",
+      "Base/DLC scope is unavailable for this dataset; switched to all content.",
+    );
   }
   if (options.api.datasetId && options.api.datasetId !== "eldenring") {
     const scope = form.querySelector<HTMLSelectElement>("[name=content_scope]");
@@ -262,7 +301,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     }
   };
   const results = element("section", "search-results");
-  results.setAttribute("aria-label", "检索结果");
+  results.setAttribute("aria-label", t("检索结果", "Search results"));
   results.setAttribute("aria-live", "polite");
   workspace.append(form, results);
   container.replaceChildren(workspace);
@@ -352,7 +391,11 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       .then((data) => { if (!disposed) { updateFacets(data); assignFocusIds(); } })
       .catch(() => {
         if (disposed) return;
-        form.querySelector(".catalog-facets")?.append(element("p", "muted", "详细筛选暂时无法加载，已选条件仍保留。"));
+        form.querySelector(".catalog-facets")?.append(element(
+          "p",
+          "muted",
+          t("详细筛选暂时无法加载，已选条件仍保留。", "Detailed filters could not be loaded; selected filters are preserved."),
+        ));
       }).finally(() => { facetsPending = false; });
   };
   window.addEventListener("scroll", savePosition, { passive: true });
@@ -388,7 +431,11 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     try {
       if (!nextState.query) {
         if (!options.api.catalog) {
-          results.replaceChildren(createStatePanel({ kind: "empty", title: "浏览所选范围", message: "输入关键词搜索，或按分类浏览词条。" }));
+          results.replaceChildren(createStatePanel({
+            kind: "empty",
+            title: t("浏览所选范围", "Browse Catalog"),
+            message: t("输入关键词搜索，或按分类浏览词条。", "Enter a keyword to search, or browse entries by category."),
+          }));
           results.setAttribute("aria-busy", "false");
           return;
         }
@@ -470,15 +517,20 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
             };
             next.append(clearAll);
           }
-          const report = element("a", "text-link", "反馈这次搜索");
+          const report = element("a", "text-link", t("反馈这次搜索", "Report an issue with this search"));
           report.href = `#/feedback?${new URLSearchParams({ search: searchHash(baseState) })}`;
           next.append(report);
           results.querySelector(".state-panel--empty")?.after(next);
         }
         const automatic = element("section", "search-notice automatic-conditions");
         const conditions = response.query_conditions;
-        if (conditions?.interpretation) automatic.append(element("p", undefined,
-          `${conditions.issues?.length ? "已识别部分（尚未执行）" : "本次理解"}：${conditions.interpretation}`));
+        if (conditions?.interpretation) {
+          automatic.append(element(
+            "p",
+            undefined,
+            `${conditions.issues?.length ? t("已识别部分（尚未执行）", "Parsed (not applied)") : t("本次理解", "Interpreted as")}${isEn() ? ": " : "："}${conditions.interpretation}`,
+          ));
+        }
         if (conditions?.choices?.length) {
           const choices = element("div", "automatic-condition-chips");
           for (const choice of conditions.choices) {
@@ -494,11 +546,19 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           automatic.append(choices);
         }
         if (conditions?.applied?.length) {
-          automatic.append(element("p", undefined, conditions.issues?.length ? "已识别的条件（尚未执行）" : conditions.disjunction ? "本次自动条件（或者，各分支仍受手动范围限制）" : "本次自动条件"));
+          automatic.append(element(
+            "p",
+            undefined,
+            conditions.issues?.length
+              ? t("已识别的条件（尚未执行）", "Detected conditions (not applied)")
+              : conditions.disjunction
+                ? t("本次自动条件（或者，各分支仍受手动范围限制）", "Auto conditions (OR; each branch respects manual filters)")
+                : t("本次自动条件", "Auto conditions"),
+          ));
           const chips = element("div", "automatic-condition-chips");
           for (const condition of conditions.applied) {
             const remove = element("button", "filter-chip", `${condition.label} ×`); remove.type = "button";
-            remove.setAttribute("aria-label", `撤销自动条件：${condition.label}`);
+            remove.setAttribute("aria-label", isEn() ? `Remove auto condition: ${condition.label}` : `撤销自动条件：${condition.label}`);
             remove.onclick = () => { const next = { ...baseState, ignoredConditions: [...(baseState.ignoredConditions ?? []), condition.id] };
               navigate(next); void run(next, true); };
             chips.append(remove);
@@ -506,9 +566,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           automatic.append(chips);
         }
         if (conditions?.issues?.length) {
-          automatic.append(element("strong", undefined, "这些条件尚未执行"));
+          automatic.append(element("strong", undefined, t("这些条件尚未执行", "These conditions were not applied")));
           for (const issue of conditions.issues) automatic.append(element("p", undefined, issue));
-          const prose = element("button", "button button--secondary", "撤销自动条件，仅按描述搜索"); prose.type = "button";
+          const prose = element("button", "button button--secondary", t("撤销自动条件，仅按描述搜索", "Disable auto conditions and search as text")); prose.type = "button";
           prose.onclick = () => { const next = { ...baseState, automaticConditions: false }; navigate(next); void run(next, true); };
           automatic.append(prose);
         }
@@ -517,7 +577,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       }
       options.cache?.saveView(viewKey, displayed, firstCursor);
       results.querySelector("[data-action=refresh-search]")?.remove();
-      const refreshButton = element("button", "button button--quiet results-refresh", "重新搜索");
+      const refreshButton = element("button", "button button--quiet results-refresh", t("重新搜索", "Refresh"));
       refreshButton.dataset.action = "refresh-search";
       refreshButton.type = "button";
       refreshButton.addEventListener("click", () => void run(baseState, true));
@@ -536,7 +596,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       results.setAttribute("aria-busy", "false");
       const details = errorState(error);
       const panel = createStatePanel({ kind: "error", title: details.title, message: details.message });
-      const retry = element("button", "button button--secondary", "重试");
+      const retry = element("button", "button button--secondary", t("重试", "Retry"));
       retry.type = "button";
       retry.addEventListener("click", () => void run(append ? { ...nextState, cursor: undefined } : nextState, true));
       panel.querySelector("div")?.append(retry);
@@ -601,9 +661,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     try {
       if (options.copyText) await options.copyText(options.currentUrl());
       else await navigator.clipboard.writeText(options.currentUrl());
-      copyStatus.textContent = "链接已复制";
+      copyStatus.textContent = t("链接已复制", "Link copied");
     } catch {
-      copyStatus.textContent = "复制失败，请从地址栏复制";
+      copyStatus.textContent = t("复制失败，请从地址栏复制", "Copy failed; copy from the address bar");
     }
   });
 

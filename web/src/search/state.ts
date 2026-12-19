@@ -1,4 +1,5 @@
 import type { SearchRequest, NumericCondition } from "../api/types";
+import { t } from "../i18n";
 
 export const ENTITY_TYPES = [
   ["weapon", "武器"],
@@ -180,11 +181,14 @@ export function toSearchRequest(state: SearchState): SearchRequest {
 
 export function validateSearchState(state: SearchState): string | null {
   if (!state.query.trim() && Object.values(state.filters).some(value => value !== undefined && value !== "")) {
-    return "高级匹配需要填写关键词；只按分类、武器类型、效果、阵营或获取范围浏览时，可留空关键词。";
+    return t(
+      "高级匹配需要填写关键词；只按分类、武器类型、效果、阵营或获取范围浏览时，可留空关键词。",
+      "Advanced filters require a search keyword; leave the box blank only when browsing by category, weapon type, effect, faction, or scope.",
+    );
   }
   const { stat_min: minimum, stat_max: maximum } = state.filters;
   if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
-    return "数值下限不能大于上限。";
+    return t("数值下限不能大于上限。", "Minimum value cannot be greater than maximum value.");
   }
   return null;
 }

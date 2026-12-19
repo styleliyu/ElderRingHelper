@@ -4,7 +4,9 @@ import { entryThumbnail } from "../components/entry-image";
 import {
   displayEntryNames,
   FACET_LABELS_EN,
+  FACTION_LABELS_EN,
   isEn,
+  ITEM_CATEGORY_LABELS_EN,
   MOD_DIFF_BADGE_LABELS_EN,
   t,
   WEAPON_TYPE_LABELS_EN,
@@ -112,7 +114,13 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
       check.value = option.value;
       check.checked = selected.includes(option.value);
       check.dataset.label = isEn()
-        ? (key === "weapon_types" ? WEAPON_TYPE_LABELS_EN[option.value] : key === "place_regions" ? option.value : FACET_LABELS_EN[option.value]) ?? option.label ?? option.value
+        ? (key === "weapon_types"
+          ? WEAPON_TYPE_LABELS_EN[option.value]
+          : key === "factions"
+            ? FACTION_LABELS_EN[option.value]
+            : key === "place_regions"
+              ? option.value
+              : FACET_LABELS_EN[option.value]) ?? option.label ?? option.value
         : option.label ?? (key === "weapon_types" ? WEAPONS[option.value] : LABELS[option.value]) ?? option.value;
       label.append(check, node("span", `${check.dataset.label} (${option.count})`));
       choices.append(label);
@@ -138,7 +146,9 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
         input.checked = selected.some(value => value === path || value.startsWith(path + "."));
         // A selected descendant already restricts this branch; do not also submit its ancestor.
         if (selected.some(value => value.startsWith(path + "."))) input.name = "subcategory_parent";
-        input.dataset.label = labels[path] ?? subcategories.find(option => option.value === path)?.label ?? path;
+        input.dataset.label = isEn()
+          ? (ITEM_CATEGORY_LABELS_EN[path] ?? labels[path] ?? subcategories.find(option => option.value === path)?.label ?? path)
+          : (labels[path] ?? subcategories.find(option => option.value === path)?.label ?? path);
         label.append(input, node("span", input.dataset.label)); row.append(label);
         const children = node("div"); children.className = "item-category-children"; children.hidden = !input.checked;
         input.addEventListener("change", () => {

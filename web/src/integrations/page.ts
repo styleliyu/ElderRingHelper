@@ -1,6 +1,7 @@
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { AnswerEvidence, AnswerResponse, AnsweringSettingsResponse, DiagnosticsResponse } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
+import { isEn, t } from "../i18n";
 import { DEFAULT_PREFERENCES, type BrowserPreferences } from "../settings/preferences";
 
 interface IntegrationsPageOptions {
@@ -55,7 +56,7 @@ function appendMessage(
   const row = element("article", `chat-message chat-message--${role}`);
   row.dataset.role = role;
   if (options.pending) row.dataset.pending = "true";
-  const label = element("span", "chat-message__role", role === "user" ? "你" : "Elden RAG");
+  const label = element("span", "chat-message__role", role === "user" ? t("你", "You") : "Elden RAG");
   const body = element("div", "chat-message__body");
   body.append(element("p", undefined, text));
   row.append(label, body);
@@ -73,7 +74,7 @@ function appendMessage(
     const evidence = response.evidence.filter((item) => citedIds.has(item.evidence_id));
     if (evidence.length) {
       const disclosure = element("details", "chat-evidence");
-      disclosure.append(element("summary", undefined, `查看依据（${evidence.length}）`));
+      disclosure.append(element("summary", undefined, isEn() ? `View Sources (${evidence.length})` : `查看依据（${evidence.length}）`));
       const list = element("ol", "chat-evidence__list");
       for (const item of evidence) {
         const entry = element("li");
@@ -92,31 +93,41 @@ function appendMessage(
 
 function responseText(response: AnswerResponse): string {
   if (response.status === "ok" && response.answer?.trim()) return response.answer.trim();
-  if (response.status === "no_evidence") return "当前知识库里没有找到足够证据来回答这个问题。你可以换一个更具体的名称或地点再试。";
-  if (response.status === "insufficient_evidence") return "找到了相关资料，但证据还不足以形成可靠答案。你可以把问题问得更具体一些。";
-  if (response.status === "refused") return response.answer?.trim() || "模型没有生成这次回答。";
-  if (response.error?.category === "provider_disabled") return "回答模型尚未启用。请打开设置配置 DeepSeek。";
-  if (response.error?.category === "provider_configuration") return "DeepSeek 配置尚未就绪。请打开设置重新填写密钥。";
-  if (response.error?.category === "provider_timeout") return "第三方模型响应超时，请稍后重试。";
-  if (response.status === "retrieval_error") return "知识库检索暂时不可用，请确认本地服务和索引状态。";
-  return "这次回答没有成功生成，请稍后重试。";
+  if (response.status === "no_evidence") {
+    return t(
+      "当前知识库里没有找到足够证据来回答这个问题。你可以换一个更具体的名称或地点再试。",
+      "Not enough evidence was found in the knowledge base to answer this question. Try a more specific name or location.",
+    );
+  }
+  if (response.status === "insufficient_evidence") {
+    return t(
+      "找到了相关资料，但证据还不足以形成可靠答案。你可以把问题问得更具体一些。",
+      "Related passages were found, but evidence is insufficient for a reliable answer. Try asking more specifically.",
+    );
+  }
+  if (response.status === "refused") return response.answer?.trim() || t("模型没有生成这次回答。", "The model declined to generate an answer.");
+  if (response.error?.category === "provider_disabled") return t("回答模型尚未启用。请打开设置配置 DeepSeek。", "Answering model is not enabled. Configure DeepSeek in Settings.");
+  if (response.error?.category === "provider_configuration") return t("DeepSeek 配置尚未就绪。请打开设置重新填写密钥。", "DeepSeek configuration is incomplete. Re-enter your API key in Settings.");
+  if (response.error?.category === "provider_timeout") return t("第三方模型响应超时，请稍后重试。", "Model provider timed out; please try again later.");
+  if (response.status === "retrieval_error") return t("知识库检索暂时不可用，请确认本地服务和索引状态。", "Knowledge base retrieval is temporarily unavailable; check local server status.");
+  return t("这次回答没有成功生成，请稍后重试。", "Failed to generate an answer; please try again.");
 }
 
 function configurationGuide(openSettings: () => void): HTMLElement {
   const guide = element("section", "chat-setup");
-  guide.append(element("h3", undefined, "配置 DeepSeek 后开始问答"));
+  guide.append(element("h3", undefined, t("配置 DeepSeek 后开始问答", "Configure DeepSeek to Start Q&A")));
   guide.append(element(
     "p",
     "muted",
-    "打开侧边设置中的“API 与模型”，填写 DeepSeek 密钥后即可提问。",
+    t("打开侧边设置中的“API 与模型”，填写 DeepSeek 密钥后即可提问。", "Open \"API & Model\" in Settings and enter your DeepSeek key to ask questions."),
   ));
-  const action = element("button", "button button--primary", "打开设置");
+  const action = element("button", "button button--primary", t("打开设置", "Open Settings"));
   action.type = "button";
   action.addEventListener("click", openSettings);
   guide.append(action, element(
     "p",
     "integration-safety",
-    "密钥只保存在当前本地服务的内存中，服务重启后需要重新填写。",
+    t("密钥只保存在当前本地服务的内存中，服务重启后需要重新填写。", "Keys are stored only in local server memory and cleared on restart."),
   ));
   return guide;
 }
@@ -136,13 +147,13 @@ function renderChat(
   const title = element("div");
   title.append(
     element("p", "eyebrow", "EVIDENCE-FIRST CHAT"),
-    element("h2", undefined, "询问交界地"),
-    element("p", "muted", "每个问题都会先检索本地知识库，再由已配置的模型依据证据组织回答。"),
+    element("h2", undefined, t("询问交界地", "Ask the Lands Between")),
+    element("p", "muted", t("每个问题都会先检索本地知识库，再由已配置的模型依据证据组织回答。", "Every question searches the local knowledge base first, then synthesizes an evidence-backed answer.")),
   );
-  const status = element("span", "integration-status", ready ? "模型已就绪" : "等待 API 配置");
+  const status = element("span", "integration-status", ready ? t("模型已就绪", "Model Ready") : t("等待 API 配置", "Awaiting API Setup"));
   status.dataset.available = String(ready);
   const headingActions = element("div", "chat-heading__actions");
-  const settingsButton = element("button", "button button--secondary", "问答设置");
+  const settingsButton = element("button", "button button--secondary", t("问答设置", "Q&A Settings"));
   settingsButton.type = "button";
   settingsButton.setAttribute("aria-haspopup", "dialog");
   headingActions.append(status, settingsButton);
@@ -152,8 +163,8 @@ function renderChat(
   thread.setAttribute("role", "log");
   thread.setAttribute("aria-live", "polite");
   const welcome = ready
-    ? "你好。你可以问我武器、人物、地点、获取方式或机制问题，我会附上本地资料依据。"
-    : "聊天界面已经准备好。前往设置页启用 DeepSeek 后，就可以在这里直接提问。";
+    ? t("你好。你可以问我武器、人物、地点、获取方式或机制问题，我会附上本地资料依据。", "Hello! Ask about weapons, characters, locations, acquisition, or mechanics with cited local evidence.")
+    : t("聊天界面已经准备好。前往设置页启用 DeepSeek 后，就可以在这里直接提问。", "Chat is ready. Enable DeepSeek in Settings to start asking questions.");
   appendMessage(thread, "assistant", welcome);
 
   const form = element("form", "chat-composer");
@@ -161,20 +172,21 @@ function renderChat(
   textarea.name = "question";
   textarea.rows = 3;
   textarea.maxLength = 1000;
-  textarea.placeholder = ready ? "例如：暗月大剑在哪里获得？" : "请先配置第三方 API";
+  textarea.placeholder = ready ? t("例如：暗月大剑在哪里获得？", "e.g. Where do I get the Dark Moon Greatsword?") : t("请先配置第三方 API", "Configure API key first");
   textarea.disabled = !ready;
-  textarea.setAttribute("aria-label", "输入问题");
+  textarea.setAttribute("aria-label", t("输入问题", "Ask a question"));
   const actions = element("div", "chat-composer__actions");
   const shortcutHint = element("span", "chat-shortcut-hint");
   const updateShortcutHint = (): void => {
     shortcutHint.textContent = (options.preferences?.value ?? DEFAULT_PREFERENCES).sendShortcut === "enter"
-      ? "Enter 发送 · Shift + Enter 换行" : "Ctrl / ⌘ + Enter 发送 · Enter 换行";
+      ? t("Enter 发送 · Shift + Enter 换行", "Enter to send · Shift + Enter for newline")
+      : t("Ctrl / ⌘ + Enter 发送 · Enter 换行", "Ctrl / ⌘ + Enter to send · Enter for newline");
   };
   updateShortcutHint();
   const unsubscribePreferences = options.preferences?.subscribe(updateShortcutHint);
-  const reset = element("button", "button button--secondary", "清空对话");
+  const reset = element("button", "button button--secondary", t("清空对话", "Clear Chat"));
   reset.type = "button";
-  const submit = element("button", "button", "发送");
+  const submit = element("button", "button", t("发送", "Send"));
   submit.type = "submit";
   submit.disabled = !ready;
   actions.append(shortcutHint, reset, submit);
@@ -185,15 +197,15 @@ function renderChat(
 
   const updateReady = (next: AnsweringSettingsResponse): void => {
     ready = next.configured;
-    status.textContent = ready ? "模型已就绪" : "等待 API 配置";
+    status.textContent = ready ? t("模型已就绪", "Model Ready") : t("等待 API 配置", "Awaiting API Setup");
     status.dataset.available = String(ready);
     textarea.disabled = !ready || controllers.size > 0;
     submit.disabled = !ready || controllers.size > 0;
-    textarea.placeholder = ready ? "例如：暗月大剑在哪里获得？" : "请先配置第三方 API";
+    textarea.placeholder = ready ? t("例如：暗月大剑在哪里获得？", "e.g. Where do I get the Dark Moon Greatsword?") : t("请先配置第三方 API", "Configure API key first");
     if (ready) {
       guide?.remove();
       guide = null;
-      appendMessage(thread, "assistant", "DeepSeek 已为当前会话启用，现在可以直接提问。");
+      appendMessage(thread, "assistant", t("DeepSeek 已为当前会话启用，现在可以直接提问。", "DeepSeek is enabled for this session. Ask away!"));
     } else if (!guide) {
       guide = configurationGuide(openSettings);
       shell.insertBefore(guide, shell.lastElementChild);
@@ -219,7 +231,7 @@ function renderChat(
     textarea.disabled = true;
     submit.disabled = true;
     appendMessage(thread, "user", question);
-    const pending = appendMessage(thread, "assistant", "正在检索资料并组织回答…", { pending: true });
+    const pending = appendMessage(thread, "assistant", t("正在检索资料并组织回答…", "Searching evidence and drafting answer…"), { pending: true });
     const controller = new AbortController();
     controllers.add(controller);
     try {
@@ -232,7 +244,7 @@ function renderChat(
         appendMessage(
           thread,
           "assistant",
-          error instanceof ApiClientError ? error.message : "无法完成这次问答，请稍后重试。",
+          error instanceof ApiClientError ? error.message : t("无法完成这次问答，请稍后重试。", "Could not complete this request; please try again."),
         );
       }
     } finally {
@@ -265,7 +277,7 @@ function renderChat(
   shell.append(element(
     "p",
     "chat-privacy",
-    "刷新页面会清空当前会话。",
+    t("刷新页面会清空当前会话。", "Refreshing the page clears the current conversation."),
   ));
   target.replaceChildren(shell);
   return () => {
@@ -281,7 +293,11 @@ export function mountIntegrationsPage(container: HTMLElement, options: Integrati
   let disposeChat: (() => void) | null = null;
   const workspace = element("div", "integrations-page");
   workspace.setAttribute("aria-busy", "true");
-  workspace.append(createStatePanel({ kind: "loading", title: "正在读取问答状态", message: "确认知识库与回答模型是否就绪。" }));
+  workspace.append(createStatePanel({
+    kind: "loading",
+    title: t("正在读取问答状态", "Loading Q&A Status"),
+    message: t("确认知识库与回答模型是否就绪。", "Checking knowledge base and answering model status."),
+  }));
   container.append(workspace);
 
   void options.api.diagnostics(diagnosticsController.signal).then(
@@ -295,8 +311,8 @@ export function mountIntegrationsPage(container: HTMLElement, options: Integrati
       workspace.setAttribute("aria-busy", "false");
       const message = error instanceof ApiClientError
         ? error.message
-        : "无法读取服务状态；请确认本地 API 已启动。";
-      workspace.replaceChildren(createStatePanel({ kind: "error", title: "问答服务不可用", message }));
+        : t("无法读取服务状态；请确认本地 API 已启动。", "Could not reach the service; make sure the local API is running.");
+      workspace.replaceChildren(createStatePanel({ kind: "error", title: t("问答服务不可用", "Q&A Unavailable"), message }));
     },
   );
 

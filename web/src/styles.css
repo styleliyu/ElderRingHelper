@@ -141,6 +141,9 @@ textarea { padding: 0.75rem 0.9rem; }
 input::placeholder, textarea::placeholder { color: var(--color-subtle); opacity: 1; }
 button:disabled { cursor: not-allowed; opacity: 0.52; }
 :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+:root[data-focus-modality="pointer"] :not(input):not(textarea):not(select):focus-visible {
+  outline: none;
+}
 
 .skip-link {
   position: fixed;
@@ -715,7 +718,10 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
   color: var(--color-accent-strong);
   font-weight: 700;
 }
-.category-chip input:focus-visible + span { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+:root:not([data-focus-modality="pointer"]) .category-chip input:focus-visible + span {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
 
 .search-filters :is(.category-subtypes, .catalog-facets, .numeric-shortcuts, .numeric-rows, .selected-filters, .copy-status):empty { display: none; }
 .category-subtypes, .numeric-shortcuts, .selected-filters {
@@ -935,7 +941,7 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
   background: var(--color-canvas-deep);
 }
 .catalog-results li:hover,
-.catalog-results li:focus-within {
+:root[data-focus-modality="keyboard"] .catalog-results li:focus-within {
   border-color: var(--color-accent);
   background: var(--color-surface-raised);
 }

@@ -172,7 +172,7 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
       const operator = row.querySelector<HTMLSelectElement>("[name=numeric_operator]")!;
       const value = row.querySelector<HTMLInputElement>("[name=numeric_value]")!.value;
       const upper = row.querySelector<HTMLInputElement>("[name=numeric_upper]")!.value;
-      const chip = node("button", "filter-chip", `${caption} ${operator.selectedOptions[0]?.textContent ?? ""} ${value}${operator.value === "between" ? `～${upper}` : ""} ×`); chip.type = "button";
+      const chip = node("button", "filter-chip", `${caption} ${operator.selectedOptions[0]?.textContent ?? ""} ${value}${operator.value === "between" ? (isEn() ? `–${upper}` : `～${upper}`) : ""} ×`); chip.type = "button";
       chip.onclick = () => { row.remove(); changed(); }; selected.append(chip);
     }
     selected.hidden = !selected.childElementCount;
@@ -223,7 +223,12 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
       const button = node("button", "filter-chip", label); button.type = "button";
       button.onclick = () => addRow(undefined, key); shortcuts.append(button);
     }
-    if (dropped.length) { notice.hidden = false; notice.textContent = `已移除当前范围不适用的条件：${dropped.join("、")}`; }
+    if (dropped.length) {
+      notice.hidden = false;
+      notice.textContent = isEn()
+        ? `Removed filters not applicable to this scope: ${dropped.join(", ")}`
+        : `已移除当前范围不适用的条件：${dropped.join("、")}`;
+    }
     const draft = stateFromForm(form);
     if (clear && draft.catalogFilters) {
       if (category[0] !== "weapons") { delete draft.catalogFilters.weapon_types; delete draft.catalogFilters.effects; }
@@ -238,7 +243,7 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
     initialCategory = false;
   }
   for (const condition of state.catalogFilters?.numeric_conditions ?? []) {
-    fields[condition.field] = STAT_LABELS[condition.field] ?? condition.field; addRow(condition);
+    fields[condition.field] = statLabel(condition.field); addRow(condition);
   }
   // Preserve saved facets until the actual dataset options arrive.
   renderCatalogFilters(facets, data, state);
@@ -266,7 +271,10 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
       }
     }
     if (removed.length) {
-      notice.hidden = false; notice.textContent = `当前数据集不支持这些条件，已移除：${removed.join("、")}`;
+      notice.hidden = false;
+      notice.textContent = isEn()
+        ? `Removed filters unsupported by this dataset: ${removed.join(", ")}`
+        : `当前数据集不支持这些条件，已移除：${removed.join("、")}`;
     }
     refreshCategory();
   });

@@ -2,6 +2,7 @@ import type cytoscape from "cytoscape";
 import type { Core, ElementDefinition, EventObject } from "cytoscape";
 
 import type { RelationGraphResponse } from "../api/types";
+import { isEn, localizedName, RELATION_LABELS_EN } from "../i18n";
 
 export interface GraphSelection {
   kind: "node" | "edge";
@@ -31,6 +32,7 @@ const RELATION_LABELS: Record<string, string> = {
 };
 
 function relationLabel(value: string): string {
+  if (isEn()) return RELATION_LABELS_EN[value] ?? value.replaceAll("_", " ");
   return RELATION_LABELS[value] ?? value.replaceAll("_", " ");
 }
 
@@ -45,7 +47,7 @@ function elements(response: RelationGraphResponse): ElementDefinition[] {
       group: "nodes" as const,
       data: {
         id: node.entity_id,
-        label: node.name_zh ?? node.name_en ?? "未命名人物",
+        label: localizedName(node.name_zh, node.name_en, "未命名人物", "Unnamed Character"),
         distance: "distance" in node ? node.distance : 0,
         center: "is_center" in node && node.is_center ? "yes" : "no",
       },

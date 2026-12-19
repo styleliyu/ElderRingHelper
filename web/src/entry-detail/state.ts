@@ -1,4 +1,5 @@
 import type { DetailContextValue } from "../api/types";
+import { t } from "../i18n";
 
 export interface DetailPageState {
   gameVersion: string;
@@ -48,9 +49,9 @@ export function detailHash(entityId: string, state: DetailPageState): string {
 }
 
 export function validateDetailState(state: DetailPageState): string | null {
-  if (state.affinity.length > 40) return "质变名称过长，请缩短后重试。";
+  if (state.affinity.length > 40) return t("质变名称过长，请缩短后重试。", "Affinity name is too long.");
   if (state.upgradeLevel !== null && (state.upgradeLevel < 0 || state.upgradeLevel > 25)) {
-    return "强化等级应在 0 到 25 之间。";
+    return t("强化等级应在 0 到 25 之间。", "Upgrade level must be between 0 and 25.");
   }
   return null;
 }

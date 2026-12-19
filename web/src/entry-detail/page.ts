@@ -8,6 +8,7 @@ import { hasItemDescription, hasDetailContent, renderDetailSection, renderSameNa
 import { entryHash } from "../router";
 import { entryPicture } from "../components/entry-image";
 import {
+  AFFINITY_ZH_TO_EN,
   displayEntryNames,
   ENTITY_TYPE_LABELS_EN,
   getLocale,
@@ -30,6 +31,7 @@ interface EntryDetailPageOptions {
   currentUrl: () => string;
   saveEntry?: (id: string, label: string, entryType: string) => HTMLElement;
   compareEntry?: (id: string, label: string) => HTMLElement;
+  entryFeedbackEnabled?: boolean;
   returnSearchHash?: string;
   returnToSearch?: () => void;
   readQuestPosition?: () => QuestPosition | null;
@@ -168,12 +170,14 @@ function renderResponse(
   const sections = element("div", "detail-sections");
   if (response.remembrance_rewards?.length) {
     const exchange = element("section", "detail-section remembrance-rewards");
-    exchange.append(element("h2", undefined, "追忆兑换记录"));
+    exchange.append(element("h2", undefined, t("追忆兑换记录", "Remembrance Exchange")));
     const list = element("ul");
     for (const reward of response.remembrance_rewards) {
-      const item = element("li"); const link = element("a", "text-link", reward.name_zh ?? reward.name_en ?? reward.entity_id);
+      const item = element("li");
+      const rewardNames = displayEntryNames(reward.name_zh, reward.name_en);
+      const link = element("a", "text-link", rewardNames.primary || reward.entity_id);
       link.href = entryHash(reward.entity_id); item.append(link);
-      if (reward.name_en && reward.name_zh) item.append(element("span", "entry-name-en", ` ${reward.name_en}`));
+      if (rewardNames.secondary) item.append(element("span", "entry-name-en", ` ${rewardNames.secondary}`));
       if (reward.note) item.append(element('p', 'muted', reward.note));
       list.append(item);
     }
@@ -189,10 +193,10 @@ function renderResponse(
   const orderedSections = [...response.sections].sort((a, b) => (priority[a.kind] ?? 5) - (priority[b.kind] ?? 5));
   const deferredEvidence: HTMLElement[] = [];
   for (const section of orderedSections) {
-    if (!hasDetailContent(section, entry)) continue;
+    if (!hasDetailContent(section, entry, response.sections)) continue;
     if (section.kind === "relationship_summary") continue;
-    if (section.kind === "overview" && !hasItemDescription(section, entry)) continue;
-    const rendered = renderDetailSection(section, entry);
+    if (section.kind === "overview" && !hasItemDescription(section, entry, response.sections)) continue;
+    const rendered = renderDetailSection(section, entry, response.sections);
     if (section.kind === "geography" && rendered.childElementCount === 1) continue;
     if (isCharacter && section.kind === "evidence") deferredEvidence.push(rendered);
     else sections.append(rendered);
@@ -351,7 +355,11 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
     requestController = controller;
     const sequence = ++requestSequence;
     container.setAttribute("aria-busy", "true");
-    container.replaceChildren(createStatePanel({ kind: "loading", title: "正在整理词条", message: "正在读取资料。" }));
+    container.replaceChildren(createStatePanel({
+      kind: "loading",
+      title: t("正在整理词条", "Loading Entry"),
+      message: t("正在读取资料。", "Fetching entry data…"),
+    }));
     try {
       const response = await options.api.entryDetail<EntryDetailResponse>(
         options.entityId,
@@ -375,10 +383,11 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       const widgetRoots = renderResponse(container, response, options.api.datasetId, options);
       if (response.weapon_affinities) {
         const field = element("label", "field reinforcement-selector weapon-affinity-selector");
-        field.append(element("span", "field__label", "武器质变"));
+        field.append(element("span", "field__label", t("武器质变", "Weapon Affinity")));
         const select = element("select");
         for (const variant of response.weapon_affinities.variants) {
-          const option = element("option", undefined, variant.label);
+          const labelText = isEn() ? (AFFINITY_ZH_TO_EN[variant.label] ?? variant.label) : variant.label;
+          const option = element("option", undefined, labelText);
           option.value = variant.entity_id;
           option.selected = variant.entity_id === response.entry.entity_id;
           select.append(option);
@@ -396,7 +405,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
       if (response.reinforcement) {
         const field = element("label", "field reinforcement-selector");
-        field.append(element("span", "field__label", "骨灰强化等级"));
+        field.append(element("span", "field__label", t("骨灰强化等级", "Spirit Ash Upgrade")));
         const select = element("select");
         for (const variant of response.reinforcement.variants) {
           const option = element("option", undefined, `+${variant.upgrade_level}`);
@@ -410,7 +419,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
       renderedResponse = response;
       if (options.returnToQuest) {
-        const backToQuest = element("button", "text-link quest-return", "← 返回支线步骤");
+        const backToQuest = element("button", "text-link quest-return", t("← 返回支线步骤", "← Back to Quest Stage"));
         backToQuest.type = "button";
         backToQuest.addEventListener("click", options.returnToQuest);
         container.querySelector(".entry-back")?.after(backToQuest);
@@ -467,8 +476,14 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       const widgetDisposers: (() => void)[] = [];
       const feedbackRoot = element("div");
       container.querySelector(".detail-sections")?.append(feedbackRoot);
-      widgetDisposers.push(mountEntryFeedback(feedbackRoot, options.api, options.entityId, response.build_id,
-        [...container.querySelectorAll<HTMLElement>('[data-section-kind="acquisition"], [data-section-kind="geography"], [data-section-kind="weapon"], [data-section-kind="armor"]')]));
+      widgetDisposers.push(mountEntryFeedback(
+        feedbackRoot,
+        options.api,
+        options.entityId,
+        response.build_id,
+        [...container.querySelectorAll<HTMLElement>('[data-section-kind="acquisition"], [data-section-kind="geography"], [data-section-kind="weapon"], [data-section-kind="armor"]')],
+        options.entryFeedbackEnabled,
+      ));
       if (widgetRoots.relations) {
         widgetDisposers.push(mountRelationView(widgetRoots.relations, {
           api: options.api,
@@ -494,7 +509,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       container.setAttribute("aria-busy", "false");
       const copy = errorCopy(error);
       const panel = createStatePanel({ kind: "error", title: copy.title, message: copy.message });
-      const retry = element("button", "button button--secondary", "重试");
+      const retry = element("button", "button button--secondary", t("重试", "Retry"));
       retry.type = "button";
       retry.addEventListener("click", () => void run(next));
       panel.querySelector("div")?.append(retry);

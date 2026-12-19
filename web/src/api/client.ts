@@ -1,4 +1,5 @@
 import { fixtureResponse } from "./fixtures";
+import { isEn, t } from "../i18n";
 import type {
   AnsweringSettingsResponse,
   AnsweringSettingsTestResponse,
@@ -65,7 +66,7 @@ export class ApiClient {
   get datasetId(): string { return this.selectedDataset; }
 
   setDataset(value: string): void {
-    if (!/^[a-z][a-z0-9-]{0,47}$/.test(value)) throw new ApiClientError("数据集标识无效。", "invalid-response");
+    if (!/^[a-z][a-z0-9-]{0,47}$/.test(value)) throw new ApiClientError(t("数据集标识无效。", "Invalid dataset identifier."), "invalid-response");
     if (value === this.selectedDataset) return;
     for (const request of this.pending) request.abort("dataset_changed");
     this.pending.clear();
@@ -213,25 +214,27 @@ export class ApiClient {
       if (!response.ok) {
         const errorPayload = payload && typeof payload === "object" ? payload as ApiErrorPayload : {};
         throw new ApiClientError(
-          errorMessage(errorPayload, `请求失败（HTTP ${response.status}）`),
+          errorMessage(errorPayload, isEn() ? `Request failed (HTTP ${response.status})` : `请求失败（HTTP ${response.status}）`),
           "http",
           response.status,
           errorPayload.code,
         );
       }
       if (payload === null || typeof payload !== "object") {
-        throw new ApiClientError("服务返回了无法识别的响应。", "invalid-response", response.status);
+        throw new ApiClientError(t("服务返回了无法识别的响应。", "The server returned an unrecognized response."), "invalid-response", response.status);
       }
       return payload as T;
     } catch (error) {
       if (error instanceof ApiClientError) throw error;
       if (timeoutController.signal.aborted) {
         throw new ApiClientError(
-          init.signal?.aborted || timeoutController.signal.reason === "dataset_changed" ? "请求已取消。" : "请求超时，请稍后重试。",
+          init.signal?.aborted || timeoutController.signal.reason === "dataset_changed"
+            ? t("请求已取消。", "Request cancelled.")
+            : t("请求超时，请稍后重试。", "Request timed out. Please try again."),
           "timeout",
         );
       }
-      throw new ApiClientError("无法连接到本地知识库服务。", "network");
+      throw new ApiClientError(t("无法连接到本地知识库服务。", "Unable to connect to the knowledge base service."), "network");
     } finally {
       window.clearTimeout(timeoutId);
       this.pending.delete(timeoutController);

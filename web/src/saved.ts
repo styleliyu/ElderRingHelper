@@ -67,9 +67,16 @@ export class SavedLibrary {
 export function savedSearch(query: URLSearchParams): SavedItem {
   const state = parseSearchState(query);
   const id = searchHash({ ...state, offset: 0, cursor: undefined });
-  const types = ENTITY_TYPES.filter(([type]) => state.entityTypes.includes(type)).map(([, label]) => label);
-  const label = [state.query, ...types, state.contentScope === "base" ? "仅本体" : state.contentScope === "dlc" ? "仅 DLC" : ""].filter(Boolean).join(" · ");
-  return { kind: "search", id, label: label || (id === "#/search" ? "全部词条" : "筛选浏览") };
+  const types = ENTITY_TYPES
+    .filter(([type]) => state.entityTypes.includes(type))
+    .map(([type, label]) => (isEn() ? (ENTITY_TYPE_LABELS_EN[type] ?? label) : label));
+  const scopeLabel = state.contentScope === "base"
+    ? t("仅本体", "Base Game Only")
+    : state.contentScope === "dlc"
+      ? t("仅 DLC", "DLC Only")
+      : "";
+  const label = [state.query, ...types, scopeLabel].filter(Boolean).join(" · ");
+  return { kind: "search", id, label: label || (id === "#/search" ? t("全部词条", "All Entries") : t("筛选浏览", "Filtered Browse")) };
 }
 
 export function savedToggle(library: SavedLibrary, dataset: string, getItem: () => SavedItem): HTMLElement {

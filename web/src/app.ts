@@ -1,5 +1,5 @@
 import { createApiClient, type ApiClient } from "./api/client";
-import type { AnsweringSettingsResponse, HealthResponse } from "./api/types";
+import type { AnsweringSettingsResponse, DiagnosticsResponse, HealthResponse } from "./api/types";
 import { createStatePanel, type ViewState } from "./components/state-panel";
 import { viewStateFixtures } from "./fixtures/view-states";
 import { mountEntryDetailPage } from "./entry-detail/page";
@@ -97,8 +97,8 @@ function renderStateFixtures(container: HTMLElement): void {
   const heading = element("div", "section-heading");
   heading.append(
     element("p", "eyebrow", "STATE FIXTURES"),
-    element("h2", undefined, "基础状态矩阵"),
-    element("p", "muted", "加载、空、错误和 profile 受限状态保持可区分。"),
+    element("h2", undefined, t("基础状态矩阵", "State Matrix")),
+    element("p", "muted", t("加载、空、错误和 profile 受限状态保持可区分。", "Loading, empty, error, and restricted states remain visually distinct.")),
   );
   const grid = element("div", "state-grid");
   for (const fixture of viewStateFixtures) grid.append(createStatePanel(fixture));
@@ -119,6 +119,25 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   const history = dependencies.history ?? window.history;
   const api = dependencies.api ?? createApiClient();
   setLocale(detectInitialLocale(location.search), false);
+  const FOCUS_NAV_KEYS = new Set([
+    "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+    "Home", "End", "PageUp", "PageDown", "Enter", " ", "Escape",
+  ]);
+  const setFocusModality = (modality: "pointer" | "keyboard"): void => {
+    if (document.documentElement.dataset.focusModality !== modality) {
+      document.documentElement.dataset.focusModality = modality;
+    }
+  };
+  setFocusModality("pointer");
+  const onModalityKeyDown = (event: KeyboardEvent): void => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (FOCUS_NAV_KEYS.has(event.key)) setFocusModality("keyboard");
+  };
+  const onModalityPointer = (): void => setFocusModality("pointer");
+  document.addEventListener("keydown", onModalityKeyDown, true);
+  document.addEventListener("pointerdown", onModalityPointer, true);
+  document.addEventListener("mousedown", onModalityPointer, true);
+  document.addEventListener("touchstart", onModalityPointer, { capture: true, passive: true });
   let disposed = false;
   let disposePage: (() => void) | null = null;
   let disposeRandom: (() => void) | null = null;
@@ -129,6 +148,28 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   const selections = new Map<string, ComparisonEntry[]>();
   const settingsListeners = new Set<(state: AnsweringSettingsResponse) => void>();
   const settingsHost = element("div", "settings-host");
+  const diagnosticsCache = new Map<string, Promise<DiagnosticsResponse>>();
+  const healthCache = new Map<string, Promise<HealthResponse>>();
+  const resolvedEntryFeedback = new Map<string, boolean>();
+  const getCachedDiagnostics = (datasetKey: string): Promise<DiagnosticsResponse> => {
+    const existing = diagnosticsCache.get(datasetKey);
+    if (existing) return existing;
+    const pending = api.diagnostics();
+    diagnosticsCache.set(datasetKey, pending);
+    void pending.then(
+      (result) => { resolvedEntryFeedback.set(datasetKey, result.capabilities.entry_feedback === true); },
+      () => { diagnosticsCache.delete(datasetKey); },
+    );
+    return pending;
+  };
+  const getCachedHealth = (datasetKey: string): Promise<HealthResponse> => {
+    const existing = healthCache.get(datasetKey);
+    if (existing) return existing;
+    const pending = api.health();
+    healthCache.set(datasetKey, pending);
+    void pending.catch(() => { healthCache.delete(datasetKey); });
+    return pending;
+  };
   const switchLocale = (nextLocale: Locale): void => {
     setLocale(nextLocale, true);
     const query = new URLSearchParams(location.search);
@@ -145,7 +186,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   const makeSettings = () => mountFloatingSettings(settingsHost, {
     api, preferences,
     background: () => root.querySelector<HTMLElement>(".app-shell"),
-    onAnsweringChange: (state) => { for (const listener of settingsListeners) listener(state); },
+    onAnsweringChange: (state) => {
+      diagnosticsCache.clear();
+      for (const listener of settingsListeners) listener(state);
+    },
     returnToChat: uiAnsweringEnabled
       ? () => {
         if (resolveRoute(location.hash).route.kind === "integrations") return;
@@ -194,6 +238,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         return;
       }
       searchCache.clear();
+      diagnosticsCache.delete(dataset);
+      healthCache.delete(dataset);
+      resolvedEntryFeedback.delete(dataset);
       const savedSearch = datasetSearchPositions.get(dataset);
       lastSearchHash = savedSearch?.hash ?? "#/search"; lastSearchPosition = savedSearch?.position ?? null;
       settings = makeSettings();
@@ -215,6 +262,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     }
     applyRouteRedirect(resolution, location, history);
     const route = resolution.route;
+    const skipLinkEl = document.querySelector<HTMLAnchorElement>(".skip-link");
+    if (skipLinkEl) skipLinkEl.textContent = t("跳到主要内容", "Skip to main content");
     document.title = route.kind === "search"
       ? t(
         "交界地手记 · 艾尔登法环原版与法魂 Mod 中文资料库",
@@ -312,7 +361,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
       render(); root.querySelector<HTMLElement>("#main-content")?.focus();
     });
-    void api.diagnostics().then(diagnostics => {
+    void getCachedDiagnostics(dataset).then(diagnostics => {
       if (disposed) return;
       const serverAllowsUiAnswering = diagnostics.answering?.ui_enabled !== false
         && (localHost || diagnostics.answering?.status !== "disabled");
@@ -332,7 +381,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     }).catch(() => { /* A clicked random button reports connectivity errors. */ });
 
     const content = element("section", "content-panel");
-    content.setAttribute("aria-label", "页面内容");
+    content.setAttribute("aria-label", t("页面内容", "Page content"));
     if (route.kind === "search") {
       lastSearchHash = location.hash;
       const resultsRoot = element("div");
@@ -389,6 +438,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         currentUrl: () => location.href,
         saveEntry,
         compareEntry,
+        entryFeedbackEnabled: resolvedEntryFeedback.get(dataset),
         returnSearchHash: lastSearchHash,
         readQuestPosition: () => history.state?.p10Quest ?? null,
         writeQuestPosition: (position: QuestPosition) => {
@@ -451,7 +501,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     root.append(shell);
     if (uiAnsweringEnabled && route.kind === "integrations" && route.query.get("settings") === "1") settings.open("api");
 
-    void api.health().then(
+    void getCachedHealth(dataset).then(
       (health) => {
         if (disposed || !service.isConnected) return;
         service.textContent = serviceLabel(health);
@@ -529,6 +579,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     disposePage?.();
     window.removeEventListener("hashchange", render);
     window.removeEventListener("popstate", render);
+    document.removeEventListener("keydown", onModalityKeyDown, true);
+    document.removeEventListener("pointerdown", onModalityPointer, true);
+    document.removeEventListener("mousedown", onModalityPointer, true);
+    document.removeEventListener("touchstart", onModalityPointer, true);
     history.scrollRestoration = oldScrollRestoration;
     searchCache.clear();
     skip?.removeEventListener("click", skipToContent);

@@ -129,6 +129,44 @@ _STAT_LABELS = {
     "slots": "记忆空格",
     "poise": "强韧度",
     "critical": "致命一击",
+    "strike": "打击",
+    "slash": "斩击",
+    "pierce": "突刺",
+    "bleed": "出血",
+    "frost": "冻伤",
+    "poison": "中毒",
+    "scarlet_rot": "猩红腐败",
+    "sleep": "催眠",
+    "madness": "发狂",
+    "death_blight": "死亡咒死",
+}
+_STAT_LABELS_EN = {
+    "physical": "Physical",
+    "magic": "Magic",
+    "fire": "Fire",
+    "lightning": "Lightning",
+    "holy": "Holy",
+    "strength": "Strength",
+    "dexterity": "Dexterity",
+    "intelligence": "Intelligence",
+    "faith": "Faith",
+    "arcane": "Arcane",
+    "weight": "Weight",
+    "fp_cost": "FP Cost",
+    "stamina_cost": "Stamina Cost",
+    "slots": "Memory Slots",
+    "poise": "Poise",
+    "critical": "Critical",
+    "strike": "Strike",
+    "slash": "Slash",
+    "pierce": "Pierce",
+    "bleed": "Bleed",
+    "frost": "Frostbite",
+    "poison": "Poison",
+    "scarlet_rot": "Scarlet Rot",
+    "sleep": "Sleep",
+    "madness": "Madness",
+    "death_blight": "Death Blight",
 }
 
 
@@ -395,46 +433,125 @@ def _render_dataset_diff_section(data: dict[str, Any], dataset_id: str, lang: st
     return f'<section class="card"><h2>{heading}</h2>{"".join(parts)}</section>'
 
 
-def _render_stats_section(kind: str, data: dict[str, Any]) -> str:
+def _extract_english_description(
+    sections: list[Any],
+    entity_id: str,
+    name_en: str,
+) -> str:
+    candidates: list[tuple[int, str]] = []
+    for sec in sections:
+        if not isinstance(sec, dict) or sec.get("kind") != "evidence":
+            continue
+        items = (sec.get("data") or {}).get("items")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or item.get("language") != "en":
+                continue
+            text_val = str(item.get("text") or "").strip()
+            if not text_val:
+                continue
+            owner = item.get("owner_entity_id")
+            if owner and str(owner) != entity_id:
+                continue
+            source_summary = str(item.get("source_summary") or "")
+            evidence_kind = str(item.get("evidence_kind") or "")
+            rank = (0 if source_summary.startswith("游戏内英文文本") else 10) + (
+                0 if evidence_kind in ("物品说明", "人物说明") else 1
+            )
+            candidates.append((rank, text_val))
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda pair: pair[0])
+    chosen = candidates[0][1]
+    if "\n\n" in chosen and name_en:
+        head, rest = chosen.split("\n\n", 1)
+        head_norm = head.strip().lower()
+        name_norm = name_en.strip().lower()
+        if rest.strip() and head_norm in (name_norm, f"{name_norm} ashes"):
+            return rest.strip()
+    return chosen
+
+
+def _render_stats_section(kind: str, data: dict[str, Any], lang: str = "zh") -> str:
+    is_en = lang == "en"
     stats = data.get("stats")
     if not isinstance(stats, list) or not stats:
         return ""
     first = stats[0]
     if not isinstance(first, dict):
         return ""
+    stat_labels = _STAT_LABELS_EN if is_en else _STAT_LABELS
+    group_specs = (
+        (
+            ("damage_types", "Attack - "),
+            ("attack_power", "Attack - "),
+            ("attack", "Attack - "),
+            ("defense", "Defense - "),
+            ("damage_negation", "Negation - "),
+            ("negation", "Negation - "),
+            ("resistances", "Resistance - "),
+            ("resistance", "Resistance - "),
+            ("requirements", "Requirement - "),
+            ("scaling", "Scaling - "),
+            ("scaling_coefficients", "Scaling - "),
+        )
+        if is_en
+        else (
+            ("damage_types", "攻击 - "),
+            ("attack_power", "攻击 - "),
+            ("attack", "攻击 - "),
+            ("defense", "防御 - "),
+            ("damage_negation", "减伤率 - "),
+            ("negation", "减伤率 - "),
+            ("resistances", "抗性 - "),
+            ("resistance", "抗性 - "),
+            ("requirements", "能力需求 - "),
+            ("scaling", "能力补正 - "),
+            ("scaling_coefficients", "能力补正 - "),
+        )
+    )
     pairs: list[tuple[str, Any]] = []
-    for group_key, prefix in (
-        ("damage_types", "攻击 - "),
-        ("attack", "攻击 - "),
-        ("defense", "防御 - "),
-        ("negation", "减伤率 - "),
-        ("resistance", "抗性 - "),
-        ("requirements", "能力需求 - "),
-        ("scaling", "能力补正 - "),
-    ):
+    seen_labels: set[str] = set()
+    for group_key, prefix in group_specs:
         group = first.get(group_key)
         if isinstance(group, dict):
             for k, v in group.items():
                 if v is not None and v != 0 and v != 0.0 and v != "":
+                    label = f"{prefix}{stat_labels.get(k, k)}"
+                    if label in seen_labels:
+                        continue
+                    seen_labels.add(label)
                     val_str = f"{v:.1f}" if isinstance(v, float) else str(v)
-                    pairs.append((f"{prefix}{_STAT_LABELS.get(k, k)}", val_str))
+                    pairs.append((label, val_str))
     for scalar_key in ("weight", "fp_cost", "stamina_cost", "slots", "poise", "critical"):
         v = first.get(scalar_key)
         if v is not None and v != "":
-            pairs.append((_STAT_LABELS.get(scalar_key, scalar_key), v))
+            pairs.append((stat_labels.get(scalar_key, scalar_key), v))
     table = _format_kv_table(pairs)
     if not table:
         return ""
-    titles = {
-        "weapon": "武器基础数值",
-        "armor": "防具基础数值",
-        "spell": "法术基础数值",
-        "equipment": "装备基础数值",
-    }
-    return f'<section class="card"><h2>{titles.get(kind, "基础数值")}</h2>{table}</section>'
+    titles = (
+        {
+            "weapon": "Base Weapon Stats",
+            "armor": "Base Armor Stats",
+            "spell": "Base Spell Stats",
+            "equipment": "Base Equipment Stats",
+        }
+        if is_en
+        else {
+            "weapon": "武器基础数值",
+            "armor": "防具基础数值",
+            "spell": "法术基础数值",
+            "equipment": "装备基础数值",
+        }
+    )
+    fallback_title = "Base Stats" if is_en else "基础数值"
+    return f'<section class="card"><h2>{titles.get(kind, fallback_title)}</h2>{table}</section>'
 
 
-def _render_acquisition_section(data: dict[str, Any]) -> str:
+def _render_acquisition_section(data: dict[str, Any], lang: str = "zh") -> str:
+    is_en = lang == "en"
     records = data.get("records")
     if not isinstance(records, list) or not records:
         return ""
@@ -442,24 +559,36 @@ def _render_acquisition_section(data: dict[str, Any]) -> str:
     for rec in records[:25]:
         if not isinstance(rec, dict):
             continue
-        loc = rec.get("location_zh") or rec.get("location") or ""
-        reg = rec.get("region_zh") or rec.get("region") or ""
+        if is_en:
+            loc = rec.get("location") or rec.get("location_zh") or ""
+            reg = rec.get("region") or rec.get("region_zh") or ""
+        else:
+            loc = rec.get("location_zh") or rec.get("location") or ""
+            reg = rec.get("region_zh") or rec.get("region") or ""
         req = rec.get("requirements") or ""
         notes = rec.get("notes") or ""
         prereqs = rec.get("prerequisites") or []
         summary_parts = [p for p in (reg, loc, req, notes) if p]
         if not summary_parts and isinstance(prereqs, list):
             for pr in prereqs:
-                if isinstance(pr, dict) and pr.get("summary_zh"):
-                    summary_parts.append(str(pr["summary_zh"]))
+                if isinstance(pr, dict):
+                    summary_text = (
+                        (pr.get("summary_en") or pr.get("summary") or pr.get("summary_zh"))
+                        if is_en
+                        else (pr.get("summary_zh") or pr.get("summary"))
+                    )
+                    if summary_text:
+                        summary_parts.append(str(summary_text))
         if summary_parts:
             items.append(f"<li>{_escape(' · '.join(summary_parts))}</li>")
     if not items:
         return ""
-    return f'<section class="card"><h2>获取方式</h2><ul>{"".join(items)}</ul></section>'
+    heading = "Acquisition" if is_en else "获取方式"
+    return f'<section class="card"><h2>{heading}</h2><ul>{"".join(items)}</ul></section>'
 
 
-def _render_skill_section(data: dict[str, Any], dataset_id: str) -> str:
+def _render_skill_section(data: dict[str, Any], dataset_id: str, lang: str = "zh") -> str:
+    is_en = lang == "en"
     records = data.get("records")
     if not isinstance(records, list) or not records:
         return ""
@@ -467,25 +596,28 @@ def _render_skill_section(data: dict[str, Any], dataset_id: str) -> str:
     for rec in records[:10]:
         if not isinstance(rec, dict):
             continue
-        name = rec.get("name_zh") or rec.get("name_en") or ""
+        name_zh = rec.get("name_zh") or ""
         name_en = rec.get("name_en") or ""
+        name = (name_en or name_zh) if is_en else (name_zh or name_en)
         desc = rec.get("description") or ""
         eid = rec.get("entity_id")
         title_html = (
-            f'<a href="{_escape(_entry_path(dataset_id, str(eid)))}">{_escape(name)}</a>'
+            f'<a href="{_escape(_entry_path(dataset_id, str(eid), lang))}">{_escape(name)}</a>'
             if eid and name
             else _escape(name)
         )
-        en_html = f' <span class="muted">({_escape(name_en)})</span>' if name_en and name_en != name else ""
+        en_html = f' <span class="muted">({_escape(name_en)})</span>' if (not is_en and name_en and name_en != name) else ""
         desc_html = f"<p>{_escape(desc).replace(chr(10), '<br />')}</p>" if desc else ""
         if title_html or desc_html:
             blocks.append(f"<div><strong>{title_html}</strong>{en_html}{desc_html}</div>")
     if not blocks:
         return ""
-    return f'<section class="card"><h2>关联战技</h2>{"".join(blocks)}</section>'
+    heading = "Associated Skills" if is_en else "关联战技"
+    return f'<section class="card"><h2>{heading}</h2>{"".join(blocks)}</section>'
 
 
-def _render_relationships_section(data: dict[str, Any], dataset_id: str) -> str:
+def _render_relationships_section(data: dict[str, Any], dataset_id: str, lang: str = "zh") -> str:
+    is_en = lang == "en"
     rels = data.get("relations") or data.get("items") or []
     if not isinstance(rels, list) or not rels:
         return ""
@@ -494,46 +626,62 @@ def _render_relationships_section(data: dict[str, Any], dataset_id: str) -> str:
         if not isinstance(rel, dict):
             continue
         target_id = rel.get("target_entity_id") or rel.get("entity_id")
-        target_name = rel.get("target_name_zh") or rel.get("name_zh") or target_id or ""
+        target_name = (
+            (rel.get("target_name_en") or rel.get("name_en") or rel.get("target_name_zh") or rel.get("name_zh") or target_id or "")
+            if is_en
+            else (rel.get("target_name_zh") or rel.get("name_zh") or rel.get("target_name_en") or rel.get("name_en") or target_id or "")
+        )
         rel_type = rel.get("relation_type") or rel.get("kind") or ""
         summary = rel.get("summary") or ""
         if not target_name:
             continue
         link = (
-            f'<a href="{_escape(_entry_path(dataset_id, str(target_id)))}">{_escape(target_name)}</a>'
+            f'<a href="{_escape(_entry_path(dataset_id, str(target_id), lang))}">{_escape(target_name)}</a>'
             if target_id
             else _escape(target_name)
         )
-        extra = f"（{_escape(rel_type)}）" if rel_type else ""
-        desc = f"：{_escape(summary)}" if summary else ""
+        extra = (f" ({_escape(rel_type)})" if is_en else f"（{_escape(rel_type)}）") if rel_type else ""
+        desc = (f": {_escape(summary)}" if is_en else f"：{_escape(summary)}") if summary else ""
         items.append(f"<li>{link}{extra}{desc}</li>")
     if not items:
         return ""
-    return f'<section class="card"><h2>关联词条</h2><ul>{"".join(items)}</ul></section>'
+    heading = "Related Entries" if is_en else "关联词条"
+    return f'<section class="card"><h2>{heading}</h2><ul>{"".join(items)}</ul></section>'
 
 
-def _render_starting_class_section(data: dict[str, Any], dataset_id: str) -> str:
+def _render_starting_class_section(data: dict[str, Any], dataset_id: str, lang: str = "zh") -> str:
+    is_en = lang == "en"
     parts: list[str] = []
-    summary = data.get("summary") or data.get("description")
+    summary = (data.get("summary_en") or data.get("summary") or data.get("description")) if is_en else (data.get("summary") or data.get("description"))
     if summary:
         parts.append(f"<p>{_escape(summary).replace(chr(10), '<br />')}</p>")
-    for list_key, label in (("equipment", "初始装备"), ("guide_items", "职业导引推荐")):
+    groups = (
+        (("equipment", "Starting Gear"), ("guide_items", "Class Guide Recommendations"))
+        if is_en
+        else (("equipment", "初始装备"), ("guide_items", "职业导引推荐"))
+    )
+    for list_key, label in groups:
         entries = data.get(list_key)
         if isinstance(entries, list) and entries:
             li = []
             for item in entries[:30]:
                 if isinstance(item, dict):
-                    name = item.get("name_zh") or item.get("name") or item.get("label") or ""
+                    name = (
+                        (item.get("name_en") or item.get("name") or item.get("name_zh") or item.get("label") or "")
+                        if is_en
+                        else (item.get("name_zh") or item.get("name") or item.get("label") or "")
+                    )
                     eid = item.get("entity_id")
                     if eid and name:
-                        li.append(f'<li><a href="{_escape(_entry_path(dataset_id, str(eid)))}">{_escape(name)}</a></li>')
+                        li.append(f'<li><a href="{_escape(_entry_path(dataset_id, str(eid), lang))}">{_escape(name)}</a></li>')
                     elif name:
                         li.append(f"<li>{_escape(name)}</li>")
             if li:
                 parts.append(f"<h3>{label}</h3><ul>{''.join(li)}</ul>")
     if not parts:
         return ""
-    return f'<section class="card"><h2>初始职业导引</h2>{"".join(parts)}</section>'
+    heading = "Starting Class Guide" if is_en else "初始职业导引"
+    return f'<section class="card"><h2>{heading}</h2>{"".join(parts)}</section>'
 
 
 def _render_entry_html(
@@ -564,6 +712,10 @@ def _render_entry_html(
 
     raw_desc = str(entry.get("description") or "").strip()
     sections = detail_dict.get("sections") or []
+    if is_en:
+        en_desc = _extract_english_description(sections, entity_id, name_en)
+        if en_desc:
+            raw_desc = en_desc
     paired_link_html = ""
     diff_count = 0
     for sec in sections:
@@ -651,15 +803,15 @@ def _render_entry_html(
         if kind == "dataset_diff":
             section_html_parts.append(_render_dataset_diff_section(data, dataset_id, lang))
         elif kind in ("weapon", "armor", "spell", "equipment"):
-            section_html_parts.append(_render_stats_section(kind, data))
+            section_html_parts.append(_render_stats_section(kind, data, lang))
         elif kind == "acquisition":
-            section_html_parts.append(_render_acquisition_section(data))
+            section_html_parts.append(_render_acquisition_section(data, lang))
         elif kind == "skill":
-            section_html_parts.append(_render_skill_section(data, dataset_id))
+            section_html_parts.append(_render_skill_section(data, dataset_id, lang))
         elif kind == "relationship_summary":
-            section_html_parts.append(_render_relationships_section(data, dataset_id))
+            section_html_parts.append(_render_relationships_section(data, dataset_id, lang))
         elif kind == "starting_class":
-            section_html_parts.append(_render_starting_class_section(data, dataset_id))
+            section_html_parts.append(_render_starting_class_section(data, dataset_id, lang))
 
     json_ld = {
         "@context": "https://schema.org",
