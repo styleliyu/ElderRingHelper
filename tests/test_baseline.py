@@ -21,3 +21,21 @@ def test_report_cannot_be_overwritten(tmp_path: Path) -> None:
     performance.write(path, {"first": True})
     with pytest.raises(FileExistsError):
         performance.write(path, {})
+
+def test_required_recall_and_acceptable_rank_are_distinct() -> None:
+    from elden_rag.evaluation.baseline.scoring import score
+
+    case = dict(required=["x", "y"], acceptable=["a"], forbidden=["b"], expected="ambiguous")
+    row = score(case, ["a", "b", "x", "x", "c", "y"], "ok")
+    assert row["recall5"] == .5 and row["recall20"] == 1
+    assert row["hit1"] == row["rr20"] == row["complete_choices"] == 1
+    assert row["forbidden"] == ["b"] and not row["status_match"]
+
+
+def test_failures_do_not_count_as_rejections_or_disappear() -> None:
+    from elden_rag.evaluation.baseline.scoring import score, summarize
+
+    case = dict(required=[], acceptable=[], forbidden=[], expected="empty")
+    summary = summarize([dict(ms=1, **score(case, [], status)) for status in ("error", "no_results")])
+    assert summary["failed"] == 1 and summary["rejected"] == .5
+    assert summary["false_return"] == 0 and summary["latency_ms"]["n"] == 1

@@ -1,0 +1,66 @@
+{
+  "sources": {
+    "v0.2.3/acceptance": "851d9e1c4f50609c591533265fb3aaada8a52417ba7318a620236cfad0a88f0a",
+    "p1/dev": "3792b846ef661407301b8156b5ee39028000f77750993c32fcb348016cb88604",
+    "p2_5/dev": "4d866905dfac659540b6936af2d7b87eeae4d6f425e4600e633f34983cddc48c",
+    "p8/p3-fuzzy-dev": "01b193767f605aa8f264014f31bc96dfd606109d2b7a220bd77cb1f27ce74aae",
+    "p2_5/self-authored-challenge": "635525eb3784e216349966392eff1262d3094844fc67d0145d82cd22f1dfa58c",
+    "p2/dev": "bea1876436e2bc44f17038c9401cdeb646a7fa3707f90c50f08fbca9ed479102",
+    "p2_1/dev": "26969450274622874bd8d96fd36a9dc2b8010847020810c0b92929f3f0d25942"
+  },
+  "excluded": [
+    {
+      "id": "p8-p3-exact-01",
+      "source": "p8/p3-fuzzy-dev",
+      "missing": [],
+      "duplicate": true
+    },
+    {
+      "id": "p8-p3-exact-02",
+      "source": "p8/p3-fuzzy-dev",
+      "missing": [],
+      "duplicate": true
+    },
+    {
+      "id": "p8-p3-exact-03",
+      "source": "p8/p3-fuzzy-dev",
+      "missing": [],
+      "duplicate": true
+    },
+    {
+      "id": "p8-p3-exact-04",
+      "source": "p8/p3-fuzzy-dev",
+      "missing": [],
+      "duplicate": true
+    },
+    {
+      "id": "p8-p3-negative-02",
+      "source": "p8/p3-fuzzy-dev",
+      "missing": [],
+      "duplicate": true
+    }
+  ],
+  "fingerprint": "ea5679e02679ff3dfcff836ba718cdb5028b02eed72ce90f677aa9d83b630141",
+  "counts": {
+    "regression/eldenring/zh/results": 183,
+    "regression/eldenring/zh/ambiguous": 7,
+    "regression/eldenring/zh/empty": 20,
+    "regression/convergence/zh/results": 11,
+    "regression/convergence/zh/ambiguous": 2,
+    "regression/convergence/zh/empty": 2,
+    "regression/eldenring/en/results": 7,
+    "regression/eldenring/en/empty": 1,
+    "regression/convergence/en/results": 1,
+    "independent/eldenring/zh/results": 31,
+    "independent/convergence/zh/results": 31,
+    "independent/eldenring/en/results": 25,
+    "dev/eldenring/zh/results": 38,
+    "dev/eldenring/en/results": 37,
+    "independent/eldenring/zh/empty": 6,
+    "independent/convergence/en/results": 25,
+    "dev/convergence/zh/results": 38,
+    "dev/convergence/en/results": 37,
+    "independent/convergence/zh/empty": 6
+  },
+  "scorer": "4cce66acdb738b105d13ba97fb8bad107a095d8f69250be752017c13891ec79f"
+}
