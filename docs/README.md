@@ -1,6 +1,6 @@
 # ElderRingHelper 文档与交接
 
-**新窗口从[交接清单](HANDOFF.md)开始。** v0.2.7 的[验证记录](archive/releases/v0.2.7/EXECUTION.md)列出双库输入和未通过项。下一版 v0.2.8 单独建立评测基线。
+**新窗口从[交接清单](HANDOFF.md)开始。** v0.2.8 已建立[本地质量与性能基线](archive/releases/v0.2.8/EXECUTION.md)。下一版 v0.2.9 单独优化。
 
 [当前状态](project/CURRENT-STATE.md)记录最近一次已核验的交付。[版本路线](ROADMAP.md)描述后续计划，两者分开维护。
 

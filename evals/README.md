@@ -1,5 +1,11 @@
 # 检索评测资产
 
+## v0.2.8 本地基线
+
+统一入口为 `uv run --locked python -m elden_rag.evaluation.baseline --help`。参阅[实际结果、限制与复现命令](../docs/archive/releases/v0.2.8/EXECUTION.md)。先核对[候选输入](v0.2.8/inputs.json)和[题集锁定记录](v0.2.8/suite.json)，使用新的运行目录。质量和审计共用一个运行编号，扩展性能样本使用另一个编号。检索失败、构建与范围错误须查逐题记录，命令退出 0 不表示每道题都答对。
+
+只将来源摘要与分组规则纳入版本管理。自动选取的新样本依赖指定私有库，完整题目、内部实体、评分与本地页面存放在忽略目录。使用 `scripts/review_baseline.py` 生成的页面含独立题，不得公开或当作未经曝光的新验收。P8 旧标注和弱建议的单列分析见审计阶段。旧一次性验收保持冻结。
+
 ## v0.2.7 资产使用索引
 
 当前双库绑定与测试结论见[本地验证记录](../docs/archive/releases/v0.2.7/EXECUTION.md)。下面各阶段的命令、默认 profile、门禁和成绩只描述当时配置。现行服务使用 `config/rag/hybrid-serving.toml`，历史实验配置不得直接替换它。
