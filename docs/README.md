@@ -1,11 +1,14 @@
 # ElderRingHelper 文档与交接
 
-新接手时先读[项目总指导](PROJECT.md)，再按任务查下表。当前已记录的生产版本是 **v0.2.6**（`79e7af5`，近期小而实三项已全部清零上线），后续版本待按[项目待办](project/BACKLOG.md)确认范围。[当前状态](project/CURRENT-STATE.md)
+**2026-12-19 本地交接基线为 `7b943af`。** 该提交已包含双语修复、索引加载和响应压缩改动。下一版先做版本治理。正式评测前按 [PRD 的启动条件](PRD.md#启动条件)核对快照。
+
+[当前状态](project/CURRENT-STATE.md)记录最近一次已核验的交付。[版本路线](ROADMAP.md)描述后续计划，两者分开维护。
 
 | 要做什么 | 入口 |
 |---|---|
 | 了解玩家使用路径、系统分工和协作约定 | [项目总指导](PROJECT.md) |
-| 接手下一版工作 | [PRD](PRD.md) · [设计](DESIGN.md) |
+| 查后续版本的顺序、范围和验收目标 | [版本路线](ROADMAP.md) |
+| 接手版本治理和检索评测 | [下一版 PRD](PRD.md) · [评测与版本设计](DESIGN.md) |
 | 查生产站、GitHub Actions、服务器目录、数据激活与恢复 | [服务器与部署](deployment-linux.md) |
 | 查已交付能力、资料构建和跨版本缺口 | [当前状态](project/CURRENT-STATE.md) · [项目待办](project/BACKLOG.md) |
 | 查已结束版本及旧设计 | [历史档案](archive/README.md) |
@@ -20,5 +23,5 @@
 | 数据来源、投影和详情构建 | [数据层](guides/DATA-MODEL.md) · [详情构建](guides/DETAIL-BUILD.md) · [本地解包](guides/UNPACKING.md) |
 | MCP 接入 | [MCP 手册](guides/MCP.md) |
 | 开发集、历史实验及验收口径 | [评测说明](../evals/README.md) |
-| 跨集对应与差异对照的待定方案 | [数据集方案](plans/DATASETS.md) |
+| 多 Mod 数据、跨库身份与图标检索 | [数据集方案](plans/DATASETS.md) |
 | 第三方来源许可 | [支线来源与许可](licenses/questlines/README.md) |
