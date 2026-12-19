@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 from elden_rag.retrieval import SearchRequest
 
-from .inputs import DATASETS, database, read, service, write
+from .inputs import DATASETS, current, database, read, root, service, write
 from .performance import start_run
 from .quality import locked_cases
 from .scoring import groups
@@ -33,13 +34,21 @@ def numeric_checks(instance, db) -> list[dict]:
                 valid = {hit.entity_id, *(v["entity_id"] for v in hit.variants)}
                 matches = []
                 for config in hit.matching_configurations:
-                    source = db.execute("SELECT entity_id,context,weight,requirements_json FROM stats WHERE stat_id=?",
-                                        (config["stat_id"],)).fetchone()
-                    ok = (source is not None and source[0] in valid and source[1] == config["context"]
-                          and source[1] in ("shared", "pve") and source[2] is not None and source[2] < weight
-                          and (json.loads(source[3] or "{}").get("strength") or 0) < strength
-                          and json.loads(source[3] or "{}").get("strength") is not None)
-                    matches.append(dict(stat=config["stat_id"], ok=ok))
+                    eid = config["entity_id"]
+                    context = config["context"]
+                    records = db.execute(
+                        "SELECT v.value FROM detail_records d, json_each(d.computed_json,'$.equipment.rows') v "
+                        "WHERE d.entity_id=? AND d.context=? AND d.detail_kind='weapon'", (eid, context))
+                    values = config["values"]
+                    ok = (eid in valid and context in ("shared", "pve")
+                          and values.get("weight") is not None and values["weight"] < weight
+                          and (values.get("requirements") or {}).get("strength") is not None
+                          and values["requirements"]["strength"] < strength
+                          and any(raw.get("affinity") == config.get("affinity")
+                                  and raw.get("upgrade_level") == config.get("upgrade_level")
+                                  and all(raw.get(k) == v for k, v in values.items())
+                                  for raw in (json.loads(record[0]) for record in records)))
+                    matches.append(dict(entity=eid, context=context, ok=ok))
                 checks.append(dict(id=hit.entity_id, configs=matches,
                                    ok=bool(matches) and all(x["ok"] for x in matches)))
         rows.append(dict(query=query, hits=checks, ok=bool(checks) and all(x["ok"] for x in checks)))
@@ -81,7 +90,9 @@ def audit(out: Path) -> None:
                 records = db.execute("SELECT acquisition_id,prerequisites_json FROM acquisitions WHERE entity_id=?",
                                      (eid,)).fetchall()
                 guides[eid] = [aid for aid, text in records if all(term in (text or "") for term in terms)]
-            checks = numeric_checks(instance, db)
+            path = root(name, "detail") / current(name, "detail")["database_path"]
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as detail:
+                checks = numeric_checks(instance, detail)
             write(out / f"{name}.json", dict(guides=guides, numeric=checks))
             failed |= not all(guides.values()) or not all(row["ok"] for row in checks)
     if failed:

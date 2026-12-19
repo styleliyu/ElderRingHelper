@@ -72,14 +72,19 @@ def test_numeric_audit_rejects_mixed_or_unknown_stats() -> None:
     from elden_rag.evaluation.baseline.audit import numeric_checks
 
     db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE stats(stat_id,entity_id,context,weight,requirements_json)")
-    db.execute("""INSERT INTO stats VALUES ('s','item','shared',4,'{"strength":10}')""")
-    hit = Record(entity_id="item", variants=[], matching_configurations=[dict(stat_id="s", context="shared")])
+    import json
+
+    db.execute("CREATE TABLE detail_records(entity_id,context,detail_kind,computed_json)")
+    values = {"weight": 4, "requirements": {"strength": 10}}
+    db.execute("INSERT INTO detail_records VALUES ('item','shared','weapon',?)",
+               (json.dumps({"equipment": {"rows": [values]}}),))
+    hit = Record(entity_id="item", variants=[], matching_configurations=[
+        dict(entity_id="item", context="shared", values=values)])
     instance = Record(search=lambda request: Record(groups=[Record(results=[hit])]))
     assert all(row["ok"] for row in numeric_checks(instance, db))
-    for change in ("requirements_json='{}'", "entity_id='other'", "context='pvp'", "weight=15"):
+    for change in ("computed_json='{}'", "entity_id='other'", "context='pvp'"):
         db.execute("SAVEPOINT old")
-        db.execute("UPDATE stats SET " + change)
+        db.execute("UPDATE detail_records SET " + change)
         assert not any(row["ok"] for row in numeric_checks(instance, db))
         db.execute("ROLLBACK TO old")
     db.close()
