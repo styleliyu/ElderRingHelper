@@ -1,5 +1,9 @@
 # 检索评测资产
 
+## v0.2.9 检索性能对照
+
+[复现步骤](../docs/archive/releases/v0.2.9/EXECUTION.md)沿用 v0.2.8 的输入与题集锁。ELDEN_RAG_BENCHMARK_ROOT 仅供带匹配预建纠错索引的隔离副本使用。scripts/compare_search_responses.py 比对完整业务响应，已曝光题仅用于回放。
+
 ## v0.2.8 本地基线
 
 统一入口为 `uv run --locked python -m elden_rag.evaluation.baseline --help`。参阅[实际结果、限制与复现命令](../docs/archive/releases/v0.2.8/EXECUTION.md)。先核对[候选输入](v0.2.8/inputs.json)和[题集锁定记录](v0.2.8/suite.json)，使用新的运行目录。质量和审计共用一个运行编号，扩展性能样本使用另一个编号。检索失败、构建与范围错误须查逐题记录，命令退出 0 不表示每道题都答对。

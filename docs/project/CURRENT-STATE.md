@@ -1,6 +1,6 @@
 # 当前项目状态
 
-**2026-12-19 本地 v0.2.8，未发布。** [优化前基线](../archive/releases/v0.2.8/EXECUTION.md)已分列 150 道开发、234 道回归与 124 道独立题。覆盖 86 个独立进程、500 次预热后 HTTP 请求和 42 次浏览器操作。保留[旧输入与缺译限制](../archive/releases/v0.2.7/EXECUTION.md)，后端全量未通过。下一步见[交接清单](../HANDOFF.md)。
+**2026-12-19 本地 v0.2.9，未发布。** [性能对照](../archive/releases/v0.2.9/EXECUTION.md)使用隔离副本，未切换默认数据。相对[优化前基线](../archive/releases/v0.2.8/EXECUTION.md)，带预建文件和缺件时各 570 次回放均无业务差异。保留[旧输入与缺译限制](../archive/releases/v0.2.7/EXECUTION.md)，后端全量未通过。下一步见[交接清单](../HANDOFF.md)。
 
 ## 生产交付记录
 

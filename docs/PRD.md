@@ -1,6 +1,6 @@
 # v0.2.7 至 v0.2.11 需求与验收计划
 
-**v0.2.7 与 v0.2.8 已在本地实施，未发布。** 见[治理记录](archive/releases/v0.2.7/EXECUTION.md)与[优化前基线](archive/releases/v0.2.8/EXECUTION.md)。下一版 v0.2.9 单独优化。
+**v0.2.7 至 v0.2.9 已在本地实施，未发布。** 见[治理记录](archive/releases/v0.2.7/EXECUTION.md)、[优化前基线](archive/releases/v0.2.8/EXECUTION.md)和[性能对照](archive/releases/v0.2.9/EXECUTION.md)。下一版 v0.2.10 独立回归。
 
 ## 启动条件
 
