@@ -39,3 +39,20 @@ def test_failures_do_not_count_as_rejections_or_disappear() -> None:
     summary = summarize([dict(ms=1, **score(case, [], status)) for status in ("error", "no_results")])
     assert summary["failed"] == 1 and summary["rejected"] == .5
     assert summary["false_return"] == 0 and summary["latency_ms"]["n"] == 1
+
+def test_display_order_and_unknown_entities() -> None:
+    from types import SimpleNamespace as Record
+
+    from elden_rag.evaluation.baseline.quality import evaluate
+
+    case = dict(query="sample", types=[], scope={}, required=["y"], acceptable=[], forbidden=[], expected="results")
+    hits = [Record(entity_id=e, matching_configurations=[], evidence=[]) for e in ("x", "y")]
+    response = Record(build_id="local", groups=[Record(results=hits)], ordered_result_ids=["y", "x"],
+                      status="ok", query_plan={"diagnostics": {}}, retrieval_profile="p1", degraded_reason=None,
+                      query_conditions={}, weak_results=[])
+    instance = Record(repository=Record(build_id="local"), search=lambda req: response)
+    entities = dict.fromkeys(("x", "y"), ("", "", "item", None, 0, 0))
+    assert evaluate(instance, case, "serving", entities, set())["hit1"] == 1
+    assert evaluate(instance, case, "serving", {}, set())["failed"]
+    response.build_id = "foreign"
+    assert evaluate(instance, case, "serving", entities, set())["failed"]
