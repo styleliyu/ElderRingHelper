@@ -251,3 +251,33 @@ def test_optional_index_falls_back_without_rewriting(tmp_path, bad):
     assert not fallback.loaded_from_cache
     assert dict(fallback.deletions) == dict(original.deletions)
     assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+
+@pytest.mark.parametrize("accelerated", [True, False])
+@pytest.mark.parametrize("field", ["offset", "posting"])
+def test_mapped_index_validates_internal_bounds_even_with_matching_checksum(tmp_path, monkeypatch, accelerated, field):
+    import hashlib
+    import json
+    import struct
+    import sys
+
+    import numpy
+
+    monkeypatch.setitem(sys.modules, "numpy", numpy if accelerated else None)
+    repository = _Repository()
+    repository.database_path = tmp_path / "index.sqlite"
+    index = FuzzyAliasIndex(repository, _config())
+    index.write_cache()
+    path = tmp_path / "fuzzy-index.bin"
+    payload = bytearray(path.read_bytes())
+    keys, offsets, _, _ = struct.unpack_from("<4Q", payload)
+    position = 32 + keys + (4 if field == "offset" else offsets)
+    struct.pack_into("<I", payload, position, 0xFFFFFFFF)
+    path.write_bytes(payload)
+    meta = path.with_suffix(".json")
+    data = json.loads(meta.read_bytes())
+    data["sha256"] = hashlib.sha256(payload).hexdigest()
+    meta.write_text(json.dumps(data), encoding="utf8")
+    fallback = FuzzyAliasIndex(repository, _config())
+    assert not fallback.loaded_from_cache
+    assert dict(fallback.deletions) == dict(index.deletions)

@@ -213,10 +213,25 @@ class _PackedDeletionBuckets(Mapping[str, tuple[int, ...]]):
                 value = value.cast("I")
             setattr(result, name, value)
             offset += size
+        # Vector serving already imports NumPy. Keep lexical-only installs dependency-free.
+        np = sys.modules.get("numpy")
+        if np is not None and hasattr(np, "frombuffer"):
+            def decreasing(buffer: memoryview) -> bool:
+                values = np.frombuffer(buffer, dtype="<u4")
+                return bool((values[1:] < values[:-1]).any())
+
+            postings = np.frombuffer(result._postings, dtype="<u4")
+            out_of_range = bool(postings.size and int(postings.max()) >= record_count)
+        else:
+            def decreasing(buffer: memoryview) -> bool:
+                return any(b < a for a, b in zip(buffer, buffer[1:]))
+
+            out_of_range = max(result._postings, default=-1) >= record_count
+
         for offsets, size in ((result._key_offsets, len(result._keys)), (result._posting_offsets, len(result._postings))):
-            if not offsets or offsets[0] != 0 or offsets[-1] != size or any(b < a for a, b in zip(offsets, offsets[1:])):
+            if not offsets or offsets[0] != 0 or offsets[-1] != size or decreasing(offsets):
                 raise ValueError("invalid fuzzy index offsets")
-        if len(result._key_offsets) != len(result._posting_offsets) or any(value >= record_count for value in result._postings):
+        if len(result._key_offsets) != len(result._posting_offsets) or out_of_range:
             raise ValueError("invalid fuzzy index postings")
         return result
 
