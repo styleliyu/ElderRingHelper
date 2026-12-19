@@ -1,0 +1,66 @@
+{
+  "config": "932a8f72917e655609bf2ed9bdc79bcb105b2f1c1c64bb2215caee858ec48317",
+  "hybrid": "8fab2fbd35587ac7069e72c760f279867b7e5dc828219e0f31439f2346300463",
+  "datasets": {
+    "eldenring": {
+      "rag": "p1-c56124491f827abd",
+      "detail": "p5-6c254ba9d28df529",
+      "version": "1.17.1",
+      "points": 20075,
+      "model": {
+        "candidate_id": "bge-small-zh-v1-5",
+        "embedding_dimension": 512,
+        "max_sequence_length": 512,
+        "model_id": "BAAI/bge-small-zh-v1.5",
+        "revision": "7999e1d3359715c523056ef9478215996d62a620"
+      },
+      "runtime": "de6d6b08afdbef2ffa592a59e48efd385d3fd16450539f00532df568bd427a59",
+      "files": {
+        "detail/current-manifest.json": "c6f3651aeafdda5340c292f50051c43ef5a18294ac3f720fd10ffa6ce98cff1c",
+        "detail/p5-6c254ba9d28df529/build-manifest.json": "7cee836806f491ec071466df9eb315f7710df3bf59653b1f65c6ee8ad49e183e",
+        "detail/p5-6c254ba9d28df529/catalog.sqlite3": "b7076cfa135ba2b7c7b7571b1a9842c36ef47deaf596ea1d1cf7916daad45f4a",
+        "detail/p5-6c254ba9d28df529/knowledge.sqlite3": "9a2050fff610448f77933431dd7f2a7971c82c40bf3852a96b7d1f8a38f73d4c",
+        "detail/p5-6c254ba9d28df529/reports/data-quality.json": "684b960b42a9a1cb171d69f40981aec3cac49e8086eb7bf3532b3b0ccb051713",
+        "detail/p5-6c254ba9d28df529/serving-reads.sqlite3": "180915afba8642e5d9b6d1a082d7f815d64f090e4dde8364639f5a4f00a54ac1",
+        "rag/current-manifest.json": "1424949c5e55af9703e3b67855f9d947f7e34920868b8cadd0f852130f70e4ce",
+        "rag/p1-c56124491f827abd/build-manifest.json": "74204d17765059e994c30f5e6c913251f9cc38c94d0d1fe676746c2715e0b3db",
+        "rag/p1-c56124491f827abd/hybrid/sidecar.json": "eb8eccd90f3c80129b3aada1c35099c176fd2aa37da18f81b245513967c052ca",
+        "rag/p1-c56124491f827abd/hybrid/vector-manifest.json": "82319c235c61290eecc7823bc70e2ac3c865785f5090ef209cac5923f1dffb87",
+        "rag/p1-c56124491f827abd/hybrid/vectors.npy": "04ca13f6848d6e21ed9f6e54716b3e6abcf20e69354ee74ec7336347364348e0",
+        "rag/p1-c56124491f827abd/knowledge.sqlite3": "2460cfbcd5ce6a5b3908b46a16736d0eec36c55bdf5eb00215e9f62afde4f60c",
+        "rag/p1-c56124491f827abd/serving-reads.sqlite3": "40a64fbabe135c87bd3ad11db77c3fddbea1e77b44c21652117af2d7b9ca93e2",
+        "rag/p1-c56124491f827abd/structured-search.json": "942de6e91ffbd76aecdd97e6f7c77dc688b53222e666a428c5e0611201c06530"
+      }
+    },
+    "convergence": {
+      "rag": "p1-4c1ec3117d088b8b",
+      "detail": "p5-3886f3fa905eb6cf",
+      "version": "convergence-3.0.2.0/regulation-11711000",
+      "points": 34242,
+      "model": {
+        "candidate_id": "bge-small-zh-v1-5",
+        "embedding_dimension": 512,
+        "max_sequence_length": 512,
+        "model_id": "BAAI/bge-small-zh-v1.5",
+        "revision": "7999e1d3359715c523056ef9478215996d62a620"
+      },
+      "runtime": "de6d6b08afdbef2ffa592a59e48efd385d3fd16450539f00532df568bd427a59",
+      "files": {
+        "detail/current-manifest.json": "3cc2c8a7e1ed12f1579bc2e05cbfcd1c1089b3341b33364e817d9a84c9670332",
+        "detail/p5-3886f3fa905eb6cf/build-manifest.json": "b10d0a0f3fd8d49a2aa870c89fbfa2b9c5477aadb833b64f3d6f4a71a54df33d",
+        "detail/p5-3886f3fa905eb6cf/catalog.sqlite3": "a5bce3b47d96d7589ae8962eeba90a0e24453a6929dcffefa89d7843fea1055a",
+        "detail/p5-3886f3fa905eb6cf/knowledge.sqlite3": "65498a21b7606c6b6a903ce360ee9f26303ecb369b8cd94f26da8868f6058e29",
+        "detail/p5-3886f3fa905eb6cf/reports/data-quality.json": "0d763d8034bda081951b62dd5588ca70a743fb256567acc6d5aed2f0c5d143f3",
+        "detail/p5-3886f3fa905eb6cf/serving-reads.sqlite3": "3474fac5a12a683de35bb50341907c2315e370374d5534985ff56a5273806c71",
+        "rag/current-manifest.json": "690990c507978c52d823ce65016a48e87ef5ed002cfab8655fe5193b37310c20",
+        "rag/p1-4c1ec3117d088b8b/build-manifest.json": "d4d1167c627b3e7f440250d85cdb10dabd94d703f271dbd2534088f452a38176",
+        "rag/p1-4c1ec3117d088b8b/hybrid/sidecar.json": "b504fff66b98aac37f6e8de1683d2f42e3ebd658add87c76ec84b00ea81b48e3",
+        "rag/p1-4c1ec3117d088b8b/hybrid/vector-manifest.json": "1b564fdf7a59ae66fd6599be54dbd5a0d94cb6c65763cf826e3a2bfb36f13922",
+        "rag/p1-4c1ec3117d088b8b/hybrid/vectors.npy": "5e5774012c389c9ec0c879f174ff8f7f592ce6cf5b23edbc79918829d5ca472f",
+        "rag/p1-4c1ec3117d088b8b/knowledge.sqlite3": "1710fed8a31fa500f6f4f716bba733dd60f99b01f002c15bcb618986e5adf2c1",
+        "rag/p1-4c1ec3117d088b8b/serving-reads.sqlite3": "7f8ea2da00bdcaf79b55fe2393f5d6edb1ff99fd645e7a47f05180d8e23a4d03",
+        "rag/p1-4c1ec3117d088b8b/structured-search.json": "001dfe855590a9ef41d324d782115d152d6533b4140f0ef1e3720c7440e8c04a"
+      }
+    }
+  }
+}
