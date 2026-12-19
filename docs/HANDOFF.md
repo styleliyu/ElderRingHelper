@@ -2,7 +2,7 @@
 
 **v0.2.7 已在本地 main 实施，未发布。下一版为 v0.2.8，尚未开始。** 先看[本地验证记录](archive/releases/v0.2.7/EXECUTION.md)，其中列出双库、缺译与测试限制。原始交接见 `git show 92f61f0:docs/HANDOFF.md`。
 
-1. 运行 `git status -sb`、`git log -6 --oneline` 和 `git merge-base --is-ancestor b8f60fd HEAD`。保留本地后续提交及 Gemini 的双语、索引加载和 HTTP 优化。不要用远端覆盖本地。
+1. 运行 `git status -sb`、`git log -6 --oneline` 和 `git merge-base --is-ancestor c31804e HEAD`。保留本地后续提交及 Gemini 的双语、索引加载和 HTTP 优化。不要用远端覆盖本地。
 2. 阅读[项目总指导](PROJECT.md)、[路线](ROADMAP.md)、[验收标准](PRD.md)、[设计](DESIGN.md)和[资产索引](../evals/README.md)。版本独立开发、验证、验收，按可验证改动提交本地 Git。推送、打标签、部署、数据激活和清理另行授权。
 3. 下一版以实际受测提交和候选双库为准。逐项核对验证记录中的构建、配置与清单摘要。默认检索指针 `p1-db6ca646892d43cc` 与候选不同，勿覆盖。先找匹配图标，缺失时单列纯文本范围。旧构建缺失不能用新库代替。
 4. 按开发、已曝光回归与新独立验收分组。先记录题集与评分版本、机器、缓存、并发和逐题结果。保留 Moonveil 双语复现。禁止把历史 100 题或旧抽查直接记为当前成绩。

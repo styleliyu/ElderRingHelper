@@ -1,6 +1,6 @@
 # v0.2.7 本地验证记录 · 2026-12-19
 
-本地 main 从 `92f61f0` 开始，受测源码 `b8f60fd`。保留 `c4ce76c`、`3428110`、`7b943af`，只调整版本元数据、锁文件与一致性测试。未创建标签、推送、部署或切换数据。需求与设计见该提交的 [PRD](../../../PRD.md#v027-版本治理与历史整理) 和 [DESIGN](../../../DESIGN.md)。
+本地 main 从 `92f61f0` 开始，受测源码 `b8f60fd`。保留 `c4ce76c`、`3428110`、`7b943af`，调整版本元数据、锁文件与一致性测试。后续 c31804e 仅修正测试替身。未创建标签、推送、部署或切换数据。需求与设计见该提交的 [PRD](../../../PRD.md#v027-版本治理与历史整理) 和 [DESIGN](../../../DESIGN.md)。
 
 ## 当前指标与适用范围
 
@@ -40,3 +40,23 @@
 | Transient Moonlight 正文为中文 | 嵌套技能 description 只有中文。er:skill:1178 独立详情有 en 证据，仍需核对正文对应范围 |
 
 因此至少地点和战技存在可供复核的关联英文资料。未发现前端忽略同一记录内现成英文字段的证据。保留当前展示和跳转，不新增请求或修改翻译策略。
+
+## 验证命令与结论
+
+| 检查 | 结果 |
+|---|---|
+| `uv lock --check`、`uv run --locked elden-rag --version` | 锁文件匹配，CLI 输出 elden-rag 0.2.7 |
+| `npm --prefix web run verify` | 类型检查、30 个文件 209 项测试、生产构建和静态审计通过，静态违规 0 |
+| `uv run --locked pytest tests/rag/retrieval/test_p21_admission.py -q --tb=short` | 20 通过，6 项打开原构建清单失败，未验证其后断言 |
+| `uv run --locked pytest -q tests/rag/evaluation/test_fuzzy_benchmark.py tests/test_product_version.py` | c31804e 上 5 项通过。修复两项测试仍替换 cli 模块旧符号的问题，保留 3428110 的延迟导入和门禁退出码检查 |
+| 后端分段核对 | 1110 项中 1044 通过、43 失败、18 个准备阶段错误、5 跳过。未取得一次连续全量运行的最终报告 |
+
+全量命令 `uv run --locked pytest -q --tb=short` 在 b8f60fd 启动，会话中断前日志记录 864 项，其中 812 通过。71710ac 仅新增文档，使用 `uv run --locked pytest --collect-only -q` 按收集顺序将前 864 项中非通过的 52 项与其后 246 项写入本地 again.txt。首次补跑有两项测试替身错误。c31804e 上重跑以下命令，232 通过、43 失败、18 错误、5 跳过，退出码 1。分段合计只计前段 812 项通过和最终补跑，不重复累计定向测试。新环境或收集顺序改变时直接重跑全量。
+
+```powershell
+uv run --locked pytest -q -rs --tb=short --junitxml=artifacts/rag/v027-check/recheck.xml '@artifacts/rag/v027-check/again.txt'
+```
+
+- 按最终 XML 中首个报错分类，42 失败与 18 准备错误引用 `artifacts/rag/p1-4529453fc01e697b/`，涉及原 build-manifest.json、P1-T5 分块与链接输入、质量报告和 P1、P2.2、P2.3 报告。另 1 失败为 test_quest_detail.py 缺 `artifacts/rag/p9-questlines-p3-t3-check/`。这些路径未通过，无法推断恢复后断言结果。未改写冻结集、默认指针或历史报告。
+- 3 项因符号链接权限跳过，1 项仅适用 POSIX，1 项缺私有基线与已审核投影。另有 Starlette 使用 AnyIO 旧别名的弃用警告。
+- 本地忽略目录 `artifacts/rag/v027-check/` 保留 server.py、check.cjs、pytest.log、nodes.log、again.txt、recheck.xml 和前端日志。运行时显式打开候选根目录，使用 create_app 注册法魂，监听回环地址，验证后已停止。未测手机、全站翻译、真实模型和线上性能。
