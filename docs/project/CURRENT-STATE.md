@@ -1,5 +1,9 @@
 # 当前项目状态
 
+**2026-12-19 本地进度。** 双语展示、启动与索引加载、HTTP 压缩和缓存改动已在本地提交，源码基线为 `7b943af`。规划已拆分为独立版本。下一版 v0.2.7 尚未实施。见[新窗口交接](../HANDOFF.md)。
+
+## 生产交付记录
+
 更新至 2026-11-28。最近一次核验并上线的生产版本为 **v0.2.6**（`79e7af5`），已在 [ElderRingHelper](https://rag.still-fantasy.com/ui/) 启用。历史版本见 [v0.2.5 交付记录](../archive/releases/v0.2.5/EXECUTION.md)、[v0.2.4 交付记录](../archive/releases/v0.2.4/EXECUTION.md)、[v0.2.3 版本记录](../archive/releases/v0.2.3/EXECUTION.md)与[UI 升级记录](../archive/releases/2026-11-25-ui/EXECUTION.md)。
 
 ## 当前交付
