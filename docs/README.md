@@ -1,6 +1,6 @@
 # ElderRingHelper 文档与交接
 
-**新窗口从[交接清单](HANDOFF.md)开始。** 在本地 `main` 的最新提交上继续 v0.2.7 版本治理。正式评测前按 [PRD 的启动条件](PRD.md#启动条件)核对快照。
+**新窗口从[交接清单](HANDOFF.md)开始。** v0.2.7 的[验证记录](archive/releases/v0.2.7/EXECUTION.md)列出双库输入和未通过项。下一版 v0.2.8 单独建立评测基线。
 
 [当前状态](project/CURRENT-STATE.md)记录最近一次已核验的交付。[版本路线](ROADMAP.md)描述后续计划，两者分开维护。
 

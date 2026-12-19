@@ -1,43 +1,13 @@
-# 新窗口交接 | 2026-12-19
+# ElderRingHelper 交接 · 2026-12-19
 
-**从本地 `main` 当前 HEAD 继续，下一版做 v0.2.7 版本治理与历史整理。** 交接时已保存源码和规划。v0.2.7 尚未实施、打标签或上线。
+**v0.2.7 已在本地 main 实施，未发布。下一版为 v0.2.8，尚未开始。** 先看[本地验证记录](archive/releases/v0.2.7/EXECUTION.md)，其中列出双库、缺译与测试限制。原始交接见 `git show 92f61f0:docs/HANDOFF.md`。
 
-## 从哪里开始
+1. 运行 `git status -sb`、`git log -6 --oneline` 和 `git merge-base --is-ancestor b8f60fd HEAD`。保留本地后续提交及 Gemini 的双语、索引加载和 HTTP 优化。不要用远端覆盖本地。
+2. 阅读[项目总指导](PROJECT.md)、[路线](ROADMAP.md)、[验收标准](PRD.md)、[设计](DESIGN.md)和[资产索引](../evals/README.md)。版本独立开发、验证、验收，按可验证改动提交本地 Git。推送、打标签、部署、数据激活和清理另行授权。
+3. 下一版以实际受测提交和候选双库为准。逐项核对验证记录中的构建、配置与清单摘要。默认检索指针 `p1-db6ca646892d43cc` 与候选不同，勿覆盖。先找匹配图标，缺失时单列纯文本范围。旧构建缺失不能用新库代替。
+4. 按开发、已曝光回归与新独立验收分组。先记录题集与评分版本、机器、缓存、并发和逐题结果。保留 Moonveil 双语复现。禁止把历史 100 题或旧抽查直接记为当前成绩。
 
-1. 在仓库根目录运行下面的命令。确认当前分支和未提交改动。最后一条命令退出码为 0 表示本地历史包含交接源码。
-
-   ```powershell
-   git status -sb
-   git log -6 --oneline
-   git merge-base --is-ancestor 7b943af HEAD
-   ```
-
-2. 阅读[项目总指导](PROJECT.md)、[版本路线](ROADMAP.md)、[本版验收标准](PRD.md#v027-版本治理与历史整理)和[版本与评测设计](DESIGN.md)。按独立版本交付，每组可验证的变更完成后提交到本地 Git。
-3. 保留当前分支的后续提交。不要切回旧提交、重复应用源码补丁或用远端分支覆盖本地。此次没有推送、部署、数据激活或创建正式标签的授权。
-
-## 已经保存的工作
-
-| 本地提交 | 内容 |
-|---|---|
-| `c4ce76c` | Gemini 的双语界面、词条详情与服务端页面改动 |
-| `3428110` | 服务启动、延迟导入、向量与模糊索引加载改动 |
-| `7b943af` | HTTP 压缩及静态缓存。该提交包含以上全部源码改动 |
-| `9fdc695` | 项目定位、多 Mod 和图标检索规划、独立版本安排 |
-
-交接时，本地记录的 `origin/main` 为 `a25f905`。产品发布记录、源码提交、数据构建和软件包声明是不同信息。生产交付历史见[当前状态](project/CURRENT-STATE.md)，不能据此推断本地改动已经上线。
-
-## v0.2.7 完成条件
-
-- [ ] **统一软件版本。** 当前 `pyproject.toml`、`src/elden_rag/__init__.py` 和 `web/package.json` 仍声明 `0.1.0`。核对 `uv.lock` 和 `web/package-lock.json` 中项目自身的版本。确定统一来源并增加一致性检查。保留 API 协议、Schema 和构建 ID 各自的版本含义。
-- [ ] **理清历史依赖。** 按[评测说明](../evals/README.md)和[固定路径清单](archive/README.md)区分当前回归、一次性冻结验收、旧实验与缺失输入。先查调用方，再决定如何整理。不要用新数据库冒充旧构建，也不要为通过测试而改写冻结集。
-- [ ] **复核交接问题。** 在原版英文界面搜索 Moonveil，进入详情后检查获取地点、事件说明、战技正文，再切回中文。上次可正常跳转和切换，但英文详情仍含中文。区分英文数据缺失与前端取错字段，记录验证范围。
-- [ ] **留下可核对的交付记录。** 记录实际受测提交、双库绑定、变更、验证命令、通过项、失败和未测项。更新状态与待办，给 v0.2.8 留下固定输入。未发布时将本地验证与生产记录分开。
-
-## 上次验证和本地资料
-
-- 前端类型检查、209 项测试、生产构建与静态审计通过。后端定向测试 60 项通过、6 项失败。[旧 P2.1 用例](../tests/rag/retrieval/test_p21_admission.py#L36)依赖本机缺失的 `artifacts/rag/p1-4529453fc01e697b/build-manifest.json`。这是输入缺口，不能记作全量通过。
-- 两库候选位于 `artifacts/rag/v0.2.6-candidate/`。分别读取 `eldenring` 和 `convergence` 下的 `rag/current-manifest.json` 与 `detail/current-manifest.json`，核对 `active_build_id`。交接时与[双库构建记录](project/CURRENT-STATE.md#当前交付)一致。混合检索配置为 `config/rag/hybrid-serving.toml`。不要覆盖默认指针。
-- 本机忽略目录 `artifacts/rag/handoff-20261219/` 下的 `report.md` 和 `compare-fuzzy.ps1` 保留提交前的抽查记录及复现方法。报告中的 Git 状态只适用于采样时。该目录不随 Git 分发。
+本机忽略目录 `artifacts/rag/handoff-20261219/` 中的 report.md 与 compare-fuzzy.ps1 只对应提交前抽查。v0.2.7 本地复核脚本及日志在 `artifacts/rag/v027-check/`，不随 Git 分发。
 
 ## 性能工作接续
 
