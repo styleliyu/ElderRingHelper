@@ -226,3 +226,28 @@ def test_prepared_index_keeps_order_and_rebuilds_on_corruption_or_wrong_binding(
     rebuilt.write_cache()
     repository.manifest = {"database_sha256": "different"}
     assert dict(FuzzyAliasIndex(repository, _config()).deletions) == expected
+
+
+@pytest.mark.parametrize("bad", ["missing", "wrong_config", "wrong_build", "malformed", "missing_bin"])
+def test_optional_index_falls_back_without_rewriting(tmp_path, bad):
+    repository = _Repository()
+    repository.database_path = tmp_path / "knowledge.sqlite3"
+    original = FuzzyAliasIndex(repository, _config())
+    original.write_cache()
+    assert FuzzyAliasIndex(repository, _config()).loaded_from_cache
+    config = _config()
+    if bad == "missing":
+        (tmp_path / "fuzzy-index.json").unlink()
+    elif bad == "missing_bin":
+        (tmp_path / "fuzzy-index.bin").unlink()
+    elif bad == "malformed":
+        (tmp_path / "fuzzy-index.json").write_text("[]")
+    elif bad == "wrong_config":
+        config = _config(sha256="changed")
+    else:
+        repository.build_id = "other"
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    fallback = FuzzyAliasIndex(repository, config)
+    assert not fallback.loaded_from_cache
+    assert dict(fallback.deletions) == dict(original.deletions)
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}

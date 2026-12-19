@@ -195,7 +195,7 @@ class _PackedDeletionBuckets(Mapping[str, tuple[int, ...]]):
     @classmethod
     def read(cls, path: Path, binding: dict[str, Any], record_count: int) -> _PackedDeletionBuckets:
         metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-        if any(metadata.get(key) != value for key, value in binding.items()) or sys.byteorder != "little":
+        if not isinstance(metadata, dict) or any(metadata.get(key) != value for key, value in binding.items()) or sys.byteorder != "little":
             raise ValueError("fuzzy index binding differs")
         with path.open("rb") as handle:
             payload = memoryview(mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ))
@@ -245,6 +245,7 @@ class FuzzyAliasIndex:
     def __init__(self, repository: ReadOnlyRepository, config: FuzzySearchConfig) -> None:
         self.repository = repository
         self.config = config
+        self.loaded_from_cache = False
         self.records: tuple[dict[str, Any], ...] = ()
         self.deletions: Mapping[str, tuple[int, ...]] = {}
         self.last_diagnostics: dict[str, Any] = {
@@ -256,15 +257,12 @@ class FuzzyAliasIndex:
             return
         records: list[dict[str, Any]] = []
         buckets: dict[str, list[int]] = defaultdict(list)
-        spellings: dict[str, list[int]] = defaultdict(list)
         for source in repository.iter_alias_records():
             normalized = normalize_fuzzy_text(str(source.get("alias") or ""))
             if len(normalized) < config.min_query_length:
                 continue
             record = {**source, "fuzzy_normalized_alias": normalized}
-            record_index = len(records)
             records.append(record)
-            spellings[normalized].append(record_index)
         self.records = tuple(records)
         database = getattr(repository, "database_path", None)
         manifest = getattr(repository, "manifest", {})
@@ -275,6 +273,7 @@ class FuzzyAliasIndex:
         if self._cache_path is not None and self._cache_path.with_suffix(".json").is_file():
             try:
                 self.deletions = _PackedDeletionBuckets.read(self._cache_path, self._cache_binding, len(records))
+                self.loaded_from_cache = True
                 return
             except (OSError, ValueError, KeyError, struct.error, OverflowError):
                 # An optional acceleration artifact cannot change correctness.
@@ -282,6 +281,9 @@ class FuzzyAliasIndex:
                 pass
         # Reinforcement/affinity members often share a spelling. Generate its
         # deletion variants once, retaining every concrete source record.
+        spellings: dict[str, list[int]] = defaultdict(list)
+        for index, record in enumerate(records):
+            spellings[record["fuzzy_normalized_alias"]].append(index)
         for normalized, record_indexes in spellings.items():
             for signature in _delete_signatures(
                 normalized,

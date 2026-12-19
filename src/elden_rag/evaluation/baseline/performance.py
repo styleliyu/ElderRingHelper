@@ -9,7 +9,7 @@ import time
 from math import ceil
 from pathlib import Path
 
-from .inputs import CONFIG, DATASETS, HYBRID, LOCK, bindings, digest, lf_digest, read, service, write
+from .inputs import CONFIG, DATASETS, HYBRID, LOCK, BASE, bindings, digest, lf_digest, read, service, write
 
 QUERIES = {
     "full": "名刀月隐", "alias": "月隐", "typo": "名刀月影",
@@ -78,6 +78,17 @@ def verify_inputs() -> dict:
     canonical = expected.pop("config_lf")
     if actual["config"] != expected["config"] and lf_digest(CONFIG) == canonical:
         expected["config"] = actual["config"]
+    if os.environ.get("ELDEN_RAG_BENCHMARK_ROOT"):
+        for name, binding in expected["datasets"].items():
+            prefix = f"rag/{binding['rag']}/fuzzy-index"
+            meta = read(BASE / name / (prefix + ".json"))
+            hashes = actual["datasets"][name]["files"]
+            if (meta["build_id"] != binding["rag"] or meta["config_sha256"] != digest(CONFIG.with_name("fuzzy.toml"))
+                    or meta["database_sha256"] != binding["files"][f"rag/{binding['rag']}/knowledge.sqlite3"]
+                    or meta["sha256"] != hashes[prefix + ".bin"]):
+                raise ValueError("unmatched fuzzy index")
+            for suffix in (".bin", ".json"):
+                binding["files"][prefix + suffix] = hashes[prefix + suffix]
     if actual != expected:
         raise ValueError("unmatched candidate or config")
     return actual
