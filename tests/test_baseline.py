@@ -64,3 +64,22 @@ def test_extended_perf_probes_are_paired_and_separate() -> None:
     assert base.keys() == mod.keys()
     assert len(set(base.values()) | set(mod.values())) == 32
     assert set(base).isdisjoint(performance.QUERIES)
+
+def test_numeric_audit_rejects_mixed_or_unknown_stats() -> None:
+    import sqlite3
+    from types import SimpleNamespace as Record
+
+    from elden_rag.evaluation.baseline.audit import numeric_checks
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE stats(stat_id,entity_id,context,weight,requirements_json)")
+    db.execute("""INSERT INTO stats VALUES ('s','item','shared',4,'{"strength":10}')""")
+    hit = Record(entity_id="item", variants=[], matching_configurations=[dict(stat_id="s", context="shared")])
+    instance = Record(search=lambda request: Record(groups=[Record(results=[hit])]))
+    assert all(row["ok"] for row in numeric_checks(instance, db))
+    for change in ("requirements_json='{}'", "entity_id='other'", "context='pvp'", "weight=15"):
+        db.execute("SAVEPOINT old")
+        db.execute("UPDATE stats SET " + change)
+        assert not any(row["ok"] for row in numeric_checks(instance, db))
+        db.execute("ROLLBACK TO old")
+    db.close()

@@ -6,7 +6,7 @@ from pathlib import Path
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("quality", "cold", "http"))
+    parser.add_argument("phase", choices=("audit", "quality", "cold", "http"))
     parser.add_argument("run_id")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--idle", type=int, default=15)
@@ -21,7 +21,10 @@ def main() -> None:
     for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[var] = "1"
     out = Path("artifacts/rag") / args.run_id / args.phase
-    if args.phase == "quality":
+    if args.phase == "audit":
+        from .audit import audit
+        audit(out)
+    elif args.phase == "quality":
         from .quality import quality
         quality(out)
     elif args.phase == "cold":
