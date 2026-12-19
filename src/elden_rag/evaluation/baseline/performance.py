@@ -39,31 +39,34 @@ def distribution(values: list[float]) -> dict:
     return dict(n=len(values), p50=statistics.median(values), p95=sorted(values)[ceil(.95 * len(values)) - 1])
 
 
-def timed(s, key: str, phase: str) -> dict:
+def timed(s, key: str, phase: str, query: str) -> dict:
     from elden_rag.retrieval import SearchRequest
 
-    request = SearchRequest(QUERIES[key], limit_per_group=20)
+    request = SearchRequest(query, limit_per_group=20)
     start = time.perf_counter()
     response = s.search(request)
     elapsed = (time.perf_counter() - start) * 1000
     diag = response.query_plan["diagnostics"]
-    return dict(phase=phase, key=key, ms=elapsed, memory=memory(), status=response.status,
+    return dict(phase=phase, key=key, query=query, ms=elapsed, memory=memory(), status=response.status,
                 total=response.total, profile=response.retrieval_profile, degraded=response.degraded_reason,
                 ids=response.ordered_result_ids or [v.entity_id for g in response.groups for v in g.results],
                 stages=diag["stage_timings_ms"], sub=diag["substage_timings_ms"])
 
 
 def worker(name: str, key: str, idle: int) -> dict:
+    from .probes import COMMON, SPECIFIC
+
+    query = {**QUERIES, **COMMON, **SPECIFIC[name]}[key]
     start = time.perf_counter()
     s = service(name)
     opened = (time.perf_counter() - start) * 1000
     try:
         initial = memory()
-        rows = [timed(s, key, "first")]
-        rows.extend(timed(s, key, "repeat") for _ in range(5))
+        rows = [timed(s, key, "first", query)]
+        rows.extend(timed(s, key, "repeat", query) for _ in range(5))
         if key in ("alias", "description") and idle:
             time.sleep(idle)
-            rows.append(timed(s, key, "idle"))
+            rows.append(timed(s, key, "idle", query))
         return dict(name=name, key=key, open_ms=opened, initial=initial, rows=rows)
     finally:
         s.close()
@@ -87,12 +90,14 @@ def start_run(out: Path) -> None:
                                  lock=digest(Path("uv.lock")), cache="OS cache retained", memory=memory()))
 
 
-def cold(out: Path, rounds: int, idle: int) -> None:
+def cold(out: Path, rounds: int, idle: int, expanded: bool = False) -> None:
+    from .probes import probes
+
     start_run(out)
     env = dict(os.environ, PYTHONUTF8="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
     samples = {}
     for i in range(rounds):
-        for key in QUERIES:
+        for key in probes(DATASETS[0], expanded):
             for name in DATASETS[::1 if i % 2 == 0 else -1]:
                 result = subprocess.run([sys.executable, "-m", __name__, name, key, str(idle)],
                                         check=True, capture_output=True, text=True, encoding="utf8", env=env)

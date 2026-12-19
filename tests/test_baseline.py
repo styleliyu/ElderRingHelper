@@ -56,3 +56,11 @@ def test_display_order_and_unknown_entities() -> None:
     assert evaluate(instance, case, "serving", {}, set())["failed"]
     response.build_id = "foreign"
     assert evaluate(instance, case, "serving", entities, set())["failed"]
+
+def test_extended_perf_probes_are_paired_and_separate() -> None:
+    from elden_rag.evaluation.baseline.probes import probes
+
+    base, mod = (probes(n, True) for n in performance.DATASETS)
+    assert base.keys() == mod.keys()
+    assert len(set(base.values()) | set(mod.values())) == 32
+    assert set(base).isdisjoint(performance.QUERIES)
