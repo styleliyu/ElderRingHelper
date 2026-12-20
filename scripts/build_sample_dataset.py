@@ -13,6 +13,7 @@ from elden_rag.evaluation.baseline.inputs import digest, read, vector_path, writ
 from elden_rag.retrieval.embedding import EmbeddingCandidate, EmbeddingProtocol, OnnxEmbeddingAdapter
 from elden_rag.storage import ReadOnlyRepository
 from elden_rag.storage.vector_store import P22NumpyVectorIndexBuilder
+from prepare_fuzzy_index import prepare as prepare_fuzzy
 
 SCHEMAS = Path("src/elden_rag/storage")
 
@@ -147,6 +148,7 @@ def build(out: Path, count: int) -> None:
         detail = projection(out, normalized, owner, rag)
         pub = writer.bind(rag["database_sha256"], detail["database_sha256"])
     prepare_search(out / "rag")
+    prepare_fuzzy(out / "rag", Path("config/rag/fuzzy.toml"))
     prepare_catalog(out / "detail", detail=True)
     vectors(out, owner)
     write(out / "publication.json", pub.model_dump())
