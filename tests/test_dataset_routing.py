@@ -134,3 +134,47 @@ def test_shared_encoder_requires_matching_runtime_and_intact_dataset_model(tmp_p
     (tmp_path / "model.onnx").write_bytes(b"changed")
     with pytest.raises(EmbeddingModelUnavailable, match="hash mismatch"):
         _shared_encoder(service, path)
+
+@pytest.mark.parametrize("mutation,reason", [
+    ("wrong_rag", "publication"), ("wrong_detail", "publication"),
+    ("wrong_base", "baseline"), ("shared_feedback", "overlapping"),
+    ("nested_feedback", "overlapping"), ("shared_index", "overlapping"),
+])
+def test_v2_registry_rejects_mismatch_before_open(tmp_path, monkeypatch, mutation, reason):
+    from fastapi import FastAPI
+    from elden_rag.interfaces.datasets import install_datasets
+
+    app = FastAPI()
+    def service(name, sha):
+        return SimpleNamespace(repository=SimpleNamespace(
+            manifest_path=tmp_path / name / "current-manifest.json",
+            manifest={"database_sha256": sha}), vector_retriever=None)
+
+    app.state.search_service = service("rag", "a" * 64)
+    app.state.detail_projection_service = service("detail", "b" * 64)
+    app.state.catalog_service = None
+    app.state.feedback_directory = tmp_path / "feedback"
+    base = dict(identity=dict(game="eldenring", dataset="eldenring", release="1"),
+                scope="snapshot", languages=["zh"], label_en="Base", rag_sha256="a"*64, detail_sha256="b"*64)
+    pub = dict(base, identity=dict(game="eldenring", dataset="third", release="3"),
+               baseline=base["identity"], scope="overlay")
+    child = dict(id="third", publication=pub, rag_root="third/rag", detail_root="third/detail",
+                 data_root="data", feedback_root="third/feedback")
+    if mutation == "wrong_rag":
+        base["rag_sha256"] = "f"*64
+    elif mutation == "wrong_detail":
+        base["detail_sha256"] = "f"*64
+    elif mutation == "wrong_base":
+        pub["baseline"] = dict(base["identity"], release="2")
+    elif mutation == "shared_feedback":
+        child["feedback_root"] = "feedback"
+    elif mutation == "nested_feedback":
+        child["feedback_root"] = "detail/output"
+    else:
+        child["detail_root"] = "rag"
+    path = tmp_path / "v2.json"
+    path.write_text(json.dumps(dict(schema_version=2, base=base, datasets=[child])), encoding="utf8")
+    monkeypatch.setattr(SearchService, "open", lambda **kwargs: pytest.fail("unexpected child open"))
+    with pytest.raises(ValueError, match=reason):
+        install_datasets(app, path)
+    assert app.state.dataset_apps == {}
