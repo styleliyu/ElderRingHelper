@@ -1,0 +1,992 @@
+{
+  "cold": {
+    "v0210a": {
+      "convergence/alias/first": {
+        "n": 3,
+        "p50": 370.26740000146674,
+        "p95": 385.5196000004071
+      },
+      "convergence/alias/idle": {
+        "n": 3,
+        "p50": 5.614800000330433,
+        "p95": 6.260599999222904
+      },
+      "convergence/alias/repeat": {
+        "n": 15,
+        "p50": 4.44459999926039,
+        "p95": 5.64690000101109
+      },
+      "convergence/combined/first": {
+        "n": 3,
+        "p50": 392.9420999993454,
+        "p95": 396.74659999946016
+      },
+      "convergence/combined/repeat": {
+        "n": 15,
+        "p50": 153.09150000030058,
+        "p95": 215.90980000109994
+      },
+      "convergence/description/first": {
+        "n": 3,
+        "p50": 232.57480000029318,
+        "p95": 233.56409999905736
+      },
+      "convergence/description/idle": {
+        "n": 3,
+        "p50": 50.52580000119633,
+        "p95": 52.39699999947334
+      },
+      "convergence/description/repeat": {
+        "n": 15,
+        "p50": 45.14000000199303,
+        "p95": 46.808399998553796
+      },
+      "convergence/full/first": {
+        "n": 3,
+        "p50": 99.04359999927692,
+        "p95": 100.95760000331211
+      },
+      "convergence/full/repeat": {
+        "n": 15,
+        "p50": 4.059200000483543,
+        "p95": 4.739399999380112
+      },
+      "convergence/open": {
+        "n": 18,
+        "p50": 880.9811000010086,
+        "p95": 936.3496000005398
+      },
+      "convergence/typo/first": {
+        "n": 3,
+        "p50": 366.7313000005379,
+        "p95": 378.19129999843426
+      },
+      "convergence/typo/repeat": {
+        "n": 15,
+        "p50": 4.621500000212109,
+        "p95": 5.025999998906627
+      },
+      "convergence/voice/first": {
+        "n": 3,
+        "p50": 284.6166999988782,
+        "p95": 288.2272999995621
+      },
+      "convergence/voice/repeat": {
+        "n": 15,
+        "p50": 67.12749999860534,
+        "p95": 75.14900000023772
+      },
+      "eldenring/alias/first": {
+        "n": 3,
+        "p50": 103.3370000004652,
+        "p95": 105.7132999994792
+      },
+      "eldenring/alias/idle": {
+        "n": 3,
+        "p50": 5.859599998075282,
+        "p95": 8.032300000195391
+      },
+      "eldenring/alias/repeat": {
+        "n": 15,
+        "p50": 4.27040000067791,
+        "p95": 5.2471000017249025
+      },
+      "eldenring/combined/first": {
+        "n": 3,
+        "p50": 207.49509999950533,
+        "p95": 214.8957999997947
+      },
+      "eldenring/combined/repeat": {
+        "n": 15,
+        "p50": 73.92200000322191,
+        "p95": 79.22039999903063
+      },
+      "eldenring/description/first": {
+        "n": 3,
+        "p50": 248.65040000076988,
+        "p95": 249.4765000010375
+      },
+      "eldenring/description/idle": {
+        "n": 3,
+        "p50": 72.056099998008,
+        "p95": 78.00879999922472
+      },
+      "eldenring/description/repeat": {
+        "n": 15,
+        "p50": 74.16549999834388,
+        "p95": 76.47939999878872
+      },
+      "eldenring/full/first": {
+        "n": 3,
+        "p50": 33.232500001759036,
+        "p95": 35.33109999989392
+      },
+      "eldenring/full/repeat": {
+        "n": 15,
+        "p50": 4.074199998285621,
+        "p95": 4.68150000233436
+      },
+      "eldenring/open": {
+        "n": 18,
+        "p50": 760.4778500008251,
+        "p95": 807.9302000005555
+      },
+      "eldenring/typo/first": {
+        "n": 3,
+        "p50": 105.1277000005939,
+        "p95": 105.40369999944232
+      },
+      "eldenring/typo/repeat": {
+        "n": 15,
+        "p50": 4.592200002662139,
+        "p95": 5.54299999930663
+      },
+      "eldenring/voice/first": {
+        "n": 3,
+        "p50": 290.63550000137184,
+        "p95": 297.90069999944535
+      },
+      "eldenring/voice/repeat": {
+        "n": 15,
+        "p50": 78.42059999893536,
+        "p95": 112.15380000066943
+      }
+    },
+    "v028": {
+      "convergence/alias/first": {
+        "n": 3,
+        "p50": 3748.6339000752196,
+        "p95": 4043.655499932356
+      },
+      "convergence/alias/idle": {
+        "n": 3,
+        "p50": 10.998499928973615,
+        "p95": 14.666700037196279
+      },
+      "convergence/alias/repeat": {
+        "n": 15,
+        "p50": 4.5446999138221145,
+        "p95": 7.647900027222931
+      },
+      "convergence/combined/first": {
+        "n": 3,
+        "p50": 701.3619999634102,
+        "p95": 1012.3417000286281
+      },
+      "convergence/combined/repeat": {
+        "n": 15,
+        "p50": 349.9262999976054,
+        "p95": 448.7508999882266
+      },
+      "convergence/description/first": {
+        "n": 3,
+        "p50": 401.10070002265275,
+        "p95": 594.8484999826178
+      },
+      "convergence/description/idle": {
+        "n": 3,
+        "p50": 95.1481000520289,
+        "p95": 98.93889992963523
+      },
+      "convergence/description/repeat": {
+        "n": 15,
+        "p50": 73.23360000737011,
+        "p95": 91.16839990019798
+      },
+      "convergence/full/first": {
+        "n": 3,
+        "p50": 233.73340000398457,
+        "p95": 246.71580002177507
+      },
+      "convergence/full/repeat": {
+        "n": 15,
+        "p50": 66.30149995908141,
+        "p95": 73.37979995645583
+      },
+      "convergence/open": {
+        "n": 18,
+        "p50": 874.5066500268877,
+        "p95": 944.8694000020623
+      },
+      "convergence/typo/first": {
+        "n": 3,
+        "p50": 3734.5881999935955,
+        "p95": 3899.129099911079
+      },
+      "convergence/typo/repeat": {
+        "n": 15,
+        "p50": 4.836600041016936,
+        "p95": 8.74590000603348
+      },
+      "convergence/voice/first": {
+        "n": 3,
+        "p50": 436.8265999946743,
+        "p95": 626.7007000278682
+      },
+      "convergence/voice/repeat": {
+        "n": 15,
+        "p50": 134.31400002446026,
+        "p95": 144.06580000650138
+      },
+      "eldenring/alias/first": {
+        "n": 3,
+        "p50": 1121.8539000255987,
+        "p95": 1148.7853999715298
+      },
+      "eldenring/alias/idle": {
+        "n": 3,
+        "p50": 7.878099917434156,
+        "p95": 9.468100033700466
+      },
+      "eldenring/alias/repeat": {
+        "n": 15,
+        "p50": 4.476900096051395,
+        "p95": 5.718400003388524
+      },
+      "eldenring/combined/first": {
+        "n": 3,
+        "p50": 541.242599952966,
+        "p95": 569.929699995555
+      },
+      "eldenring/combined/repeat": {
+        "n": 15,
+        "p50": 176.22759996447712,
+        "p95": 191.32310000713915
+      },
+      "eldenring/description/first": {
+        "n": 3,
+        "p50": 607.4602999724448,
+        "p95": 661.4973000250757
+      },
+      "eldenring/description/idle": {
+        "n": 3,
+        "p50": 220.64489999320358,
+        "p95": 253.02519998513162
+      },
+      "eldenring/description/repeat": {
+        "n": 15,
+        "p50": 195.15749998390675,
+        "p95": 218.65089994389564
+      },
+      "eldenring/full/first": {
+        "n": 3,
+        "p50": 44.46879995521158,
+        "p95": 47.74880001787096
+      },
+      "eldenring/full/repeat": {
+        "n": 15,
+        "p50": 6.996599957346916,
+        "p95": 9.104200056754053
+      },
+      "eldenring/open": {
+        "n": 18,
+        "p50": 755.541950056795,
+        "p95": 808.6256000678986
+      },
+      "eldenring/typo/first": {
+        "n": 3,
+        "p50": 1089.6341999759898,
+        "p95": 1095.430099987425
+      },
+      "eldenring/typo/repeat": {
+        "n": 15,
+        "p50": 4.458999959751964,
+        "p95": 4.933999967761338
+      },
+      "eldenring/voice/first": {
+        "n": 3,
+        "p50": 661.9395000161603,
+        "p95": 678.5874998895451
+      },
+      "eldenring/voice/repeat": {
+        "n": 15,
+        "p50": 375.07189996540546,
+        "p95": 439.91539999842644
+      }
+    }
+  },
+  "datasets": {
+    "convergence": {
+      "catalog": 5754,
+      "detail": "p5-3886f3fa905eb6cf",
+      "guides": 4,
+      "hits": 60,
+      "points": 34242,
+      "rag": "p1-4c1ec3117d088b8b",
+      "version": "convergence-3.0.2.0/regulation-11711000"
+    },
+    "eldenring": {
+      "catalog": 3951,
+      "detail": "p5-6c254ba9d28df529",
+      "guides": 2,
+      "hits": 60,
+      "points": 20075,
+      "rag": "p1-c56124491f827abd",
+      "version": "1.17.1"
+    }
+  },
+  "description": {
+    "ambiguous": 0,
+    "degraded": 0,
+    "failed": 0,
+    "forbidden": 0,
+    "hit1": 0.6666666666666666,
+    "hit1_n": 12,
+    "located_chunk": 1,
+    "located_chunk_n": 10,
+    "n": 12,
+    "negative": 0,
+    "positive": 12,
+    "recall20": 0.8333333333333334,
+    "recall20_n": 12,
+    "recall5": 0.8333333333333334,
+    "recall5_n": 12,
+    "rr20": 0.7361111111111112,
+    "rr20_n": 12,
+    "status_mismatch": 2,
+    "with_evidence": 1,
+    "with_evidence_n": 10,
+    "with_source": 1,
+    "with_source_n": 10
+  },
+  "evidence": {
+    "v0210/holdout/rows.json": "b605fe3ee386a74f75749fbf108596a73bf0c00a02ac7ce15e0b0c627a9121e0",
+    "v0210/holdout/run.json": "e59e74824b84a0b51f7fbd0219e49bbfced0e4303dc26e9897676f0f9daa106e",
+    "v0210/indexed/rows.json": "c429df15cbaa68d1abfb87c84a0609edc75646e0f7ef794ff9cb383e2e493973",
+    "v0210/indexed/run.json": "86326df2b654cf3d5bcdf6296e3130bcfd5a67ef2bc1d9b41f71f2d2934b0f9a",
+    "v0210/prepared/results.json": "d9ee3b4165ce428e2ff92f92f7b160bf15220e01d43858b0be9354ee7c9f8c07",
+    "v0210/prepared/run.json": "3f0c748e155523478056e48d309838e2333b9a0a1bbfc24bcaf29af257566602",
+    "v0210/tests.xml": "4ac1fff607654fa326dc9cebe9fee2cc53fcd6a2a83acac2b1e6c589ce217531",
+    "v0210a/audit/convergence.json": "06679cf0111b2e08a7167ba0e2e5117de5fa4a5e6142f521affd5a56a5b02b78",
+    "v0210a/audit/eldenring.json": "47064436426fd3730b858a796fe095e6821dda542ce2b8ef06264f234203fe39",
+    "v0210a/audit/run.json": "12543c6f6944d0213743e8948e73e88c3753e8acef60ac7bae350dcd5394a829",
+    "v0210a/cold/run.json": "7f38f5846f14e85b4e5fba2c466499877907e2ce9002f82338047ce9b003592c",
+    "v0210a/cold/summary.json": "f37e4b5691716873f1f6965d3912befd57432e31723eddcfb9c1582ea85cfe4f",
+    "v0210a/quality/rows.jsonl": "fb5944883ea23a07d02d2d446ea9dcefe0d1abe208e823c9efb8f5108f0de43b",
+    "v0210a/quality/run.json": "7df8f09b6bfac8cdf5615fbd59d32b36809a8fc2f848e13ede4568a171360e7b",
+    "v0210a/quality/suite.json": "343a48089c39875f13cbc7f6efe5308311d372ae0dc72e87baa80b4f6aae70b0",
+    "v0210wide/http/browser.json": "11d9c81e70630300c35bd25b08d9a8affdb12037bd461764e5dcfb57446a43de",
+    "v0210wide/http/convergence.json": "b92aebab17cffb4985ae93a48fc794048bbec6a47f875da35a62c8a112d603d7",
+    "v0210wide/http/eldenring.json": "95a8e4cf53a02bb434929aac88f724b949e9b2ef412fb98b3fdc66c5f03256d4",
+    "v0210wide/http/http-1.json": "2a3a18f77e0730f894959fd0afb6d265a7ba7176b26999a7ea21e053040bf21c",
+    "v0210wide/http/http-2.json": "8940398cd96dc8a0376280849016c6258edab6eccadb83823408ad65afeb4e2c",
+    "v0210wide/http/run.json": "48a78f36b7990d8aaf95cc98152a9f0a866224a6e64a293254715099f7191ba4",
+    "v0211/indexed/changes.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "v0211/indexed/rows.json": "c429df15cbaa68d1abfb87c84a0609edc75646e0f7ef794ff9cb383e2e493973",
+    "v0211/indexed/run.json": "232a5ac4347f9f1a410dc39096710bcb0d51f54b76ba1c4cad4bfd736559de82",
+    "v0211/indexed/suite.json": "4f865c95b23e5c20ac3ada3844f9b6905cbed7043c3c2cfb4ff2363a306b58f9",
+    "v0211/prepared/changes.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+    "v0211/prepared/results.json": "1b1113f75a9395d36ad5b1abbe1f28578413150c73353caa7f7f5df48e4b0cfb",
+    "v0211/prepared/run.json": "c3e479704bc109e7047ea1d252e944a3924eb22af00af6346250051ebec1070d",
+    "v0211/tests.xml": "437c052111f2f869ff1c43baf9b43466f766f8b5c56c8e2eb24d0b467608d835",
+    "v0211/web.log": "3784677c6954215fcaa499e45f3814c67c2d4c3c3cf226c6093502d94e87629d",
+    "v028/cold/run.json": "fae61461023b669f574d3f70e298b48183377806efc95d846847b187c3305789",
+    "v028/cold/summary.json": "9a56f269308e11c74277216d766e4a8d62200511356a9470245391e1f2aa604f",
+    "v028wide/http/browser.json": "c37be6c99249d88e7326116729133ac3c6f3f233b6bee7ba8521bec2a61c39e6",
+    "v028wide/http/http-1.json": "ce1c51617f011b7cf39d7684abe4809e7f25986aaca625ff9db04d3f20245768",
+    "v028wide/http/http-2.json": "1ad12dbe505b6de5d5948a15542672f8efb071943282844400e03b5f31fed9d9",
+    "v028wide/http/run.json": "12b7f1dfb5b96c4c7f9610be32eabe4a716fe892173fc2908e6209a863f00759",
+    "v029wide/http/browser.json": "c22a40c3f9b849200916422fa63e017c906bf56e1f75b3b355284842a4af9e96",
+    "v029wide/http/http-1.json": "a01b212cb3fc4fac8a9d302ce082a9463fc47139191f1342aa6a0c2985e66f75",
+    "v029wide/http/http-2.json": "c5370ece15f4cd3df3570137d77152fe12e2ebb3201460cc9691658aa67e6288",
+    "v029wide/http/run.json": "e19192c735ae46ae6d893311ae4ece376d79a5fdce0833ccf567e868327fff25"
+  },
+  "expanded": 309,
+  "http": {
+    "v0210wide": {
+      "1": {
+        "latency": {
+          "convergence": {
+            "n": 125,
+            "p50": 23.30910000091535,
+            "p95": 124.35460000051535
+          },
+          "eldenring": {
+            "n": 125,
+            "p50": 21.823200000653742,
+            "p95": 112.84389999855193
+          }
+        },
+        "memory": {
+          "page_faults": 751944,
+          "peak": 820600832,
+          "rss": 784977920
+        },
+        "qps": 31.87579395431276
+      },
+      "2": {
+        "latency": {
+          "convergence": {
+            "n": 125,
+            "p50": 15.480400001251837,
+            "p95": 211.84599999833154
+          },
+          "eldenring": {
+            "n": 125,
+            "p50": 14.17310000033467,
+            "p95": 195.0286999999662
+          }
+        },
+        "memory": {
+          "page_faults": 867434,
+          "peak": 831983616,
+          "rss": 796618752
+        },
+        "qps": 49.485380741811674
+      },
+      "browser": "159.0.4402.72",
+      "search": {
+        "n": 33,
+        "p50": 33.67839999999978,
+        "p95": 215.6181999999999
+      },
+      "switch": {
+        "n": 9,
+        "p50": 31.032900000000154,
+        "p95": 96.72170000000006
+      }
+    },
+    "v028wide": {
+      "1": {
+        "latency": {
+          "convergence": {
+            "n": 125,
+            "p50": 95.34320002421737,
+            "p95": 284.3107000226155
+          },
+          "eldenring": {
+            "n": 125,
+            "p50": 27.09400001913309,
+            "p95": 331.2625999096781
+          }
+        },
+        "memory": {
+          "page_faults": 1031272,
+          "peak": 1105534976,
+          "rss": 732299264
+        },
+        "qps": 12.097335997696536
+      },
+      "2": {
+        "latency": {
+          "convergence": {
+            "n": 125,
+            "p50": 152.64540002681315,
+            "p95": 532.789499964565
+          },
+          "eldenring": {
+            "n": 125,
+            "p50": 23.44200003426522,
+            "p95": 476.3912999769673
+          }
+        },
+        "memory": {
+          "page_faults": 1144511,
+          "peak": 1105534976,
+          "rss": 735297536
+        },
+        "qps": 15.663239645894782
+      },
+      "browser": "159.0.4402.55",
+      "search": {
+        "n": 33,
+        "p50": 103.34580000000005,
+        "p95": 324.8725000000004
+      },
+      "switch": {
+        "n": 9,
+        "p50": 109.10540000000037,
+        "p95": 145.67969999999968
+      }
+    },
+    "v029wide": {
+      "1": {
+        "latency": {
+          "convergence": {
+            "n": 125,
+            "p50": 24.647000012919307,
+            "p95": 150.4289999138564
+          },
+          "eldenring": {
+            "n": 125,
+            "p50": 23.574499995447695,
+            "p95": 150.8380000013858
+          }
+        },
+        "memory": {
+          "page_faults": 751855,
+          "peak": 819744768,
+          "rss": 784203776
+        },
+        "qps": 27.902665769638293
+      },
+      "2": {
+        "latency": {
+          "convergence": {
+            "n": 125,
+            "p50": 19.83130001462996,
+            "p95": 274.8252999735996
+          },
+          "eldenring": {
+            "n": 125,
+            "p50": 23.09080003760755,
+            "p95": 338.5617999592796
+          }
+        },
+        "memory": {
+          "page_faults": 866773,
+          "peak": 830885888,
+          "rss": 795148288
+        },
+        "qps": 35.0316897363877
+      },
+      "browser": "159.0.4402.55",
+      "search": {
+        "n": 33,
+        "p50": 43.03979999999979,
+        "p95": 170.12019999999984
+      },
+      "switch": {
+        "n": 9,
+        "p50": 42.346100000000206,
+        "p95": 133.38930000000028
+      }
+    }
+  },
+  "names": {
+    "ambiguous": 0,
+    "degraded": 0,
+    "failed": 0,
+    "forbidden": 0,
+    "hit1": 1,
+    "hit1_n": 128,
+    "located_chunk": 1,
+    "located_chunk_n": 128,
+    "n": 128,
+    "negative": 0,
+    "positive": 128,
+    "recall20": 1.0,
+    "recall20_n": 128,
+    "recall5": 1.0,
+    "recall5_n": 128,
+    "rr20": 1.0,
+    "rr20_n": 128,
+    "status_mismatch": 0,
+    "with_evidence": 1,
+    "with_evidence_n": 128,
+    "with_source": 1,
+    "with_source_n": 128
+  },
+  "pytest": {
+    "error": 18,
+    "failure": 43,
+    "passed": 1074,
+    "skipped": 5
+  },
+  "replay": 570,
+  "runs": {
+    "v0210/holdout": {
+      "commit": "dce8ad3907a3d7c714a1cb35934898ff7568b7df",
+      "date": "2026-12-20",
+      "lock": "8388c7ec051df8698ac35bdf6ba6bd10eddc7d3a3e7c675d8920d9a9d166a5fa"
+    },
+    "v0210/indexed": {
+      "commit": "11903e6bfec53d2d2bac8595b0db4502f0449243",
+      "date": "2026-12-20",
+      "lock": "8388c7ec051df8698ac35bdf6ba6bd10eddc7d3a3e7c675d8920d9a9d166a5fa"
+    },
+    "v0210/prepared": {
+      "commit": "266d39bc0e20749d29903a6133b6d80f83c0fee3",
+      "date": "2026-12-20",
+      "lock": "8388c7ec051df8698ac35bdf6ba6bd10eddc7d3a3e7c675d8920d9a9d166a5fa"
+    },
+    "v0210a/audit": {
+      "commit": "266d39bc0e20749d29903a6133b6d80f83c0fee3",
+      "date": "2026-12-20",
+      "lock": "8388c7ec051df8698ac35bdf6ba6bd10eddc7d3a3e7c675d8920d9a9d166a5fa"
+    },
+    "v0210a/cold": {
+      "commit": "266d39bc0e20749d29903a6133b6d80f83c0fee3",
+      "date": "2026-12-20",
+      "lock": "8388c7ec051df8698ac35bdf6ba6bd10eddc7d3a3e7c675d8920d9a9d166a5fa"
+    },
+    "v0210a/quality": {
+      "commit": "266d39bc0e20749d29903a6133b6d80f83c0fee3",
+      "date": "2026-12-20",
+      "lock": "8388c7ec051df8698ac35bdf6ba6bd10eddc7d3a3e7c675d8920d9a9d166a5fa"
+    },
+    "v0210wide/http": {
+      "commit": "ebce7e619e71924407e2f74109870fa8fd9eaa26",
+      "date": "2026-12-20",
+      "lock": "8388c7ec051df8698ac35bdf6ba6bd10eddc7d3a3e7c675d8920d9a9d166a5fa"
+    },
+    "v0211/indexed": {
+      "commit": "59e54744e293dbee97ac37a61ed7a42d0f811767",
+      "date": "2026-12-20",
+      "lock": "aa1e9d4651f3f8b801bfd1b97f5a8f9fe0ea3f565448c8c8ed48a17ff16d2428"
+    },
+    "v0211/prepared": {
+      "commit": "59e54744e293dbee97ac37a61ed7a42d0f811767",
+      "date": "2026-12-20",
+      "lock": "aa1e9d4651f3f8b801bfd1b97f5a8f9fe0ea3f565448c8c8ed48a17ff16d2428"
+    },
+    "v028/cold": {
+      "commit": "fe777e74d1330a0740948d59619e3fde0cefce6b",
+      "date": "2026-12-19",
+      "lock": "f22efaba865c1ab39fe11545bed95425919cc32217ac29ede81b56d4fe31c9d4"
+    },
+    "v028wide/http": {
+      "commit": "4c57e3986c10665559fb636013173aca8b11a9f0",
+      "date": "2026-12-19",
+      "lock": "f22efaba865c1ab39fe11545bed95425919cc32217ac29ede81b56d4fe31c9d4"
+    },
+    "v029wide/http": {
+      "commit": "ef5ca26548fbe45c726a4d69d6cb925a59af04b0",
+      "date": "2026-12-19",
+      "lock": "1313d471a0bb0b197232fa19714134c290485ddd5c45b1d8b5c830e69803337c"
+    }
+  },
+  "scope": "local",
+  "scores": {
+    "dev": {
+      "all": {
+        "ambiguous": 0,
+        "degraded": 0,
+        "failed": 0,
+        "forbidden": 0,
+        "hit1": 1,
+        "hit1_n": 150,
+        "located_chunk": 1,
+        "located_chunk_n": 150,
+        "n": 150,
+        "negative": 0,
+        "positive": 150,
+        "recall20": 1.0,
+        "recall20_n": 150,
+        "recall5": 1.0,
+        "recall5_n": 150,
+        "rr20": 1.0,
+        "rr20_n": 150,
+        "status_mismatch": 0,
+        "with_evidence": 1,
+        "with_evidence_n": 150,
+        "with_source": 1,
+        "with_source_n": 150
+      },
+      "convergence": {
+        "ambiguous": 0,
+        "degraded": 0,
+        "failed": 0,
+        "forbidden": 0,
+        "hit1": 1,
+        "hit1_n": 75,
+        "located_chunk": 1,
+        "located_chunk_n": 75,
+        "n": 75,
+        "negative": 0,
+        "positive": 75,
+        "recall20": 1.0,
+        "recall20_n": 75,
+        "recall5": 1.0,
+        "recall5_n": 75,
+        "rr20": 1.0,
+        "rr20_n": 75,
+        "status_mismatch": 0,
+        "with_evidence": 1,
+        "with_evidence_n": 75,
+        "with_source": 1,
+        "with_source_n": 75
+      },
+      "eldenring": {
+        "ambiguous": 0,
+        "degraded": 0,
+        "failed": 0,
+        "forbidden": 0,
+        "hit1": 1,
+        "hit1_n": 75,
+        "located_chunk": 1,
+        "located_chunk_n": 75,
+        "n": 75,
+        "negative": 0,
+        "positive": 75,
+        "recall20": 1.0,
+        "recall20_n": 75,
+        "recall5": 1.0,
+        "recall5_n": 75,
+        "rr20": 1.0,
+        "rr20_n": 75,
+        "status_mismatch": 0,
+        "with_evidence": 1,
+        "with_evidence_n": 75,
+        "with_source": 1,
+        "with_source_n": 75
+      }
+    },
+    "holdout": {
+      "all": {
+        "ambiguous": 0,
+        "degraded": 0,
+        "failed": 0,
+        "false_return": 0.4166666666666667,
+        "false_return_n": 12,
+        "forbidden": 0,
+        "hit1": 0.9714285714285714,
+        "hit1_n": 140,
+        "located_chunk": 1,
+        "located_chunk_n": 138,
+        "n": 152,
+        "negative": 12,
+        "positive": 140,
+        "recall20": 0.9857142857142858,
+        "recall20_n": 140,
+        "recall5": 0.9857142857142858,
+        "recall5_n": 140,
+        "rejected": 0.5833333333333334,
+        "rejected_n": 12,
+        "rr20": 0.9773809523809524,
+        "rr20_n": 140,
+        "status_mismatch": 7,
+        "with_evidence": 1,
+        "with_evidence_n": 138,
+        "with_source": 1,
+        "with_source_n": 138
+      },
+      "convergence": {
+        "ambiguous": 0,
+        "degraded": 0,
+        "failed": 0,
+        "false_return": 0.5,
+        "false_return_n": 6,
+        "forbidden": 0,
+        "hit1": 0.972972972972973,
+        "hit1_n": 74,
+        "located_chunk": 1,
+        "located_chunk_n": 74,
+        "n": 80,
+        "negative": 6,
+        "positive": 74,
+        "recall20": 1.0,
+        "recall20_n": 74,
+        "recall5": 1.0,
+        "recall5_n": 74,
+        "rejected": 0.5,
+        "rejected_n": 6,
+        "rr20": 0.9842342342342343,
+        "rr20_n": 74,
+        "status_mismatch": 3,
+        "with_evidence": 1,
+        "with_evidence_n": 74,
+        "with_source": 1,
+        "with_source_n": 74
+      },
+      "eldenring": {
+        "ambiguous": 0,
+        "degraded": 0,
+        "failed": 0,
+        "false_return": 0.3333333333333333,
+        "false_return_n": 6,
+        "forbidden": 0,
+        "hit1": 0.9696969696969697,
+        "hit1_n": 66,
+        "located_chunk": 1,
+        "located_chunk_n": 64,
+        "n": 72,
+        "negative": 6,
+        "positive": 66,
+        "recall20": 0.9696969696969697,
+        "recall20_n": 66,
+        "recall5": 0.9696969696969697,
+        "recall5_n": 66,
+        "rejected": 0.6666666666666666,
+        "rejected_n": 6,
+        "rr20": 0.9696969696969697,
+        "rr20_n": 66,
+        "status_mismatch": 4,
+        "with_evidence": 1,
+        "with_evidence_n": 64,
+        "with_source": 1,
+        "with_source_n": 64
+      }
+    },
+    "independent": {
+      "all": {
+        "ambiguous": 0,
+        "degraded": 0,
+        "failed": 0,
+        "false_return": 0.08333333333333333,
+        "false_return_n": 12,
+        "forbidden": 0,
+        "hit1": 0.9732142857142857,
+        "hit1_n": 112,
+        "located_chunk": 1,
+        "located_chunk_n": 110,
+        "n": 124,
+        "negative": 12,
+        "positive": 112,
+        "recall20": 0.9821428571428571,
+        "recall20_n": 112,
+        "recall5": 0.9821428571428571,
+        "recall5_n": 112,
+        "rejected": 0.9166666666666666,
+        "rejected_n": 12,
+        "rr20": 0.9776785714285714,
+        "rr20_n": 112,
+        "status_mismatch": 2,
+        "with_evidence": 1,
+        "with_evidence_n": 110,
+        "with_source": 1,
+        "with_source_n": 110
+      },
+      "convergence": {
+        "ambiguous": 0,
+        "degraded": 0,
+        "failed": 0,
+        "false_return": 0.16666666666666666,
+        "false_return_n": 6,
+        "forbidden": 0,
+        "hit1": 0.9642857142857143,
+        "hit1_n": 56,
+        "located_chunk": 1,
+        "located_chunk_n": 55,
+        "n": 62,
+        "negative": 6,
+        "positive": 56,
+        "recall20": 0.9821428571428571,
+        "recall20_n": 56,
+        "recall5": 0.9821428571428571,
+        "recall5_n": 56,
+        "rejected": 0.8333333333333334,
+        "rejected_n": 6,
+        "rr20": 0.9732142857142857,
+        "rr20_n": 56,
+        "status_mismatch": 2,
+        "with_evidence": 1,
+        "with_evidence_n": 55,
+        "with_source": 1,
+        "with_source_n": 55
+      },
+      "eldenring": {
+        "ambiguous": 0,
+        "degraded": 0,
+        "failed": 0,
+        "false_return": 0,
+        "false_return_n": 6,
+        "forbidden": 0,
+        "hit1": 0.9821428571428571,
+        "hit1_n": 56,
+        "located_chunk": 1,
+        "located_chunk_n": 55,
+        "n": 62,
+        "negative": 6,
+        "positive": 56,
+        "recall20": 0.9821428571428571,
+        "recall20_n": 56,
+        "recall5": 0.9821428571428571,
+        "recall5_n": 56,
+        "rejected": 1,
+        "rejected_n": 6,
+        "rr20": 0.9821428571428571,
+        "rr20_n": 56,
+        "status_mismatch": 0,
+        "with_evidence": 1,
+        "with_evidence_n": 55,
+        "with_source": 1,
+        "with_source_n": 55
+      }
+    },
+    "regression": {
+      "all": {
+        "ambiguous": 9,
+        "complete_choices": 0.3333333333333333,
+        "complete_choices_n": 9,
+        "degraded": 0,
+        "failed": 0,
+        "false_return": 0.17391304347826086,
+        "false_return_n": 23,
+        "forbidden": 1,
+        "hit1": 0.8009478672985783,
+        "hit1_n": 211,
+        "located_chunk": 0.6927083333333334,
+        "located_chunk_n": 192,
+        "n": 234,
+        "negative": 23,
+        "positive": 211,
+        "recall20": 0.8941548183254344,
+        "recall20_n": 211,
+        "recall5": 0.8894154818325435,
+        "recall5_n": 211,
+        "rejected": 0.782608695652174,
+        "rejected_n": 23,
+        "rr20": 0.8387835703001579,
+        "rr20_n": 211,
+        "status_mismatch": 27,
+        "with_evidence": 1,
+        "with_evidence_n": 192,
+        "with_source": 1,
+        "with_source_n": 192
+      },
+      "convergence": {
+        "ambiguous": 2,
+        "complete_choices": 1,
+        "complete_choices_n": 2,
+        "degraded": 0,
+        "failed": 0,
+        "false_return": 0,
+        "false_return_n": 2,
+        "forbidden": 1,
+        "hit1": 0.7857142857142857,
+        "hit1_n": 14,
+        "located_chunk": 0.9230769230769231,
+        "located_chunk_n": 13,
+        "n": 16,
+        "negative": 2,
+        "positive": 14,
+        "recall20": 0.9285714285714286,
+        "recall20_n": 14,
+        "recall5": 0.9285714285714286,
+        "recall5_n": 14,
+        "rejected": 1,
+        "rejected_n": 2,
+        "rr20": 0.8142857142857143,
+        "rr20_n": 14,
+        "status_mismatch": 3,
+        "with_evidence": 1,
+        "with_evidence_n": 13,
+        "with_source": 1,
+        "with_source_n": 13
+      },
+      "eldenring": {
+        "ambiguous": 7,
+        "complete_choices": 0.14285714285714285,
+        "complete_choices_n": 7,
+        "degraded": 0,
+        "failed": 0,
+        "false_return": 0.19047619047619047,
+        "false_return_n": 21,
+        "forbidden": 0,
+        "hit1": 0.8020304568527918,
+        "hit1_n": 197,
+        "located_chunk": 0.6759776536312849,
+        "located_chunk_n": 179,
+        "n": 218,
+        "negative": 21,
+        "positive": 197,
+        "recall20": 0.8917089678510999,
+        "recall20_n": 197,
+        "recall5": 0.8866328257191202,
+        "recall5_n": 197,
+        "rejected": 0.7619047619047619,
+        "rejected_n": 21,
+        "rr20": 0.8405245346869712,
+        "rr20_n": 197,
+        "status_mismatch": 24,
+        "with_evidence": 1,
+        "with_evidence_n": 179,
+        "with_source": 1,
+        "with_source_n": 179
+      }
+    }
+  },
+  "version": "0.2.11",
+  "web_tests": 209
+}
