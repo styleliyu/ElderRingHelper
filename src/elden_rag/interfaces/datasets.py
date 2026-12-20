@@ -9,6 +9,38 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from elden_rag.domain.dataset import Publication
+
+
+def _publication(app: FastAPI, key: str, publication: Publication) -> dict[str, Any]:
+    search = app.state.search_service
+    detail = app.state.detail_projection_service
+    if (publication.identity.dataset != key or not search or not detail
+            or search.repository.manifest["database_sha256"] != publication.rag_sha256
+            or detail.repository.manifest["database_sha256"] != publication.detail_sha256):
+        raise ValueError("publication does not match mounted databases")
+    return dict(label_en=publication.label_en, release=publication.identity.model_dump(),
+                scope=publication.scope, languages=publication.languages,
+                baseline=publication.baseline.model_dump() if publication.baseline else None,
+                capabilities=dict(hybrid=search.vector_retriever is not None,
+                                  catalog=app.state.catalog_service is not None, detail=True))
+
+
+def _check_roots(app: FastAPI, config: dict[str, Any], parent: Path) -> None:
+    indexes = [s.repository.manifest_path.parent for s in
+               (app.state.search_service, app.state.detail_projection_service)]
+    feedback = [app.state.feedback_directory]
+    data = []
+    for entry in config["datasets"]:
+        indexes.extend((parent / entry[k]).resolve() for k in ("rag_root", "detail_root"))
+        feedback.append((parent / entry["feedback_root"]).resolve())
+        data.append((parent / entry["data_root"]).resolve())
+    paths = feedback + indexes
+    for i, path in enumerate(paths):
+        for other in paths[i + 1:] + (data if i < len(feedback) else []):
+            if path.is_relative_to(other) or other.is_relative_to(path):
+                raise ValueError("overlapping dataset storage")
+
 
 def _shared_encoder(service: Any, runtime_path: Path) -> Any | None:
     """Reuse only the same verified model; corpus and query caches stay separate."""
@@ -47,13 +79,21 @@ def install_datasets(app: FastAPI, path: Path | str | None) -> None:
     if path is not None:
         config_path = Path(path).resolve()
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        if config.get("schema_version") != 1 or not isinstance(config.get("datasets"), list):
-            raise ValueError("dataset registry must use schema_version=1 and datasets")
+        if config.get("schema_version") not in (1, 2) or not isinstance(config.get("datasets"), list):
+            raise ValueError("dataset registry must use schema_version 1 or 2 and datasets")
+        base = None
+        if config["schema_version"] == 2:
+            base = Publication.model_validate(config["base"])
+            choices[0].update(_publication(app, "eldenring", base))
+            _check_roots(app, config, config_path.parent)
         try:
             for entry in config["datasets"]:
                 key = entry["id"]
                 if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", key) or key == "eldenring" or key in app.state.dataset_apps:
                     raise ValueError("invalid or duplicate dataset registration")
+                publication = Publication.model_validate(entry["publication"]) if base else None
+                if publication and publication.baseline and publication.baseline != base.identity:
+                    raise ValueError("registered baseline does not match base release")
                 def location(field: str) -> Path:
                     return (config_path.parent / entry[field]).resolve()
                 runtime_path, project = location("config_path"), location("project_root")
@@ -89,6 +129,7 @@ def install_datasets(app: FastAPI, path: Path | str | None) -> None:
                         raise ValueError("dataset detail/RAG source binding mismatch")
                     if entry.get("require_hybrid", True) and service.vector_retriever is None:
                         raise ValueError("registered dataset requires its bound vector runtime")
+                    metadata = _publication(child, key, publication) if publication else {}
                 except Exception:
                     service.close()
                     if child is not None:
@@ -102,7 +143,7 @@ def install_datasets(app: FastAPI, path: Path | str | None) -> None:
                 prefix = f"/datasets/{key}"
                 app.mount(prefix, child, name=f"dataset-{key}")
                 choices.append({"id": key, "label": entry["label"], "version": entry.get("version"),
-                                "api_prefix": prefix, "available": True})
+                                "api_prefix": prefix, "available": True, **metadata})
         except Exception:
             for child in app.state.dataset_apps.values():
                 child.state.search_service.close()

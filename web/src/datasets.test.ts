@@ -1,11 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiClient } from "./api/client";
 import { createApp } from "./app";
+import { datasetDisplayLabel, setLocale } from "./i18n";
 import { fixtureEntryDetail } from "./api/fixtures";
 
 const response = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 
 describe("dataset boundaries", () => {
+  it("uses the registered English label for a third dataset", () => {
+    setLocale("en", false);
+    try {
+      expect(datasetDisplayLabel("sample", "样例", "Sample")).toBe("Sample");
+      expect(datasetDisplayLabel("sample", "样例")).toBe("sample");
+    } finally { setLocale("zh", false); }
+    expect(datasetDisplayLabel("sample", "样例", "Sample")).toBe("样例");
+  });
   it("reloads the detail when reinforcement navigation selects another concrete entity", async () => {
     window.history.replaceState(null, "", "/ui/?dataset=convergence#/entry/er%3Agoods%3A100");
     const api = new ApiClient({ mode: "fixture" });

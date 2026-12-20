@@ -526,13 +526,13 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     render();
   }
 
-  let datasetChoices: { id: string; label: string; available: boolean }[] = [];
+  let datasetChoices: { id: string; label: string; label_en?: string; available: boolean }[] = [];
   function updateDatasetSelector(host: HTMLElement): void {
     host.replaceChildren();
     const current = api.datasetId ?? "eldenring";
     const active = datasetChoices.find(choice => choice.id === current);
     if (datasetChoices.length < 2) {
-      host.append(element("span", "dataset-label", datasetDisplayLabel(current, active?.label)));
+      host.append(element("span", "dataset-label", datasetDisplayLabel(current, active?.label, active?.label_en)));
       return;
     }
     const label = element("label", "dataset-selector");
@@ -543,7 +543,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       unknown.value = api.datasetId; unknown.selected = true; unknown.disabled = true; select.append(unknown);
     }
     for (const choice of datasetChoices) {
-      const option = element("option", undefined, datasetDisplayLabel(choice.id, choice.label));
+      const option = element("option", undefined, datasetDisplayLabel(choice.id, choice.label, choice.label_en));
       option.value = choice.id; option.disabled = !choice.available;
       option.selected = choice.id === (api.datasetId ?? "eldenring");
       select.append(option);

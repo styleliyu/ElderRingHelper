@@ -73,7 +73,7 @@ export class ApiClient {
     this.selectedDataset = value;
   }
 
-  datasets(signal?: AbortSignal): Promise<{ default: string; datasets: { id: string; label: string; available: boolean }[] }> {
+  datasets(signal?: AbortSignal): Promise<{ default: string; datasets: { id: string; label: string; label_en?: string; available: boolean }[] }> {
     return this.request("/v1/datasets", { signal }, this.timeoutMs, true);
   }
 

@@ -69,8 +69,9 @@ export function localizedName(
   return zh || en || fallbackZh;
 }
 
-export function datasetDisplayLabel(datasetId: string, fallbackZh?: string): string {
+export function datasetDisplayLabel(datasetId: string, fallbackZh?: string, fallbackEn?: string): string {
   if (activeLocale === "en") {
+    if (fallbackEn) return fallbackEn;
     if (datasetId === "eldenring") return "Base Game";
     if (datasetId === "convergence") return "Convergence Mod";
     return datasetId;

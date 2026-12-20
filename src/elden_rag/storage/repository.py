@@ -1327,8 +1327,9 @@ class ReadOnlyRepository:
     def has_foreign_chunk_sources(self, dataset_id: str) -> bool:
         """Check source ownership without loading chunk text or other JSON fields."""
         sql = """
-            SELECT 1 FROM chunks AS c, json_each(c.sources_json) AS source
-            WHERE c.build_id = ? AND json_extract(source.value, '$.dataset') IS NOT ?
+              SELECT 1 FROM chunks AS c LEFT JOIN json_each(c.sources_json) AS source
+              WHERE c.build_id = ? AND (json_type(c.sources_json) != 'array'
+                  OR json_extract(source.value, '$.dataset') IS NOT ?)
         """
         if self.public_only:
             sql += " AND c.publicly_releasable = 1"

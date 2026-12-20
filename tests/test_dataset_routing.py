@@ -89,7 +89,7 @@ def test_registration_never_falls_back_to_another_corpus(tmp_path, monkeypatch, 
         setup_registry(tmp_path, monkeypatch, **{failure: True})
 
 
-@pytest.mark.parametrize("source", [{"dataset": "other"}, {"dataset": None}, {}])
+@pytest.mark.parametrize("source", [{"dataset": "other"}, {"dataset": None}, {}, None])
 def test_ownership_rejects_foreign_or_missing_dataset_without_reading_chunks(tmp_path, monkeypatch, source):
     app, _, service, root_repository = setup_registry(tmp_path, monkeypatch)
     try:
@@ -97,7 +97,7 @@ def test_ownership_rejects_foreign_or_missing_dataset_without_reading_chunks(tmp
         monkeypatch.setattr(repository, "iter_chunks", lambda: pytest.fail("ownership must not load chunk bodies"))
         assert repository.has_foreign_chunk_sources("convergence") is False
         repository._connection.execute("PRAGMA query_only = OFF")
-        repository._connection.execute("UPDATE chunks SET sources_json = ?", (json.dumps([source]),))
+        repository._connection.execute("UPDATE chunks SET sources_json = ?", (json.dumps([source] if source is not None else []),))
         repository._connection.commit()
         repository._connection.execute("PRAGMA query_only = ON")
         assert repository.has_foreign_chunk_sources("convergence") is True

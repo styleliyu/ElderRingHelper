@@ -714,6 +714,7 @@ def create_app(
         return active
 
     feedback_directory = (Path(project_root) / feedback_config.directory).resolve()
+    app.state.feedback_directory = feedback_directory
     if feedback_config.enabled:
         root = Path(project_root).resolve()
         protected = [root / name for name in ("web", "src", "data", "config", "schemas", "deploy", "demo", "docs", "tests", ".git")]
