@@ -93,6 +93,19 @@ def build(tables: dict) -> tuple[list[dict], dict]:
                        counts={n: dict(Counter(c["kind"] for c in cases if c["dataset"] == n)) for n in DATASETS})
 
 
+def summarize(out: Path) -> None:
+    rows = read(out / "rows.json")
+    cases, meta = build({n: load_entities(n) for n in DATASETS})
+    expected = [c for n in DATASETS for c in cases if c["dataset"] == n]
+    if meta != read(HOLDOUT) or len(expected) != len(rows) or any(
+        any(row[key] != value for key, value in case.items()) for case, row in zip(expected, rows)
+    ):
+        raise ValueError("incomplete or altered holdout")
+    write(out / "summary.json", scoring.groups([dict(r, source="holdout-0210") for r in rows]))
+    if any(r["failed"] or r.get("degraded") or r.get("scope_errors") for r in rows):
+        raise SystemExit("review invalid holdout run")
+
+
 def run(out: Path) -> None:
     tables = {n: load_entities(n) for n in DATASETS}
     cases, meta = build(tables)
@@ -106,9 +119,7 @@ def run(out: Path) -> None:
             rows.extend(evaluate(instance, c, "serving", tables[name], chunks)
                         for c in cases if c["dataset"] == name)
     write(out / "rows.json", rows)
-    write(out / "summary.json", scoring.groups(rows))
-    if any(r["failed"] or r.get("degraded") or r.get("scope_errors") for r in rows):
-        raise SystemExit("review invalid holdout run")
+    summarize(out)
 
 
 if __name__ == "__main__":
