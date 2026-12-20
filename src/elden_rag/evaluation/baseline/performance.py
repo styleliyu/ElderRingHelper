@@ -80,6 +80,8 @@ def verify_inputs() -> dict:
         expected["config"] = actual["config"]
     if os.environ.get("ELDEN_RAG_BENCHMARK_ROOT"):
         for name, binding in expected["datasets"].items():
+            if actual["datasets"][name].get("rag") != binding["rag"]:
+                raise ValueError("unmatched candidate build")
             prefix = f"rag/{binding['rag']}/fuzzy-index"
             meta = read(BASE / name / (prefix + ".json"))
             hashes = actual["datasets"][name]["files"]
