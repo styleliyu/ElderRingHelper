@@ -393,3 +393,72 @@ SELECT s.*,b.state AS original_state,b.value AS original_value,b.proof AS origin
 FROM slots s
 LEFT JOIN resolved_fields b ON (b.release,b.entity,b.slot)=(s.base_release,s.original,s.slot)
 LEFT JOIN resolved_fields m ON (m.release,m.entity,m.slot)=(s.target_release,s.target,s.slot);
+
+CREATE TABLE auxiliary_entities (
+    release TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, authoritative_id TEXT NOT NULL,
+    name_en TEXT NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)), proof TEXT NOT NULL,
+    PRIMARY KEY(release,id), UNIQUE(release,kind,authoritative_id),
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE TABLE auxiliary_facts (
+    release TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL,
+    source_entity TEXT, source_auxiliary TEXT, target TEXT NOT NULL,
+    payload TEXT NOT NULL CHECK(json_valid(payload)), proof TEXT NOT NULL,
+    PRIMARY KEY(release,id),
+    CHECK((source_entity IS NULL)<>(source_auxiliary IS NULL)),
+    FOREIGN KEY(release,source_entity) REFERENCES entities,
+    FOREIGN KEY(release,source_auxiliary) REFERENCES auxiliary_entities,
+    FOREIGN KEY(release,target) REFERENCES auxiliary_entities,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE TABLE import_issues (
+    release TEXT NOT NULL REFERENCES releases(id), id TEXT NOT NULL, kind TEXT NOT NULL,
+    source_table TEXT NOT NULL, record TEXT NOT NULL, field TEXT NOT NULL, value TEXT, detail TEXT NOT NULL,
+    PRIMARY KEY(release,id)
+) STRICT;
+CREATE TABLE crafts (
+    release TEXT NOT NULL, id TEXT NOT NULL, product TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0),
+    version TEXT NOT NULL, unlock_flag INTEGER, unlock_status TEXT NOT NULL, unlock_item TEXT, proof TEXT NOT NULL,
+    PRIMARY KEY(release,id),
+    FOREIGN KEY(release,product) REFERENCES entities,
+    FOREIGN KEY(release,unlock_item) REFERENCES entities,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE TABLE ingredients (
+    release TEXT NOT NULL, recipe TEXT NOT NULL, material TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0),
+    proof TEXT NOT NULL, PRIMARY KEY(release,recipe,material),
+    FOREIGN KEY(release,recipe) REFERENCES crafts,
+    FOREIGN KEY(release,material) REFERENCES entities,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE TABLE drops (
+    release TEXT NOT NULL, creature TEXT NOT NULL, item TEXT NOT NULL,
+    npc_rows TEXT NOT NULL CHECK(json_valid(npc_rows)), lots TEXT NOT NULL CHECK(json_valid(lots)),
+    proof TEXT NOT NULL, PRIMARY KEY(release,creature,item),
+    FOREIGN KEY(release,creature) REFERENCES entities,
+    FOREIGN KEY(release,item) REFERENCES entities,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE TABLE classes (
+    release TEXT NOT NULL, entity TEXT NOT NULL, level INTEGER, stats TEXT NOT NULL CHECK(json_valid(stats)),
+    extras TEXT NOT NULL CHECK(json_valid(extras)), proof TEXT NOT NULL,
+    PRIMARY KEY(release,entity),
+    FOREIGN KEY(release,entity) REFERENCES entities,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE TABLE starting_items (
+    release TEXT NOT NULL, class TEXT NOT NULL, category TEXT NOT NULL, position INTEGER NOT NULL,
+    slot TEXT, slot_label TEXT, name TEXT NOT NULL, item TEXT, quantity INTEGER CHECK(quantity>0),
+    PRIMARY KEY(release,class,category,position),
+    FOREIGN KEY(release,class) REFERENCES classes,
+    FOREIGN KEY(release,item) REFERENCES entities
+) STRICT;
+CREATE INDEX starting_items_by_target ON starting_items(release,item);
+CREATE VIEW item_origins AS
+SELECT release,product AS item,'craft' AS kind,id AS origin,proof FROM crafts
+UNION ALL SELECT release,item,'possible_drop',creature,proof FROM drops
+UNION ALL SELECT i.release,i.item,i.category,i.class,c.proof FROM starting_items i
+JOIN classes c ON c.release=i.release AND c.entity=i.class WHERE i.item IS NOT NULL
+UNION ALL SELECT release,entity,'acquisition',id,proof FROM routes
+UNION ALL SELECT r.release,r.entity,'quest_reward',r.stage,s.proof FROM rewards r JOIN stages s
+ON (s.release,s.quest,s.id)=(r.release,r.quest,r.stage) WHERE r.entity IS NOT NULL;

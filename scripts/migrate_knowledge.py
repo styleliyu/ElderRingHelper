@@ -10,6 +10,7 @@ from elden_rag.evaluation.baseline.performance import verify_inputs
 from elden_rag.ingest.knowledge import Writer, create_store
 from elden_rag.ingest.standard_equipment import import_routes, import_skills, import_stats
 from elden_rag.ingest.standard_quests import guide, import_quests
+from elden_rag.ingest.standard_links import import_links
 
 
 def migrate(out: Path) -> None:
@@ -33,6 +34,7 @@ def migrate(out: Path) -> None:
                                        rag_sha256=current(name, "rag")["database_sha256"], detail_sha256=digest(path)))
             adapters[name] = w
             w.import_entities(source)
+            import_links(w, source)
             import_stats(w, source)
             import_skills(w, source)
             import_routes(w, source)

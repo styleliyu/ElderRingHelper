@@ -74,6 +74,19 @@ def check_release(db: sqlite3.Connection, name: str) -> dict:
     pair("transitions", """SELECT quest_id,transition_id,from_stage_id,to_stage_id,transition_type,branch_group
          FROM old.quest_transitions""",
          "SELECT quest,id,origin,destination,kind,branch FROM transitions WHERE release=?")
+    pair("materials", """SELECT i.recipe_id,i.source_entity_id,i.quantity,i.target_entity_id,i.output_quantity
+         FROM old.recipe_ingredients i""",
+         """SELECT recipe,material,quantity,product,amount FROM ingredients i JOIN crafts c
+         ON (c.release,c.id)=(i.release,i.recipe) WHERE i.release=?""")
+    pair("drops", "SELECT creature_entity_id,item_entity_id,npc_param_ids_json,item_lot_ids_json FROM old.creature_drop_relations",
+         "SELECT creature,item,npc_rows,lots FROM drops WHERE release=?")
+    pair("auxiliary", "SELECT fact_key,fact_type,source_entity_key,target_entity_key,payload_json FROM old.structured_facts",
+         "SELECT id,kind,coalesce(source_entity,source_auxiliary),target,payload FROM auxiliary_facts WHERE release=?")
+    for kind in ("starting_equipment", "starting_items", "starting_spells"):
+        pair(kind, f"""SELECT e.entity_id,j.key,json_extract(j.value,'$.slot'),json_extract(j.value,'$.entity_id'),
+             json_extract(j.value,'$.quantity') FROM old.entry_enrichments e,
+             json_each(e.section_json,'$.data.{kind}') j WHERE e.kind='starting_class'""",
+             f"SELECT class,position,slot,item,quantity FROM starting_items WHERE release=? AND category='{kind}'")
     db.execute("DETACH DATABASE old")
     return results
 
