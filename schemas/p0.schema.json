@@ -7,79 +7,715 @@
       "enum": ["shared", "pve", "pvp"]
     },
     "source_ref": {
-      "type": "object",
-      "required": ["source_id", "kind", "path", "revision", "captured_at", "game_version", "license", "usage_restrictions"],
+      "additionalProperties": false,
       "properties": {
-        "source_id": {"type": "string", "minLength": 1},
-        "kind": {"enum": ["fact", "opinion"]},
-        "path": {"type": "string", "minLength": 1},
-        "revision": {"type": "string", "minLength": 1},
-        "captured_at": {"type": "string", "format": "date"},
-        "game_version": {"type": ["string", "null"]},
-        "license": {"type": "string", "minLength": 1},
-        "usage_restrictions": {"type": "string", "minLength": 1}
+        "source_id": {
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "fact",
+            "opinion"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "revision": {
+          "minLength": 1,
+          "title": "Revision",
+          "type": "string"
+        },
+        "captured_at": {
+          "format": "date",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "game_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Game Version"
+        },
+        "license": {
+          "minLength": 1,
+          "title": "License",
+          "type": "string"
+        },
+        "usage_restrictions": {
+          "minLength": 1,
+          "title": "Usage Restrictions",
+          "type": "string"
+        }
       },
-      "additionalProperties": false
+      "required": [
+        "source_id",
+        "kind",
+        "path",
+        "revision",
+        "captured_at",
+        "game_version",
+        "license",
+        "usage_restrictions"
+      ],
+      "title": "SourceRef",
+      "type": "object"
     },
     "entity": {
-      "type": "object",
-      "required": ["entity_id", "game_id", "entity_type", "subcategory", "name_zh", "name_en", "aliases", "is_dlc", "description", "source_refs"],
+      "additionalProperties": false,
       "properties": {
-        "entity_id": {"type": "string", "minLength": 1},
-        "game_id": {"type": ["string", "null"], "minLength": 1},
-        "entity_type": {
-          "enum": ["npc", "character", "creature", "boss", "weapon", "armor", "shield", "talisman", "sorcery", "incantation", "ash_of_war", "spirit_ash", "consumable", "material", "location", "item", "skill", "class"]
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
         },
-        "subcategory": {"type": "string", "minLength": 1},
-        "name_zh": {"type": ["string", "null"]},
-        "name_en": {"type": ["string", "null"]},
-        "aliases": {"type": "array", "items": {"type": "string"}},
-        "identity_id": {"type": ["string", "null"]},
-        "form_id": {"type": ["string", "null"]},
-        "identity_primary": {"type": "boolean"},
-        "shared_aliases": {"type": "array", "items": {"type": "string"}},
-        "form_aliases": {"type": "array", "items": {"type": "string"}},
-        "evidence_aliases": {"type": "array", "items": {"type": "string"}},
-        "evidence_document_ids": {"type": "array", "items": {"type": "string"}},
-        "is_dlc": {"type": ["boolean", "null"]},
-        "description": {"type": ["string", "null"]},
-        "source_refs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/source_ref"}}
-      }
+        "entity_id": {
+          "pattern": "^er:[^:]+:.+$",
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "game_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Game Id"
+        },
+        "entity_type": {
+          "enum": [
+            "npc",
+            "character",
+            "creature",
+            "boss",
+            "weapon",
+            "armor",
+            "shield",
+            "talisman",
+            "sorcery",
+            "incantation",
+            "ash_of_war",
+            "spirit_ash",
+            "consumable",
+            "material",
+            "location",
+            "item",
+            "skill",
+            "class"
+          ],
+          "title": "Entity Type",
+          "type": "string"
+        },
+        "subcategory": {
+          "minLength": 1,
+          "title": "Subcategory",
+          "type": "string"
+        },
+        "name_zh": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Name Zh"
+        },
+        "name_en": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Name En"
+        },
+        "aliases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Aliases",
+          "type": "array"
+        },
+        "identity_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Identity Id"
+        },
+        "form_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Form Id"
+        },
+        "identity_primary": {
+          "default": false,
+          "title": "Identity Primary",
+          "type": "boolean"
+        },
+        "shared_aliases": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Shared Aliases",
+          "type": "array"
+        },
+        "form_aliases": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Form Aliases",
+          "type": "array"
+        },
+        "evidence_aliases": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Aliases",
+          "type": "array"
+        },
+        "evidence_document_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Document Ids",
+          "type": "array"
+        },
+        "is_dlc": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Is Dlc"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "verification_status": {
+          "enum": [
+            "verified_source_record_identity",
+            "verified_by_game_id",
+            "verified_by_game_id_and_manual_mapping",
+            "verified_game_text_identity_without_standalone_npc_id"
+          ],
+          "title": "Verification Status",
+          "type": "string"
+        },
+        "source_refs": {
+          "items": {
+            "$ref": "#/$defs/source_ref"
+          },
+          "minItems": 1,
+          "title": "Source Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema_version",
+        "entity_id",
+        "game_id",
+        "entity_type",
+        "subcategory",
+        "name_zh",
+        "name_en",
+        "aliases",
+        "is_dlc",
+        "description",
+        "verification_status",
+        "source_refs"
+      ],
+      "title": "Entity",
+      "type": "object"
     },
     "numeric": {
-      "type": "object",
-      "required": ["entity_id", "game_version", "context", "damage_types", "requirements", "scaling", "weight", "fp_cost", "stamina_cost", "status_buildup", "upgrade_level", "affinity", "source_refs"],
+      "additionalProperties": false,
       "properties": {
-        "entity_id": {"type": "string", "minLength": 1},
-        "game_version": {"type": "string", "minLength": 1},
-        "context": {"$ref": "#/$defs/context"},
-        "damage_types": {"type": ["object", "null"]},
-        "requirements": {"type": ["object", "null"]},
-        "scaling": {"type": ["object", "null"]},
-        "weight": {"type": ["number", "null"]},
-        "fp_cost": {"type": ["number", "null"]},
-        "stamina_cost": {"type": ["number", "null"]},
-        "status_buildup": {"type": ["object", "null"]},
-        "upgrade_level": {"type": ["integer", "null"]},
-        "affinity": {"type": ["string", "null"]},
-        "source_refs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/source_ref"}}
-      }
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "entity_id": {
+          "pattern": "^er:[^:]+:.+$",
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "game_version": {
+          "minLength": 1,
+          "title": "Game Version",
+          "type": "string"
+        },
+        "context": {
+          "enum": [
+            "shared",
+            "pve",
+            "pvp"
+          ],
+          "title": "Context",
+          "type": "string"
+        },
+        "damage_types": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Damage Types"
+        },
+        "requirements": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Requirements"
+        },
+        "scaling": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Scaling"
+        },
+        "weight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Weight"
+        },
+        "fp_cost": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Fp Cost"
+        },
+        "stamina_cost": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Stamina Cost"
+        },
+        "status_buildup": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Status Buildup"
+        },
+        "upgrade_level": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Upgrade Level"
+        },
+        "affinity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Affinity"
+        },
+        "source_refs": {
+          "items": {
+            "$ref": "#/$defs/source_ref"
+          },
+          "minItems": 1,
+          "title": "Source Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema_version",
+        "entity_id",
+        "game_version",
+        "context",
+        "damage_types",
+        "requirements",
+        "scaling",
+        "weight",
+        "fp_cost",
+        "stamina_cost",
+        "status_buildup",
+        "upgrade_level",
+        "affinity",
+        "source_refs"
+      ],
+      "title": "NumericStat",
+      "type": "object"
     },
     "acquisition": {
-      "type": "object",
-      "required": ["entity_id", "region", "location", "acquisition_type", "source_entity", "requirements", "prerequisites", "earliest_stage", "is_repeatable", "source_refs"],
+      "additionalProperties": false,
       "properties": {
-        "entity_id": {"type": "string", "minLength": 1},
-        "region": {"type": ["string", "null"]},
-        "location": {"type": ["string", "null"]},
-        "acquisition_type": {"enum": ["pickup", "chest", "merchant", "enemy_drop", "boss_reward", "remembrance_exchange", "quest_reward", "crafting", "starting_equipment", "unknown"]},
-        "source_entity": {"type": ["string", "null"]},
-        "requirements": {"type": ["array", "null"]},
-        "prerequisites": {"type": ["array", "null"]},
-        "earliest_stage": {"type": ["string", "null"]},
-        "is_repeatable": {"type": ["boolean", "null"]},
-        "source_refs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/source_ref"}}
-      }
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "acquisition_id": {
+          "minLength": 1,
+          "title": "Acquisition Id",
+          "type": "string"
+        },
+        "entity_id": {
+          "pattern": "^er:[^:]+:.+$",
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Region"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Location"
+        },
+        "acquisition_type": {
+          "enum": [
+            "pickup",
+            "chest",
+            "merchant",
+            "enemy_drop",
+            "boss_reward",
+            "remembrance_exchange",
+            "quest_reward",
+            "crafting",
+            "starting_equipment",
+            "unknown"
+          ],
+          "title": "Acquisition Type",
+          "type": "string"
+        },
+        "source_entity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Source Entity"
+        },
+        "requirements": {
+          "anyOf": [
+            {
+              "items": {},
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Requirements"
+        },
+        "prerequisites": {
+          "anyOf": [
+            {
+              "items": {},
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Prerequisites"
+        },
+        "earliest_stage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Earliest Stage"
+        },
+        "is_repeatable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Is Repeatable"
+        },
+        "local_param_row_id": {
+          "minLength": 1,
+          "title": "Local Param Row Id",
+          "type": "string"
+        },
+        "source_flag_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Source Flag Id"
+        },
+        "source_record_id": {
+          "minLength": 1,
+          "title": "Source Record Id",
+          "type": "string"
+        },
+        "source_tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Tags",
+          "type": "array"
+        },
+        "verification_status": {
+          "enum": [
+            "pending_region",
+            "verified_item_id_with_derived_region"
+          ],
+          "title": "Verification Status",
+          "type": "string"
+        },
+        "source_refs": {
+          "items": {
+            "$ref": "#/$defs/source_ref"
+          },
+          "minItems": 1,
+          "title": "Source Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema_version",
+        "acquisition_id",
+        "entity_id",
+        "region",
+        "location",
+        "acquisition_type",
+        "source_entity",
+        "requirements",
+        "prerequisites",
+        "earliest_stage",
+        "is_repeatable",
+        "local_param_row_id",
+        "source_flag_id",
+        "source_record_id",
+        "source_tags",
+        "verification_status",
+        "source_refs"
+      ],
+      "title": "Acquisition",
+      "type": "object"
+    },
+    "weapon_skill_binding": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "relation_id": {
+          "minLength": 1,
+          "title": "Relation Id",
+          "type": "string"
+        },
+        "weapon_entity_id": {
+          "pattern": "^er:weapon:.+$",
+          "title": "Weapon Entity Id",
+          "type": "string"
+        },
+        "skill_entity_id": {
+          "pattern": "^er:skill:.+$",
+          "title": "Skill Entity Id",
+          "type": "string"
+        },
+        "binding_kind": {
+          "enum": [
+            "built_in",
+            "ash_compatible",
+            "variant",
+            "unresolved"
+          ],
+          "title": "Binding Kind",
+          "type": "string"
+        },
+        "is_primary": {
+          "title": "Is Primary",
+          "type": "boolean"
+        },
+        "slot_role": {
+          "default": "default_active",
+          "enum": [
+            "default_active",
+            "compatible_candidate"
+          ],
+          "title": "Slot Role",
+          "type": "string"
+        },
+        "is_default": {
+          "default": true,
+          "title": "Is Default",
+          "type": "boolean"
+        },
+        "is_replaceable": {
+          "default": false,
+          "title": "Is Replaceable",
+          "type": "boolean"
+        },
+        "compatibility_category": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compatibility Category"
+        },
+        "resolution_status": {
+          "default": "resolved",
+          "enum": [
+            "resolved",
+            "unresolved"
+          ],
+          "title": "Resolution Status",
+          "type": "string"
+        },
+        "gem_entity_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Gem Entity Ids",
+          "type": "array"
+        },
+        "source_refs": {
+          "items": {
+            "$ref": "#/$defs/source_ref"
+          },
+          "minItems": 1,
+          "title": "Source Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema_version",
+        "relation_id",
+        "weapon_entity_id",
+        "skill_entity_id",
+        "binding_kind",
+        "is_primary",
+        "source_refs"
+      ],
+      "title": "WeaponSkillBinding",
+      "type": "object"
     },
     "review": {
       "type": "object",
