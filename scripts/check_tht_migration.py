@@ -41,8 +41,16 @@ def inspect_state(reg_path: Path, tht_release: Path | None, eval_suite: dict[str
                 res = client.post(api + "search", json={"query": "名刀月隐"})
                 res.raise_for_status()
                 old[choice["id"]] = fingerprint(business(res.json()))
-                # Foreign THT-only entity must not exist in vanilla/convergence
-                _check(client.get(api + "entries/er:weapon:3120000/detail").status_code == 404, "foreign tht detail leaked")
+                # Verify strict cross-dataset isolation:
+                # 1) THT-only IDs (e.g. Avatar Talisman er:accessory:1500) must return 404 in vanilla & convergence.
+                _check(client.get(api + "entries/er:accessory:1500/detail").status_code == 404, "foreign tht talisman leaked")
+                _check(client.get(api + "entries/er:goods:2007015/detail").status_code == 404, "foreign tht spell leaked")
+                # 2) Same-ID collision er:weapon:3120000 is 404 in vanilla, Cyclops Greatsword in convergence, Storm King Sword only in THT.
+                probe_312 = client.get(api + "entries/er:weapon:3120000/detail")
+                if choice["id"] == "eldenring":
+                    _check(probe_312.status_code == 404, "vanilla unexpectedly returned 3120000")
+                else:
+                    _check(probe_312.status_code == 200 and probe_312.json()["entry"]["name_zh"] != "风暴王剑", "convergence leaked THT 3120000")
             _check(tuple(old) == DATASETS, "old datasets missing")
             report: dict[str, Any] = {"old": old}
 

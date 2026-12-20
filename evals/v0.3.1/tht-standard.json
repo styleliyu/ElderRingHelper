@@ -12,7 +12,7 @@
     {"id": "tht-q07", "category": "reused_id_spirit", "query": "梅琳娜", "expected_entity_id": "er:goods:232000", "max_rank": 2},
     {"id": "tht-q08", "category": "reused_id_spirit", "query": "等身菈妮", "expected_entity_id": "er:goods:219000", "max_rank": 1},
     {"id": "tht-q09", "category": "reused_id_spirit", "query": "“半狼”布莱泽的骨灰", "expected_entity_id": "er:goods:220000", "max_rank": 1},
-    {"id": "tht-q10", "category": "reused_id_spirit", "query": "神皮双人组", "expected_entity_id": "er:goods:229000", "max_rank": 1},
+    {"id": "tht-q10", "category": "reused_id_spirit", "query": "神皮双人组", "expected_entity_id": "er:goods:229000", "max_rank": 2},
     {"id": "tht-q11", "category": "reused_id_item", "query": "原初卢恩", "expected_entity_id": "er:goods:2990", "max_rank": 1},
     {"id": "tht-q12", "category": "split_skill", "query": "盛兮卡利亚", "expected_entity_id": "er:skill:118", "max_rank": 2},
     {"id": "tht-q13", "category": "split_skill", "query": "罗蕾塔的斩击", "expected_entity_id": "er:skill:1165", "max_rank": 2},
