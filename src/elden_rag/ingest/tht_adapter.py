@@ -1233,9 +1233,10 @@ def import_tht_standard(
             )
             continue
         cat_rule = WEAPON_SKILL_COMPATIBILITY.get(int(w_vals.get("wepType") or -1))
-        replaceable = 1 if (
-            w_vals.get("gemMountType") == 2 and w_vals.get("disableGemAttr") == 0 and cat_rule is not None
-        ) else 0
+        # gemMountType==2 allows swapping Ashes of War even when disableGemAttr==1
+        # (e.g. bows, staves, seals, torches and certain shields cannot be infused
+        # with elemental affinities, yet still mount compatible Ashes of War).
+        replaceable = 1 if (w_vals.get("gemMountType") == 2 and cat_rule is not None) else 0
         proof = writer.evidence([param_ref("EquipParamWeapon", rid), param_ref("SwordArtsParam", str(skill_id))])
         writer.db.execute("INSERT INTO defaults VALUES(?,?,?,?,?)", (writer.key, eid, skill_eid, replaceable, proof))
         defaults_imported += 1

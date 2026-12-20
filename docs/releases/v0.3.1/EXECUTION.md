@@ -57,3 +57,22 @@
 - **验证命令与结果**：
   - `uv run --locked --group onnx pytest tests/rag/ingest/test_tht_adapter.py tests/rag/ingest/test_tht_diff.py -q` → `3 passed`。
   - `$env:ELDEN_RAG_BENCHMARK_ROOT='artifacts/rag/v029/pair'; uv run --locked --group onnx python scripts/review_tht_diff.py --audit-dir artifacts/rag/v031-tht/audit --output artifacts/rag/v031-tht/stage3-diff-v4` → 0 错误通过全库外键与完整性校验。
+  - 本地提交：`0a141ce`。
+
+## 阶段 4：专项核对（已完成）
+
+- **交付代码与测试**：
+  - `src/elden_rag/ingest/tht_icons.py`：零新增依赖（标准库 `struct` 解析 DDS 头）的图标归属、摘要、多实体共用与权限门禁审计器；按 `game_id` 命名空间精确映射五张装备参数表，默认 `uses=("local",)` 拦截未授权展示绑定，严禁借用原版 `00_solo` 基础图集。
+  - 专项核对暴露并修复的真实参数缺陷（`src/elden_rag/ingest/tht_adapter.py`）：
+    - 专项 B 验证「长弓 + 战灰：白金射击」时发现 `replaceable` 判定原多加了 `disableGemAttr == 0`，误将 52 把「可换战灰但禁用质变属性」的武器（弓、轻弓、大弓、法杖、圣印记、火把、蚂蚁头盾等）标为固定战技。已修正为 `gemMountType == 2 and cat_rule is not None`，并在 `stage3-diff-v5` 重建标准库后使 `replaceable` 由 219 恢复至 **271**（`compatible_ashes = 9,534`，固定战技违例保持 **0**）。
+  - `scripts/verify_tht_special_checks.py`：面向真实重回巅峰标准库（`stage3-diff-v5`）执行 A/B/C/D 四项专项实测并输出私有报告 `artifacts/rag/v031-tht/stage4-checks/special-checks.json`。
+  - `tests/rag/ingest/test_tht_special_checks.py`：TDD 先红后绿，覆盖同配置/质变/等级与 `shared/pve/pvp` 隔离、固定战技触发器拒绝、不可质变但可换战灰弓类回归、途径分离与推荐装备不入初装、图标默认权限拦截与 SHA-256 核验、损坏图包清单时文字检索降级。
+- **真实数据四项专项实测（`artifacts/rag/v031-tht/stage4-checks/special-checks.json`）**：
+  - **专项 A（数值与上下文隔离）**：`configurations = 12,103`（`shared`），长剑 `standard +0/+13/+25`（物攻 110.0→269.5）与 `heavy`（力补正 1.344）跨质变/跨等级混查返回 `0`；`pvp` 上下文查询泄露 `0`；魔像大弓检出 `magic/standard` 双质变；19 个护符经 `SpEffectParam` 间接修改复核通过。
+  - **专项 B（战技与兼容战灰）**：固定战技 `218` / 可替换 `271`，`fixed_with_compatible_ashes_violations = 0`；风暴王剑（迅雷疾风）、卡利亚骑士剑（威乎卡利亚）、铁陨石刀（破星）、大龙爪（怒雷霆）、米凯拉骑士剑（魅惑氤氲）、名刀月隐（隙间月影）均验证为固定战技且兼容战灰 0；长剑+癫火侵袭、打刀+死亡一闪、长弓+白金射击、大剑+准备攻击及魔像大弓/熔炉角盾/龙爪盾/蚂蚁头盾均 100% 由 `compatible_ashes` 推导。
+  - **专项 C（获取、制造、掉落与初装）**：`routes` 严格分轨（`map_lot=5153`, `omnipotent_merchant=2303`, `merchant=1151`, `ash_duplication=124`, `remembrance_exchange=5`, `dragon_communion_exchange=3`），双途径物品跨途径价格条件串扰 `0`；`crafts=187`、`ingredients=458`、`drops=3`、`classes=12`（武士 `3007` 箭矢确认为 15 火箭，推荐装备混入初装 `0`）。
+  - **专项 D（图标归属、权限与缺图回退）**：14 张 Mod 原生 `1024×1024 DX10 (BC7, alpha=true)` DDS 100% 被 94 个实体引用（含 8 组多实体共用图，`missing_mod_overlay_icons = 0`），6,487 条原版图标实体不越权借用；默认 `uses=("local",)` 调用 `Writer.icon` 必触发 `unlicensed` 拦截；损坏图包清单时 `/v1/catalog` 与 `/v1/search` 均保持 `200` 且 `image=null`。
+- **验证命令与结果**：
+  - `uv run --locked --group onnx pytest tests/rag/ingest/test_tht_audit.py tests/rag/ingest/test_tht_adapter.py tests/rag/ingest/test_tht_diff.py tests/rag/ingest/test_tht_special_checks.py tests/rag/test_entry_images.py -q` → `20 passed, 2 skipped`。
+  - `uv run --locked --group onnx python scripts/verify_tht_special_checks.py` → `check_a/b/c/d = true`。
+  - `uv run --locked --group onnx python -m compileall -q src tests/rag scripts/verify_tht_special_checks.py` → 0 错误。
