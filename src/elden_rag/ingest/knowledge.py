@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 from typing import Iterator
 
-from elden_rag.domain.dataset import Icon, Mapping, Publication, Release
+from elden_rag.domain.dataset import Fact, Icon, Inherit, Mapping, Publication, Release, effective
 
 
 def encode(value: object) -> str:
@@ -28,6 +28,7 @@ def create_store(path: Path) -> Iterator[sqlite3.Connection]:
         schema = Path(__file__).parents[1] / "storage/knowledge.sql"
         db.executescript(schema.read_text(encoding="utf8"))
         with db:
+            db.execute("BEGIN")
             yield db
             if db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("invalid knowledge projection")
@@ -39,7 +40,6 @@ class Writer:
         self.pub = publication
         owner = publication.identity
         self.key = release_id(owner)
-        self.bundles: set[str] = set()
         db.execute("INSERT INTO releases VALUES(?,?,?,?,?,?,?,?)",
                    (self.key, owner.game, owner.dataset, owner.release, publication.scope,
                     release_id(publication.baseline) if publication.baseline else None,
@@ -50,14 +50,12 @@ class Writer:
             raise ValueError("empty evidence")
         payload = sorted({encode(ref) for ref in refs})
         bundle = sha256(encode(payload).encode()).hexdigest()
-        if bundle not in self.bundles:
-            self.db.execute("INSERT INTO evidence VALUES(?,?)", (self.key, bundle))
+        if self.db.execute("INSERT INTO evidence VALUES(?,?) ON CONFLICT DO NOTHING", (self.key, bundle)).rowcount:
             for text in payload:
                 digest = sha256(text.encode()).hexdigest()
                 self.db.execute("INSERT INTO sources VALUES(?,?,?) ON CONFLICT(release,digest) DO NOTHING",
                                 (self.key, digest, text))
                 self.db.execute("INSERT INTO evidence_sources VALUES(?,?,?)", (self.key, bundle, digest))
-            self.bundles.add(bundle)
         return bundle
 
     def entity(self, row: dict | sqlite3.Row) -> None:
@@ -107,6 +105,46 @@ class Writer:
             self.db.execute("INSERT INTO correspondences VALUES(?,?,?,?,?,?)",
                             (self.key, mapping.target.entity, release_id(mapping.original.owner), mapping.original.entity,
                              mapping.status, self.evidence([mapping.proof.model_dump()])))
+
+    def resolve(self, mapping: Mapping, local: list[Fact], base: list[Fact], rules: list[Inherit]) -> None:
+        self.db.execute("SAVEPOINT resolve_fields")
+        try:
+            self._resolve(mapping, local, base, rules)
+        except Exception:
+            self.db.execute("ROLLBACK TO resolve_fields")
+            raise
+        finally:
+            self.db.execute("RELEASE resolve_fields")
+
+    def _resolve(self, mapping: Mapping, local: list[Fact], base: list[Fact], rules: list[Inherit]) -> None:
+        fields = effective(self.pub, mapping, local, base, rules)
+        proofs = {rule.slot: rule.proof for rule in rules}
+        self.map(mapping)
+        for slot, fact in fields.items():
+            owner = release_id(fact.address.owner)
+            encoded = encode(slot.model_dump())
+            value = encode(fact.value) if fact.value is not None else None
+            if slot.route is not None and not self.db.execute(
+                "SELECT 1 FROM routes WHERE release=? AND entity=? AND id=?",
+                (self.key, mapping.target.entity, slot.route),
+            ).fetchone():
+                raise ValueError("missing target route")
+            if slot in proofs:
+                parent = self.db.execute(
+                    "SELECT proof,state,value FROM resolved_fields WHERE release=? AND entity=? AND slot=?",
+                    (owner, fact.address.entity, encoded),
+                ).fetchone()
+                expected = sha256(encode([encode(fact.evidence.model_dump())]).encode()).hexdigest()
+                if not parent or tuple(parent) != (expected, fact.state, value):
+                    raise ValueError("unbound inherited field")
+                proof = parent[0]
+                inherited = self.evidence([proofs[slot].model_dump()])
+            else:
+                proof = self.evidence([fact.evidence.model_dump()])
+                inherited = None
+            self.db.execute("INSERT INTO resolved_fields VALUES(?,?,?,?,?,?,?,?,?)",
+                            (self.key, mapping.target.entity, encoded, fact.state, value,
+                             owner, fact.address.entity, proof, inherited))
 
     def icon(self, icon: Icon, links: set[str], path: Path) -> None:
         entities = {r[0] for r in self.db.execute("SELECT id FROM entities WHERE release=?", (self.key,))}

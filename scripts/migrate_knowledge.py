@@ -8,6 +8,7 @@ from elden_rag.domain.dataset import Publication, Release
 from elden_rag.evaluation.baseline.inputs import DATASETS, current, digest, root, write
 from elden_rag.evaluation.baseline.performance import verify_inputs
 from elden_rag.ingest.knowledge import Writer, create_store
+from elden_rag.ingest.standard_equipment import import_routes, import_skills, import_stats
 
 
 def migrate(out: Path) -> None:
@@ -31,6 +32,9 @@ def migrate(out: Path) -> None:
                                        rag_sha256=current(name, "rag")["database_sha256"], detail_sha256=digest(path)))
             adapters[name] = w
             w.import_entities(source)
+            import_stats(w, source)
+            import_skills(w, source)
+            import_routes(w, source)
         for name, other in zip(DATASETS, reversed(DATASETS)):
             for row in sources[name].execute("SELECT * FROM entry_enrichments WHERE kind='dataset_diff'"):
                 adapters[name].comparison(row, adapters[other].pub.identity)

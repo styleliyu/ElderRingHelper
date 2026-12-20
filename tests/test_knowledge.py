@@ -53,3 +53,52 @@ def test_resource_binding_and_store_exclusivity(tmp_path):
         assert db.execute("SELECT count(*) FROM icon_links").fetchone()[0] == 2
     with pytest.raises(FileExistsError), create_store(path):
         pass
+
+
+def test_configuration_uniqueness_and_single_skill_slot(tmp_path):
+    with create_store(tmp_path / "db") as db:
+        w = writer(db)
+        bundle = w.evidence([{"source": "test"}])
+        def config(level, affinity, key):
+            db.execute("INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (w.key, "one", "1", "shared", None, affinity, level, key, 0, None, None, bundle))
+        config(None, None, "initial")
+        config(0, None, "base")
+        config(1, None, "plus")
+        config(1, "fire", "fire")
+        with pytest.raises(sqlite3.IntegrityError):
+            config(None, None, "duplicate")
+        db.execute("INSERT INTO defaults VALUES(?,?,?,?,?)", (w.key, "one", "two", 0, bundle))
+        with pytest.raises(sqlite3.IntegrityError, match="not replaceable"):
+            db.execute("INSERT INTO compatible_ashes VALUES(?,?,?,?,?)", (w.key, "one", "two", "cat", bundle))
+
+
+def test_inheritance_binds_persisted_source_and_review(tmp_path):
+    from elden_rag.domain.dataset import Fact, Inherit, Slot
+
+    with create_store(tmp_path / "db") as db:
+        base = writer(db)
+        mod = writer(db, "mod", base.pub.identity)
+        original = Address(owner=base.pub.identity, entity="one")
+        slot = Slot(field="weight", form="base", affinity="plain", level=0, context="shared", unit="weight")
+        fact = Fact(address=original, slot=slot, state="known", value=0, evidence=proof(base))
+        base.resolve(Mapping(target=original, status="unknown"), [fact], [], [])
+        mapping = Mapping(target=Address(owner=mod.pub.identity, entity="two"), original=original,
+                          status="matched", proof=proof(mod))
+        mod.resolve(mapping, [], [fact], [Inherit(slot=slot, proof=proof(mod))])
+        result = db.execute("SELECT value,source_release,inheritance_proof FROM resolved_fields WHERE release=?",
+                            (mod.key,)).fetchone()
+        assert float(result[0]) == 0 and result[1] == base.key and result[2]
+        altered = mapping.model_copy(update={"target": Address(owner=mod.pub.identity, entity="one")})
+        with pytest.raises(ValueError, match="unbound"):
+            mod.resolve(altered, [], [fact.model_copy(update={"value": 1})], [Inherit(slot=slot, proof=proof(mod))])
+        assert db.execute("SELECT count(*) FROM correspondences").fetchone()[0] == 1
+
+
+def test_route_condition_rejects_unknown_and_fractional_quantities():
+    from elden_rag.ingest.standard_equipment import RouteCondition
+
+    assert RouteCondition(quantity=0).quantity == 0
+    for data in ({"quantity": 1.5}, {"quantity": -1}, {"undocumented": "field"}):
+        with pytest.raises(ValueError):
+            RouteCondition.model_validate(data)

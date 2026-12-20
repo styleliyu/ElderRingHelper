@@ -143,3 +143,154 @@ BEGIN SELECT RAISE(ABORT,'conflicting identity'); END;
 CREATE TRIGGER linked_exclusion BEFORE INSERT ON correspondences
 WHEN NEW.status<>'candidate' AND EXISTS(SELECT 1 FROM standalone_decisions WHERE release=NEW.target_release AND entity=NEW.target)
 BEGIN SELECT RAISE(ABORT,'conflicting identity'); END;
+
+CREATE TABLE configurations (
+    release TEXT NOT NULL,
+    entity TEXT NOT NULL,
+    version TEXT NOT NULL,
+    context TEXT NOT NULL CHECK(context IN ('shared','pve','pvp')),
+    form TEXT,
+    affinity TEXT,
+    level INTEGER CHECK(level>=0),
+    id TEXT NOT NULL,
+    weight REAL CHECK(weight>=0),
+    fp_cost REAL CHECK(fp_cost>=0),
+    stamina_cost REAL CHECK(stamina_cost>=0),
+    proof TEXT NOT NULL,
+    PRIMARY KEY(release,id),
+    FOREIGN KEY(release,entity) REFERENCES entities,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE UNIQUE INDEX configuration_key ON configurations(
+    release,entity,version,context,coalesce(form,''),coalesce(affinity,''),coalesce(level,-1)
+);
+CREATE TABLE measurements (
+    release TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    category TEXT NOT NULL,
+    attribute TEXT NOT NULL,
+    magnitude REAL NOT NULL,
+    unit TEXT NOT NULL,
+    PRIMARY KEY(release,configuration,category,attribute),
+    FOREIGN KEY(release,configuration) REFERENCES configurations
+) STRICT;
+CREATE INDEX compare_attributes ON measurements(release,category,attribute,magnitude,configuration);
+CREATE TABLE mechanics (
+    release TEXT NOT NULL,
+    entity TEXT NOT NULL,
+    version TEXT NOT NULL,
+    context TEXT NOT NULL CHECK(context IN ('shared','pve','pvp')),
+    level INTEGER CHECK(level>=0),
+    affinity TEXT,
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    base TEXT NOT NULL CHECK(json_valid(base)),
+    multipliers TEXT NOT NULL CHECK(json_valid(multipliers)),
+    scaling TEXT NOT NULL CHECK(json_valid(scaling)),
+    computed TEXT CHECK(computed IS NULL OR json_valid(computed)),
+    effects TEXT NOT NULL CHECK(json_valid(effects)),
+    proof TEXT NOT NULL,
+    PRIMARY KEY(release,id),
+    FOREIGN KEY(release,entity) REFERENCES entities,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE UNIQUE INDEX mechanical_key ON mechanics(
+    release,entity,version,context,kind,coalesce(affinity,''),coalesce(level,-1)
+);
+
+CREATE TABLE defaults (
+    release TEXT NOT NULL,
+    weapon TEXT NOT NULL,
+    skill TEXT NOT NULL,
+    replaceable INTEGER NOT NULL CHECK(replaceable IN (0,1)),
+    proof TEXT NOT NULL,
+    PRIMARY KEY(release,weapon),
+    FOREIGN KEY(release,weapon) REFERENCES entities,
+    FOREIGN KEY(release,skill) REFERENCES entities,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE TABLE ashes (
+    release TEXT NOT NULL,
+    ash TEXT NOT NULL,
+    skill TEXT NOT NULL,
+    PRIMARY KEY(release,ash),
+    FOREIGN KEY(release,ash) REFERENCES entities,
+    FOREIGN KEY(release,skill) REFERENCES entities
+) STRICT;
+CREATE TABLE compatible_ashes (
+    release TEXT NOT NULL,
+    weapon TEXT NOT NULL,
+    ash TEXT NOT NULL,
+    category TEXT NOT NULL,
+    proof TEXT NOT NULL,
+    PRIMARY KEY(release,weapon,ash),
+    FOREIGN KEY(release,weapon) REFERENCES defaults,
+    FOREIGN KEY(release,ash) REFERENCES ashes,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE TRIGGER check_slot BEFORE INSERT ON compatible_ashes
+WHEN (SELECT replaceable FROM defaults WHERE release=NEW.release AND weapon=NEW.weapon) IS NOT 1
+BEGIN SELECT RAISE(ABORT,'default skill is not replaceable'); END;
+CREATE VIEW available_skills AS
+SELECT c.release,c.weapon,c.ash,a.skill,c.category,c.proof FROM compatible_ashes c JOIN ashes a USING(release,ash);
+
+CREATE TABLE routes (
+    release TEXT NOT NULL,
+    id TEXT NOT NULL,
+    entity TEXT NOT NULL,
+    method TEXT NOT NULL,
+    provider TEXT,
+    region TEXT,
+    location TEXT,
+    earliest TEXT,
+    repeatable INTEGER CHECK(repeatable IN (0,1)),
+    param_row TEXT NOT NULL,
+    flag TEXT,
+    record TEXT NOT NULL,
+    tags TEXT NOT NULL CHECK(json_valid(tags)),
+    verification TEXT NOT NULL,
+    proof TEXT NOT NULL,
+    PRIMARY KEY(release,id),
+    FOREIGN KEY(release,entity) REFERENCES entities,
+    FOREIGN KEY(release,provider) REFERENCES entities,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE INDEX routes_by_target ON routes(release,entity,method);
+CREATE TABLE conditions (
+    release TEXT NOT NULL,
+    route TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('requirements','prerequisites')),
+    position INTEGER NOT NULL CHECK(position>=0),
+    entity TEXT,
+    quantity INTEGER CHECK(quantity>=0),
+    currency TEXT,
+    output_quantity INTEGER CHECK(output_quantity>0),
+    mapping_status TEXT,
+    summary_zh TEXT,
+    evidence_id TEXT,
+    recipe_id TEXT,
+    document_id TEXT,
+    PRIMARY KEY(release,route,kind,position),
+    FOREIGN KEY(release,route) REFERENCES routes,
+    FOREIGN KEY(release,entity) REFERENCES entities
+) STRICT;
+CREATE INDEX condition_target ON conditions(release,entity,route);
+
+CREATE TABLE resolved_fields (
+    release TEXT NOT NULL,
+    entity TEXT NOT NULL,
+    slot TEXT NOT NULL CHECK(json_valid(slot)),
+    state TEXT NOT NULL CHECK(state IN ('known','unknown','uncollected','na','absent')),
+    value TEXT CHECK(value IS NULL OR json_valid(value)),
+    source_release TEXT NOT NULL,
+    source_entity TEXT NOT NULL,
+    proof TEXT NOT NULL,
+    inheritance_proof TEXT,
+    PRIMARY KEY(release,entity,slot),
+    FOREIGN KEY(release,entity) REFERENCES entities,
+    FOREIGN KEY(source_release,source_entity) REFERENCES entities,
+    FOREIGN KEY(source_release,proof) REFERENCES evidence,
+    FOREIGN KEY(release,inheritance_proof) REFERENCES evidence,
+    CHECK((state='known')=(value IS NOT NULL)),
+    CHECK((release=source_release AND entity=source_entity)=(inheritance_proof IS NULL))
+) STRICT;
