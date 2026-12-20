@@ -1,9 +1,11 @@
 # ElderRingHelper 交接 · 2026-12-20
 
-**本地 main 已交付 v0.3.0 多数据集架构和隔离验证，未发布。** 先读[最新标准库、支线和大样例验收](archive/releases/v0.3.0/STANDARD.md)、[标准库 ER 图与查询](plans/STANDARD-STORE.md)、[初版结果与复现](archive/releases/v0.3.0/EXECUTION.md)、[新机资源](project/SERVER-CAPACITY.md)、[审计与验收](archive/releases/v0.3.0/PLAN.md)、[运行字段字典](archive/releases/v0.3.0/SCHEMA.md)及[实体关系、身份、继承、证据、图标和回退](plans/DATASET-CONTRACT.md)。
+**本地 main 已完成 v0.3.1 重回巅峰（The Hollow Throne / THT）标准模式六阶段独立接入、验收与本地提交，未推送、未打标签、未部署、未切换默认指针。**
 
-1. 核对 git status -sb、git log -12 --oneline 及 git merge-base --is-ancestor bdc8f23 HEAD。保留 Gemini 双语、加载、HTTP 和 v0.2.7～11、v0.3.0。独立验收与本地提交。标签、推送、部署、激活和清理另行授权。
-2. 了解[项目指导](PROJECT.md)、[版本路线](ROADMAP.md)、[数据集范围](plans/DATASETS.md)、[当前状态](project/CURRENT-STATE.md)和[待办](project/BACKLOG.md)。下一版 [v0.3.1 重回巅峰由 Gemini 接手](plans/GEMINI-v0.3.1.md)，先核实资料允许用途、确切原版基线、标准模式生效文件和加载顺序。不得混入随机模式。真实第三库未导入。旧两库仍使用原构建流程。人物关系暂缓。不要从 ID 或旧差异摘要直接推导确认沿用。
-3. [检索指标](METRICS.md)、[原评测设计](DESIGN.md)、[资产](../evals/README.md)与[交付](archive/releases/v0.2.11/EXECUTION.md)保持历史口径。本版 570 + 309 项回放零业务差异，已曝光题不得重复作为盲测。保留虚构名称误召、描述漏召、英文缺译、尾延迟问题。后端全量仍受 61 项旧 P1、P9 缺件影响。
-4. 只读核验了新机容器镜像 revision a25f905 和双库绑定。以 1200 MiB 容器内存限制评估上线容量，旧机数字仅作历史记录。样例工作集不能推断新机容量。未测本版生产负载。
-5. 最新私有 artifacts/rag/v030-standard/review 保存标准库和 eldenring/index.md 支线索引。大库须保留预建纠错索引，详细测量目录见最新验收。artifacts/rag/v030 保存初版结果，v0211、v0210a、v0210wide、v0210 保留历史记录，避开中止的 v0210/quality 和 v0210/base。使用[锁定输入](../evals/v0.2.8/inputs.json)与 onnx 组。默认指针与候选不同，v029/pair 只读评测。后续另开目录，禁止将样例注册成运行回退。
+先读本版 [v0.3.1 执行与验收报告](releases/v0.3.1/EXECUTION.md)、[v0.3.1 输入审计](releases/v0.3.1/AUDIT.md)、[v0.3.1 实施方案](releases/v0.3.1/PLAN.md)，以及前序 [v0.3.0 标准库、支线和大样例验收](archive/releases/v0.3.0/STANDARD.md)、[标准库 ER 图与查询](plans/STANDARD-STORE.md)、[新机资源](project/SERVER-CAPACITY.md)及[实体关系、身份、继承、证据、图标和回退](plans/DATASET-CONTRACT.md)。
+
+1. 核对 `git status -sb`、`git log -15 --oneline` 及 `git merge-base --is-ancestor 920ccd9 HEAD`。保留既有双语、加载、HTTP、v0.2.7～11 与 v0.3.0 全部成果。推送、打标签、部署、激活默认指针与清理历史产物均需另行授权。
+2. v0.3.1 已按 [GEMINI-v0.3.1.md](plans/GEMINI-v0.3.1.md) 完成全部 6 阶段落地：`dataset_id="the-hollow-throne"`，精确绑定原版 `1.17.1` 基线；严禁混入随机模式（`mod/bin/randomizer/regulation.bin` 202 行 `SpEffectParam` 差异已隔离并做拦截负例验证）；运行库 4,490 主实体（8,187 总实体、0 墓碑）、14 张 Mod 原生高清 WebP 图包（94 实体，不借用原版图集）、赐福万能商人已从普通获取途径过滤（保留在 `standard.sqlite3` 留待后续“Mod 机制”筛选）；前端已统一全 Mod 五档差异筛选且切入 Mod 默认聚焦“新增及修改”。
+3. 回归与验收：旧双库 570 + 309 = 879 项回放零业务差异；独立 30 题验收 26/26 正题通过（23/26 首位）+ 4/4 拒识负例通过；五步换版/恢复/撤出回退演练全通且旧双库指纹零漂移；后端全量 pytest 1,125 通过（+14 新增全绿、0 回归、61 项既有 P1/P9 缺件未变）；前端 `npm --prefix web run verify` 31 文件 213 项全绿。
+4. 性能与容量：四轮交替独立进程实测 2 库峰值 `792.7 MiB` vs 真实 3 库峰值 `882.8 MiB`（净增 `+90.1 MiB`，共享已校验 ONNX 编码器），重回巅峰串行 P50/P95 `29.8 / 40.8 ms`。仍须以 1200 MiB Linux 容器硬限制实测上线容量，不可直接用 Windows 工作集承诺容器上限。
+5. 私有产物与复现：v0.3.1 全部私有解包、标准库、双份候选发布（`release-v1b`、`release-v2b`）与阶段 4–6 验收报告均位于被忽略的 `artifacts/rag/v031-tht/`；前序 `artifacts/rag/v029/pair`（只读锁定双库）、`v030`、`v030-standard` 均原样保留。后续请由 Codex 独立复审提交链、边界门禁与线上许可/容量前置条件。

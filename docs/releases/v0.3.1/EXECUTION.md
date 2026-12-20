@@ -101,3 +101,61 @@
   - `npm --prefix web run verify` → `31 test files, 213 passed`，`typecheck`、`vite build`、`audit:release` 全 0 违例。
   - `uv run --locked --group onnx pytest tests/test_knowledge.py tests/test_dataset_contract.py tests/rag/test_entry_images.py tests/rag/ingest/test_tht_*.py -q` → `43 passed, 2 skipped`。
   - `$env:ELDEN_RAG_BENCHMARK_ROOT='artifacts/rag/v029/pair'; uv run --locked --group onnx python scripts/verify_tht_integration.py --release-dir artifacts/rag/v031-tht/release-v1b --output artifacts/rag/v031-tht/stage5-verify/integration-report.json` → `status=passed`。
+  - 本地提交：`f3d4331`（及阶段 6 评测口径精修 `d55aeed`）。
+
+## 阶段 6：旧双库回归、四轮性能基准、换版回退与全量验收（已完成）
+
+全部评测与回放在干净提交树（`f3d4331` / `d55aeed`）及锁定双库基线 `ELDEN_RAG_BENCHMARK_ROOT='artifacts/rag/v029/pair'`、单线程 BLAS/OMP（`OPENBLAS_NUM_THREADS=1; OMP_NUM_THREADS=1; MKL_NUM_THREADS=1; PYTHONUTF8=1`）下独立执行，私有产物全部留存于 `artifacts/rag/v031-tht/stage6/`。
+
+### 1. 旧双库质量零漂移回放（879 项零差异）
+- **570 项锁定检索回放**：`compare_search_responses.py artifacts/rag/v031-tht/stage6/final-prepared --reference artifacts/rag/v030/prepared` → **`570 responses`，0 业务差异**。
+- **309 项扩展双语目录回放**：`regress_catalog.py artifacts/rag/v031-tht/stage6/final-indexed --reference artifacts/rag/v030/indexed` → **`309 responses 0.3.0`，0 业务差异**。
+
+### 2. 重回巅峰独立验收题集（`evals/v0.3.1/tht-standard.json`，与锁定旧双库评测集严格隔离）
+- 共 **30 题**（26 正题涵盖 Mod 新增武器/护符/法术/战灰/战技、复用 ID 替换、拆分改名、繁中别名、已审核继承英文名、间接修改护符、武士职业；4 负例涵盖虚构名称与随机模式污染词）。
+- 实测结果（在 `release-v1b` 与 `release-v2b` 三轮挂载中完全复现）：
+  - 正题通过率：**26 / 26（100%）**，首位命中 **23 / 26（88.5%）**；其余 3 题均命中第 2 位且均为真实同名并存实体（梅琳娜 NPC vs 骨灰、神皮双人组 Boss vs 骨灰、盛兮卡利亚战灰 vs 战技）。
+  - 拒识负例通过率：**4 / 4（100%，强命中 0）**。
+
+### 3. 双库 vs 真实三库四轮交替性能基准（`artifacts/rag/v031-tht/stage6/bench-3ds/summary.json`）
+四轮独立进程交替 `(2,3), (3,2), (2,3), (3,2)`，三库挂载真实 `release-v1b`（4,490 主实体、ONNX 向量库、14 张原生 WebP 图包，共享已校验 `OnnxEmbeddingAdapter`）：
+
+| 指标 | 2 库基线（4 轮） | 真实 3 库（4 轮） | 增量 / 结论 |
+|---|---:|---:|---|
+| 启动时间 P50 / P95 (ms) | `26,907.9 / 28,177.9` | `27,545.9 / 30,917.9` | P50 `+638 ms` |
+| 就绪工作集 (MiB) | `606.1–606.3` | `658.5–659.5` | `+53.2 MiB` |
+| 进程峰值工作集最大 (MiB) | `792.7` | `882.8` | **`+90.1 MiB`** |
+| 结束工作集 (MiB) | `770.6–772.2` | `860.5–862.4` | `+90.2 MiB` |
+| 缺页增量范围 | `691,562–692,192` | `829,732–830,450` | `+138k` |
+| 串行 1 线程 P50 / P95 (`eldenring`, ms) | `38.9 / 1,120.2` | `40.4 / 1,115.3` | 零退化 |
+| 串行 1 线程 P50 / P95 (`convergence`, ms) | `43.4 / 1,308.2` | `40.9 / 1,342.7` | 零退化 |
+| 串行 1 线程 P50 / P95 (`the-hollow-throne`, ms) | — | **`29.8 / 40.8`** | 稳定低延迟 |
+| 并发 2 线程 P50 / P95 (`eldenring`, ms) | `104.1 / 1,815.6` | `77.3 / 1,603.8` | 稳定 |
+| 并发 2 线程 P50 / P95 (`convergence`, ms) | `119.0 / 2,975.0` | `73.9 / 2,848.8` | 稳定 |
+| 并发 2 线程 P50 / P95 (`the-hollow-throne`, ms) | — | **`18.3 / 283.1`** | 稳定 |
+| 旧双库响应指纹一致性 | 4/4 一致 | 4/4 与双库逐字一致 | **0 漂移、0 串库、0 降级** |
+
+> **1200 MiB Linux 容器容量评估说明**：对照 [SERVER-CAPACITY.md](../../project/SERVER-CAPACITY.md) 的线上硬限制（**1200 MiB 容器内存限制 / 848 MiB Swap**），本机 Windows 观测到增加真实第三库后峰值工作集仅增 `+90.1 MiB`（`792.7 → 882.8 MiB`）。但 **Windows 工作集与缺页计数不能直接等价于 Linux cgroup RSS/PSS 容量承诺**；任何线上部署前，仍须在目标 Linux 容器内以 1200 MiB 限制实测三库冷启动与并发压测内存峰值。
+
+### 4. 五步独立换版、恢复与撤出回退演练（`artifacts/rag/v031-tht/stage6/migration-v3/migration.json`）
+构建第二份独立候选 `release-v2b`（`tht-1.17.1-2026.09.28-r2/regulation-11711000`，`rag_build_id = p1-9ca56d8ce1509ad3`，`detail_build_id = p5-48844e3fb184faa2`，`asset_version = ei-5b1bc155c7f9d72b`），执行完整五步状态机：
+1. `base_2ds`（旧双库）→ 记录原版与法魂基线指纹；
+2. `mount_v1`（挂载 `release-v1b`）→ 三库就绪、目录 `4,490`、30 题全过、14 图直出；
+3. `replace_v2`（独立换版至 `release-v2b`）→ 构建 ID 与版本明确切换、30 题全过、14 图直出；
+4. `restore_v1`（恢复至 `release-v1b`）→ 精确回到 `p1-4e2372d30139eb0d`；
+5. `rollback_2ds`（撤出第三库回退双库）→ `/datasets/the-hollow-throne/v1/health` 返回 `404`。
+- **关键不变量**：五轮全程旧双库响应指纹逐字不变；同编号冲突实测验证 `er:weapon:3120000` 在原版返回 `404`、法魂返回「独眼巨人之剑」、重回巅峰返回「风暴王剑」，独有 ID `er:accessory:1500` 与 `er:goods:2007015` 在原版和法魂均返回 `404`。
+
+### 5. 全量自动化测试对照
+- **后端全量 pytest**（`artifacts/rag/v031-tht/stage6/acceptance.xml` vs 基线 `artifacts/rag/v030-standard/acceptance.xml`，由 `scripts/compare_junit_xml.py` 逐用例核对输出 `junit-diff.json`）：
+  - 基线 v0.3.0：`1111 passed, 43 failed, 18 errors, 5 skipped`（共 1,177 项，含 61 项旧 P1/P9 缺件）。
+  - 当前 v0.3.1：**`1125 passed (+14 新增全绿), 43 failed, 18 errors, 5 skipped`**（共 1,191 项）；**`regressions = 0`、`new_failures = 0`、`missing = 0`**，61 项失败/错误与既有 P1/P9 缺件 100% 一致。
+- **前端全套检查**：`npm --prefix web run verify` → `31 test files, 213 passed`，`tsc --noEmit`、`vite build`、`audit:release`（0 违例）全绿。
+
+### 6. 本地 Git 提交与未测/后续项
+- 本版保留全部 v0.3.0 既有提交（基线 `920ccd9`），新增阶段提交：`6b52a13`（阶段 1）→ `019a2ba`（阶段 2）→ `0a141ce`（阶段 3）→ `d50d52a`（阶段 4）→ `f3d4331`（阶段 5）→ `d55aeed`（阶段 6 评测口径精修）→ 阶段 6 收尾文档提交。
+- **未测项与上线前置条件**：
+  1. 尚未在目标 Linux 容器（1200 MiB 硬限制 / 848 MiB Swap）实测三库线上负载内存与冷启动；
+  2. 重回巅峰 Mod 作者声明“仅用于学习交流，不作商业用途”，且未提供英文覆盖包与原版 `00_solo` 图集，当前所有产物均仅限本地离线验收，未推送、未打标签、未部署、未切换默认指针；
+  3. EMEVD/TalkESD 事件脚本与人物关系暂未结构化导入（延续既有边界）；
+  4. **后续功能待办**：在未来版本中新增“Mod 专属特性 / Mod 机制”独立筛选或说明模块（如重回巅峰的赐福万能商人 `omnipotent_merchant`，原始 2,303 条数据已保留在 `standard.sqlite3` 中随时可用）。

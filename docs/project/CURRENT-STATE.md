@@ -1,8 +1,8 @@
 # 当前项目状态
 
-**2026-12-20 本地 v0.3.0，未发布。** 见[标准库、支线和大样例验收](../archive/releases/v0.3.0/STANDARD.md)与[初次多库验证](../archive/releases/v0.3.0/EXECUTION.md)。真实第三库尚未接入。
+**2026-12-20 本地已完成 v0.3.1 重回巅峰标准模式六阶段接入与验收，未发布、未推送。** 见 [v0.3.1 执行与验收报告](../releases/v0.3.1/EXECUTION.md)、[v0.3.1 输入审计](../releases/v0.3.1/AUDIT.md)，以及前序 [v0.3.0 标准库验收](../archive/releases/v0.3.0/STANDARD.md) 与 [初次多库验证](../archive/releases/v0.3.0/EXECUTION.md)。
 
-v0.2.11 的 [本地交付记录](../archive/releases/v0.2.11/EXECUTION.md)与[检索指标](../METRICS.md)已生成。879 次回放与 v0.2.10 一致。旧 P1、P9 缺件仍阻塞 61 项后端测试。后续见[交接清单](../HANDOFF.md)。
+v0.3.1 在保持旧双库（原版 + 法魂）570 + 309 = 879 项回放零业务差异的前提下，完成真实第三库 `the-hollow-throne`（4,490 主实体、独立 ONNX 向量、14 张原生高清 WebP 图包、统一五档 Mod 差异筛选、赐福万能商人过滤）隔离挂载、五步换版回退演练及四轮双库 vs 三库性能基准（Windows 峰值 `792.7 → 882.8 MiB`，`+90.1 MiB`）。后端全量 1,125 通过（0 回归，旧 P1/P9 缺件仍阻塞 61 项）；前端 213 项全绿。后续见[交接清单](../HANDOFF.md)。
 
 ## 生产交付记录
 
