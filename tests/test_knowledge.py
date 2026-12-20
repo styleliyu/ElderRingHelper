@@ -156,3 +156,28 @@ def test_unbound_draft_rolls_back(tmp_path):
     with create_store(tmp_path / "complete") as db:
         pub = Writer(db, spec).bind("a"*64, "b"*64)
         assert pub.identity == spec.identity
+
+
+def test_queries_do_not_mix_configurations_or_acquisition_routes(tmp_path):
+    from elden_rag.storage.knowledge_queries import Bound, configurations, routes
+
+    with create_store(tmp_path / "db") as db:
+        w = writer(db)
+        bundle = w.evidence([{"source": "proof"}])
+        for level, damage, weight in [(0, 10, 2), (1, 20, 5)]:
+            db.execute("INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (w.key, "one", "1", "shared", None, "fire", level, str(level), weight, None, None, bundle))
+            db.execute("INSERT INTO measurements VALUES(?,?,?,?,?,?)",
+                       (w.key, str(level), "damage_types", "fire", damage, "attack_points"))
+        bound = Bound("damage_types", "fire", "attack_points", ">", 15)
+        assert not configurations(db, w.key, "shared", (bound,), version="1", max_weight=2)
+        assert configurations(db, w.key, "shared", (bound,), version="1", max_weight=5) == [("one", "1")]
+        for route, amount in [("shop-a", 100), ("shop-b", 10)]:
+            db.execute("INSERT INTO routes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (w.key, route, "one", "merchant", None, None, None, None, None, route, None, route, "[]", "test", bundle))
+            db.execute("INSERT INTO conditions(release,route,kind,position,quantity,currency) VALUES(?,?,?,?,?,?)",
+                       (w.key, route, "requirements", 0, amount, "runes"))
+        db.execute("INSERT INTO conditions(release,route,kind,position,entity) VALUES(?,?,?,?,?)",
+                   (w.key, "shop-a", "prerequisites", 0, "two"))
+        assert not routes(db, w.key, "one", method="merchant", prerequisites=("two",), price=("runes", 10))
+        assert routes(db, w.key, "one", method="merchant", prerequisites=("two",), price=("runes", 100)) == ["shop-a"]
