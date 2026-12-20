@@ -17,24 +17,24 @@ describe("v0.2.4 search filters, class category, and Mod diff controls", () => {
     expect(serialized.get("mod_diff")).toBe("changed");
   });
 
-  it("shows '只看 Mod 新增／改动' only on Convergence and syncs form state", () => {
+  it("shows unified five-tier Mod diff filter on Convergence and syncs form state", () => {
     const baseState = parseSearchState(new URLSearchParams());
     const vanillaForm = createSearchForm(baseState, "eldenring");
-    expect(vanillaForm.querySelector('[name="mod_diff_changed"]')).toBeNull();
+    expect(vanillaForm.querySelector('[name="mod_diff"]')).toBeNull();
     expect(vanillaForm.querySelector('[name="category"][value="classes"]')).not.toBeNull();
 
     const modForm = createSearchForm(
       parseSearchState(new URLSearchParams("mod_diff=changed")),
       "convergence",
     );
-    const checkbox = modForm.querySelector<HTMLInputElement>('[name="mod_diff_changed"]');
-    expect(checkbox).not.toBeNull();
-    expect(checkbox!.checked).toBe(true);
+    const select = modForm.querySelector<HTMLSelectElement>('[name="mod_diff"]');
+    expect(select).not.toBeNull();
+    expect(select!.value).toBe("changed");
     expect(stateFromForm(modForm).catalogFilters?.mod_diff).toBe("changed");
-    expect(modForm.querySelector(".selected-filters")?.textContent).toContain("只看 Mod 新增／改动");
+    expect(modForm.querySelector(".selected-filters")?.textContent).toContain("仅新增及修改");
 
-    checkbox!.checked = false;
-    checkbox!.dispatchEvent(new Event("change", { bubbles: true }));
+    select!.value = "all";
+    select!.dispatchEvent(new Event("change", { bubbles: true }));
     expect(stateFromForm(modForm).catalogFilters?.mod_diff).toBeUndefined();
   });
 

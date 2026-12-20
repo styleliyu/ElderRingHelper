@@ -778,9 +778,12 @@ class DatasetDiffItem(DetailModel):
     ] = "other"
 
 
+DatasetId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")]
+
+
 class DatasetDiffData(DetailModel):
-    dataset_id: Literal["eldenring", "convergence"]
-    paired_dataset_id: Literal["eldenring", "convergence"]
+    dataset_id: DatasetId
+    paired_dataset_id: DatasetId
     paired_entity_id: str | None = None
     paired_name_zh: str | None = None
     paired_name_en: str | None = None
@@ -823,7 +826,7 @@ class ClassArmorSetGroup(DetailModel):
 
 
 class StartingClassData(DetailModel):
-    dataset_id: Literal["eldenring", "convergence"]
+    dataset_id: DatasetId
     level: int = Field(ge=1)
     stats: dict[str, int]
     primary_stats: tuple[str, ...] = ()

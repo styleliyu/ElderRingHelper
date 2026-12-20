@@ -98,15 +98,25 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
   const heading = node("div", "filter-heading"); heading.append(node("h2", "", t("筛选词条", "Filters")));
   const close = node("button", "button button--quiet filter-close", t("完成", "Done")); close.type = "button"; heading.append(close);
   const scopeLabel = node("label", "field"); scopeLabel.append(node("span", "field__label", t("内容范围", "Scope")), select("content_scope", { all: t("本体 + DLC", "Base + DLC"), base: t("仅本体", "Base Game Only"), dlc: t("仅 DLC", "DLC Only") }, state.contentScope, t("内容范围", "Scope")));
-  let modDiffInput: HTMLInputElement | null = null;
+  let modDiffSelect: HTMLSelectElement | null = null;
   let modDiffField: HTMLLabelElement | null = null;
-  if (datasetId === "convergence") {
-    modDiffField = node("label", "check-field mod-diff-filter");
-    modDiffInput = node("input");
-    modDiffInput.type = "checkbox";
-    modDiffInput.name = "mod_diff_changed";
-    modDiffInput.checked = state.catalogFilters?.mod_diff === "changed";
-    modDiffField.append(modDiffInput, node("span", "", t("只看 Mod 新增／改动", "Mod Added / Changed Only")));
+  if (datasetId !== "eldenring") {
+    modDiffField = node("label", "field mod-diff-filter");
+    modDiffSelect = select(
+      "mod_diff",
+      {
+        all: t("全部词条", "All Entries"),
+        changed: t("仅新增及修改", "Added & Modified"),
+        added: t("仅 Mod 新增", "Mod Added Only"),
+        modified: t("仅 Mod 修改", "Mod Modified Only"),
+        unchanged: t("仅确认沿用", "Confirmed Unchanged"),
+      },
+      state.catalogFilters?.mod_diff && ["changed", "added", "modified", "unchanged"].includes(state.catalogFilters.mod_diff)
+        ? state.catalogFilters.mod_diff
+        : "all",
+      t("与原版差异", "Diff vs. Base Game"),
+    );
+    modDiffField.append(node("span", "field__label", t("与原版差异", "Diff vs. Base Game")), modDiffSelect);
   }
   const categories = node("fieldset", "filter-fieldset category-fieldset"); categories.append(node("legend", "", t("分类", "Category")));
   const grid = node("div", "category-grid");
@@ -151,9 +161,9 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
       chip.onclick = () => { scope.value = 'all'; scope.dispatchEvent(new Event('change', { bubbles: true })); };
       selected.append(chip);
     }
-    if (modDiffInput?.checked) {
-      const chip = node("button", "filter-chip", `${t("只看 Mod 新增／改动", "Mod Added / Changed Only")} ×`); chip.type = "button";
-      chip.onclick = () => { modDiffInput!.checked = false; modDiffInput!.dispatchEvent(new Event("change", { bubbles: true })); };
+    if (modDiffSelect && modDiffSelect.value !== "all") {
+      const chip = node("button", "filter-chip", `${modDiffSelect.selectedOptions[0]?.textContent ?? modDiffSelect.value} ×`); chip.type = "button";
+      chip.onclick = () => { modDiffSelect!.value = "all"; modDiffSelect!.dispatchEvent(new Event("change", { bubbles: true })); };
       selected.append(chip);
     }
     if (allInput.checked) {

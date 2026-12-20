@@ -26,10 +26,12 @@ _SITE_NAME_EN = "Lands Between Compendium · Elden Ring Knowledge Base"
 _DATASET_LABELS = {
     "eldenring": "游戏原版",
     "convergence": "法魂 Mod（The Convergence）",
+    "the-hollow-throne": "重回巅峰 Mod（The Hollow Throne）",
 }
 _DATASET_LABELS_EN = {
     "eldenring": "Base Game",
     "convergence": "The Convergence Mod",
+    "the-hollow-throne": "The Hollow Throne Mod",
 }
 _TYPE_LABELS_EN = {
     "weapon": "Weapon",

@@ -270,7 +270,8 @@ class ReadOnlyRepository:
         identity = str((entity or {}).get('identity_id') or '')
         if self.public_only or not identity.startswith('er:identity:entry:') or not entity.get('identity_primary'):
             return (entity_id,)
-        if identity.startswith(('er:identity:entry:convergence:weapon:', 'er:identity:entry:convergence:npc:')):
+        parts = identity.split(":")
+        if len(parts) >= 6 and parts[3] != "eldenring" and parts[4] in ("weapon", "npc"):
             # The article groups navigation, while stats, acquisitions and
             # active skills must describe only the selected affinity record.
             return (entity_id,)

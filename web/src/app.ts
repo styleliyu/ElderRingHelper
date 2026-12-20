@@ -266,8 +266,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     if (skipLinkEl) skipLinkEl.textContent = t("跳到主要内容", "Skip to main content");
     document.title = route.kind === "search"
       ? t(
-        "交界地手记 · 艾尔登法环原版与法魂 Mod 中文资料库",
-        "Lands Between Compendium · Elden Ring & Convergence Mod",
+        "交界地手记 · 艾尔登法环与 Mod 中文资料库",
+        "Lands Between Compendium · Elden Ring & Mod Knowledge Base",
       )
       : t(
         `${routeTitle(route)} · 交界地手记`,
@@ -521,7 +521,18 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     if (value === "eldenring") query.delete("dataset"); else query.set("dataset", value);
     const suffix = query.size ? `?${query}` : "";
     const origin = route.kind === "entry" ? history.state?.p10EntryDataset ?? api.datasetId ?? "eldenring" : undefined;
-    const hash = route.kind === "compare" ? compareHash(selections.get(value) ?? []) : location.hash;
+    let hash = route.kind === "compare" ? compareHash(selections.get(value) ?? []) : location.hash;
+    if (route.kind === "search") {
+      const params = new URLSearchParams(route.query);
+      if (value === "eldenring") {
+        params.delete("mod_diff");
+      } else if (!params.get("q")?.trim() && !params.has("mod_diff")) {
+        // Switching into a Mod browse view defaults to Added & Modified so base-game duplicates stay out of the way.
+        params.set("mod_diff", "changed");
+      }
+      const nextQuery = params.toString();
+      hash = nextQuery ? `#/search?${nextQuery}` : "#/search";
+    }
     history.pushState({ p10Navigation: ++navigationId, ...(origin ? { p10EntryDataset: origin } : {}) }, "", `${location.pathname}${suffix}${hash}`);
     render();
   }

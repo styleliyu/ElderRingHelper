@@ -65,6 +65,16 @@
   --color-line-strong: rgb(82 196 160 / 0.34);
 }
 
+/* The Hollow Throne Mod dataset accent identity (Dark) */
+.app-shell[data-dataset="the-hollow-throne"] {
+  --color-accent: #d97c62;
+  --color-accent-strong: #f0a38b;
+  --color-accent-soft: rgb(217 124 98 / 0.14);
+  --color-accent-glow: rgb(217 124 98 / 0.25);
+  --color-line: rgb(217 124 98 / 0.18);
+  --color-line-strong: rgb(217 124 98 / 0.36);
+}
+
 /* Light theme (Warm Parchment) */
 :root[data-theme="light"] {
   color-scheme: light;
@@ -101,6 +111,15 @@
   --color-accent-glow: rgb(28 124 94 / 0.18);
   --color-line: rgb(28 124 94 / 0.18);
   --color-line-strong: rgb(28 124 94 / 0.34);
+}
+
+:root[data-theme="light"] .app-shell[data-dataset="the-hollow-throne"] {
+  --color-accent: #a8442a;
+  --color-accent-strong: #85311c;
+  --color-accent-soft: rgb(168 68 42 / 0.10);
+  --color-accent-glow: rgb(168 68 42 / 0.18);
+  --color-line: rgb(168 68 42 / 0.18);
+  --color-line-strong: rgb(168 68 42 / 0.34);
 }
 
 :root[data-text-size="large"] { font-size: 19px; }

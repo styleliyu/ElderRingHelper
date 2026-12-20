@@ -76,3 +76,28 @@
   - `uv run --locked --group onnx pytest tests/rag/ingest/test_tht_audit.py tests/rag/ingest/test_tht_adapter.py tests/rag/ingest/test_tht_diff.py tests/rag/ingest/test_tht_special_checks.py tests/rag/test_entry_images.py -q` → `20 passed, 2 skipped`。
   - `uv run --locked --group onnx python scripts/verify_tht_special_checks.py` → `check_a/b/c/d = true`。
   - `uv run --locked --group onnx python -m compileall -q src tests/rag scripts/verify_tht_special_checks.py` → 0 错误。
+  - 本地提交：`d50d52a`。
+
+## 阶段 5：第三库独立构建、隔离接入与前端多 Mod 适配（已完成）
+
+- **产品拍板与架构落地**：
+  1. **多 Mod 统一五档差异筛选与切库默认去重**：所有叠加 Mod（`convergence`、`the-hollow-throne` 及后续 Mod）前端统一采用五档差异下拉筛选（全部词条 / 仅新增及修改 / 仅 Mod 新增 / 仅 Mod 修改 / 仅确认沿用原版）；在搜索浏览页切入任意 Mod 时默认自动聚焦 `mod_diff=changed`（优先呈现 Mod 新增与修改，切回原版自动清除 `mod_diff`），同时底层库完整保留全量词条以支撑任意词条搜索与五档核查。
+  2. **14 张 Mod 原生高清图标独立打包**：离线借助 `uv run --with pillow`（不改动 `pyproject.toml`/`uv.lock` 运行依赖）将重回巅峰自带的 14 张 `1024×1024 BC7 DDS` 无损解码并生成 `160px` 缩略图与 `1024px` 详情图 WebP，按 `EntryImageStore` 契约写入独立 `images/` 目录并双向绑定 `rag_build_id` 与 `detail_build_ids`（覆盖 94 个新增/替换实体）；其余沿用原版图标的词条安全返回 `image: null`，绝不跨库借用原版图集。
+  3. **赐福万能商人过滤**：标准知识库 `standard.sqlite3` 保留原始 `method="omnipotent_merchant"`（2,303 条）供审计反查；运行库 `acquisitions` 彻底过滤赐福万能商人，常规获取仅保留常规商店、龙飨兑换、追忆兑换、战灰复制、地图拾取、敌人掉落、制作配方与初始装备，留待后续版本单独做“Mod 专属特性/机制”筛选。
+- **交付代码与测试**：
+  - 后端多数据集通用化（保持旧双库零漂移）：`src/elden_rag/domain/entry_detail.py`（放宽 `DatasetDiffData`/`StartingClassData` 数据集 ID 约束）、`src/elden_rag/interfaces/api.py`（`dataset_id != "eldenring"` 透出 `equipment_hint` 与 `mod_diff`）、`src/elden_rag/storage/repository.py`、`src/elden_rag/application/catalog.py`、`src/elden_rag/application/entry_detail_service.py`、`src/elden_rag/application/search_service.py`（泛化 `er:identity:entry:<mod>:(weapon|goods|npc):` 武器质变与骨灰强化折叠）、`src/elden_rag/interfaces/seo_pages.py`（补充重回巅峰标签）。
+  - 前端多 Mod 与五档筛选：`web/src/i18n.ts`、`web/src/styles.css`（重回巅峰专属深/浅色强调色）、`web/src/app.ts`（切进 Mod 默认聚焦 `mod_diff=changed`、切回原版清理）、`web/src/search/filters.ts`、`web/src/search/catalog.ts`、`web/src/entry-detail/page.ts`、`web/src/entry-detail/registry.ts`（动态差异表表头、`tht-` 版本号格式化、补齐龙飨兑换/战灰复制/地图拾取中英文标签）、更新 `web/src/search/v024.test.ts` 并新增 `web/src/search/v031.test.ts`。
+  - 投影构建与离线图包：`src/elden_rag/ingest/tht_projection.py`（含长度分桶多进程并行 ONNX 向量构建、主实体唯一 `mod_diff` facet 防冲突、武器 `weapon_type` 数值码与 `infusion_enabled` 投影、防具 `$.slots` 映射、`flag_gated` 配方解锁状态规范化）、`scripts/build_tht_dataset.py`（真实 `Writer.bind` 绑定 `standard.sqlite3` 与 `publication.json`，内置随机模式哈希拦截）、`scripts/prepare_tht_images.py`、`scripts/verify_tht_integration.py`、`tests/rag/ingest/test_tht_projection.py`。
+  - 阶段 6 独立评测资产与工具预置：`evals/v0.3.1/tht-standard.json`、`scripts/benchmark_tht_datasets.py`、`scripts/check_tht_migration.py`、`scripts/compare_junit_xml.py`。
+- **真实候选发布（`artifacts/rag/v031-tht/release-v1b/`）与三库隔离验收（`artifacts/rag/v031-tht/stage5-verify/integration-report.json`）**：
+  - 构建标识：`rag_build_id = p1-4e2372d30139eb0d`、`detail_build_id = p5-93e557bcab9cc81b`、`asset_version = ei-176a7c0b2463a100`；`standard.sqlite3` 已通过 `Writer.bind(rag_sha256, detail_sha256)` 真实互锁绑定并通过外键与完整性校验。
+  - 运行库规模：实体 `8,187`（主实体 `4,490`，0 墓碑）、`stats = 2,592`、`detail_records = 4,525`、`weapon_skill_relations = 10,023`、`acquisitions = 6,436`（`map_lot=5153, merchant=1151, ash_duplication=124, remembrance_exchange=5, dragon_communion_exchange=3`，`omnipotent_merchant = 0`）、`recipes = 187`、`recipe_ingredients = 458`、`drops = 3`、`enrichments = 4,389`、独立 ONNX 向量 `4,490 × 512`（8 进程长度分桶 122.9s）、14 张原生高清 WebP 图包（94 实体，2.78 MiB，`vanilla_atlas_borrowed = false`）。
+  - 三库隔离挂载核验：`/v1/datasets` 精确挂载 `eldenring` + `convergence` + `the-hollow-throne`（`scope="overlay"`, `baseline=eldenring/1.17.1`, `languages=["zh-CN","zh-Hant"]`, `capabilities={hybrid:true, catalog:true, detail:true}`）。
+  - 目录五档与组合筛选：`all=4490`、`changed=656`（精确等于 `added=45 + modified=611`）、`unchanged=2274`；直剑 `23`、防具头部槽 `222`、重量 >15 武器 `37`、分页不重叠且尾批次完整（`17` 条）。
+  - 中繁英检索与拒识：12 条探针全命中 Top-2（其中 10 条 #1，含繁中 `風暴王劍` #1、继承英文 `Longsword`/`Hand of Malenia`/`Samurai` #1、零检索降级）；虚构名强命中 `0`。
+  - 图标与跨库跳转：风暴王剑在目录/搜索/详情三端均正确返回 `/datasets/the-hollow-throne/media/entry-images/ei-176a7c0b2463a100/...webp`（`200 OK`, `image/webp`）；梅琳娜骨灰 11 级强化链 + 原生图且 `name_en=null`；长剑沿用原版图返回 `image=null` 且跳原版 `/v1/entries/er:weapon:2000000/detail` 返回 `200`。
+  - 随机模式负例与原始反查：标准适配器实测拦截 `mod/bin/randomizer/regulation.bin`（`randomizer_rejected=true`）；28 条运行详情直接反查 WitchyBND 标准模式 XML，名称与关键数值 28/28 精确一致。
+- **验证命令与结果**：
+  - `npm --prefix web run verify` → `31 test files, 213 passed`，`typecheck`、`vite build`、`audit:release` 全 0 违例。
+  - `uv run --locked --group onnx pytest tests/test_knowledge.py tests/test_dataset_contract.py tests/rag/test_entry_images.py tests/rag/ingest/test_tht_*.py -q` → `43 passed, 2 skipped`。
+  - `$env:ELDEN_RAG_BENCHMARK_ROOT='artifacts/rag/v029/pair'; uv run --locked --group onnx python scripts/verify_tht_integration.py --release-dir artifacts/rag/v031-tht/release-v1b --output artifacts/rag/v031-tht/stage5-verify/integration-report.json` → `status=passed`。

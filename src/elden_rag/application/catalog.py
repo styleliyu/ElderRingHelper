@@ -120,7 +120,9 @@ class CatalogService:
         self.equipment_hints: dict[str, dict] = {}
         self.mod_diff_statuses: dict[str, str] = {}
         for members in groups.values():
-            npc_display = str(members[0].get('identity_id') or '').startswith('er:identity:entry:convergence:npc:')
+            id_parts = str(members[0].get('identity_id') or '').split(':')
+            npc_display = (len(id_parts) >= 6 and id_parts[:3] == ['er', 'identity', 'entry']
+                           and id_parts[3] != 'eldenring' and id_parts[4] == 'npc')
             e = min(members, key=lambda row: ((not row.get('identity_primary'), row['entity_id']) if npc_display else
                                             (row['entity_type'] != 'character', not row.get('identity_primary'), row['entity_id'])))
             self.member_ids[e['entity_id']] = tuple(row['entity_id'] for row in members)
@@ -177,7 +179,9 @@ class CatalogService:
             eid = row['entity_id']
             if eid not in ids or row.get('context') not in ('shared', 'pve'):
                 return
-            if (str(by_id[eid].get('identity_id') or '').startswith('er:identity:entry:convergence:weapon:')
+            w_parts = str(by_id[eid].get('identity_id') or '').split(':')
+            if (len(w_parts) >= 6 and w_parts[:3] == ['er', 'identity', 'entry']
+                    and w_parts[3] != 'eldenring' and w_parts[4] == 'weapon'
                     and canonical_ids[eid] != eid):
                 return
             if row.get('affinity') not in (None, 'standard') or row.get('upgrade_level') not in (None, 0):

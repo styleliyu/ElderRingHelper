@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "dataset_id": "the-hollow-throne",
+  "description": "Independent v0.3.1 evaluation queries for The Hollow Throne (standard mode). Kept strictly separate from locked vanilla/convergence baselines.",
+  "positive_queries": [
+    {"id": "tht-q01", "category": "mod_added_weapon", "query": "风暴王剑", "expected_entity_id": "er:weapon:3120000", "max_rank": 1},
+    {"id": "tht-q02", "category": "mod_added_talisman", "query": "化身护符", "expected_entity_id": "er:accessory:1500", "max_rank": 1},
+    {"id": "tht-q03", "category": "mod_added_spell", "query": "贝勒的灾暴", "expected_entity_id": "er:goods:2007015", "max_rank": 1},
+    {"id": "tht-q04", "category": "mod_added_ash", "query": "战灰：死亡一闪", "expected_entity_id": "er:gem:12600", "max_rank": 1},
+    {"id": "tht-q05", "category": "mod_added_ash", "query": "战灰：癫火侵袭", "expected_entity_id": "er:gem:12700", "max_rank": 1},
+    {"id": "tht-q06", "category": "mod_added_ash", "query": "战灰：白金射击", "expected_entity_id": "er:gem:40700", "max_rank": 1},
+    {"id": "tht-q07", "category": "reused_id_spirit", "query": "梅琳娜", "expected_entity_id": "er:goods:232000", "max_rank": 2},
+    {"id": "tht-q08", "category": "reused_id_spirit", "query": "等身菈妮", "expected_entity_id": "er:goods:219000", "max_rank": 1},
+    {"id": "tht-q09", "category": "reused_id_spirit", "query": "“半狼”布莱泽的骨灰", "expected_entity_id": "er:goods:220000", "max_rank": 1},
+    {"id": "tht-q10", "category": "reused_id_spirit", "query": "神皮双人组", "expected_entity_id": "er:goods:229000", "max_rank": 1},
+    {"id": "tht-q11", "category": "reused_id_item", "query": "原初卢恩", "expected_entity_id": "er:goods:2990", "max_rank": 1},
+    {"id": "tht-q12", "category": "split_skill", "query": "盛兮卡利亚", "expected_entity_id": "er:skill:118", "max_rank": 2},
+    {"id": "tht-q13", "category": "split_skill", "query": "罗蕾塔的斩击", "expected_entity_id": "er:skill:1165", "max_rank": 2},
+    {"id": "tht-q14", "category": "reused_id_ash", "query": "战灰：准备攻击", "expected_entity_id": "er:gem:10700", "max_rank": 1},
+    {"id": "tht-q15", "category": "reused_id_ash", "query": "战灰：威乎卡利亚", "expected_entity_id": "er:gem:21900", "max_rank": 1},
+    {"id": "tht-q16", "category": "traditional_alias", "query": "風暴王劍", "expected_entity_id": "er:weapon:3120000", "max_rank": 1},
+    {"id": "tht-q17", "category": "traditional_alias", "query": "化身護符", "expected_entity_id": "er:accessory:1500", "max_rank": 1},
+    {"id": "tht-q18", "category": "traditional_alias", "query": "貝勒的災暴", "expected_entity_id": "er:goods:2007015", "max_rank": 1},
+    {"id": "tht-q19", "category": "inherited_en", "query": "Longsword", "expected_entity_id": "er:weapon:2000000", "max_rank": 2},
+    {"id": "tht-q20", "category": "inherited_en", "query": "Hand of Malenia", "expected_entity_id": "er:weapon:9020000", "max_rank": 1},
+    {"id": "tht-q21", "category": "inherited_en", "query": "Claymore", "expected_entity_id": "er:weapon:3180000", "max_rank": 2},
+    {"id": "tht-q22", "category": "inherited_en", "query": "Samurai", "expected_entity_id": "er:class:3007", "max_rank": 2},
+    {"id": "tht-q23", "category": "indirect_modified_talisman", "query": "诺克史黛拉之月", "expected_entity_id": "er:accessory:1140", "max_rank": 1},
+    {"id": "tht-q24", "category": "indirect_modified_talisman", "query": "魔力对蝎", "expected_entity_id": "er:accessory:2000", "max_rank": 1},
+    {"id": "tht-q25", "category": "modified_class", "query": "武士", "expected_entity_id": "er:class:3007", "max_rank": 3},
+    {"id": "tht-q26", "category": "mod_skill", "query": "迅雷疾风", "expected_entity_id": "er:skill:1214", "max_rank": 1}
+  ],
+  "negative_queries": [
+    {"id": "tht-neg01", "category": "fabricated_entity", "query": "虚空量子光剑99999"},
+    {"id": "tht-neg02", "category": "randomizer_exclusion", "query": "随机模式敌人区域加成999"},
+    {"id": "tht-neg03", "category": "fabricated_spell", "query": "不存在的神秘星辰禁忌法术XYZ"},
+    {"id": "tht-neg04", "category": "randomizer_exclusion", "query": "randomizer_seed_override_7000"}
+  ]
+}

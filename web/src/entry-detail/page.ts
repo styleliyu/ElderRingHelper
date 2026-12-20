@@ -9,6 +9,7 @@ import { entryHash } from "../router";
 import { entryPicture } from "../components/entry-image";
 import {
   AFFINITY_ZH_TO_EN,
+  datasetDisplayLabel,
   displayEntryNames,
   ENTITY_TYPE_LABELS_EN,
   getLocale,
@@ -119,12 +120,17 @@ function renderResponse(
   const pairedDatasetId = typeof diffData?.paired_dataset_id === "string" && diffData.paired_dataset_id ? diffData.paired_dataset_id : null;
   const modDiffStatus = typeof diffData?.status === "string" ? diffData.status : null;
   if (pairedEntityId && pairedDatasetId) {
+    const jumpLabel = pairedDatasetId === "eldenring"
+      ? t("查看原版对应词条 ↗", "View Base Game Entry ↗")
+      : pairedDatasetId === "convergence"
+        ? t("查看法魂版本 ↗", "View Convergence Mod ↗")
+        : isEn()
+          ? `View ${datasetDisplayLabel(pairedDatasetId)} ↗`
+          : `查看${datasetDisplayLabel(pairedDatasetId)} ↗`;
     const jump = element(
       "a",
       "button button--quiet dataset-jump-link",
-      pairedDatasetId === "eldenring"
-        ? t("查看原版对应词条 ↗", "View Base Game Entry ↗")
-        : t("查看法魂版本 ↗", "View Convergence Mod ↗"),
+      jumpLabel,
     );
     jump.href = crossDatasetEntryHref(pairedDatasetId, pairedEntityId);
     navBar.append(jump);
@@ -134,8 +140,8 @@ function renderResponse(
   const kindLabel = isEn()
     ? (ENTITY_TYPE_LABELS_EN[entry.detail_kind] ?? ENTITY_TYPE_LABELS_EN[entry.entity_type] ?? "Entry")
     : (TYPE_LABELS[entry.detail_kind] ?? TYPE_LABELS[entry.entity_type] ?? "词条");
-  const datasetBadgeLabel = datasetId === "convergence"
-    ? t("法魂 Mod", "Convergence Mod")
+  const datasetBadgeLabel = datasetId !== "eldenring"
+    ? datasetDisplayLabel(datasetId)
     : entry.is_dlc
       ? t("黄金树幽影", "Shadow of the Erdtree")
       : entry.is_dlc === false
@@ -145,7 +151,7 @@ function renderResponse(
     element("span", "detail-tag detail-tag--kind", kindLabel),
     element("span", "detail-tag detail-tag--dataset", datasetBadgeLabel),
   );
-  if (datasetId === "convergence" && modDiffStatus && MOD_DIFF_BADGE_LABELS[modDiffStatus]) {
+  if (datasetId !== "eldenring" && modDiffStatus && MOD_DIFF_BADGE_LABELS[modDiffStatus]) {
     const diffLabel = isEn() ? (MOD_DIFF_BADGE_LABELS_EN[modDiffStatus] ?? MOD_DIFF_BADGE_LABELS[modDiffStatus]) : MOD_DIFF_BADGE_LABELS[modDiffStatus];
     badges.append(element("span", `detail-tag detail-tag--mod-diff mod-diff-badge--${modDiffStatus}`, diffLabel));
   }

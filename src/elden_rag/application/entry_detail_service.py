@@ -596,7 +596,14 @@ class EntryDetailService:
 
     def _weapon_affinities(self, entity: Mapping[str, Any]) -> WeaponAffinities | None:
         identity = str(entity.get("identity_id") or "")
-        if self.is_public_profile or not identity.startswith("er:identity:entry:convergence:weapon:"):
+        parts = identity.split(":")
+        is_mod_weapon = (
+            len(parts) >= 6
+            and parts[:3] == ["er", "identity", "entry"]
+            and parts[3] != "eldenring"
+            and parts[4] == "weapon"
+        )
+        if self.is_public_profile or not is_mod_weapon:
             return None
         repository = self.search_service.repository
         members = repository.get_entities_many(repository.identity_member_ids(str(entity["entity_id"])))
@@ -633,7 +640,10 @@ class EntryDetailService:
 
     def _same_name_configurations(self, entity: Mapping[str, Any]) -> tuple[SameNameConfiguration, ...]:
         if (self.is_public_profile or entity.get("entity_type") not in {"weapon", "shield"}
-                or not any(str(ref.get("source_id", "")).startswith("convergence:") for ref in entity.get("source_refs", ()))):
+                or not any(
+                    str(ref.get("source_id", "")).startswith(("convergence:", "tht:", "the-hollow-throne:"))
+                    for ref in entity.get("source_refs", ())
+                )):
             return ()
         repository = self.search_service.repository
         reader = getattr(repository, "same_named_entity_ids", None)
@@ -659,7 +669,14 @@ class EntryDetailService:
 
     def _reinforcement_data(self, entity: Mapping[str, Any]) -> ReinforcementData | None:
         identity = str(entity.get("identity_id") or "")
-        if self.is_public_profile or entity.get("entity_type") != "spirit_ash" or not identity.startswith("er:identity:entry:convergence:goods:"):
+        parts = identity.split(":")
+        is_mod_goods = (
+            len(parts) >= 6
+            and parts[:3] == ["er", "identity", "entry"]
+            and parts[3] != "eldenring"
+            and parts[4] == "goods"
+        )
+        if self.is_public_profile or entity.get("entity_type") != "spirit_ash" or not is_mod_goods:
             return None
         repository = self.search_service.repository
         reader = getattr(repository, "identity_member_ids", None)

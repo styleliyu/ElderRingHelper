@@ -74,11 +74,13 @@ export function datasetDisplayLabel(datasetId: string, fallbackZh?: string, fall
     if (fallbackEn) return fallbackEn;
     if (datasetId === "eldenring") return "Base Game";
     if (datasetId === "convergence") return "Convergence Mod";
+    if (datasetId === "the-hollow-throne") return "The Hollow Throne Mod";
     return datasetId;
   }
   if (fallbackZh) return fallbackZh;
   if (datasetId === "eldenring") return "游戏原版";
   if (datasetId === "convergence") return "法魂 Mod";
+  if (datasetId === "the-hollow-throne") return "重回巅峰 Mod";
   return datasetId;
 }
 
@@ -234,8 +236,11 @@ export const FACET_LABELS_EN: Record<string, string> = {
   enemy_drop: "Enemy Drop",
   merchant: "Merchant",
   pickup: "Pickup",
+  map_lot: "World Pickup",
   quest_reward: "Quest Reward",
   remembrance_exchange: "Remembrance",
+  dragon_communion_exchange: "Dragon Communion",
+  ash_duplication: "Ash Duplication",
   unknown: "Other",
 };
 
@@ -333,11 +338,14 @@ export const RELATION_LABELS_EN: Record<string, string> = {
 
 export const ACQUISITION_LABELS_EN: Record<string, string> = {
   pickup: "Pickup",
+  map_lot: "World Pickup",
   chest: "Chest",
   merchant: "Merchant",
   enemy_drop: "Enemy Drop",
   boss_reward: "Boss Reward",
   remembrance_exchange: "Remembrance Exchange",
+  dragon_communion_exchange: "Dragon Communion Exchange",
+  ash_duplication: "Ash of War Duplication",
   quest_reward: "Quest Reward",
   crafting: "Crafting",
   starting_equipment: "Starting Equipment",

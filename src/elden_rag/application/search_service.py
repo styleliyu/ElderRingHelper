@@ -2094,7 +2094,13 @@ class SearchService:
         entity: Mapping[str, Any] | None = None,
     ) -> ResultView:
         candidate = group.representative
-        npc_display = str((entity or {}).get("identity_id") or "").startswith("er:identity:entry:convergence:npc:")
+        id_parts = str((entity or {}).get("identity_id") or "").split(":")
+        npc_display = (
+            len(id_parts) >= 6
+            and id_parts[:3] == ["er", "identity", "entry"]
+            and id_parts[3] != "eldenring"
+            and id_parts[4] == "npc"
+        )
         def evidence_owner(evidence_id: str) -> str:
             if npc_display:
                 row = (evidence_map or {}).get(evidence_id, {})

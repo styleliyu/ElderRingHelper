@@ -48,7 +48,8 @@ const LABELS: Record<string,string> = {
   head: "头部", body: "身体", arms: "手部", legs: "腿部",
   ...Object.fromEntries(ENTITY_TYPES), ammo:"箭与弩箭", skill:"战技", bleed:"出血", frost:"冻伤", poison:"中毒", scarlet_rot:"猩红腐败",
   sleep:"睡眠", madness:"发狂", death_blight:"死亡", boss_reward:"首领奖励", chest:"宝箱", crafting:"制作", enemy_drop:"敌人掉落",
-  merchant:"购买", pickup:"拾取", quest_reward:"支线奖励", remembrance_exchange:"追忆兑换", unknown:"其他获取方式",
+  merchant:"购买", pickup:"拾取", map_lot:"地图拾取", quest_reward:"支线奖励", remembrance_exchange:"追忆兑换",
+  dragon_communion_exchange:"龙飨兑换", ash_duplication:"战灰复制", unknown:"其他获取方式",
   Liurnia:"湖之利耶尼亚",Caelid:"盖利德",Limgrave:"宁姆格福",Altus:"亚坛高原",Weeping:"啜泣半岛",
   "Scadu Altus":"幽影亚坛","Roundtable Hold":"圆桌厅堂","Mt. Gelmir":"格密尔火山",Leyndell:"王城罗德尔",
   Gravesite:"墓地平原",Stormveil:"史东薇尔城",Dragonbarrow:"龙墓",Mountaintops:"巨人山顶",
@@ -198,7 +199,12 @@ export function catalogFiltersFromForm(form: HTMLFormElement): SearchState["cata
     if (values.length) selected[key] = values;
   }
   if (data.get("effect_match") === "on") selected.effect_match = "all";
-  if (data.get("mod_diff_changed") === "on") selected.mod_diff = "changed";
+  const modDiffValue = String(data.get("mod_diff") ?? "");
+  if (["changed", "added", "modified", "unchanged", "partial"].includes(modDiffValue)) {
+    selected.mod_diff = modDiffValue as NonNullable<SearchState["catalogFilters"]>["mod_diff"];
+  } else if (data.get("mod_diff_changed") === "on") {
+    selected.mod_diff = "changed";
+  }
   return Object.keys(selected).length ? selected : undefined;
 }
 

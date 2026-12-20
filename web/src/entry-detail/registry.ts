@@ -25,6 +25,7 @@ import {
   AFFINITY_LABELS_EN,
   CLASS_GEAR_SLOT_LABELS_EN,
   CLASS_STAT_LABELS_EN,
+  datasetDisplayLabel,
   DIFF_FIELD_LABELS_EN,
   displayEntryNames,
   ENEMY_PHASE_LABELS_EN,
@@ -242,6 +243,8 @@ function addMechanicGroup(parent: HTMLElement, title: string, value: unknown): n
 function displayGameVersion(value: string | null | undefined): string | null {
   const convergence = /^convergence-([0-9.]+)(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
   if (convergence) return isEn() ? `Convergence ${convergence[1]}` : `法魂 ${convergence[1]}`;
+  const tht = /^tht-([0-9.]+)(?:-[0-9.]+)?(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
+  if (tht) return isEn() ? `The Hollow Throne ${tht[1]}` : `重回巅峰 ${tht[1]}`;
   return /^\d+(?:\.\d+)+$/.test(value ?? "") ? value! : null;
 }
 
@@ -375,8 +378,9 @@ function overview(
 }
 
 const ACQUISITION_LABELS: Record<string, string> = {
-  pickup: "拾取", chest: "宝箱", merchant: "商人购买", enemy_drop: "敌人掉落",
-  boss_reward: "首领奖励", remembrance_exchange: "追忆兑换", quest_reward: "任务奖励",
+  pickup: "拾取", map_lot: "地图拾取", chest: "宝箱", merchant: "商人购买", enemy_drop: "敌人掉落",
+  boss_reward: "首领奖励", remembrance_exchange: "追忆兑换", dragon_communion_exchange: "龙飨兑换",
+  ash_duplication: "战灰复制", quest_reward: "任务奖励",
   crafting: "制作", starting_equipment: "初始装备", unknown: "获取线索",
   drop: "敌人掉落", purchase: "购买", reward: "奖励", quest: "任务获得", starting: "初始获得",
 };
@@ -1350,7 +1354,7 @@ function biography(
 function geography(section: DetailSection): HTMLElement {
   const shell = sectionShell(t("地点与获取位置", "Locations & Map"), section);
   const coverage = text(section.data?.coverage_note);
-  if (coverage && section.source_refs.some(source => source.source_id.startsWith("convergence:"))) {
+  if (coverage && section.source_refs.some(source => /^(?:convergence|tht|the-hollow-throne):/.test(source.source_id))) {
     const shownCoverage = isEn() && containsHan(coverage)
       ? "Map references reflect base game coordinates; Convergence Mod placements may differ."
       : coverage;
@@ -1657,8 +1661,12 @@ function datasetDiff(section: DetailSection): HTMLElement {
   const data = section.data;
   const items = records(data?.diff_items);
   const isVanillaSide = text(data?.dataset_id) === "eldenring";
+  const modDatasetId = isVanillaSide
+    ? (text(data?.paired_dataset_id) ?? "convergence")
+    : (text(data?.dataset_id) ?? "convergence");
+  const modLabel = datasetDisplayLabel(modDatasetId);
   const title = isVanillaSide
-    ? (isEn() ? `Diff vs. Convergence Mod · ${items.length} changes` : `与法魂 Mod 差异对照 · ${items.length} 项改动`)
+    ? (isEn() ? `Diff vs. ${modLabel} · ${items.length} changes` : `与${modLabel}差异对照 · ${items.length} 项改动`)
     : (isEn() ? `Diff vs. Base Game · ${items.length} changes` : `与原版差异对照 · ${items.length} 项改动`);
   const shell = sectionShell(title, section);
   if (!data || !items.length) return shell;
@@ -1666,7 +1674,7 @@ function datasetDiff(section: DetailSection): HTMLElement {
   const table = element("table", "dataset-diff-table");
   const thead = element("thead");
   const headRow = element("tr");
-  for (const heading of isEn() ? ["Field", "Base Game", "Convergence Mod", "Delta"] : ["字段", "游戏原版", "法魂 Mod", "变化"]) {
+  for (const heading of isEn() ? ["Field", "Base Game", modLabel, "Delta"] : ["字段", "游戏原版", modLabel, "变化"]) {
     headRow.append(element("th", undefined, heading));
   }
   thead.append(headRow);

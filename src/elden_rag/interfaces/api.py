@@ -958,7 +958,7 @@ def create_app(
         if catalog_service is None:
             raise HTTPException(status_code=503, detail="词条目录暂不可用")
         response = catalog_service.browse(body)
-        if dataset_id == "convergence":
+        if dataset_id != "eldenring":
             for item in response["items"]:
                 if item["id"] in catalog_service.equipment_hints:
                     item["equipment_hint"] = catalog_service.equipment_hints[item["id"]]
@@ -1014,7 +1014,7 @@ def create_app(
                     updates['article_name'] = catalog_service.article_names[article_id]
                 if image_store is not None:
                     updates["image"] = image_store.get(article_id or result.entity_id, build_id=response.build_id)
-                if dataset_id == "convergence" and catalog_service is not None:
+                if dataset_id != "eldenring" and catalog_service is not None:
                     updates["equipment_hint"] = catalog_service.equipment_hints.get(article_id or result.entity_id)
                     mod_status = catalog_service.mod_diff_statuses.get(article_id or result.entity_id)
                     if mod_status:
