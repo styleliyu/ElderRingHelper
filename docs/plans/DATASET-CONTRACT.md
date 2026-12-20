@@ -1,6 +1,6 @@
 # v0.3.0 数据集接入契约
 
-本版为新适配器提供离线校验模型与运行注册 v2。旧库仍从 P0 和已有构建器生成，不原地迁表。参见[实测字段字典](../archive/releases/v0.3.0/SCHEMA.md)、[运行库审计](../archive/releases/v0.3.0/PLAN.md)、[范围约定](DATASETS.md)。以下是标准层逻辑关系，物理 SQLite 投影见字段字典。
+本版为新适配器提供离线校验模型与运行注册 v2。新增[标准库实体图、字段和迁移边界](STANDARD-STORE.md)。旧库仍从 P0 和已有构建器生成，不原地迁表。参见[实测字段字典](../archive/releases/v0.3.0/SCHEMA.md)、[运行库审计](../archive/releases/v0.3.0/PLAN.md)、[范围约定](DATASETS.md)。以下是标准层逻辑关系，物理 SQLite 投影见字段字典。
 
 ```mermaid
 erDiagram
