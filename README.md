@@ -69,7 +69,7 @@ uv run elden-rag serve --config config/rag/local-full.toml --host 127.0.0.1 --po
 
 ## 检索实测与项目分工
 
-[本地指标与限制](docs/METRICS.md)记录了原版和法魂的查名、描述、无结果查询和响应耗时。v0.2.11 在本地复核了 879 次请求，业务响应与上版一致。描述检索仍可能漏掉目标，虚构名称也可能返回无关词条。英文详情部分内容仅有中文。[v0.3.0 多库验证](docs/archive/releases/v0.3.0/EXECUTION.md)覆盖隔离样例与回退。[新机资源](docs/project/SERVER-CAPACITY.md)已只读核对，未部署本版或测量公网延迟。
+[本地指标与限制](docs/METRICS.md)记录了原版和法魂的查名、描述、无结果查询和响应耗时。v0.2.11 在本地复核了 879 次请求，业务响应与上版一致。描述检索仍可能漏掉目标，虚构名称也可能返回无关词条。英文详情部分内容仅有中文。[v0.3.0 多库验证](docs/archive/releases/v0.3.0/STANDARD.md)覆盖隔离样例与回退。[新机资源](docs/project/SERVER-CAPACITY.md)已只读核对，未部署本版或测量公网延迟。
 
 这是个人维护的玩家工具。维护者确定使用场景、版本范围与验收要求。Gemini、Codex 等 AI 工具参与双语界面、检索实现、测试和文档编写。游戏及 Mod 内容归相应权利人所有。向量检索使用 BAAI 的 bge-small-zh-v1.5 和 ONNX Runtime，生成式问答依赖另外配置的模型，回答质量未在本轮评测。
 
