@@ -8,8 +8,9 @@ CREATE TABLE releases (
     version TEXT NOT NULL,
     scope TEXT NOT NULL CHECK(scope IN ('snapshot','overlay','excerpt')),
     baseline TEXT REFERENCES releases(id),
-    rag_hash TEXT NOT NULL,
-    detail_hash TEXT NOT NULL,
+    rag_hash TEXT CHECK(length(rag_hash)=64),
+    detail_hash TEXT CHECK(length(detail_hash)=64),
+    CHECK((rag_hash IS NULL)=(detail_hash IS NULL)),
     CHECK(scope <> 'overlay' OR baseline IS NOT NULL),
     UNIQUE(game,dataset,version)
 ) STRICT;
@@ -294,3 +295,80 @@ CREATE TABLE resolved_fields (
     CHECK((state='known')=(value IS NOT NULL)),
     CHECK((release=source_release AND entity=source_entity)=(inheritance_proof IS NULL))
 ) STRICT;
+
+CREATE TABLE quests (
+    release TEXT NOT NULL,
+    id TEXT NOT NULL,
+    name_zh TEXT,
+    name_en TEXT,
+    scope TEXT NOT NULL,
+    characters TEXT NOT NULL CHECK(json_valid(characters)),
+    proof TEXT NOT NULL,
+    field_evidence TEXT NOT NULL CHECK(json_valid(field_evidence)),
+    PRIMARY KEY(release,id),
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE TABLE quest_members (
+    release TEXT NOT NULL,
+    quest TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY(release,quest,actor),
+    FOREIGN KEY(release,quest) REFERENCES quests,
+    FOREIGN KEY(release,actor) REFERENCES entities
+) STRICT;
+CREATE TABLE stages (
+    release TEXT NOT NULL,
+    quest TEXT NOT NULL,
+    id TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK(position>=0),
+    title_zh TEXT, title_en TEXT,
+    recap_zh TEXT, recap_en TEXT,
+    next_zh TEXT, next_en TEXT,
+    hint_zh TEXT, hint_en TEXT,
+    warning_zh TEXT, warning_en TEXT,
+    verification TEXT NOT NULL CHECK(verification IN ('unverified','partial','verified','conflicted')),
+    locations TEXT NOT NULL CHECK(json_valid(locations)),
+    conditions TEXT NOT NULL CHECK(json_valid(conditions)),
+    changes TEXT NOT NULL CHECK(json_valid(changes)),
+    field_evidence TEXT NOT NULL CHECK(json_valid(field_evidence)),
+    proof TEXT NOT NULL,
+    PRIMARY KEY(release,quest,id),
+    UNIQUE(release,quest,position),
+    FOREIGN KEY(release,quest) REFERENCES quests,
+    FOREIGN KEY(release,proof) REFERENCES evidence
+) STRICT;
+CREATE TABLE stage_locations (
+    release TEXT NOT NULL, quest TEXT NOT NULL, stage TEXT NOT NULL, entity TEXT NOT NULL,
+    PRIMARY KEY(release,quest,stage,entity),
+    FOREIGN KEY(release,quest,stage) REFERENCES stages,
+    FOREIGN KEY(release,entity) REFERENCES entities
+) STRICT;
+CREATE TABLE rewards (
+    release TEXT NOT NULL, quest TEXT NOT NULL, stage TEXT NOT NULL, id TEXT NOT NULL,
+    entity TEXT, name_zh TEXT, name_en TEXT, amount INTEGER CHECK(amount>0),
+    status TEXT NOT NULL CHECK(status IN ('mapped','ambiguous','unmapped')),
+    field_evidence TEXT NOT NULL CHECK(json_valid(field_evidence)),
+    PRIMARY KEY(release,quest,stage,id),
+    CHECK((status='mapped')=(entity IS NOT NULL)),
+    FOREIGN KEY(release,quest,stage) REFERENCES stages,
+    FOREIGN KEY(release,entity) REFERENCES entities
+) STRICT;
+CREATE INDEX rewards_by_item ON rewards(release,entity);
+CREATE TABLE transitions (
+    release TEXT NOT NULL, quest TEXT NOT NULL, id TEXT NOT NULL,
+    origin TEXT NOT NULL, destination TEXT,
+    kind TEXT NOT NULL CHECK(kind IN ('normal','optional','exclusive','failure','terminal')),
+    branch TEXT, label_zh TEXT, label_en TEXT,
+    conditions TEXT NOT NULL CHECK(json_valid(conditions)),
+    field_evidence TEXT NOT NULL CHECK(json_valid(field_evidence)),
+    proof TEXT NOT NULL,
+    PRIMARY KEY(release,quest,id),
+    FOREIGN KEY(release,quest,origin) REFERENCES stages,
+    FOREIGN KEY(release,quest,destination) REFERENCES stages,
+    FOREIGN KEY(release,proof) REFERENCES evidence,
+    CHECK((kind='terminal')=(destination IS NULL)),
+    CHECK(kind<>'exclusive' OR length(coalesce(branch,''))>0)
+) STRICT;
+CREATE INDEX transitions_from ON transitions(release,quest,origin);
+CREATE INDEX transitions_to ON transitions(release,quest,destination);

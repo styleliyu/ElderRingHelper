@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 from typing import Iterator
 
-from elden_rag.domain.dataset import Fact, Icon, Inherit, Mapping, Publication, Release, effective
+from elden_rag.domain.dataset import Fact, Icon, Inherit, Mapping, Publication, Release, ReleaseSpec, effective
 
 
 def encode(value: object) -> str:
@@ -30,12 +30,14 @@ def create_store(path: Path) -> Iterator[sqlite3.Connection]:
         with db:
             db.execute("BEGIN")
             yield db
+            if db.execute("SELECT 1 FROM releases WHERE rag_hash IS NULL").fetchone():
+                raise ValueError("unpublished draft")
             if db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("invalid knowledge projection")
 
 
 class Writer:
-    def __init__(self, db: sqlite3.Connection, publication: Publication):
+    def __init__(self, db: sqlite3.Connection, publication: ReleaseSpec):
         self.db = db
         self.pub = publication
         owner = publication.identity
@@ -43,7 +45,16 @@ class Writer:
         db.execute("INSERT INTO releases VALUES(?,?,?,?,?,?,?,?)",
                    (self.key, owner.game, owner.dataset, owner.release, publication.scope,
                     release_id(publication.baseline) if publication.baseline else None,
-                    publication.rag_sha256, publication.detail_sha256))
+                    publication.rag_sha256 if isinstance(publication, Publication) else None,
+                    publication.detail_sha256 if isinstance(publication, Publication) else None))
+
+    def bind(self, rag_hash: str, detail_hash: str) -> Publication:
+        publication = Publication(**self.pub.model_dump(), rag_sha256=rag_hash, detail_sha256=detail_hash)
+        if not self.db.execute("UPDATE releases SET rag_hash=?,detail_hash=? WHERE id=? AND rag_hash IS NULL",
+                               (rag_hash, detail_hash, self.key)).rowcount:
+            raise ValueError("release already bound")
+        self.pub = publication
+        return publication
 
     def evidence(self, refs: list[dict]) -> str:
         if not refs or any(not isinstance(ref, dict) or not ref for ref in refs):

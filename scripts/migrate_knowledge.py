@@ -9,6 +9,7 @@ from elden_rag.evaluation.baseline.inputs import DATASETS, current, digest, root
 from elden_rag.evaluation.baseline.performance import verify_inputs
 from elden_rag.ingest.knowledge import Writer, create_store
 from elden_rag.ingest.standard_equipment import import_routes, import_skills, import_stats
+from elden_rag.ingest.standard_quests import guide, import_quests
 
 
 def migrate(out: Path) -> None:
@@ -35,6 +36,10 @@ def migrate(out: Path) -> None:
             import_stats(w, source)
             import_skills(w, source)
             import_routes(w, source)
+            supplemented = import_quests(w, source)
+            write(out / f"{name}-supplemented.json", supplemented)
+            if source.execute("SELECT 1 FROM questlines LIMIT 1").fetchone():
+                guide(db, w.key, out / name)
         for name, other in zip(DATASETS, reversed(DATASETS)):
             for row in sources[name].execute("SELECT * FROM entry_enrichments WHERE kind='dataset_diff'"):
                 adapters[name].comparison(row, adapters[other].pub.identity)

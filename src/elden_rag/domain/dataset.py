@@ -17,22 +17,25 @@ class Release(StrictModel):
     release: Key
 
 
-class Publication(StrictModel):
+class ReleaseSpec(StrictModel):
     identity: Release
     baseline: Release | None = None
     scope: Literal["snapshot", "overlay", "excerpt"]
     languages: tuple[Key, ...] = Field(min_length=1)
     label_en: Key
-    rag_sha256: Digest
-    detail_sha256: Digest
 
     @model_validator(mode="after")
-    def check_baseline(self) -> Publication:
+    def check_baseline(self) -> ReleaseSpec:
         if self.scope == "overlay" and not self.baseline:
             raise ValueError("overlay requires an exact baseline")
         if self.baseline and (self.baseline.dataset != "eldenring" or self.identity.dataset == "eldenring"):
             raise ValueError("only a mod can reference the base game")
         return self
+
+
+class Publication(ReleaseSpec):
+    rag_sha256: Digest
+    detail_sha256: Digest
 
 
 class Evidence(StrictModel):
@@ -75,7 +78,7 @@ class Mapping(StrictModel):
     status: Literal["matched", "new", "unknown", "removed"]
     proof: Evidence | None = None
 
-    def validate_for(self, publication: Publication) -> None:
+    def validate_for(self, publication: ReleaseSpec) -> None:
         if self.target.owner != publication.identity:
             raise ValueError("foreign target")
         if self.status != "unknown":
@@ -119,7 +122,7 @@ class Inherit(StrictModel):
     proof: Evidence
 
 
-def effective(publication: Publication, mapping: Mapping, local: list[Fact],
+def effective(publication: ReleaseSpec, mapping: Mapping, local: list[Fact],
               base: list[Fact], rules: list[Inherit]) -> dict[Slot, Fact]:
     """Return source facts for one target. Preserve both owners in the audit trail."""
     mapping.validate_for(publication)

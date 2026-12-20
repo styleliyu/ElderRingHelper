@@ -102,3 +102,49 @@ def test_route_condition_rejects_unknown_and_fractional_quantities():
     for data in ({"quantity": 1.5}, {"quantity": -1}, {"undocumented": "field"}):
         with pytest.raises(ValueError):
             RouteCondition.model_validate(data)
+
+
+def test_stage_sources_collect_nested_proof_without_mutating_original():
+    from elden_rag.ingest.standard_quests import stage_sources
+
+    data = dict(source_refs=[{"id": 1}], field_evidence=[], conditions=[], state_changes=[],
+                rewards=[{"field_evidence": [{"source_refs": [{"id": 1}, {"id": 2}]}]}])
+    assert stage_sources(data) == [{"id": 1}, {"id": 2}]
+    assert data["source_refs"] == [{"id": 1}]
+
+
+def test_quest_scope_and_branch_links(tmp_path):
+    from elden_rag.ingest.standard_quests import guide
+
+    with create_store(tmp_path / "db") as db:
+        w = writer(db)
+        bundle = w.evidence([{"source": "guide"}])
+        for i in ("a", "b"):
+            db.execute("INSERT INTO quests VALUES(?,?,?,?,?,?,?,?)",
+                       (w.key, i, i, None, "base_game", "[]", bundle, "[]"))
+        for quest, stage, pos in [("a", "1", 1), ("a", "2", 2), ("b", "3", 1)]:
+            db.execute("INSERT INTO stages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (w.key, quest, stage, pos, stage, None, None, None, None, None, None, None, None, None,
+                        "unverified", "[]", "[]", "[]", "[]", bundle))
+        def link(target, kind, group=None):
+            db.execute("INSERT INTO transitions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (w.key, "a", "edge", "1", target, kind, group, None, None, "[]", "[]", bundle))
+        for dest, kind in [("3", "normal"), ("2", "exclusive"), ("2", "terminal"), (None, "normal")]:
+            with pytest.raises(sqlite3.IntegrityError):
+                link(dest, kind)
+        link("2", "exclusive", "branch")
+        guide(db, w.key, tmp_path / "guide")
+        page = (tmp_path / "guide/01.md").read_text(encoding="utf8")
+        assert "互斥" in page and "(#step-2)" in page and "unverified" in page
+
+
+def test_unbound_draft_rolls_back(tmp_path):
+    from elden_rag.domain.dataset import ReleaseSpec
+
+    spec = ReleaseSpec(identity=Release(game="eldenring", dataset="demo", release="1"), scope="excerpt",
+                       languages=("zh",), label_en="Example")
+    with pytest.raises(ValueError, match="unpublished"), create_store(tmp_path / "draft") as db:
+        Writer(db, spec)
+    with create_store(tmp_path / "complete") as db:
+        pub = Writer(db, spec).bind("a"*64, "b"*64)
+        assert pub.identity == spec.identity
