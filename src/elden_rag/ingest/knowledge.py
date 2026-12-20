@@ -1,0 +1,120 @@
+"""Offline release adapters. Inputs are immutable, outputs are created from scratch."""
+from __future__ import annotations
+
+from contextlib import closing, contextmanager
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+from typing import Iterator
+
+from elden_rag.domain.dataset import Icon, Mapping, Publication, Release
+
+
+def encode(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def release_id(owner: Release) -> str:
+    return encode([owner.game, owner.dataset, owner.release])
+
+
+@contextmanager
+def create_store(path: Path) -> Iterator[sqlite3.Connection]:
+    with path.open("xb"):
+        pass
+    with closing(sqlite3.connect(path)) as db:
+        db.row_factory = sqlite3.Row
+        schema = Path(__file__).parents[1] / "storage/knowledge.sql"
+        db.executescript(schema.read_text(encoding="utf8"))
+        with db:
+            yield db
+            if db.execute("PRAGMA foreign_key_check").fetchone() or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("invalid knowledge projection")
+
+
+class Writer:
+    def __init__(self, db: sqlite3.Connection, publication: Publication):
+        self.db = db
+        self.pub = publication
+        owner = publication.identity
+        self.key = release_id(owner)
+        self.bundles: set[str] = set()
+        db.execute("INSERT INTO releases VALUES(?,?,?,?,?,?,?,?)",
+                   (self.key, owner.game, owner.dataset, owner.release, publication.scope,
+                    release_id(publication.baseline) if publication.baseline else None,
+                    publication.rag_sha256, publication.detail_sha256))
+
+    def evidence(self, refs: list[dict]) -> str:
+        if not refs or any(not isinstance(ref, dict) or not ref for ref in refs):
+            raise ValueError("empty evidence")
+        payload = sorted({encode(ref) for ref in refs})
+        bundle = sha256(encode(payload).encode()).hexdigest()
+        if bundle not in self.bundles:
+            self.db.execute("INSERT INTO evidence VALUES(?,?)", (self.key, bundle))
+            for text in payload:
+                digest = sha256(text.encode()).hexdigest()
+                self.db.execute("INSERT INTO sources VALUES(?,?,?) ON CONFLICT(release,digest) DO NOTHING",
+                                (self.key, digest, text))
+                self.db.execute("INSERT INTO evidence_sources VALUES(?,?,?)", (self.key, bundle, digest))
+            self.bundles.add(bundle)
+        return bundle
+
+    def entity(self, row: dict | sqlite3.Row) -> None:
+        key = self.key, row["entity_id"]
+        refs = self.evidence(json.loads(row["source_refs_json"]))
+        self.db.execute("INSERT INTO entities VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (*key, row["entity_type"], row["subcategory"], row["game_id"], row["identity_id"],
+                         row["form_id"], row["identity_primary"], row["is_dlc"], row["description"],
+                         row["verification_status"], refs))
+        if not (row["name_zh"] or row["name_en"]):
+            raise ValueError("no display name")
+        for lang in ("zh", "en"):
+            value = row["name_" + lang]
+            if value:
+                self.db.execute("INSERT INTO names VALUES(?,?,?,?,?,?)",
+                                (*key, "display", lang, value, row[f"name_{lang}_normalized"] or value.casefold()))
+
+    def import_entities(self, source: sqlite3.Connection) -> None:
+        for row in source.execute("SELECT * FROM entities"):
+            self.entity(row)
+        self.db.executemany("INSERT INTO names VALUES(?,?,?,?,?,?)",
+                            ((self.key, r["entity_id"], r["alias_type"], "und", r["alias"], r["normalized_alias"])
+                             for r in source.execute("SELECT * FROM aliases")))
+
+    def comparison(self, row: sqlite3.Row, peer: Release) -> None:
+        section = json.loads(row["section_json"])
+        data = section["data"]
+        if (data["dataset_id"], data["paired_dataset_id"]) != (self.pub.identity.dataset, peer.dataset):
+            raise ValueError("wrong comparison owners")
+        proof = self.evidence(section["source_refs"])
+        self.db.execute("INSERT INTO legacy_comparisons VALUES(?,?,?,?,?,?,?,?,?)",
+                        (self.key, row["entity_id"], release_id(peer), data["paired_entity_id"], data["status"],
+                         encode(data["compared_dimensions"]), encode(data["diff_items"]), data["coverage_note"], proof))
+        if peer.dataset == "eldenring" and data["paired_entity_id"]:
+            self.db.execute("INSERT INTO correspondences VALUES(?,?,?,?,?,?)",
+                            (self.key, row["entity_id"], release_id(peer), data["paired_entity_id"], "candidate", proof))
+
+    def map(self, mapping: Mapping) -> None:
+        mapping.validate_for(self.pub)
+        if not mapping.original:
+            if mapping.proof:
+                mapping.proof.require(self.pub.identity)
+            self.db.execute("INSERT INTO standalone_decisions VALUES(?,?,?,?)",
+                            (self.key, mapping.target.entity, mapping.status,
+                             self.evidence([mapping.proof.model_dump()]) if mapping.proof else None))
+        if mapping.original and mapping.proof:
+            self.db.execute("INSERT INTO correspondences VALUES(?,?,?,?,?,?)",
+                            (self.key, mapping.target.entity, release_id(mapping.original.owner), mapping.original.entity,
+                             mapping.status, self.evidence([mapping.proof.model_dump()])))
+
+    def icon(self, icon: Icon, links: set[str], path: Path) -> None:
+        entities = {r[0] for r in self.db.execute("SELECT id FROM entities WHERE release=?", (self.key,))}
+        icon.bind(self.pub.identity, entities, links)
+        if sha256(path.read_bytes()).hexdigest() != icon.sha256:
+            raise ValueError("icon digest mismatch")
+        self.db.execute("INSERT INTO asset_files VALUES(?,?,?,?,?,?,?,?)",
+                        (self.key, icon.asset, icon.kind, icon.sha256, icon.width, icon.height,
+                         icon.alpha, self.evidence([icon.evidence.model_dump()])))
+        self.db.executemany("INSERT INTO icon_links VALUES(?,?,?,?)",
+                            ((self.key, entity, icon.asset, icon.kind) for entity in sorted(links)))
