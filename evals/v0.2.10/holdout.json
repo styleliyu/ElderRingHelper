@@ -1,0 +1,46 @@
+{
+  "fingerprint": "a10627a31770e231e2413402729f87f4c5cafe6207b54a70b8b0ddf82a11093a",
+  "scorer": "5345624d37fe7d40d126381f1348825ec2c78c73716679776fc07e5eb0c944f9",
+  "counts": {
+    "eldenring": {
+      "description": 6,
+      "negative": 6,
+      "armor": 4,
+      "skill": 4,
+      "incantation": 4,
+      "item": 4,
+      "weapon": 4,
+      "material": 4,
+      "consumable": 4,
+      "ash_of_war": 4,
+      "location": 4,
+      "creature": 4,
+      "talisman": 4,
+      "spirit_ash": 4,
+      "shield": 4,
+      "sorcery": 4,
+      "character": 4
+    },
+    "convergence": {
+      "description": 6,
+      "negative": 6,
+      "skill": 4,
+      "item": 4,
+      "armor": 4,
+      "consumable": 4,
+      "location": 4,
+      "incantation": 4,
+      "boss": 4,
+      "talisman": 4,
+      "weapon": 4,
+      "npc": 4,
+      "shield": 4,
+      "ash_of_war": 4,
+      "spirit_ash": 4,
+      "sorcery": 4,
+      "material": 4,
+      "creature": 4,
+      "class": 4
+    }
+  }
+}
