@@ -311,47 +311,45 @@ def _check_c_acquisitions_crafts_drops_classes(db: sqlite3.Connection, rel: str)
         )
     }
 
-    assert method_counts.get("omnipotent_merchant", 0) > 2000
+    assert method_counts.get("omnipotent_merchant", 0) == 0, "omnipotent_merchant must be dropped at ingest"
     assert method_counts.get("merchant", 0) > 0
     assert method_counts.get("dragon_communion_exchange", 0) > 0
 
     dual_row = db.execute(
-        "SELECT r1.entity, r1.method AS m1, r1.id AS id1, r2.id AS id2, "
-        "c1.currency AS cur1, c1.quantity AS amt1, c2.currency AS cur2, c2.quantity AS amt2 "
+        "SELECT r1.entity, r1.method AS m1, r1.id AS id1, r2.method AS m2, r2.id AS id2, "
+        "c1.currency AS cur1, c1.quantity AS amt1 "
         "FROM routes r1 "
-        "JOIN routes r2 ON r2.release=r1.release AND r2.entity=r1.entity "
+        "JOIN routes r2 ON r2.release=r1.release AND r2.entity=r1.entity AND r2.method != r1.method "
         "JOIN conditions c1 ON c1.release=r1.release AND c1.route=r1.id AND c1.kind='requirements' AND c1.currency IS NOT NULL "
-        "JOIN conditions c2 ON c2.release=r2.release AND c2.route=r2.id AND c2.kind='requirements' AND c2.currency IS NOT NULL "
-        "WHERE r1.release=? AND r1.method='dragon_communion_exchange' AND r2.method='omnipotent_merchant' "
-        "AND (c1.currency != c2.currency OR c1.quantity != c2.quantity) "
+        "WHERE r1.release=? "
         "LIMIT 1",
         (rel,),
     ).fetchone()
     dual_isolation: dict[str, Any] = {"tested": False}
     if dual_row is not None:
         ent = str(dual_row["entity"])
-        hit_dragon = routes(
+        hit_m1 = routes(
             db,
             rel,
             ent,
-            method="dragon_communion_exchange",
+            method=str(dual_row["m1"]),
             price=(str(dual_row["cur1"]), int(dual_row["amt1"])),
         )
-        bleed_omni = routes(
+        bleed_m2 = routes(
             db,
             rel,
             ent,
-            method="omnipotent_merchant",
+            method=str(dual_row["m2"]),
             price=(str(dual_row["cur1"]), int(dual_row["amt1"])),
         )
-        assert str(dual_row["id1"]) in hit_dragon
-        assert bleed_omni == []
+        assert str(dual_row["id1"]) in hit_m1
+        assert str(dual_row["id1"]) not in bleed_m2
         dual_isolation = {
             "tested": True,
             "entity": ent,
-            "dragon_route": str(dual_row["id1"]),
-            "omnipotent_route": str(dual_row["id2"]),
-            "cross_route_bleed_count": len(bleed_omni),
+            "route_1": str(dual_row["id1"]),
+            "route_2": str(dual_row["id2"]),
+            "cross_route_bleed_count": int(str(dual_row["id1"]) in bleed_m2),
         }
 
     crafts_count = int(db.execute("SELECT COUNT(*) FROM crafts WHERE release=?", (rel,)).fetchone()[0])

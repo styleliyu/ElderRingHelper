@@ -4,8 +4,8 @@ All projected runtime records strictly originate from the verified standard-mode
 knowledge store and Stage-3 reviewed diff/inheritance manifest:
 - Zero tombstones leak into runtime entities/catalog.
 - Zero foreign dataset sources appear in RAG chunks (dataset='the-hollow-throne').
-- Omnipotent grace merchant routes (method='omnipotent_merchant') are filtered out
-  of regular runtime acquisitions (preserved in standard.sqlite3 for audit & future Mod mechanics).
+- Omnipotent grace merchant rows (id>=9080000) are already dropped at ingest in tht_adapter;
+  projection retains a defensive filter so none can ever enter runtime acquisitions.
 - Only reviewed inherited English names populate name_en; unreviewed/reused-ID entries stay None.
 """
 from __future__ import annotations

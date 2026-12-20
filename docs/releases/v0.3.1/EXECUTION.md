@@ -83,7 +83,7 @@
 - **产品拍板与架构落地**：
   1. **多 Mod 统一五档差异筛选与切库默认去重**：所有叠加 Mod（`convergence`、`the-hollow-throne` 及后续 Mod）前端统一采用五档差异下拉筛选（全部词条 / 仅新增及修改 / 仅 Mod 新增 / 仅 Mod 修改 / 仅确认沿用原版）；在搜索浏览页切入任意 Mod 时默认自动聚焦 `mod_diff=changed`（优先呈现 Mod 新增与修改，切回原版自动清除 `mod_diff`），同时底层库完整保留全量词条以支撑任意词条搜索与五档核查。
   2. **14 张 Mod 原生高清图标独立打包**：离线借助 `uv run --with pillow`（不改动 `pyproject.toml`/`uv.lock` 运行依赖）将重回巅峰自带的 14 张 `1024×1024 BC7 DDS` 无损解码并生成 `160px` 缩略图与 `1024px` 详情图 WebP，按 `EntryImageStore` 契约写入独立 `images/` 目录并双向绑定 `rag_build_id` 与 `detail_build_ids`（覆盖 94 个新增/替换实体）；其余沿用原版图标的词条安全返回 `image: null`，绝不跨库借用原版图集。
-  3. **赐福万能商人过滤**：标准知识库 `standard.sqlite3` 保留原始 `method="omnipotent_merchant"`（2,303 条）供审计反查；运行库 `acquisitions` 彻底过滤赐福万能商人，常规获取仅保留常规商店、龙飨兑换、追忆兑换、战灰复制、地图拾取、敌人掉落、制作配方与初始装备，留待后续版本单独做“Mod 专属特性/机制”筛选。
+  3. **赐福万能商人源头过滤**：`tht_adapter.py` 在导入 `ShopLineupParam` 时直接跳过 `id >= 9080000` 的赐福万能商人配置（仅在导入报告中保留 `omnipotent_merchant_mod_mechanic` 汇总计数，不再逐条写入标准库 `routes` 或运行库 `acquisitions`）；常规获取仅保留常规商店、龙飨兑换、追忆兑换、战灰复制、地图拾取、敌人掉落、制作配方与初始装备。未来如需展示该 Mod 特性，仅需一句全局机制说明即可。
 - **交付代码与测试**：
   - 后端多数据集通用化（保持旧双库零漂移）：`src/elden_rag/domain/entry_detail.py`（放宽 `DatasetDiffData`/`StartingClassData` 数据集 ID 约束）、`src/elden_rag/interfaces/api.py`（`dataset_id != "eldenring"` 透出 `equipment_hint` 与 `mod_diff`）、`src/elden_rag/storage/repository.py`、`src/elden_rag/application/catalog.py`、`src/elden_rag/application/entry_detail_service.py`、`src/elden_rag/application/search_service.py`（泛化 `er:identity:entry:<mod>:(weapon|goods|npc):` 武器质变与骨灰强化折叠）、`src/elden_rag/interfaces/seo_pages.py`（补充重回巅峰标签）。
   - 前端多 Mod 与五档筛选：`web/src/i18n.ts`、`web/src/styles.css`（重回巅峰专属深/浅色强调色）、`web/src/app.ts`（切进 Mod 默认聚焦 `mod_diff=changed`、切回原版清理）、`web/src/search/filters.ts`、`web/src/search/catalog.ts`、`web/src/entry-detail/page.ts`、`web/src/entry-detail/registry.ts`（动态差异表表头、`tht-` 版本号格式化、补齐龙飨兑换/战灰复制/地图拾取中英文标签）、更新 `web/src/search/v024.test.ts` 并新增 `web/src/search/v031.test.ts`。
@@ -158,4 +158,4 @@
   1. 尚未在目标 Linux 容器（1200 MiB 硬限制 / 848 MiB Swap）实测三库线上负载内存与冷启动；
   2. 重回巅峰 Mod 作者声明“仅用于学习交流，不作商业用途”，且未提供英文覆盖包与原版 `00_solo` 图集，当前所有产物均仅限本地离线验收，未推送、未打标签、未部署、未切换默认指针；
   3. EMEVD/TalkESD 事件脚本与人物关系暂未结构化导入（延续既有边界）；
-  4. **后续功能待办**：在未来版本中新增“Mod 专属特性 / Mod 机制”独立筛选或说明模块（如重回巅峰的赐福万能商人 `omnipotent_merchant`，原始 2,303 条数据已保留在 `standard.sqlite3` 中随时可用）。
+  4. **后续功能待办**：在未来版本中新增“Mod 专属特性 / Mod 机制”全局介绍或筛选模块（如用一句话说明重回巅峰赐福万能商人机制；逐条 2,303 条万能商人配置已在导入源头 `tht_adapter.py` 彻底移除，不再冗余存储）。

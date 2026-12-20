@@ -476,10 +476,12 @@ def test_tht_adapter_imports_all_domains_and_reports_rejections(tmp_path: Path) 
             ("er:weapon:2000000", "er:gem:12700", "er:skill:127")
         ]
 
-        # 3. Routes separate dragon_communion_exchange, omnipotent_merchant, map_lot; crafting & drops & class starting items
+        # 3. Routes keep dragon_communion_exchange & map_lot while dropping omnipotent_merchant at ingest; crafting, drops & class starting items
         routes = {r["id"]: dict(r) for r in db.execute("SELECT * FROM routes WHERE release=?", (rel,))}
         methods = {r["method"] for r in routes.values()}
-        assert {"dragon_communion_exchange", "omnipotent_merchant", "map_lot"} <= methods
+        assert {"dragon_communion_exchange", "map_lot"} <= methods
+        assert "omnipotent_merchant" not in methods
+        assert "tht:shop:9100001" not in routes
         crafts = db.execute("SELECT id, product FROM crafts WHERE release=?", (rel,)).fetchall()
         assert [(r["id"], r["product"]) for r in crafts] == [("er:recipe:30000", "er:goods:150")]
         drops = db.execute("SELECT creature, item FROM drops WHERE release=?", (rel,)).fetchall()
@@ -505,6 +507,7 @@ def test_tht_adapter_imports_all_domains_and_reports_rejections(tmp_path: Path) 
         assert sources["PlaceName"]["rejected_count"] == 2  # 90001 + 9000000
         assert sources["EquipParamProtector"]["rejected_count"] == 1  # unnamed 20000
         assert sources["ShopLineupParam"]["unmapped_count"] == 1  # 100999 -> 9999999
+        assert sources["ShopLineupParam"]["rejection_reasons"]["omnipotent_merchant_mod_mechanic"] == 1  # 9100001 dropped at source
         assert any(item["locator"] == "EquipParamProtector#20000" for item in report["anomaly_samples"])
 
 

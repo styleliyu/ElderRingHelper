@@ -100,10 +100,10 @@ def test_stage4_configuration_scoping_pve_pvp_and_skill_route_isolation(tmp_path
                 (rel, "er:weapon:3120000", "er:gem:12700", "greatsword", bundle),
             )
 
-        # 3. Acquisition routes never mix methods or cross-route conditions
+        # 3. Acquisition routes never mix methods, and omnipotent_merchant is dropped at source
         assert routes(db, rel, "er:goods:2007015", method="dragon_communion_exchange", price=("dragon_heart", 1)) == ["tht:shop:102352"]
-        assert routes(db, rel, "er:goods:2007015", method="omnipotent_merchant", price=("dragon_heart", 1)) == []
-        assert routes(db, rel, "er:weapon:2000000", method="omnipotent_merchant", price=("runes", 1000)) == ["tht:shop:9100001"]
+        assert routes(db, rel, "er:goods:2007015", method="merchant", price=("dragon_heart", 1)) == []
+        assert routes(db, rel, "er:weapon:2000000", method="omnipotent_merchant") == []
         assert routes(db, rel, "er:weapon:2000000", method="merchant", price=("runes", 1000)) == []
 
         # 4. Recommended gear stays out of starting_items

@@ -1267,6 +1267,12 @@ def import_tht_standard(
         eq_type = vals.get("equipType")
         eq_id = vals.get("equipId")
         prefix = SHOP_TYPES.get(eq_type) if isinstance(eq_type, int) else None
+        rid_int = int(rid)
+        if rid_int >= OMNIPOTENT_SHOP_MIN_ID:
+            # Grace omnipotent merchant is a global Mod mechanic, not per-item acquisition routes.
+            shop_stat.rejected_count += 1
+            shop_stat.rejection_reasons["omnipotent_merchant_mod_mechanic"] += 1
+            continue
         if not prefix or not isinstance(eq_id, int) or eq_id <= 0:
             shop_stat.rejected_count += 1
             shop_stat.rejection_reasons["invalid_shop_target"] += 1
@@ -1280,12 +1286,9 @@ def import_tht_standard(
                 detail="shop lineup references unnamed or excluded entity",
             )
             continue
-        rid_int = int(rid)
         cost_type = int(vals.get("costType") or 0)
-        is_omnipotent = rid_int >= OMNIPOTENT_SHOP_MIN_ID
-        base_method, currency = _SHOP_COST_CURRENCIES.get(cost_type, ("merchant", f"cost_type_{cost_type}"))
-        method = "omnipotent_merchant" if is_omnipotent else base_method
-        tags = ["tht_omnipotent_merchant"] if is_omnipotent else ["standard_shop", f"cost_type:{cost_type}"]
+        method, currency = _SHOP_COST_CURRENCIES.get(cost_type, ("merchant", f"cost_type_{cost_type}"))
+        tags = ["standard_shop", f"cost_type:{cost_type}"]
         sell_qty = vals.get("sellQuantity")
         repeatable = 1 if (isinstance(sell_qty, int) and sell_qty < 0) else 0
         flag_val = vals.get("eventFlag_forRelease")
@@ -1294,8 +1297,7 @@ def import_tht_standard(
         proof = writer.evidence([param_ref("ShopLineupParam", rid)])
         writer.db.execute(
             "INSERT INTO routes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (writer.key, route_id, target_eid, method, None, None,
-             "赐福万能商人（可在大赐福或侯王礼拜堂关闭）" if is_omnipotent else None,
+            (writer.key, route_id, target_eid, method, None, None, None,
              None, repeatable, rid, flag_str, f"ShopLineupParam:{rid}",
              encode(tags), "verified_param_row", proof),
         )
