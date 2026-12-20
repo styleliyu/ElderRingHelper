@@ -1,0 +1,1456 @@
+"""Standalone standard-knowledge adapter for The Hollow Throne (重回巅峰) standard mode.
+
+Reads only verified WitchyBND XML extractions of standard-mode inputs, never mixes
+randomizer files or unreviewed vanilla English text, and writes directly into the
+canonical third-normal-form store via ``Writer``.
+"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from hashlib import sha256
+import json
+import math
+from pathlib import Path
+import re
+from typing import Any
+import xml.etree.ElementTree as ET
+
+from elden_rag.domain.item_categories import item_category
+from elden_rag.ingest.convergence import EMPTY_NAMES, TextRow, display_text, read_param
+from elden_rag.ingest.convergence_sources import LOT_TYPES, MATERIAL_TYPES, SHOP_TYPES
+from elden_rag.ingest.equipment import AFFINITIES, ATTRIBUTE_FIELDS, project_equipment
+from elden_rag.ingest.knowledge import Writer, encode
+from elden_rag.ingest.standard_equipment import GROUPS
+from elden_rag.ingest.starting_classes import VANILLA_CLASS_IDS, _extract_starting_gear, _extract_stats
+from elden_rag.ingest.tht_audit import DATASET_ID, MOD_VERSION, file_sha256
+
+
+THT_RELEASE_VERSION = "tht-1.17.1-2026.09.28/regulation-11711000"
+THT_FORMULA_VERSION = "tht-standard-regulation-11711000-v1"
+THT_LICENSE = "专有游戏与重回巅峰 Mod 内容（仅用于学习交流，不作商业用途）"
+THT_USAGE_RESTRICTIONS = "local-only"
+OMNIPOTENT_SHOP_MIN_ID = 9_080_000
+
+WEAPON_SKILL_COMPATIBILITY: dict[int, tuple[str, str]] = {
+    1: ("dagger", "canMountWep_Dagger"),
+    3: ("straight_sword", "canMountWep_SwordNormal"),
+    5: ("greatsword", "canMountWep_SwordLarge"),
+    7: ("colossal_sword", "canMountWep_SwordGigantic"),
+    9: ("curved_sword", "canMountWep_SaberNormal"),
+    11: ("curved_greatsword", "canMountWep_SaberLarge"),
+    13: ("katana", "canMountWep_katana"),
+    14: ("twinblade", "canMountWep_SwordDoubleEdge"),
+    15: ("thrusting_sword", "canMountWep_SwordPierce"),
+    16: ("heavy_thrusting_sword", "canMountWep_RapierHeavy"),
+    17: ("axe", "canMountWep_AxeNormal"),
+    19: ("greataxe", "canMountWep_AxeLarge"),
+    21: ("hammer", "canMountWep_HammerNormal"),
+    23: ("great_hammer", "canMountWep_HammerLarge"),
+    24: ("flail", "canMountWep_Flail"),
+    25: ("spear", "canMountWep_SpearNormal"),
+    28: ("great_spear", "canMountWep_SpearHeavy"),
+    29: ("halberd", "canMountWep_SpearAxe"),
+    31: ("reaper", "canMountWep_Sickle"),
+    35: ("fist", "canMountWep_Knuckle"),
+    37: ("claw", "canMountWep_Claw"),
+    39: ("whip", "canMountWep_Whip"),
+    41: ("colossal_weapon", "canMountWep_AxhammerLarge"),
+    50: ("light_bow", "canMountWep_BowSmall"),
+    51: ("bow", "canMountWep_BowNormal"),
+    53: ("greatbow", "canMountWep_BowLarge"),
+    55: ("crossbow", "canMountWep_ClossBow"),
+    56: ("ballista", "canMountWep_Ballista"),
+    57: ("glintstone_staff", "canMountWep_Staff"),
+    59: ("dual_catalyst", "canMountWep_Sorcery"),
+    61: ("sacred_seal", "canMountWep_Talisman"),
+    65: ("small_shield", "canMountWep_ShieldSmall"),
+    67: ("medium_shield", "canMountWep_ShieldNormal"),
+    69: ("greatshield", "canMountWep_ShieldLarge"),
+    87: ("torch", "canMountWep_Torch"),
+    88: ("hand_to_hand", "canMountWep_HandToHand"),
+    89: ("perfume_bottle", "canMountWep_PerfumeBottle"),
+    90: ("thrusting_shield", "canMountWep_ThrustingShield"),
+    91: ("throwing_blade", "canMountWep_ThrowingWeapon"),
+    92: ("backhand_blade", "canMountWep_ReverseHandSword"),
+    93: ("light_greatsword", "canMountWep_LightGreatsword"),
+    94: ("great_katana", "canMountWep_GreatKatana"),
+    95: ("beast_claw", "canMountWep_BeastClaw"),
+}
+
+_PLACEHOLDER_RE = re.compile(r"^(?:\[error\]|\[dummy\]|<error>|dummy|dlc dummy|\*+)$", re.IGNORECASE)
+
+_SHOP_COST_CURRENCIES: dict[int, tuple[str, str]] = {
+    0: ("merchant", "runes"),
+    1: ("merchant", "dragon_heart"),
+    2: ("merchant", "starlight_shard"),
+    3: ("remembrance_exchange", "remembrance"),
+    4: ("ash_duplication", "lost_ashes_of_war"),
+    5: ("dragon_communion_exchange", "dragon_heart"),
+}
+
+_STATUS_STANDARD_KEY = {
+    "poison": "poison",
+    "scarlet_rot": "scarlet_rot",
+    "bleed": "bleed",
+    "frost": "frost",
+    "sleep": "sleep",
+    "madness": "madness",
+    "death_blight": "death",
+}
+
+
+class ThtAdapterError(ValueError):
+    """Raised when standard-mode inputs fail integrity or schema checks."""
+
+
+@dataclass
+class SourceStats:
+    raw_count: int = 0
+    dedup_count: int = 0
+    imported_count: int = 0
+    rejected_count: int = 0
+    unmapped_count: int = 0
+    rejection_reasons: Counter[str] = field(default_factory=Counter)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "raw_count": self.raw_count,
+            "dedup_count": self.dedup_count,
+            "imported_count": self.imported_count,
+            "rejected_count": self.rejected_count,
+            "unmapped_count": self.unmapped_count,
+            "rejection_reasons": dict(sorted(self.rejection_reasons.items())),
+        }
+
+
+def _norm_name(value: str) -> str:
+    return re.sub(r"\s+", " ", value).strip().casefold()
+
+
+def _is_placeholder(text: str) -> bool:
+    stripped = text.strip()
+    return not stripped or stripped.casefold() in EMPTY_NAMES or bool(_PLACEHOLDER_RE.match(stripped))
+
+
+def _read_tht_texts(directory: Path, relative_to: Path) -> tuple[dict[tuple[str, str], TextRow], list[dict[str, Any]]]:
+    """Read FMG XML layers (base < dlc01 < dlc02) without letting DLC dummy erase valid lower-layer text."""
+    candidates: dict[tuple[str, str], dict[int, list[TextRow]]] = defaultdict(lambda: defaultdict(list))
+    issues: list[dict[str, Any]] = []
+    for path in sorted(directory.rglob("*.fmg.xml")):
+        table = path.name.removesuffix(".fmg.xml")
+        match = re.fullmatch(r"(.+?)(?:_dlc0([12]))?", table)
+        if not match:
+            continue
+        family, layer = match[1], int(match[2] or 0)
+        for index, node in enumerate(ET.parse(path).getroot().findall("./entries/text")):
+            text = node.text or ""
+            if text == "%null%":
+                text = None
+            row = TextRow(family, node.attrib["id"], text,
+                          path.relative_to(relative_to).as_posix(), index, layer)
+            candidates[(family, row.record_id)][layer].append(row)
+    resolved: dict[tuple[str, str], TextRow] = {}
+    for key, layers in sorted(candidates.items()):
+        fallback_placeholder: TextRow | None = None
+        for layer in sorted(layers, reverse=True):
+            rows = [row for row in layers[layer] if row.text is not None]
+            if not rows:
+                continue
+            non_dummy = [row for row in rows if row.text.strip().lower() != "dlc dummy"]
+            if not non_dummy:
+                if fallback_placeholder is None:
+                    fallback_placeholder = rows[0]
+                continue
+            if len({row.text for row in non_dummy}) != 1:
+                issues.append({"kind": "conflicting_text", "table": key[0], "id": key[1], "layer": layer,
+                               "occurrences": len(non_dummy), "status": "unresolved"})
+            else:
+                resolved[key] = non_dummy[0]
+            break
+        if key not in resolved and fallback_placeholder is not None:
+            resolved[key] = fallback_placeholder
+    return resolved, issues
+
+
+def _record_issue(
+    writer: Writer,
+    anomalies: list[dict[str, Any]],
+    *,
+    kind: str,
+    source_table: str,
+    record_id: str,
+    field_name: str,
+    value: Any,
+    detail: str,
+) -> None:
+    locator = f"{source_table}#{record_id}"
+    issue_key = f"tht:{kind}:{source_table}:{record_id}:{field_name}"
+    writer.db.execute(
+        "INSERT OR IGNORE INTO import_issues VALUES(?,?,?,?,?,?,?,?)",
+        (writer.key, issue_key, kind, source_table, record_id, field_name,
+         None if value is None else str(value), detail),
+    )
+    if len(anomalies) < 500:
+        anomalies.append({
+            "kind": kind,
+            "source_table": source_table,
+            "record_id": record_id,
+            "field": field_name,
+            "locator": locator,
+            "value": None if value is None else str(value),
+            "detail": detail,
+        })
+
+
+def _make_source_ref(
+    *,
+    source_id: str,
+    path: str,
+    revision: str,
+    table: str,
+    record_id: str,
+) -> dict[str, Any]:
+    return {
+        "dataset": DATASET_ID,
+        "source_id": source_id,
+        "kind": "fact",
+        "file": path,
+        "path": f"local://{DATASET_ID}/{path}#{record_id}",
+        "revision": revision,
+        "record_ids": [record_id],
+        "table": table,
+        "game_version": THT_RELEASE_VERSION,
+        "license": THT_LICENSE,
+        "usage_restrictions": THT_USAGE_RESTRICTIONS,
+    }
+
+
+def _param_source_ref_obj(table: str, record_id: str, table_sha: str):
+    from elden_rag.domain.detail_mechanics import ParamSourceRef
+
+    return ParamSourceRef(
+        source_id=f"{DATASET_ID}:{table}:{record_id}",
+        table=table,
+        record_id=record_id,
+        revision=f"sha256:{table_sha}",
+        captured_at="2026-12-20",
+        game_version=THT_RELEASE_VERSION,
+        extractor_version="WitchyBND-3.0.1.0",
+        visibility="local_only",
+    )
+
+
+def _spirit_ash_chains(
+    goods_table: Any,
+    valid_goods_ids: set[str],
+) -> dict[str, tuple[str, int]]:
+    rows = {
+        rid: row
+        for rid, row in goods_table.rows.items()
+        if rid in valid_goods_ids and row.values.get("goodsType") in {7, 8}
+    }
+    neighbors: dict[str, set[str]] = defaultdict(set)
+    invalid: set[str] = set()
+    for rid, row in rows.items():
+        nxt = row.values.get("reinforceGoodsId", -1)
+        if not isinstance(nxt, int) or nxt == -1:
+            continue
+        dst = str(nxt)
+        if dst not in rows or dst == rid:
+            invalid.add(rid)
+            neighbors[rid]
+        else:
+            neighbors[rid].add(dst)
+            neighbors[dst].add(rid)
+
+    result: dict[str, tuple[str, int]] = {}
+    visited: set[str] = set()
+    for rid in sorted(neighbors, key=int):
+        if rid in visited:
+            continue
+        stack, members = [rid], set()
+        while stack:
+            cur = stack.pop()
+            if cur in members:
+                continue
+            members.add(cur)
+            stack.extend(neighbors[cur] - members)
+        visited.update(members)
+        incoming = Counter(str(rows[m].values.get("reinforceGoodsId", -1)) for m in members)
+        roots = [m for m in members if incoming[m] == 0]
+        if (members & invalid) or len(roots) != 1 or any(incoming[m] > 1 for m in members):
+            continue
+        chain, cur = [], roots[0]
+        while cur in members and cur not in chain:
+            chain.append(cur)
+            cur = str(rows[cur].values.get("reinforceGoodsId", -1))
+        if cur == "-1" and len(chain) == len(members) and len(chain) > 1:
+            for lvl, member_id in enumerate(chain):
+                result[member_id] = (chain[0], lvl)
+    return result
+
+
+def _weapon_affinity_groups(
+    weapon_table: Any,
+    named_weapon_ids: set[str],
+) -> dict[str, tuple[str, str]]:
+    """Map weapon row_id -> (root_id, affinity_name) using verified originEquipWep & 100-step offsets."""
+    groups: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for rid in sorted(named_weapon_ids, key=int):
+        row = weapon_table.rows.get(rid)
+        if row is None:
+            continue
+        origin = row.values.get("originEquipWep")
+        if not isinstance(origin, int) or origin <= 0:
+            continue
+        root_id = str(origin)
+        if root_id not in named_weapon_ids or root_id not in weapon_table.rows:
+            continue
+        diff = int(rid) - origin
+        if diff == 0:
+            groups[root_id].append((rid, "standard"))
+        elif diff > 0 and diff % 100 == 0 and (diff // 100) < len(AFFINITIES):
+            groups[root_id].append((rid, AFFINITIES[diff // 100]))
+
+    result: dict[str, tuple[str, str]] = {}
+    for root_id, members in groups.items():
+        if len(members) > 1 and any(m[0] == root_id for m in members):
+            for member_id, affinity in members:
+                result[member_id] = (root_id, affinity)
+    return result
+
+
+def _is_valid_place_id(
+    record_id: str,
+    referenced_place_ids: set[str],
+) -> tuple[bool, str | None]:
+    rid = int(record_id)
+    if 90000 <= rid <= 90099:
+        return False, "map_legend_ui_label"
+    if rid >= 9_000_000:
+        return False, "map_marker_ui_label"
+    if record_id in referenced_place_ids or rid < 90000 or (100000 <= rid < 9_000_000):
+        return True, None
+    return False, "unclassified_place_id"
+
+
+def import_tht_standard(
+    writer: Writer,
+    decoded_standard_root: Path,
+    *,
+    expected_regulation_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Import verified The Hollow Throne standard-mode extractions into the standard store."""
+    root = decoded_standard_root.resolve()
+    reg_bin = root / "regulation.bin"
+    reg_dir = root / "regulation-bin"
+    zh_dir = root / "msg/zhocn"
+    tw_dir = root / "msg/zhotw"
+
+    if not reg_bin.is_file() or not reg_dir.is_dir() or not zh_dir.is_dir():
+        raise ThtAdapterError("decoded standard directory is missing regulation.bin, regulation-bin, or msg/zhocn")
+
+    reg_sha = file_sha256(reg_bin)
+    if expected_regulation_sha256 and reg_sha != expected_regulation_sha256:
+        raise ThtAdapterError(
+            f"regulation.bin digest mismatch: expected {expected_regulation_sha256}, got {reg_sha}"
+        )
+
+    bnd_xml = reg_dir / "_witchy-bnd4.xml"
+    reg_version = ET.parse(bnd_xml).getroot().findtext("version") if bnd_xml.is_file() else None
+    if reg_version != "11711000":
+        raise ThtAdapterError(f"unsupported regulation version code: {reg_version}")
+
+    stats_by_source: dict[str, SourceStats] = defaultdict(SourceStats)
+    anomalies: list[dict[str, Any]] = []
+
+    zh_texts, zh_text_issues = _read_tht_texts(zh_dir, root)
+    tw_texts, tw_text_issues = _read_tht_texts(tw_dir, root) if tw_dir.is_dir() else ({}, [])
+    for issue in (*zh_text_issues, *tw_text_issues):
+        _record_issue(
+            writer,
+            anomalies,
+            kind=issue["kind"],
+            source_table=str(issue.get("table", "FMG")),
+            record_id=str(issue.get("id", "unknown")),
+            field_name="text",
+            value=issue.get("occurrences"),
+            detail="conflicting non-null FMG entries at same patch layer",
+        )
+
+    text_file_hashes: dict[str, str] = {}
+
+    def text_ref(row: TextRow) -> dict[str, Any]:
+        if row.source_file not in text_file_hashes:
+            text_file_hashes[row.source_file] = file_sha256(root / row.source_file)
+        return _make_source_ref(
+            source_id=f"{DATASET_ID}:{row.table}:{row.record_id}:L{row.layer}",
+            path=row.source_file,
+            revision="sha256:" + text_file_hashes[row.source_file],
+            table=row.table,
+            record_id=row.record_id,
+        )
+
+    required_tables = (
+        "EquipParamWeapon",
+        "EquipParamProtector",
+        "EquipParamAccessory",
+        "EquipParamGoods",
+        "EquipParamGem",
+        "Magic",
+        "SwordArtsParam",
+        "ReinforceParamWeapon",
+        "EquipParamCustomWeapon",
+        "SpEffectParam",
+        "CharaInitParam",
+        "ShopLineupParam",
+        "ShopLineupParam_Recipe",
+        "EquipMtrlSetParam",
+        "ItemLotParam_map",
+        "ItemLotParam_enemy",
+        "NpcParam",
+        "BonfireWarpParam",
+        "WorldMapPointParam",
+        "BuddyParam",
+        "GestureParam",
+    )
+    duplicate_param_issues: list[dict[str, Any]] = []
+    tables = {}
+    for table_name in required_tables:
+        t_issues: list[dict[str, Any]] = []
+        tables[table_name] = read_param(reg_dir, table_name, duplicate_issues=t_issues)
+        duplicate_param_issues.extend(t_issues)
+        for dup in t_issues:
+            stats_by_source[table_name].rejected_count += 1
+            stats_by_source[table_name].rejection_reasons["duplicate_param_row"] += 1
+            _record_issue(
+                writer,
+                anomalies,
+                kind="duplicate_param_row",
+                source_table=table_name,
+                record_id=str(dup["id"]),
+                field_name="id",
+                value=dup["id"],
+                detail="duplicate parameter row quarantined",
+            )
+
+    def param_ref(table_name: str, record_id: str) -> dict[str, Any]:
+        return _make_source_ref(
+            source_id=f"{DATASET_ID}:{table_name}:{record_id}",
+            path=f"regulation-bin/{table_name}.param.xml",
+            revision="sha256:" + tables[table_name].sha256,
+            table=table_name,
+            record_id=record_id,
+        )
+
+    def param_ref_obj(table_name: str, record_id: str):
+        return _param_source_ref_obj(table_name, record_id, tables[table_name].sha256)
+
+    # Pre-compute referenced Place IDs from BonfireWarpParam & WorldMapPointParam
+    referenced_place_ids: set[str] = set()
+    for row in tables["BonfireWarpParam"].rows.values():
+        tid = row.values.get("textId1")
+        if isinstance(tid, int) and tid > 0:
+            referenced_place_ids.add(str(tid))
+    for row in tables["WorldMapPointParam"].rows.values():
+        for col in ("textId1", "textId3"):
+            tid = row.values.get(col)
+            if isinstance(tid, int) and tid > 0:
+                referenced_place_ids.add(str(tid))
+
+    gestures_by_goods: dict[str, list[str]] = defaultdict(list)
+    for gid, row in tables["GestureParam"].rows.items():
+        item_id = row.values.get("itemId")
+        if isinstance(item_id, int) and item_id >= 0:
+            gestures_by_goods[str(item_id)].append(gid)
+
+    # Pre-compute valid Weapon/Goods IDs for affinity and reinforcement grouping
+    valid_weapon_ids = {
+        rid for (fam, rid), row in zh_texts.items()
+        if fam == "WeaponName" and not _is_placeholder(display_text(row.text or ""))
+        and rid in tables["EquipParamWeapon"].rows
+    }
+    weapon_affinities = _weapon_affinity_groups(tables["EquipParamWeapon"], valid_weapon_ids)
+
+    valid_goods_ids = {
+        rid for (fam, rid), row in zh_texts.items()
+        if fam == "GoodsName" and not _is_placeholder(display_text(row.text or ""))
+        and rid in tables["EquipParamGoods"].rows
+        and not (
+            rid in tables["Magic"].rows
+            and tables["Magic"].rows[rid].values.get("ezStateBehaviorType") in {0, 1}
+            and tables["EquipParamGoods"].rows[rid].values.get("goodsType") in {None, 5, 16, 17, 18}
+        )
+    }
+    ash_chains = _spirit_ash_chains(tables["EquipParamGoods"], valid_goods_ids)
+
+    # 1. Import entities & names across all standard families
+    families = (
+        ("Weapon", "weapon", "EquipParamWeapon", "weapon"),
+        ("Protector", "protector", "EquipParamProtector", "armor"),
+        ("Accessory", "accessory", "EquipParamAccessory", "talisman"),
+        ("Goods", "goods", "EquipParamGoods", "item"),
+        ("Gem", "gem", "EquipParamGem", "ash_of_war"),
+        ("Arts", "skill", "SwordArtsParam", "skill"),
+        ("Npc", "npc", None, "npc"),
+        ("Place", "place", None, "location"),
+    )
+
+    entities_meta: dict[str, dict[str, Any]] = {}
+    named_param_ids: dict[str, set[str]] = defaultdict(set)
+
+    for family, prefix, param_name, default_kind in families:
+        fmg_name = f"{family}Name"
+        src_stat = stats_by_source[fmg_name]
+        family_ids = sorted({rid for (fam, rid) in zh_texts if fam == fmg_name}, key=int)
+        src_stat.raw_count = len(family_ids)
+        src_stat.dedup_count = len(family_ids)
+
+        for rid in family_ids:
+            title_row = zh_texts[(fmg_name, rid)]
+            name_zh = display_text(title_row.text or "")
+            if _is_placeholder(name_zh):
+                src_stat.rejected_count += 1
+                src_stat.rejection_reasons["placeholder_or_empty_name"] += 1
+                _record_issue(
+                    writer,
+                    anomalies,
+                    kind="placeholder_or_empty_name",
+                    source_table=fmg_name,
+                    record_id=rid,
+                    field_name="text",
+                    value=title_row.text,
+                    detail="placeholder or empty FMG display name excluded",
+                )
+                continue
+
+            if family == "Place":
+                ok_place, reject_reason = _is_valid_place_id(rid, referenced_place_ids)
+                if not ok_place:
+                    src_stat.rejected_count += 1
+                    src_stat.rejection_reasons[reject_reason or "invalid_place"] += 1
+                    _record_issue(
+                        writer,
+                        anomalies,
+                        kind=reject_reason or "invalid_place",
+                        source_table=fmg_name,
+                        record_id=rid,
+                        field_name="id",
+                        value=name_zh,
+                        detail="map marker annotation or UI legend excluded from location entities",
+                    )
+                    continue
+
+            param_row = tables[param_name].rows.get(rid) if param_name else None
+            if family == "Weapon" and param_row is None and rid.isdigit() and int(rid) % 10000 != 0:
+                base_id = str((int(rid) // 10000) * 10000)
+                if base_id in tables["EquipParamWeapon"].rows or ("WeaponName", base_id) in zh_texts:
+                    src_stat.rejected_count += 1
+                    src_stat.rejection_reasons["orphan_weapon_affinity_text"] += 1
+                    _record_issue(
+                        writer,
+                        anomalies,
+                        kind="orphan_weapon_affinity_text",
+                        source_table=fmg_name,
+                        record_id=rid,
+                        field_name="id",
+                        value=name_zh,
+                        detail=f"orphan weapon affinity text without EquipParamWeapon row (base={base_id})",
+                    )
+                    continue
+
+            if family == "Goods" and param_row is None and rid.isdigit() and 200 <= int(rid) <= 235:
+                src_stat.rejected_count += 1
+                src_stat.rejection_reasons["orphan_legacy_flask_text"] += 1
+                _record_issue(
+                    writer,
+                    anomalies,
+                    kind="orphan_legacy_flask_text",
+                    source_table=fmg_name,
+                    record_id=rid,
+                    field_name="id",
+                    value=name_zh,
+                    detail="deprecated flask text without EquipParamGoods row",
+                )
+                continue
+
+            if param_name and param_row is None:
+                # Special case: spell in Magic without Goods row is rare; check before rejecting
+                if not (family == "Goods" and rid in tables["Magic"].rows):
+                    src_stat.rejected_count += 1
+                    src_stat.rejection_reasons["missing_param_row"] += 1
+                    _record_issue(
+                        writer,
+                        anomalies,
+                        kind="missing_param_row",
+                        source_table=fmg_name,
+                        record_id=rid,
+                        field_name="id",
+                        value=name_zh,
+                        detail=f"named FMG row has no matching {param_name} parameter row",
+                    )
+                    continue
+
+            entity_id = f"er:{prefix}:{rid}"
+            values = param_row.values if param_row else {}
+            kind, subcategory = default_kind, default_kind
+            game_id = f"{family}:{rid}" if param_row is not None else f"{family}:{rid}"
+            if param_name and param_row is not None:
+                named_param_ids[param_name].add(rid)
+
+            if family == "Weapon":
+                wep_type = values.get("wepType")
+                if wep_type in {65, 67, 69, 90}:
+                    kind = "shield"
+                    subcategory = "shield"
+                elif wep_type in {81, 83, 85, 86}:
+                    kind = "weapon"
+                    subcategory = "arrow" if wep_type in {81, 83} else "bolt"
+            elif family == "Goods":
+                magic_row = tables["Magic"].rows.get(rid)
+                if (
+                    magic_row is not None
+                    and magic_row.values.get("ezStateBehaviorType") in {0, 1}
+                    and values.get("goodsType") in {None, 5, 16, 17, 18}
+                ):
+                    kind = "sorcery" if magic_row.values["ezStateBehaviorType"] == 0 else "incantation"
+                    subcategory = kind
+                    named_param_ids["Magic"].add(rid)
+                elif values.get("goodsType") in {7, 8}:
+                    kind = "spirit_ash"
+                    subcategory = "spirit_ash"
+                elif values.get("goodsType") in {2, 14}:
+                    kind = "material"
+                    subcategory = "material"
+                elif values.get("isConsume") == 1:
+                    kind = "consumable"
+                    subcategory = "consumable"
+
+            body_rows = [
+                zh_texts[key]
+                for suffix in ("Caption", "Info", "Info2", "Effect", "Dialog")
+                if (key := (f"{family}{suffix}", rid)) in zh_texts
+                and zh_texts[key].text
+                and not _is_placeholder(display_text(zh_texts[key].text or ""))
+            ]
+            description = "\n\n".join(display_text(r.text or "") for r in body_rows) or None
+            if family == "Goods" and rid in gestures_by_goods:
+                subcategory = "items.gestures"
+            else:
+                subcategory = (
+                    item_category({"entity_type": kind, "subcategory": subcategory,
+                                   "name_zh": name_zh, "description": description})
+                    or subcategory
+                )
+
+            refs = [text_ref(title_row), *(text_ref(r) for r in body_rows)]
+            if param_name and param_row is not None:
+                refs.append(param_ref(param_name, rid))
+            if kind in {"sorcery", "incantation"} and rid in tables["Magic"].rows:
+                refs.append(param_ref("Magic", rid))
+
+            identity_id: str | None = None
+            form_id: str | None = None
+            primary_flag = 1
+            if family == "Weapon" and rid in weapon_affinities:
+                root_id, aff_name = weapon_affinities[rid]
+                identity_id = f"er:identity:entry:{DATASET_ID}:weapon:{root_id}"
+                form_id = f"affinity:{aff_name}"
+                primary_flag = 1 if rid == root_id else 0
+            elif family == "Goods" and kind == "spirit_ash" and rid in ash_chains:
+                root_id, level = ash_chains[rid]
+                identity_id = f"er:identity:entry:{DATASET_ID}:goods:{root_id}"
+                form_id = f"reinforcement:{level}"
+                primary_flag = 1 if level == 0 else 0
+
+            writer.entity({
+                "entity_id": entity_id,
+                "entity_type": kind,
+                "subcategory": subcategory,
+                "game_id": game_id,
+                "identity_id": identity_id,
+                "form_id": form_id,
+                "identity_primary": primary_flag,
+                "is_dlc": None,
+                "description": description,
+                "verification_status": "verified_by_game_id" if param_row is not None else "verified_source_record_identity",
+                "name_zh": name_zh,
+                "name_en": None,
+                "name_zh_normalized": _norm_name(name_zh),
+                "name_en_normalized": None,
+                "source_refs_json": json.dumps(refs, ensure_ascii=False),
+            })
+
+            # Preserve Traditional Chinese variant name when distinct
+            tw_row = tw_texts.get((fmg_name, rid))
+            if tw_row and tw_row.text:
+                name_tw = display_text(tw_row.text)
+                if not _is_placeholder(name_tw) and _norm_name(name_tw) != _norm_name(name_zh):
+                    writer.db.execute(
+                        "INSERT OR IGNORE INTO names VALUES(?,?,?,?,?,?)",
+                        (writer.key, entity_id, "variant_zh_hant", "zh-Hant", name_tw, _norm_name(name_tw)),
+                    )
+
+            entities_meta[entity_id] = {
+                "entity_id": entity_id,
+                "family": family,
+                "record_id": rid,
+                "entity_type": kind,
+                "subcategory": subcategory,
+                "name_zh": name_zh,
+                "name_en": None,
+                "identity_id": identity_id,
+                "form_id": form_id,
+                "primary_flag": primary_flag,
+                "description": description,
+            }
+            src_stat.imported_count += 1
+
+    # Resolve SwordArtsParam rows whose ArtsName lives at row.textId (e.g. 4990->503 Kick, 8000->4200 Shield Strike)
+    sa_table = tables["SwordArtsParam"]
+    for rid in sorted(sa_table.rows, key=int):
+        if rid in named_param_ids["SwordArtsParam"]:
+            continue
+        text_id = sa_table.rows[rid].values.get("textId")
+        if not isinstance(text_id, int) or text_id <= 0:
+            continue
+        title_row = zh_texts.get(("ArtsName", str(text_id)))
+        if title_row is None or _is_placeholder(display_text(title_row.text or "")):
+            continue
+        name_zh = display_text(title_row.text or "")
+        body_rows = [
+            zh_texts[key]
+            for suffix in ("Caption", "Info", "Info2")
+            if (key := (f"Arts{suffix}", str(text_id))) in zh_texts
+            and zh_texts[key].text
+            and not _is_placeholder(display_text(zh_texts[key].text or ""))
+        ]
+        description = "\n\n".join(display_text(r.text or "") for r in body_rows) or None
+        refs = [param_ref("SwordArtsParam", rid), text_ref(title_row), *(text_ref(r) for r in body_rows)]
+        entity_id = f"er:skill:{rid}"
+        writer.entity({
+            "entity_id": entity_id,
+            "entity_type": "skill",
+            "subcategory": "skill",
+            "game_id": f"Arts:{rid}",
+            "identity_id": None,
+            "form_id": None,
+            "identity_primary": 1,
+            "is_dlc": None,
+            "description": description,
+            "verification_status": "verified_by_game_id",
+            "name_zh": name_zh,
+            "name_en": None,
+            "name_zh_normalized": _norm_name(name_zh),
+            "name_en_normalized": None,
+            "source_refs_json": json.dumps(refs, ensure_ascii=False),
+        })
+        tw_row = tw_texts.get(("ArtsName", str(text_id)))
+        if tw_row and tw_row.text:
+            name_tw = display_text(tw_row.text)
+            if not _is_placeholder(name_tw) and _norm_name(name_tw) != _norm_name(name_zh):
+                writer.db.execute(
+                    "INSERT OR IGNORE INTO names VALUES(?,?,?,?,?,?)",
+                    (writer.key, entity_id, "variant_zh_hant", "zh-Hant", name_tw, _norm_name(name_tw)),
+                )
+        named_param_ids["SwordArtsParam"].add(rid)
+        entities_meta[entity_id] = {
+            "entity_id": entity_id,
+            "family": "Arts",
+            "record_id": rid,
+            "entity_type": "skill",
+            "subcategory": "skill",
+            "name_zh": name_zh,
+            "name_en": None,
+            "identity_id": None,
+            "form_id": None,
+            "primary_flag": 1,
+            "description": description,
+        }
+
+    # Audit unnamed parameter rows across core equipment/goods/gem/arts/magic tables
+    for param_table, fam_label in (
+        ("EquipParamWeapon", "Weapon"),
+        ("EquipParamProtector", "Protector"),
+        ("EquipParamAccessory", "Accessory"),
+        ("EquipParamGoods", "Goods"),
+        ("EquipParamGem", "Gem"),
+        ("SwordArtsParam", "Arts"),
+        ("Magic", "Goods"),
+    ):
+        p_stat = stats_by_source[param_table]
+        p_table = tables[param_table]
+        p_stat.raw_count = len(p_table.rows) + p_stat.rejected_count
+        p_stat.dedup_count = len(p_table.rows)
+        for rid in sorted(p_table.rows, key=int):
+            if rid in named_param_ids[param_table]:
+                p_stat.imported_count += 1
+            else:
+                p_stat.rejected_count += 1
+                p_stat.rejection_reasons["unnamed_param_row"] += 1
+                _record_issue(
+                    writer,
+                    anomalies,
+                    kind="unnamed_param_row",
+                    source_table=param_table,
+                    record_id=rid,
+                    field_name="id",
+                    value=rid,
+                    detail=f"parameter row has no valid {fam_label}Name entry",
+                )
+
+    # 2. Import 12 starting classes (CharaInitParam 3000..3011)
+    chara_stat = stats_by_source["CharaInitParam"]
+    chara_table = tables["CharaInitParam"]
+    chara_stat.raw_count = len(VANILLA_CLASS_IDS)
+    chara_stat.dedup_count = len(VANILLA_CLASS_IDS)
+    desc_by_class_name: dict[str, tuple[str, TextRow]] = {}
+    for rid_int in range(297130, 297142):
+        rid = str(rid_int)
+        n_row = zh_texts.get(("GR_MenuText", rid))
+        d_row = zh_texts.get(("GR_LineHelp", rid))
+        if n_row and n_row.text and d_row and d_row.text:
+            desc_by_class_name[display_text(n_row.text)] = (display_text(d_row.text), d_row)
+    fallback_names = {
+        (fam, rid): display_text(row.text or "")
+        for (fam, rid), row in zh_texts.items()
+        if fam in {"WeaponName", "ProtectorName", "GoodsName"} and row.text
+    }
+
+    for idx, cid in enumerate(VANILLA_CLASS_IDS):
+        if cid not in chara_table.rows:
+            chara_stat.rejected_count += 1
+            chara_stat.rejection_reasons["missing_class_row"] += 1
+            continue
+        menu_id = str(288100 + idx)
+        menu_row = zh_texts.get(("GR_MenuText", menu_id))
+        if not menu_row or not menu_row.text:
+            chara_stat.rejected_count += 1
+            chara_stat.rejection_reasons["missing_class_name"] += 1
+            _record_issue(
+                writer, anomalies, kind="missing_class_name", source_table="CharaInitParam",
+                record_id=cid, field_name="GR_MenuText", value=menu_id, detail="missing class display name",
+            )
+            continue
+        name_zh = display_text(menu_row.text)
+        desc_pair = desc_by_class_name.get(name_zh)
+        description = desc_pair[0] if desc_pair else None
+        values = chara_table.rows[cid].values
+        level, c_stats = _extract_stats(values)
+        equipment, spells, items = _extract_starting_gear(values, entities_meta, fallback_names=fallback_names)
+        refs = [param_ref("CharaInitParam", cid), text_ref(menu_row)]
+        if desc_pair:
+            refs.append(text_ref(desc_pair[1]))
+        eid = f"er:class:{cid}"
+        writer.entity({
+            "entity_id": eid,
+            "entity_type": "class",
+            "subcategory": "class",
+            "game_id": f"CharaInit:{cid}",
+            "identity_id": None,
+            "form_id": None,
+            "identity_primary": 1,
+            "is_dlc": 0,
+            "description": description,
+            "verification_status": "verified_by_game_id",
+            "name_zh": name_zh,
+            "name_en": None,
+            "name_zh_normalized": _norm_name(name_zh),
+            "name_en_normalized": None,
+            "source_refs_json": json.dumps(refs, ensure_ascii=False),
+        })
+        tw_menu = tw_texts.get(("GR_MenuText", menu_id))
+        if tw_menu and tw_menu.text:
+            tw_name = display_text(tw_menu.text)
+            if not _is_placeholder(tw_name) and _norm_name(tw_name) != _norm_name(name_zh):
+                writer.db.execute(
+                    "INSERT OR IGNORE INTO names VALUES(?,?,?,?,?,?)",
+                    (writer.key, eid, "variant_zh_hant", "zh-Hant", tw_name, _norm_name(tw_name)),
+                )
+        proof = writer.evidence(refs)
+        extras = {
+            "summary": description,
+            "primary_stats": [],
+            "recommended_weapons": [],
+            "armor_sets": [],
+            "spell_runes": [],
+            "guide_note_ids": [],
+        }
+        writer.db.execute(
+            "INSERT INTO classes VALUES(?,?,?,?,?,?)",
+            (writer.key, eid, level, encode(c_stats), encode(extras), proof),
+        )
+        for cat_name, group_items in (
+            ("starting_equipment", equipment),
+            ("starting_spells", spells),
+            ("starting_items", items),
+        ):
+            for pos, item in enumerate(group_items):
+                if item.entity_id is None:
+                    chara_stat.unmapped_count += 1
+                    _record_issue(
+                        writer, anomalies, kind="unmapped_starting_item", source_table="CharaInitParam",
+                        record_id=cid, field_name=item.slot, value=item.name,
+                        detail="starting gear name retained without linked entity",
+                    )
+                writer.db.execute(
+                    "INSERT INTO starting_items VALUES(?,?,?,?,?,?,?,?,?)",
+                    (writer.key, eid, cat_name, pos, item.slot, item.slot_label, item.name, item.entity_id, item.quantity),
+                )
+        entities_meta[eid] = {
+            "entity_id": eid, "family": "Class", "record_id": cid, "entity_type": "class",
+            "subcategory": "class", "name_zh": name_zh, "name_en": None, "primary_flag": 1,
+        }
+        chara_stat.imported_count += 1
+
+    # 3. Configurations, Measurements, Mechanics (same-config, affinity & upgrade-level exact)
+    config_count = 0
+    measurement_count = 0
+    mechanic_count = 0
+
+    def _insert_measurements(cfg_id: str, group: str, values_map: dict[str, Any]) -> None:
+        nonlocal measurement_count
+        allowed_keys, unit = GROUPS[group]
+        for attr, val in values_map.items():
+            std_attr = _STATUS_STANDARD_KEY.get(attr, attr) if group == "status_buildup" else attr
+            if std_attr not in allowed_keys or val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+                continue
+            if not math.isfinite(val):
+                continue
+            if group == "requirements":
+                if val < 0 or not float(val).is_integer():
+                    continue
+                val = int(val)
+            writer.db.execute(
+                "INSERT INTO measurements VALUES(?,?,?,?,?,?)",
+                (writer.key, cfg_id, group, std_attr, float(val), unit),
+            )
+            measurement_count += 1
+
+    for eid, meta in sorted(entities_meta.items()):
+        fam = meta["family"]
+        rid = meta["record_id"]
+        kind = meta["entity_type"]
+        subcat = meta["subcategory"]
+
+        if fam == "Weapon":
+            row = tables["EquipParamWeapon"].rows[rid]
+            is_ammo = subcat in {"arrow", "bolt"}
+            proj_kind = "ammo" if is_ammo else ("shield" if kind == "shield" else "weapon")
+            # Primary weapon projects full affinities & levels; non-primary affinity rows project only themselves
+            include_aff = meta["primary_flag"] == 1 and not is_ammo
+            eq = project_equipment(row, proj_kind, tables, param_ref_obj, include_affinities=include_aff)
+            eq_rows = eq["rows"]
+            if meta["primary_flag"] == 1:
+                # Index anchor levels per affinity (base +0, mid-tier, and max upgrade) in configurations
+                # while keeping the full 0..max_level table inside mechanics.computed.equipment.rows.
+                by_affinity: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
+                for variant in eq_rows:
+                    by_affinity[variant.get("affinity")].append(variant)
+                selected_variants: list[dict[str, Any]] = []
+                for aff_rows in by_affinity.values():
+                    if len(aff_rows) <= 3:
+                        selected_variants.extend(aff_rows)
+                    else:
+                        selected_variants.extend([aff_rows[0], aff_rows[len(aff_rows) // 2], aff_rows[-1]])
+                for variant in selected_variants:
+                    aff = variant.get("affinity")
+                    lvl = variant.get("upgrade_level")
+                    cfg_key = f"{eid}:{aff or ''}:{lvl if lvl is not None else -1}:shared"
+                    cfg_id = "stat:" + sha256(cfg_key.encode()).hexdigest()[:32]
+                    v_refs = [
+                        _make_source_ref(
+                            source_id=s["source_id"],
+                            path=f"regulation-bin/{s['table']}.param.xml",
+                            revision=s["revision"],
+                            table=s["table"],
+                            record_id=s["record_id"],
+                        )
+                        for s in variant["source_refs"]
+                    ]
+                    proof = writer.evidence(v_refs)
+                    weight_val = variant.get("weight")
+                    writer.db.execute(
+                        "INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (writer.key, eid, THT_RELEASE_VERSION, "shared", meta.get("form_id"), aff,
+                         lvl, cfg_id, weight_val if (weight_val is not None and weight_val >= 0) else None,
+                         None, None, proof),
+                    )
+                    config_count += 1
+                    _insert_measurements(cfg_id, "requirements", variant.get("requirements") or {})
+                    _insert_measurements(cfg_id, "scaling", variant.get("scaling_coefficients") or {})
+                    _insert_measurements(cfg_id, "damage_types", variant.get("attack_power") or {})
+                    _insert_measurements(cfg_id, "status_buildup", variant.get("status_buildup") or {})
+
+            # Mechanic record holds base weapon metadata + complete equipment projection
+            w_vals = row.values
+            base_payload = {
+                "weight": w_vals.get("weight"),
+                "categories": {
+                    "weapon_type": WEAPON_SKILL_COMPATIBILITY.get(int(w_vals.get("wepType") or -1), (str(w_vals.get("wepType")), ""))[0],
+                    "wep_type_code": w_vals.get("wepType"),
+                },
+                "gem_mount_type": w_vals.get("gemMountType"),
+                "disable_gem_attr": w_vals.get("disableGemAttr"),
+                "is_enhance": w_vals.get("isEnhance"),
+                "sword_arts_param_id": w_vals.get("swordArtsParamId"),
+                "attack_element_correct_id": w_vals.get("attackElementCorrectId"),
+                "reinforce_type_id": w_vals.get("reinforceTypeId"),
+                "icon_id": w_vals.get("iconId"),
+            }
+            effects_payload = [
+                {"slot": s_field, "sp_effect_id": w_vals.get(s_field)}
+                for s_field in ("spEffectBehaviorId0", "spEffectBehaviorId1", "spEffectBehaviorId2",
+                                "residentSpEffectId", "residentSpEffectId1", "residentSpEffectId2")
+                if isinstance(w_vals.get(s_field), int) and w_vals[s_field] > 0
+            ]
+            m_proof = writer.evidence([param_ref("EquipParamWeapon", rid)])
+            m_id = "mech:" + sha256(f"{eid}:shared".encode()).hexdigest()[:32]
+            writer.db.execute(
+                "INSERT INTO mechanics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, proj_kind, m_id,
+                 encode(base_payload), encode({}), encode({}),
+                 encode({"formula_version": THT_FORMULA_VERSION, "equipment": eq}),
+                 encode(effects_payload), m_proof),
+            )
+            mechanic_count += 1
+
+        elif fam == "Protector":
+            row = tables["EquipParamProtector"].rows[rid]
+            eq = project_equipment(row, "armor", tables, param_ref_obj, include_affinities=False)
+            p_vals = row.values
+            cfg_id = "stat:" + sha256(f"{eid}:shared".encode()).hexdigest()[:32]
+            proof = writer.evidence([param_ref("EquipParamProtector", rid)])
+            wt = p_vals.get("weight")
+            writer.db.execute(
+                "INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, None, cfg_id,
+                 float(wt) if isinstance(wt, (int, float)) and wt >= 0 else None, None, None, proof),
+            )
+            config_count += 1
+            m_id = "mech:" + sha256(f"{eid}:armor:shared".encode()).hexdigest()[:32]
+            slots = {
+                "head": p_vals.get("headEquip") == 1,
+                "chest": p_vals.get("bodyEquip") == 1,
+                "arms": p_vals.get("armEquip") == 1,
+                "legs": p_vals.get("legEquip") == 1,
+            }
+            writer.db.execute(
+                "INSERT INTO mechanics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, "armor", m_id,
+                 encode({"weight": wt, "armor_slots": slots, "icon_id_m": p_vals.get("iconIdM"), "icon_id_f": p_vals.get("iconIdF")}),
+                 encode({}), encode({}), encode({"formula_version": THT_FORMULA_VERSION, "equipment": eq}),
+                 encode([]), proof),
+            )
+            mechanic_count += 1
+
+        elif fam == "Accessory":
+            row = tables["EquipParamAccessory"].rows[rid]
+            a_vals = row.values
+            refs = [param_ref("EquipParamAccessory", rid)]
+            linked_effects = []
+            for ef_field in ("refId", "residentSpEffectId1", "residentSpEffectId2", "residentSpEffectId3", "residentSpEffectId4"):
+                ef_id = a_vals.get(ef_field)
+                if isinstance(ef_id, int) and ef_id > 0:
+                    ef_row = tables["SpEffectParam"].rows.get(str(ef_id))
+                    if ef_row is not None:
+                        refs.append(param_ref("SpEffectParam", str(ef_id)))
+                        linked_effects.append({"slot": ef_field, "sp_effect_id": ef_id, "present": True})
+                    else:
+                        linked_effects.append({"slot": ef_field, "sp_effect_id": ef_id, "present": False})
+            proof = writer.evidence(refs)
+            cfg_id = "stat:" + sha256(f"{eid}:shared".encode()).hexdigest()[:32]
+            wt = a_vals.get("weight")
+            writer.db.execute(
+                "INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, None, cfg_id,
+                 float(wt) if isinstance(wt, (int, float)) and wt >= 0 else None, None, None, proof),
+            )
+            config_count += 1
+            m_id = "mech:" + sha256(f"{eid}:talisman:shared".encode()).hexdigest()[:32]
+            writer.db.execute(
+                "INSERT INTO mechanics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, "talisman", m_id,
+                 encode({"weight": wt, "ref_id": a_vals.get("refId"), "icon_id": a_vals.get("iconId")}),
+                 encode({}), encode({}), None, encode(linked_effects), proof),
+            )
+            mechanic_count += 1
+
+        elif fam == "Goods" and kind in {"sorcery", "incantation"} and rid in tables["Magic"].rows:
+            m_vals = tables["Magic"].rows[rid].values
+            refs = [param_ref("Magic", rid)]
+            if rid in tables["EquipParamGoods"].rows:
+                refs.append(param_ref("EquipParamGoods", rid))
+            proof = writer.evidence(refs)
+            cfg_id = "stat:" + sha256(f"{eid}:shared".encode()).hexdigest()[:32]
+            mp_val = m_vals.get("mp")
+            sta_val = m_vals.get("stamina")
+            writer.db.execute(
+                "INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, None, cfg_id, None,
+                 float(mp_val) if isinstance(mp_val, (int, float)) and mp_val >= 0 else None,
+                 float(sta_val) if isinstance(sta_val, (int, float)) and sta_val >= 0 else None, proof),
+            )
+            config_count += 1
+            _insert_measurements(cfg_id, "requirements", {
+                "intelligence": m_vals.get("requirementIntellect"),
+                "faith": m_vals.get("requirementFaith"),
+                "arcane": m_vals.get("requirementLuck"),
+            })
+            m_id = "mech:" + sha256(f"{eid}:{kind}:shared".encode()).hexdigest()[:32]
+            writer.db.execute(
+                "INSERT INTO mechanics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, kind, m_id,
+                 encode({
+                     "mp": mp_val, "stamina": sta_val, "slot_length": m_vals.get("slotLength"),
+                     "requirement_intellect": m_vals.get("requirementIntellect"),
+                     "requirement_faith": m_vals.get("requirementFaith"),
+                     "requirement_luck": m_vals.get("requirementLuck"),
+                     "icon_id": tables["EquipParamGoods"].rows[rid].values.get("iconId") if rid in tables["EquipParamGoods"].rows else None,
+                 }),
+                 encode({}), encode({}), None, encode([]), proof),
+            )
+            mechanic_count += 1
+
+        elif fam == "Goods" and kind == "spirit_ash" and rid in tables["EquipParamGoods"].rows:
+            g_vals = tables["EquipParamGoods"].rows[rid].values
+            proof = writer.evidence([param_ref("EquipParamGoods", rid)])
+            lvl = ash_chains[rid][1] if rid in ash_chains else 0
+            cfg_id = "stat:" + sha256(f"{eid}:shared:{lvl}".encode()).hexdigest()[:32]
+            mp_val = g_vals.get("consumeMP")
+            writer.db.execute(
+                "INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, eid, THT_RELEASE_VERSION, "shared", meta.get("form_id"), None, lvl, cfg_id, None,
+                 float(mp_val) if isinstance(mp_val, (int, float)) and mp_val >= 0 else None, None, proof),
+            )
+            config_count += 1
+
+    # 4. Defaults, Ashes, Compatible Ashes (strictly derived from EquipParamWeapon + EquipParamGem)
+    ash_rows_by_skill: dict[str, list[tuple[str, Any]]] = defaultdict(list)
+    gem_stat = stats_by_source["EquipParamGem"]
+    ashes_imported = 0
+    for rid in sorted(named_param_ids["EquipParamGem"], key=int):
+        ash_eid = f"er:gem:{rid}"
+        row = tables["EquipParamGem"].rows[rid]
+        skill_id = row.values.get("swordArtsParamId")
+        skill_eid = f"er:skill:{skill_id}" if isinstance(skill_id, int) else ""
+        if skill_eid not in entities_meta:
+            gem_stat.unmapped_count += 1
+            _record_issue(
+                writer, anomalies, kind="unmapped_ash_skill", source_table="EquipParamGem",
+                record_id=rid, field_name="swordArtsParamId", value=skill_id,
+                detail="ash of war references missing or unnamed SwordArtsParam skill",
+            )
+            continue
+        writer.db.execute("INSERT INTO ashes VALUES(?,?,?)", (writer.key, ash_eid, skill_eid))
+        ash_rows_by_skill[str(skill_id)].append((ash_eid, row))
+        ashes_imported += 1
+
+    defaults_imported = 0
+    compatible_imported = 0
+    wep_skill_stat = stats_by_source["WeaponSkillBinding"]
+    for eid, meta in sorted(entities_meta.items()):
+        if meta["family"] != "Weapon" or meta["primary_flag"] != 1 or meta["subcategory"] in {"arrow", "bolt"}:
+            continue
+        wep_skill_stat.raw_count += 1
+        wep_skill_stat.dedup_count += 1
+        rid = meta["record_id"]
+        w_vals = tables["EquipParamWeapon"].rows[rid].values
+        skill_id = w_vals.get("swordArtsParamId")
+        skill_eid = f"er:skill:{skill_id}" if isinstance(skill_id, int) and skill_id >= 0 else ""
+        if skill_eid not in entities_meta:
+            wep_skill_stat.unmapped_count += 1
+            _record_issue(
+                writer, anomalies, kind="unmapped_weapon_default_skill", source_table="EquipParamWeapon",
+                record_id=rid, field_name="swordArtsParamId", value=skill_id,
+                detail="weapon default skill ID has no named skill entity",
+            )
+            continue
+        cat_rule = WEAPON_SKILL_COMPATIBILITY.get(int(w_vals.get("wepType") or -1))
+        replaceable = 1 if (
+            w_vals.get("gemMountType") == 2 and w_vals.get("disableGemAttr") == 0 and cat_rule is not None
+        ) else 0
+        proof = writer.evidence([param_ref("EquipParamWeapon", rid), param_ref("SwordArtsParam", str(skill_id))])
+        writer.db.execute("INSERT INTO defaults VALUES(?,?,?,?,?)", (writer.key, eid, skill_eid, replaceable, proof))
+        defaults_imported += 1
+        wep_skill_stat.imported_count += 1
+
+        if replaceable == 1 and cat_rule is not None:
+            cat_slug, mount_col = cat_rule
+            for cand_skill_id, gem_pairs in sorted(ash_rows_by_skill.items(), key=lambda kv: int(kv[0])):
+                for ash_eid, gem_row in gem_pairs:
+                    if gem_row.values.get(mount_col) == 1:
+                        c_proof = writer.evidence([
+                            param_ref("EquipParamWeapon", rid),
+                            param_ref("EquipParamGem", ash_eid.rsplit(":", 1)[1]),
+                        ])
+                        writer.db.execute(
+                            "INSERT OR IGNORE INTO compatible_ashes VALUES(?,?,?,?,?)",
+                            (writer.key, eid, ash_eid, cat_slug, c_proof),
+                        )
+                        compatible_imported += 1
+
+    # 5. Acquisition routes: ShopLineupParam (separate regular merchant/exchanges vs omnipotent merchant)
+    shop_stat = stats_by_source["ShopLineupParam"]
+    shop_table = tables["ShopLineupParam"]
+    shop_stat.raw_count = len(shop_table.rows)
+    shop_stat.dedup_count = len(shop_table.rows)
+    for rid, row in sorted(shop_table.rows.items(), key=lambda kv: int(kv[0])):
+        vals = row.values
+        eq_type = vals.get("equipType")
+        eq_id = vals.get("equipId")
+        prefix = SHOP_TYPES.get(eq_type) if isinstance(eq_type, int) else None
+        if not prefix or not isinstance(eq_id, int) or eq_id <= 0:
+            shop_stat.rejected_count += 1
+            shop_stat.rejection_reasons["invalid_shop_target"] += 1
+            continue
+        target_eid = f"er:{prefix}:{eq_id}"
+        if target_eid not in entities_meta:
+            shop_stat.unmapped_count += 1
+            _record_issue(
+                writer, anomalies, kind="unmapped_shop_target", source_table="ShopLineupParam",
+                record_id=rid, field_name="equipId", value=target_eid,
+                detail="shop lineup references unnamed or excluded entity",
+            )
+            continue
+        rid_int = int(rid)
+        cost_type = int(vals.get("costType") or 0)
+        is_omnipotent = rid_int >= OMNIPOTENT_SHOP_MIN_ID
+        base_method, currency = _SHOP_COST_CURRENCIES.get(cost_type, ("merchant", f"cost_type_{cost_type}"))
+        method = "omnipotent_merchant" if is_omnipotent else base_method
+        tags = ["tht_omnipotent_merchant"] if is_omnipotent else ["standard_shop", f"cost_type:{cost_type}"]
+        sell_qty = vals.get("sellQuantity")
+        repeatable = 1 if (isinstance(sell_qty, int) and sell_qty < 0) else 0
+        flag_val = vals.get("eventFlag_forRelease")
+        flag_str = str(flag_val) if isinstance(flag_val, int) and flag_val > 0 else None
+        route_id = f"tht:shop:{rid}"
+        proof = writer.evidence([param_ref("ShopLineupParam", rid)])
+        writer.db.execute(
+            "INSERT INTO routes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (writer.key, route_id, target_eid, method, None, None,
+             "赐福万能商人（可在大赐福或侯王礼拜堂关闭）" if is_omnipotent else None,
+             None, repeatable, rid, flag_str, f"ShopLineupParam:{rid}",
+             encode(tags), "verified_param_row", proof),
+        )
+        price_val = vals.get("value")
+        if isinstance(price_val, int) and price_val >= 0:
+            writer.db.execute(
+                "INSERT INTO conditions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, route_id, "requirements", 0, None, price_val, currency, 1, None,
+                 f"标价 {price_val} ({currency})", f"ShopLineupParam:{rid}:value", None, None),
+            )
+        if flag_str is not None:
+            writer.db.execute(
+                "INSERT INTO conditions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, route_id, "prerequisites", 0, None, None, None, None, None,
+                 f"解锁事件旗标 {flag_str}", f"ShopLineupParam:{rid}:eventFlag_forRelease", None, None),
+            )
+        shop_stat.imported_count += 1
+
+    # 6. Crafting: ShopLineupParam_Recipe + EquipMtrlSetParam
+    recipe_stat = stats_by_source["ShopLineupParam_Recipe"]
+    recipe_table = tables["ShopLineupParam_Recipe"]
+    mtrl_table = tables["EquipMtrlSetParam"]
+    recipe_stat.raw_count = len(recipe_table.rows)
+    recipe_stat.dedup_count = len(recipe_table.rows)
+    ingredients_imported = 0
+    for rid, row in sorted(recipe_table.rows.items(), key=lambda kv: int(kv[0])):
+        vals = row.values
+        prefix = SHOP_TYPES.get(vals.get("equipType"))
+        eq_id = vals.get("equipId")
+        mtrl_id = vals.get("mtrlId")
+        out_qty = int(vals.get("setNum") or 1)
+        if not prefix or not isinstance(eq_id, int) or eq_id <= 0 or out_qty <= 0:
+            recipe_stat.rejected_count += 1
+            recipe_stat.rejection_reasons["invalid_recipe_product"] += 1
+            continue
+        product_eid = f"er:{prefix}:{eq_id}"
+        if product_eid not in entities_meta:
+            recipe_stat.unmapped_count += 1
+            _record_issue(
+                writer, anomalies, kind="unmapped_recipe_product", source_table="ShopLineupParam_Recipe",
+                record_id=rid, field_name="equipId", value=product_eid, detail="recipe product entity missing",
+            )
+            continue
+        mtrl_row = mtrl_table.rows.get(str(mtrl_id)) if isinstance(mtrl_id, int) and mtrl_id >= 0 else None
+        if mtrl_row is None:
+            recipe_stat.rejected_count += 1
+            recipe_stat.rejection_reasons["missing_material_set"] += 1
+            _record_issue(
+                writer, anomalies, kind="missing_material_set", source_table="ShopLineupParam_Recipe",
+                record_id=rid, field_name="mtrlId", value=mtrl_id, detail="EquipMtrlSetParam row not found",
+            )
+            continue
+        mat_totals: dict[str, int] = {}
+        missing_mat = False
+        for slot in range(1, 7):
+            m_id = mtrl_row.values.get(f"materialId{slot:02d}")
+            m_cate = mtrl_row.values.get(f"materialCate{slot:02d}")
+            m_num = mtrl_row.values.get(f"itemNum{slot:02d}")
+            if not isinstance(m_id, int) or m_id <= 0 or not isinstance(m_num, int) or m_num <= 0:
+                continue
+            m_prefix = MATERIAL_TYPES.get(m_cate)
+            m_eid = f"er:{m_prefix}:{m_id}" if m_prefix else ""
+            if m_eid not in entities_meta:
+                missing_mat = True
+                recipe_stat.unmapped_count += 1
+                _record_issue(
+                    writer, anomalies, kind="unmapped_recipe_material", source_table="EquipMtrlSetParam",
+                    record_id=str(mtrl_id), field_name=f"materialId{slot:02d}", value=m_eid or m_id,
+                    detail=f"recipe {rid} ingredient not mapped",
+                )
+                continue
+            mat_totals[m_eid] = mat_totals.get(m_eid, 0) + m_num
+        if not mat_totals:
+            recipe_stat.rejected_count += 1
+            recipe_stat.rejection_reasons["empty_ingredients"] += 1
+            continue
+        flag_val = vals.get("eventFlag_forRelease")
+        unlock_flag = flag_val if isinstance(flag_val, int) and flag_val > 0 else None
+        recipe_id = f"er:recipe:{rid}"
+        c_proof = writer.evidence([param_ref("ShopLineupParam_Recipe", rid), param_ref("EquipMtrlSetParam", str(mtrl_id))])
+        writer.db.execute(
+            "INSERT INTO crafts VALUES(?,?,?,?,?,?,?,?,?)",
+            (writer.key, recipe_id, product_eid, out_qty, THT_RELEASE_VERSION,
+             unlock_flag, "flag_gated" if unlock_flag else "not_required", None, c_proof),
+        )
+        for mat_eid, qty in sorted(mat_totals.items()):
+            writer.db.execute(
+                "INSERT INTO ingredients VALUES(?,?,?,?,?)",
+                (writer.key, recipe_id, mat_eid, qty, c_proof),
+            )
+            ingredients_imported += 1
+        recipe_stat.imported_count += 1
+        _ = missing_mat
+
+    # 7. Map item lots (ItemLotParam_map -> routes with method='map_lot')
+    map_lot_stat = stats_by_source["ItemLotParam_map"]
+    map_lot_table = tables["ItemLotParam_map"]
+    map_lot_stat.raw_count = len(map_lot_table.rows)
+    map_lot_stat.dedup_count = len(map_lot_table.rows)
+    for rid, row in sorted(map_lot_table.rows.items(), key=lambda kv: int(kv[0])):
+        vals = row.values
+        flag_val = vals.get("getItemFlagId")
+        flag_str = str(flag_val) if isinstance(flag_val, int) and flag_val > 0 else None
+        row_had_item = False
+        for slot in range(1, 9):
+            item_id = vals.get(f"lotItemId{slot:02d}")
+            item_cat = vals.get(f"lotItemCategory{slot:02d}")
+            item_num = vals.get(f"lotItemNum{slot:02d}")
+            if not isinstance(item_id, int) or item_id <= 0:
+                continue
+            prefix = LOT_TYPES.get(item_cat) if isinstance(item_cat, int) else None
+            if not prefix:
+                continue
+            target_eid = f"er:{prefix}:{item_id}"
+            if target_eid not in entities_meta:
+                map_lot_stat.unmapped_count += 1
+                continue
+            route_id = f"tht:map_lot:{rid}:{slot}"
+            proof = writer.evidence([param_ref("ItemLotParam_map", rid)])
+            writer.db.execute(
+                "INSERT INTO routes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, route_id, target_eid, "map_lot", None, None, None, None,
+                 0 if flag_str else None, rid, flag_str, f"ItemLotParam_map:{rid}:{slot}",
+                 encode(["map_lot"]), "verified_param_row", proof),
+            )
+            qty = item_num if isinstance(item_num, int) and item_num > 0 else 1
+            writer.db.execute(
+                "INSERT INTO conditions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, route_id, "requirements", 0, None, None, None, qty, None,
+                 f"地图掉落表 ItemLotParam_map#{rid} 槽位 {slot}（数量 {qty}）",
+                 f"ItemLotParam_map:{rid}:slot{slot}", None, None),
+            )
+            row_had_item = True
+        if row_had_item:
+            map_lot_stat.imported_count += 1
+        else:
+            map_lot_stat.rejected_count += 1
+            map_lot_stat.rejection_reasons["no_mapped_item_slot"] += 1
+
+    # 8. Enemy drops (NpcParam -> ItemLotParam_enemy -> drops)
+    drop_stat = stats_by_source["ItemLotParam_enemy"]
+    enemy_lot_table = tables["ItemLotParam_enemy"]
+    npc_table = tables["NpcParam"]
+    drop_stat.raw_count = len(enemy_lot_table.rows)
+    drop_stat.dedup_count = len(enemy_lot_table.rows)
+    drop_agg: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
+    for npc_rid, npc_row in npc_table.rows.items():
+        name_id = npc_row.values.get("nameId")
+        lot_id = npc_row.values.get("itemLotId_enemy")
+        if not isinstance(name_id, int) or name_id <= 0 or not isinstance(lot_id, int) or lot_id <= 0:
+            continue
+        creature_eid = f"er:npc:{name_id}"
+        if creature_eid not in entities_meta:
+            continue
+        lot_row = enemy_lot_table.rows.get(str(lot_id))
+        if lot_row is None:
+            drop_stat.unmapped_count += 1
+            continue
+        for slot in range(1, 9):
+            item_id = lot_row.values.get(f"lotItemId{slot:02d}")
+            item_cat = lot_row.values.get(f"lotItemCategory{slot:02d}")
+            if not isinstance(item_id, int) or item_id <= 0:
+                continue
+            prefix = LOT_TYPES.get(item_cat) if isinstance(item_cat, int) else None
+            if not prefix:
+                continue
+            item_eid = f"er:{prefix}:{item_id}"
+            if item_eid not in entities_meta:
+                drop_stat.unmapped_count += 1
+                continue
+            pair = (creature_eid, item_eid)
+            if pair not in drop_agg:
+                drop_agg[pair] = (set(), set())
+            drop_agg[pair][0].add(npc_rid)
+            drop_agg[pair][1].add(str(lot_id))
+
+    for (creature_eid, item_eid), (npc_rows, lot_rows) in sorted(drop_agg.items()):
+        sorted_npcs = sorted(npc_rows, key=int)
+        sorted_lots = sorted(lot_rows, key=int)
+        refs = [param_ref("NpcParam", sorted_npcs[0]), param_ref("ItemLotParam_enemy", sorted_lots[0])]
+        writer.db.execute(
+            "INSERT INTO drops VALUES(?,?,?,?,?,?)",
+            (writer.key, creature_eid, item_eid, encode(sorted_npcs), encode(sorted_lots), writer.evidence(refs)),
+        )
+        drop_stat.imported_count += 1
+
+    # Sanity check: ensure zero ambiguous primary identity groups in this release
+    ambiguous = writer.db.execute(
+        "SELECT identity_id, members, primaries FROM ambiguous_primaries WHERE release=?",
+        (writer.key,),
+    ).fetchall()
+    if ambiguous:
+        raise ThtAdapterError(f"ambiguous primary identity groups detected: {[dict(r) for r in ambiguous[:5]]}")
+
+    counts_by_type = dict(sorted(Counter(m["entity_type"] for m in entities_meta.values()).items()))
+    return {
+        "schema_version": 1,
+        "dataset_id": DATASET_ID,
+        "release": THT_RELEASE_VERSION,
+        "mod_version": MOD_VERSION,
+        "regulation_sha256": reg_sha,
+        "regulation_version_code": reg_version,
+        "totals": {
+            "entities": len(entities_meta),
+            "primary_entities": sum(1 for m in entities_meta.values() if m["primary_flag"] == 1),
+            "counts_by_type": counts_by_type,
+            "configurations": config_count,
+            "measurements": measurement_count,
+            "mechanics": mechanic_count,
+            "defaults": defaults_imported,
+            "ashes": ashes_imported,
+            "compatible_ashes": compatible_imported,
+            "crafts": recipe_stat.imported_count,
+            "ingredients": ingredients_imported,
+            "drops": drop_stat.imported_count,
+            "classes": chara_stat.imported_count,
+            "ambiguous_primaries": 0,
+            "import_issues_recorded": writer.db.execute(
+                "SELECT count(*) FROM import_issues WHERE release=?", (writer.key,)
+            ).fetchone()[0],
+        },
+        "sources": {k: v.to_dict() for k, v in sorted(stats_by_source.items())},
+        "anomaly_samples": anomalies,
+    }
