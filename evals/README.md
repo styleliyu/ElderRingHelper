@@ -1,5 +1,9 @@
 # 检索评测资产
 
+## v0.2.10 双库回归
+
+见[验收与复现](../docs/archive/releases/v0.2.10/EXECUTION.md)。使用锁定的 onnx 依赖组。[扩展回放](v0.2.10/expanded.json)与[独立评分](v0.2.10/holdout.json)分列。独立题已曝光，再跑仅作回归。题目、结果与私有数据保留在本机。
+
 ## v0.2.9 检索性能对照
 
 [复现步骤](../docs/archive/releases/v0.2.9/EXECUTION.md)沿用 v0.2.8 的输入与题集锁。ELDEN_RAG_BENCHMARK_ROOT 仅供带匹配预建纠错索引的隔离副本使用。scripts/compare_search_responses.py 比对完整业务响应，已曝光题仅用于回放。
