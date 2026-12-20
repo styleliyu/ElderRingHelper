@@ -89,10 +89,18 @@ def test_inheritance_binds_persisted_source_and_review(tmp_path):
         result = db.execute("SELECT value,source_release,inheritance_proof FROM resolved_fields WHERE release=?",
                             (mod.key,)).fetchone()
         assert float(result[0]) == 0 and result[1] == base.key and result[2]
+        assert db.execute("SELECT comparison FROM field_comparisons").fetchone()[0] == "inherited"
         altered = mapping.model_copy(update={"target": Address(owner=mod.pub.identity, entity="one")})
         with pytest.raises(ValueError, match="unbound"):
             mod.resolve(altered, [], [fact.model_copy(update={"value": 1})], [Inherit(slot=slot, proof=proof(mod))])
         assert db.execute("SELECT count(*) FROM correspondences").fetchone()[0] == 1
+        target = altered.target
+        facts = [Fact(address=target, slot=slot, state="known", value=1, evidence=proof(mod)),
+                 Fact(address=target, slot=slot.model_copy(update={"level": 2}), state="known",
+                      value=0, evidence=proof(mod))]
+        mod.resolve(altered, facts, [], [])
+        assert {r[0] for r in db.execute("SELECT comparison FROM field_comparisons WHERE target='one'")} == {
+            "modified", "uncompared"}
 
 
 def test_route_condition_rejects_unknown_and_fractional_quantities():

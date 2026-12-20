@@ -372,3 +372,24 @@ CREATE TABLE transitions (
 ) STRICT;
 CREATE INDEX transitions_from ON transitions(release,quest,origin);
 CREATE INDEX transitions_to ON transitions(release,quest,destination);
+
+CREATE VIEW field_comparisons AS
+WITH slots AS (
+    SELECT c.target_release,c.target,c.base_release,c.original,f.slot
+    FROM correspondences c JOIN resolved_fields f ON (f.release,f.entity)=(c.target_release,c.target)
+    WHERE c.status='matched'
+    UNION
+    SELECT c.target_release,c.target,c.base_release,c.original,f.slot
+    FROM correspondences c JOIN resolved_fields f ON (f.release,f.entity)=(c.base_release,c.original)
+    WHERE c.status='matched'
+)
+SELECT s.*,b.state AS original_state,b.value AS original_value,b.proof AS original_proof,
+       m.state AS target_state,m.value AS target_value,m.proof AS target_proof,m.inheritance_proof,
+       CASE WHEN b.state IS NULL OR m.state IS NULL THEN 'uncompared'
+            WHEN b.state NOT IN ('known','absent') OR m.state NOT IN ('known','absent') THEN 'uncompared'
+            WHEN b.state<>m.state OR b.value IS NOT m.value THEN 'modified'
+            WHEN m.inheritance_proof IS NOT NULL THEN 'inherited'
+            ELSE 'equal' END AS comparison
+FROM slots s
+LEFT JOIN resolved_fields b ON (b.release,b.entity,b.slot)=(s.base_release,s.original,s.slot)
+LEFT JOIN resolved_fields m ON (m.release,m.entity,m.slot)=(s.target_release,s.target,s.slot);
