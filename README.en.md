@@ -69,7 +69,7 @@ Open `http://127.0.0.1:8000/ui/?lang=en` (MCP endpoint: `http://127.0.0.1:8000/m
 
 ## Local evaluation and credits
 
-The [metrics report in Chinese](docs/METRICS.md) covers both datasets. In local v0.2.11 checks, all 879 replayed requests matched the previous version after excluding timings. Descriptions can miss relevant items, invented names can produce unrelated results, and some English details still contain Chinese text. The live version and production latency were not checked.
+The [metrics report in Chinese](docs/METRICS.md) covers both datasets. In local v0.2.11 checks, all 879 replayed requests matched the previous version after excluding timings. Descriptions can miss relevant items, invented names can produce unrelated results, and some English details still contain Chinese text. The [local v0.3.0 checks](docs/archive/releases/v0.3.0/EXECUTION.md) cover a synthetic third dataset and rollback. The [new host limits](docs/project/SERVER-CAPACITY.md) were verified separately. No deployment or public latency test was performed.
 
 This is a personal project. The maintainer sets player use cases, release scope, and acceptance criteria. AI tools including Gemini and Codex contributed to localization, retrieval code, tests, and documentation. Game and mod content belongs to its respective rights holders. Vector search uses BAAI’s bge-small-zh-v1.5 and ONNX Runtime. Generative answers require a separately configured model and were not evaluated here.
 

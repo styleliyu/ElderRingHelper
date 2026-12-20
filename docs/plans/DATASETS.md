@@ -1,6 +1,6 @@
 # 原版与 Mod 数据、差异对照与图标检索
 
-原版和法魂已有独立数据集、部分参数对照和双向跳转。实际覆盖见[当前状态](../project/CURRENT-STATE.md)。以下是[版本路线](../ROADMAP.md)中的扩展约束。通用架构、新 Mod 和图标检索尚未实施。
+原版和法魂已有独立数据集、部分参数对照和双向跳转。实际覆盖见[当前状态](../project/CURRENT-STATE.md)。以下是[版本路线](../ROADMAP.md)中的扩展约束。[v0.3.0 接入契约与实体关系图](DATASET-CONTRACT.md)和[三库验证](../archive/releases/v0.3.0/EXECUTION.md)已完成。真实新 Mod 与图标检索尚未实施。
 
 ## 知识层与运行库
 
