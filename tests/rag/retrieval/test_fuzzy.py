@@ -281,3 +281,32 @@ def test_mapped_index_validates_internal_bounds_even_with_matching_checksum(tmp_
     fallback = FuzzyAliasIndex(repository, _config())
     assert not fallback.loaded_from_cache
     assert dict(fallback.deletions) == dict(index.deletions)
+
+
+@pytest.mark.parametrize("fault", ["database", "records", "truncated", "empty"])
+def test_invalid_prepared_index_preserves_bilingual_suggestions(tmp_path: Path, fault: str) -> None:
+    import json
+
+    repository = _Repository()
+    repository.database_path = tmp_path / "index.sqlite"
+    repository.manifest = {"database_sha256": "original"}
+    original = FuzzyAliasIndex(repository, _config())
+    requests = [SearchRequest(q) for q in ("夜与火剑", "Black Kife", "Tincloud Passport")]
+    expected = [original.find(request) for request in requests]
+    assert expected[0] and expected[1] and not expected[2]
+    original.write_cache()
+    meta = tmp_path / "fuzzy-index.json"
+    binary = tmp_path / "fuzzy-index.bin"
+    if fault == "database":
+        repository.manifest = {"database_sha256": "other"}
+    elif fault == "records":
+        binding = json.loads(meta.read_bytes())
+        binding["records"] += 1
+        meta.write_text(json.dumps(binding), encoding="utf8")
+    else:
+        binary.write_bytes(binary.read_bytes()[:12] if fault == "truncated" else b"")
+    before = (meta.read_bytes(), binary.read_bytes())
+    fallback = FuzzyAliasIndex(repository, _config())
+    assert not fallback.loaded_from_cache
+    assert [fallback.find(request) for request in requests] == expected
+    assert (meta.read_bytes(), binary.read_bytes()) == before
