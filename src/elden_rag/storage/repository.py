@@ -230,7 +230,7 @@ class ReadOnlyRepository:
     def entity_types_for_ids(self, entity_ids: Iterable[str]) -> tuple[str, ...]:
         """Native retrieval types for an already resolved display range."""
         values = set()
-        for batch in self._batches(self._normalise_id_batch(entity_ids)):
+        for batch in self._batches(tuple(entity_ids)):
             placeholders = ','.join('?' for _ in batch)
             values.update(row[0] for row in self._connection.execute(
                 f'SELECT DISTINCT entity_type FROM entities WHERE build_id=? AND entity_id IN ({placeholders})',

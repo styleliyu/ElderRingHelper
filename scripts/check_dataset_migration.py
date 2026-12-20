@@ -45,6 +45,8 @@ def inspect(path: Path, sample: Path | None) -> dict:
                 for i in range(32):
                     item = rows[i * (len(rows) - 1) // 31]
                     response = client.post(prefix + "search", json={"query": item[lang], "entity_types": ["weapon"]})
+                    if response.is_error:
+                        raise ValueError((item[lang], response.status_code, response.text[:500]))
                     response.raise_for_status()
                     result = response.json()
                     check(result["build_id"] == build and not result.get("degraded_reason"), "incorrect build")

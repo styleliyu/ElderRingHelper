@@ -178,3 +178,14 @@ def test_v2_registry_rejects_mismatch_before_open(tmp_path, monkeypatch, mutatio
     with pytest.raises(ValueError, match=reason):
         install_datasets(app, path)
     assert app.state.dataset_apps == {}
+
+
+def test_large_catalog_scope_includes_tail_without_relaxing_public_batch_limits():
+    with ReadOnlyRepository.open_manifest(FIXTURE) as repository:
+        entities = list(repository.iter_entities())
+        first = entities[0]
+        last = next(e for e in entities if e["entity_type"] != first["entity_type"])
+        scope = [first["entity_id"], *(f"er:weapon:unused-{i}" for i in range(10000)), last["entity_id"]]
+        with pytest.raises(ValueError, match="batch ID count"):
+            repository._normalise_id_batch(scope)
+        assert repository.entity_types_for_ids(iter(scope)) == tuple(sorted([first["entity_type"], last["entity_type"]]))
