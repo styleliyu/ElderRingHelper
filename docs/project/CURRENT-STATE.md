@@ -4,7 +4,7 @@
 
 ## 生产交付记录
 
-以下为 2026-11-28 的记录，当前线上状态未复核。最近一次核验并上线的生产版本为 **v0.2.6**（`79e7af5`），已在 [ElderRingHelper](https://rag.still-fantasy.com/ui/) 启用。历史版本见 [v0.2.5 交付记录](../archive/releases/v0.2.5/EXECUTION.md)、[v0.2.4 交付记录](../archive/releases/v0.2.4/EXECUTION.md)、[v0.2.3 版本记录](../archive/releases/v0.2.3/EXECUTION.md)与[UI 升级记录](../archive/releases/2026-11-25-ui/EXECUTION.md)。
+2026-12-20 只读核验了[新机资源与双库绑定](SERVER-CAPACITY.md)，运行镜像 revision 为 a25f905。以下为 2026-11-28 旧机记录，当时交付的产品版本为 **v0.2.6**（`79e7af5`），已在 [ElderRingHelper](https://rag.still-fantasy.com/ui/) 启用。历史版本见 [v0.2.5 交付记录](../archive/releases/v0.2.5/EXECUTION.md)、[v0.2.4 交付记录](../archive/releases/v0.2.4/EXECUTION.md)、[v0.2.3 版本记录](../archive/releases/v0.2.3/EXECUTION.md)与[UI 升级记录](../archive/releases/2026-11-25-ui/EXECUTION.md)。
 
 ## v0.2.6 历史交付与当时的线上观测
 
@@ -18,7 +18,7 @@
   - **法魂单件指南 100% 绑定清零**：`guide_item_unresolved` 从历史 93 → 5 → **0**，单件获取指南记录增至 **907 条**（补齐 `龙人戟`、`灭洛斯剑`、`猎杀指头刀`、`黄金戟`、`腐败斗技锤`）；职业页导引保持 **581 / 581 全量可跳转**。
   - **废弃旧圣杯瓶彻底清理**：继 v0.2.5 滤除 16 条旧红圣杯瓶后，再滤除 16 条旧蓝圣杯瓶（`er:goods:220–235`，累计清 32 条），法魂缺参残余降至 26 条删减／无参数文本。
 - **既有核心能力**：原版↔法魂 8 表跨数据集差异对照（战技与战灰 `partial` 为 0，全库 `partial` 281 仅余 Boss／NPC／生物）、「只看 Mod 新增／改动」筛选（3,704 条）与双向跳转；原版 12 职业（含褪色者包）与法魂 27 职业双纸条折叠导引；WebP 硬链接去重与 Nginx 静态直出；双数据集主题、装备对比、百科支线、收藏与反馈均保持不变。
-- **线上资源状态**：服务器清理旧 v0.2.4 后磁盘可用 **15 GiB**（61%），Swap **298 MiB**，容器启动 19.4s 健康，回滚点指向 v0.2.5（`release-cxv2r55b`）。
+- **旧机历史资源状态**：服务器清理旧 v0.2.4 后磁盘可用 **15 GiB**（61%），Swap **298 MiB**，容器启动 19.4s 健康，回滚点指向 v0.2.5（`release-cxv2r55b`）。
 
 ## 验收与剩余事项
 
