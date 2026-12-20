@@ -34,3 +34,26 @@
   - `uv run --locked --group onnx pytest tests/rag/ingest/test_tht_adapter.py -q` → `2 passed`。
   - `uv run --locked --group onnx pytest tests/test_knowledge.py tests/test_dataset_contract.py tests/rag/ingest/test_convergence.py -q` → `33 passed`（旧双库与标准库零受影响）。
   - `PRAGMA foreign_key_check` 与 `PRAGMA integrity_check` 在 `create_store` 事务提交前自动校验全部通过。
+  - 本地提交：`019a2ba`（后续阶段 3 前补充了 `tht_adapter.py` 参数列白名单与非主质变子行机械投影去冗余优化）。
+
+## 阶段 3：身份与差异（已完成）
+
+- **交付代码与测试**：
+  - `src/elden_rag/ingest/tht_diff.py`：发布版本绑定的双向身份映射、稀疏参数全表与间接依赖对比器、显式审核继承与复核清单生成器（规则版本 `tht-diff-v1-2026-12-20`）。
+  - 核心守卫与能力：
+    - 对比范围覆盖 17 张原版 1.17.1 vs 重回巅峰参数表（含间接依赖 `ReinforceParamWeapon`、`SpEffectParam`、`AttackElementCorrectParam`、`CalcCorrectGraph`、`Bullet`、`BehaviorParam_PC`、`SwordArtsParam`、`BuddyParam`、`NpcParam`、`BonfireWarpParam`）及完整中文描述。
+    - 复用 ID 替换显式审核表（`er:goods:2990` 原初卢恩、9 组骨灰替换含 `+0～+10`、2 个战灰 `10700/21900` 与 3 个战技 `107/219/1181`）：Mod 侧判定为 `new`（拒绝继承原版英文名），原版侧写入独立墓碑 `er:tombstone:*` 并以 `correspondences(status='removed')` 绑定。
+    - 拆分与同名异物显式审核：原版 `er:skill:118`「罗蕾塔的斩击」同时正向/反向映射到 Mod `er:skill:118`「盛兮卡利亚」与 `er:skill:1165`「罗蕾塔的斩击」；全库自动扫描 907 组跨库/同库同名异物列入复核清单。
+    - 严防误判：对照原版 1.17.1 原始参数/消息包校验未匹配条目，原版已有但历史详情库未收录的 113 条主实体（含 `er:weapon:110000` 徒手、部分箭矢与废案槽）严格记为 `unknown`，绝不误判新增；原版独有手工地点/角色不判删除；NPC、地点与动作未核验战技保持 `partial`，不升级为确认沿用。
+    - 显式逐槽继承：仅对 `matched` 且中文名未改名替换的词条，经审核的 ME3 VFS `engus` 回退规则以 `Inherit` 继承原版 `name_en` 并落盘 `resolved_fields`。
+  - `scripts/review_tht_diff.py`：阶段 3 离线复核脚本，构建双发布标准库并输出私有 `review-manifest.json`。
+  - `tests/rag/ingest/test_tht_diff.py`：TDD 先红后绿，一次性验证新增、复用 ID 替换+墓碑移除、间接 `SpEffectParam` 改动、确认沿用+显式继承、部分比较、未收录记 `unknown`、拆分多目标映射及 `field_comparisons` 视图。
+- **真实全库实测结果（`artifacts/rag/v031-tht/stage3-diff-v4/`）**：
+  - 全量 8,187 实体（主实体 4,490）：
+    - 主实体分布：`added = 45`、`modified = 611`、`unchanged（确认沿用）= 2,274`、`partial（部分比较）= 1,447`、`unknown = 113`；另有 `removed` 墓碑 **14** 条。
+    - 全量含形态子行分布：`matched = 4,332`、`new = 136`、`unknown = 3,719`；复用 ID 冲突 105 条；拆分映射 1 组；同名异物复核 907 组。
+    - `field_comparisons` 视图四态实测：`equal = 6,028`、`inherited = 4,277`、`modified = 83`、`uncompared = 55`。
+    - 间接效果实测案例：19 个护符（如诺克史黛拉之月、四对蝎、硬箭护符等）主表无改但经 `SpEffectParam` 精准检出为 `modified`；玛莲妮亚的义手刀检出 `spEffectBehaviorId0/2` 变动；12 个初始职业中 11 个确认沿用、`3007` 武士因箭矢槽位变动标为 `modified`。
+- **验证命令与结果**：
+  - `uv run --locked --group onnx pytest tests/rag/ingest/test_tht_adapter.py tests/rag/ingest/test_tht_diff.py -q` → `3 passed`。
+  - `$env:ELDEN_RAG_BENCHMARK_ROOT='artifacts/rag/v029/pair'; uv run --locked --group onnx python scripts/review_tht_diff.py --audit-dir artifacts/rag/v031-tht/audit --output artifacts/rag/v031-tht/stage3-diff-v4` → 0 错误通过全库外键与完整性校验。

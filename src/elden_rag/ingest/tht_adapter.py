@@ -392,34 +392,98 @@ def import_tht_standard(
             record_id=row.record_id,
         )
 
-    required_tables = (
-        "EquipParamWeapon",
-        "EquipParamProtector",
-        "EquipParamAccessory",
-        "EquipParamGoods",
-        "EquipParamGem",
-        "Magic",
-        "SwordArtsParam",
-        "ReinforceParamWeapon",
-        "EquipParamCustomWeapon",
-        "SpEffectParam",
-        "CharaInitParam",
-        "ShopLineupParam",
-        "ShopLineupParam_Recipe",
-        "EquipMtrlSetParam",
-        "ItemLotParam_map",
-        "ItemLotParam_enemy",
-        "NpcParam",
-        "BonfireWarpParam",
-        "WorldMapPointParam",
-        "BuddyParam",
-        "GestureParam",
-    )
+    table_field_whitelists: dict[str, frozenset[str] | None] = {
+        "EquipParamWeapon": frozenset({
+            "weight", "attackBasePhysics", "attackBaseMagic", "attackBaseFire", "attackBaseThunder", "attackBaseDark",
+            "attackBaseStamina", "properStrength", "properAgility", "properMagic", "properFaith", "properLuck",
+            "correctStrength", "correctAgility", "correctMagic", "correctFaith", "correctLuck",
+            "physGuardCutRate", "magGuardCutRate", "fireGuardCutRate", "thunGuardCutRate", "darkGuardCutRate",
+            "staminaGuardDef", "reinforceTypeId", "attackElementCorrectId", "swordArtsParamId",
+            "spEffectBehaviorId0", "spEffectBehaviorId1", "spEffectBehaviorId2",
+            "residentSpEffectId", "residentSpEffectId1", "residentSpEffectId2",
+            "wepType", "gemMountType", "disableGemAttr", "originEquipWep", "iconId", "isEnhance",
+        }),
+        "EquipParamProtector": frozenset({
+            "weight", "defensePhysics", "defenseMagic", "defenseFire", "defenseThunder", "defenseDark",
+            "defenseSlash", "defenseBlow", "defenseThrust", "neutralDamageCutRate", "slashDamageCutRate",
+            "blowDamageCutRate", "thrustDamageCutRate", "magicDamageCutRate", "fireDamageCutRate",
+            "thunderDamageCutRate", "darkDamageCutRate", "resistPoison", "resistDisease", "resistBlood",
+            "resistCurse", "resistFreeze", "resistSleep", "resistMadness", "toughnessCorrectRate",
+            "headEquip", "bodyEquip", "armEquip", "legEquip", "iconIdM", "iconIdF",
+        }),
+        "EquipParamAccessory": frozenset({
+            "weight", "refId", "residentSpEffectId1", "residentSpEffectId2",
+            "residentSpEffectId3", "residentSpEffectId4", "iconId",
+        }),
+        "EquipParamGoods": frozenset({
+            "goodsType", "isConsume", "consumeMP", "consumeHP", "reinforceGoodsId", "refId_default", "iconId",
+        }),
+        "EquipParamGem": frozenset({
+            "swordArtsParamId", "iconId",
+            *(mount_col for _, mount_col in WEAPON_SKILL_COMPATIBILITY.values()),
+        }),
+        "Magic": frozenset({
+            "ezStateBehaviorType", "mp", "stamina", "slotLength",
+            "requirementIntellect", "requirementFaith", "requirementLuck",
+        }),
+        "SwordArtsParam": frozenset({
+            "textId", "useMagicPoint_L1", "useMagicPoint_L2", "useMagicPoint_R1", "useMagicPoint_R2",
+        }),
+        "ReinforceParamWeapon": frozenset({
+            "physicsAtkRate", "magicAtkRate", "fireAtkRate", "thunderAtkRate", "darkAtkRate",
+            "correctStrengthRate", "correctAgilityRate", "correctMagicRate", "correctFaithRate", "correctLuckRate",
+            "physicsGuardCutRate", "magicGuardCutRate", "fireGuardCutRate", "thunderGuardCutRate", "darkGuardCutRate",
+            "staminaGuardDefRate", "spEffectId1", "spEffectId2", "spEffectId3",
+        }),
+        "EquipParamCustomWeapon": frozenset({"baseWepId", "gemId", "reinforceLv"}),
+        "SpEffectParam": frozenset({
+            "poizonAttackPower", "diseaseAttackPower", "bloodAttackPower", "freezeAttackPower",
+            "sleepAttackPower", "madnessAttackPower", "curseAttackPower", "spCategory",
+        }),
+        "CharaInitParam": frozenset({
+            "soulLv", "baseVit", "baseWil", "baseEnd", "baseStr", "baseDex", "baseMag", "baseFai", "baseLuc",
+            "equip_Wep_Right", "equip_Subwep_Right", "equip_Wep_Left", "equip_Subwep_Left",
+            "equip_Helm", "equip_Armer", "equip_Gaunt", "equip_Leg",
+            "equip_Arrow", "arrowNum", "equip_SubArrow", "subArrowNum", "equip_Bolt", "boltNum",
+            *(f"equip_Spell_{i:02d}" for i in range(1, 8)),
+            *(f"item_{i:02d}" for i in range(1, 11)),
+            *(f"itemNum_{i:02d}" for i in range(1, 11)),
+            *(f"secondaryItem_{i:02d}" for i in range(1, 7)),
+            *(f"secondaryItemNum_{i:02d}" for i in range(1, 7)),
+        }),
+        "ShopLineupParam": frozenset({
+            "equipId", "equipType", "value", "costType", "sellQuantity", "eventFlag_forRelease",
+        }),
+        "ShopLineupParam_Recipe": frozenset({
+            "equipId", "equipType", "setNum", "mtrlId", "eventFlag_forRelease",
+        }),
+        "EquipMtrlSetParam": frozenset({
+            *(f"materialId{i:02d}" for i in range(1, 7)),
+            *(f"materialCate{i:02d}" for i in range(1, 7)),
+            *(f"itemNum{i:02d}" for i in range(1, 7)),
+        }),
+        "ItemLotParam_map": frozenset({
+            "getItemFlagId",
+            *(f"lotItemId{i:02d}" for i in range(1, 9)),
+            *(f"lotItemCategory{i:02d}" for i in range(1, 9)),
+            *(f"lotItemNum{i:02d}" for i in range(1, 9)),
+        }),
+        "ItemLotParam_enemy": frozenset({
+            *(f"lotItemId{i:02d}" for i in range(1, 9)),
+            *(f"lotItemCategory{i:02d}" for i in range(1, 9)),
+            *(f"lotItemNum{i:02d}" for i in range(1, 9)),
+        }),
+        "NpcParam": frozenset({"nameId", "itemLotId_enemy"}),
+        "BonfireWarpParam": frozenset({"textId1", "bonfireSubCategoryId"}),
+        "WorldMapPointParam": frozenset({"textId1", "textId3"}),
+        "BuddyParam": frozenset({"npcParamId"}),
+        "GestureParam": frozenset({"itemId"}),
+    }
     duplicate_param_issues: list[dict[str, Any]] = []
     tables = {}
-    for table_name in required_tables:
+    for table_name, allowed_fields in table_field_whitelists.items():
         t_issues: list[dict[str, Any]] = []
-        tables[table_name] = read_param(reg_dir, table_name, duplicate_issues=t_issues)
+        tables[table_name] = read_param(reg_dir, table_name, fields=allowed_fields, duplicate_issues=t_issues)
         duplicate_param_issues.extend(t_issues)
         for dup in t_issues:
             stats_by_source[table_name].rejected_count += 1
@@ -938,11 +1002,11 @@ def import_tht_standard(
             row = tables["EquipParamWeapon"].rows[rid]
             is_ammo = subcat in {"arrow", "bolt"}
             proj_kind = "ammo" if is_ammo else ("shield" if kind == "shield" else "weapon")
-            # Primary weapon projects full affinities & levels; non-primary affinity rows project only themselves
-            include_aff = meta["primary_flag"] == 1 and not is_ammo
-            eq = project_equipment(row, proj_kind, tables, param_ref_obj, include_affinities=include_aff)
-            eq_rows = eq["rows"]
+            eq: dict[str, Any] | None = None
             if meta["primary_flag"] == 1:
+                include_aff = not is_ammo
+                eq = project_equipment(row, proj_kind, tables, param_ref_obj, include_affinities=include_aff)
+                eq_rows = eq["rows"]
                 # Index anchor levels per affinity (base +0, mid-tier, and max upgrade) in configurations
                 # while keeping the full 0..max_level table inside mechanics.computed.equipment.rows.
                 by_affinity: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
@@ -983,7 +1047,7 @@ def import_tht_standard(
                     _insert_measurements(cfg_id, "damage_types", variant.get("attack_power") or {})
                     _insert_measurements(cfg_id, "status_buildup", variant.get("status_buildup") or {})
 
-            # Mechanic record holds base weapon metadata + complete equipment projection
+            # Mechanic record holds base weapon metadata; full equipment matrix lives on primary form
             w_vals = row.values
             base_payload = {
                 "weight": w_vals.get("weight"),
@@ -1007,11 +1071,12 @@ def import_tht_standard(
             ]
             m_proof = writer.evidence([param_ref("EquipParamWeapon", rid)])
             m_id = "mech:" + sha256(f"{eid}:shared".encode()).hexdigest()[:32]
+            computed_json = encode({"formula_version": THT_FORMULA_VERSION, "equipment": eq}) if eq is not None else None
             writer.db.execute(
                 "INSERT INTO mechanics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, proj_kind, m_id,
                  encode(base_payload), encode({}), encode({}),
-                 encode({"formula_version": THT_FORMULA_VERSION, "equipment": eq}),
+                 computed_json,
                  encode(effects_payload), m_proof),
             )
             mechanic_count += 1
