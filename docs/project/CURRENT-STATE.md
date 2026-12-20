@@ -1,12 +1,12 @@
 # 当前项目状态
 
-**2026-12-20 本地 v0.2.10，未发布。** [双库回归](../archive/releases/v0.2.10/EXECUTION.md)对比优化前未发现新增差异。新独立 152 题中，查名 128/128 首位命中，描述 10/12 进入前五，正确拒识 7/12。后端全量仍受 61 项历史缺件影响。下一步见[交接清单](../HANDOFF.md)。
+**2026-12-20 本地 v0.2.11，未发布。** [本地交付记录](../archive/releases/v0.2.11/EXECUTION.md)与[检索指标](../METRICS.md)已生成。879 次回放与 v0.2.10 一致。旧 P1、P9 缺件仍阻塞 61 项后端测试。后续见[交接清单](../HANDOFF.md)。
 
 ## 生产交付记录
 
-更新至 2026-11-28。最近一次核验并上线的生产版本为 **v0.2.6**（`79e7af5`），已在 [ElderRingHelper](https://rag.still-fantasy.com/ui/) 启用。历史版本见 [v0.2.5 交付记录](../archive/releases/v0.2.5/EXECUTION.md)、[v0.2.4 交付记录](../archive/releases/v0.2.4/EXECUTION.md)、[v0.2.3 版本记录](../archive/releases/v0.2.3/EXECUTION.md)与[UI 升级记录](../archive/releases/2026-11-25-ui/EXECUTION.md)。
+以下为 2026-11-28 的记录，当前线上状态未复核。最近一次核验并上线的生产版本为 **v0.2.6**（`79e7af5`），已在 [ElderRingHelper](https://rag.still-fantasy.com/ui/) 启用。历史版本见 [v0.2.5 交付记录](../archive/releases/v0.2.5/EXECUTION.md)、[v0.2.4 交付记录](../archive/releases/v0.2.4/EXECUTION.md)、[v0.2.3 版本记录](../archive/releases/v0.2.3/EXECUTION.md)与[UI 升级记录](../archive/releases/2026-11-25-ui/EXECUTION.md)。
 
-## 当前交付
+## v0.2.6 历史交付与当时的线上观测
 
 | 数据集 | 检索构建 | 详情构建 | 目录入口 |
 |---|---|---|---|

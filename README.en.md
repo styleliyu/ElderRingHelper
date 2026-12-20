@@ -27,7 +27,7 @@
 - **Base Game + Convergence Mod with Exact Parameter Diffs**: Covers **Base + Shadow of the Erdtree (3,951 entries)** and **The Convergence Mod (5,754 entries, 27 starting classes, 907 item guides)** with instant dual-theme switching (Gilded Gold / Emerald Green) and **3,704 tracked Mod additions & stat changes**.
 - **Search by Effect, Stats, or Description**: Find weapons, talismans, spells, and items without memorizing exact names. Includes homonym disambiguation, side-by-side weapon upgrade comparison, starting-class guides, bookmarks, and random discovery.
 - **Bilingual UI (English & Chinese)**: One-click `EN` / `中文` toggle in the header (or direct `?lang=en` link) with English entry names prioritized in English mode.
-- **Drop-In Read-Only MCP Server for LLMs**: Connect Claude Desktop, Cursor, or any MCP client via `stdio` or Streamable HTTP (`/mcp`) to look up verified game stats, acquisition locations, crafting chains, and mod diffs without hallucinations.
+- **Drop-In Read-Only MCP Server for LLMs**: Connect Claude Desktop, Cursor, or any MCP client via `stdio` or Streamable HTTP (`/mcp`) to look up stats, acquisition clues, crafting chains, and mod differences. Check generated answers against the linked entries.
 
 ---
 
@@ -67,13 +67,19 @@ Open `http://127.0.0.1:8000/ui/?lang=en` (MCP endpoint: `http://127.0.0.1:8000/m
 
 ---
 
+## Local evaluation and credits
+
+The [metrics report in Chinese](docs/METRICS.md) covers both datasets. In local v0.2.11 checks, all 879 replayed requests matched the previous version after excluding timings. Descriptions can miss relevant items, invented names can produce unrelated results, and some English details still contain Chinese text. The live version and production latency were not checked.
+
+This is a personal project. The maintainer sets player use cases, release scope, and acceptance criteria. AI tools including Gemini and Codex contributed to localization, retrieval code, tests, and documentation. Game and mod content belongs to its respective rights holders. Vector search uses BAAI’s bge-small-zh-v1.5 and ONNX Runtime. Generative answers require a separately configured model and were not evaluated here.
+
 ## 🗺️ Roadmap
 
 - [x] Base Game + *Shadow of the Erdtree* + Tarnished Edition catalog & details
 - [x] *The Convergence Mod* dataset, dual-theme UI & parameter-level vanilla diffs
 - [x] Bilingual EN / ZH web UI & read-only MCP integration
 - [ ] Additional major overhaul mods (e.g. *Elden Ring Reforged*) for multi-mod comparison
-- [ ] *Elden Ring: Nightreign* as a dedicated dataset
+- A dedicated *Nightreign* dataset is on hold. See the [version roadmap in Chinese](docs/ROADMAP.md).
 
 ---
 

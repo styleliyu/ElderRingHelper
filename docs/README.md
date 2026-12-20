@@ -1,6 +1,6 @@
 # ElderRingHelper 文档与交接
 
-**新窗口从[交接清单](HANDOFF.md)开始。** 参阅 [v0.2.9 本地性能对照](archive/releases/v0.2.9/EXECUTION.md)与 [v0.2.8 优化前基线](archive/releases/v0.2.8/EXECUTION.md)。下一版 v0.2.10 单独回归。
+**新窗口从[交接清单](HANDOFF.md)开始。** [最新检索指标](METRICS.md)分列本次验证与沿用结果。参阅[v0.2.11 交付记录](archive/releases/v0.2.11/EXECUTION.md)及[v0.2.10 回归](archive/releases/v0.2.10/EXECUTION.md)。
 
 [当前状态](project/CURRENT-STATE.md)记录最近一次已核验的交付。[版本路线](ROADMAP.md)描述后续计划，两者分开维护。
 

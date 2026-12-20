@@ -1,5 +1,9 @@
 # 检索评测资产
 
+## v0.2.11 本地发布报告
+
+从仓库根目录执行 `uv run --locked --group onnx python scripts/release_metrics.py`，按本机私有结果核对[指标页](../docs/METRICS.md)与[固定摘要](../docs/archive/releases/v0.2.11/REPORT.json)。依赖和历史结果边界见[交付记录](../docs/archive/releases/v0.2.11/EXECUTION.md)。不要将已曝光题重新标为盲测。
+
 ## v0.2.10 双库回归
 
 见[验收与复现](../docs/archive/releases/v0.2.10/EXECUTION.md)。使用锁定的 onnx 依赖组。[扩展回放](v0.2.10/expanded.json)与[独立评分](v0.2.10/holdout.json)分列。独立题已曝光，再跑仅作回归。题目、结果与私有数据保留在本机。
