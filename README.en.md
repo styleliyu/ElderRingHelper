@@ -2,7 +2,9 @@
 
 # ⚔️ ElderRingHelper
 
-**A bilingual (EN / ZH) knowledge search app & read-only MCP server for *Elden Ring* (Base + DLC) and *The Convergence Mod*, featuring parameter-level vanilla vs. mod diffs.**
+**Bilingual search and a read-only MCP server for Elden Ring, Shadow of the Erdtree, The Convergence and The Hollow Throne (standard mode).**
+
+The [v0.3.1 release candidate](docs/releases/v0.3.1/EXECUTION.md) passed local checks with three datasets, including 4,479 catalog entries for The Hollow Throne. The live links and counts below refer to the earlier public version. The third dataset is pending public release.
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![MCP Ready](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-6E40C9)](docs/guides/MCP.md)

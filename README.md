@@ -2,7 +2,9 @@
 
 # ⚔️ ElderRingHelper · 交界地手记
 
-**面向《艾尔登法环》原版（含黄金树幽影 DLC）与《法魂 Mod》（The Convergence）的中英双语资料检索站 & 大模型只读 MCP 外挂库**
+**《艾尔登法环》中英双语资料检索与只读 MCP 服务，支持原版（含黄金树幽影 DLC）、法魂与重回巅峰标准模式。**
+
+[v0.3.1 三库发布候选](docs/releases/v0.3.1/EXECUTION.md)已通过本地验证，重回巅峰共 4,479 个主词条。下方在线入口与数据规模对应此前公开版本，第三库尚未公开上线。
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![MCP Ready](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-6E40C9)](docs/guides/MCP.md)

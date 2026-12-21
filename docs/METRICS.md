@@ -1,4 +1,8 @@
-# ElderRingHelper 检索指标 · v0.2.11
+# ElderRingHelper 检索指标
+
+当前三库见 [v0.3.1 发布清单](releases/v0.3.1/EXECUTION.md) 和[性能复验](releases/v0.3.1/PERFORMANCE-REVIEW.md)。以下为历史报告。
+
+## v0.2.11
 
 **2026-12-20 本地交付，未发布。** 本版更新报告和版本声明，未改检索。线上最近一次有据可查的交付为 2026-11-28 的 v0.2.6（79e7af5），本次未访问生产环境。当前部署、私有包、在线质量与延迟均未核验。见[生产记录](project/CURRENT-STATE.md)。
 
