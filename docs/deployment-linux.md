@@ -7,14 +7,14 @@
 | 生产 Web | [ElderRingHelper](https://rag.still-fantasy.com/ui/) |
 | API 状态 | [健康检查](https://rag.still-fantasy.com/v1/health) · [数据集](https://rag.still-fantasy.com/v1/datasets) · [诊断](https://rag.still-fantasy.com/v1/diagnostics) |
 | 代码与自动发布 | [GitHub 仓库](https://github.com/styleliyu/ElderRingHelper) · [发布工作流](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml) · [本地工作流文件](../.github/workflows/deploy.yml) |
-| 最近确认的生产发布 | **2026-11-28，v0.2.6**。应用为 `79e7af5`（镜像 `88dc139ee60f`），当前数据目录 `/opt/elder-rag-private/releases/data-v026-20261128`，恢复点为 v0.2.5（`release-cxv2r55b` / `data-v025-20261128`），清理旧 v0.2.4 后系统盘可用约 **15 GiB**（61%）。[当前状态与构建](project/CURRENT-STATE.md) · [v0.2.5 交付记录](archive/releases/v0.2.5/EXECUTION.md) |
+| 最近确认的生产发布 | **2026-12-21 v0.3.1 三库**，应用 `8823a87`，恢复版本 `a25f905`。见[发布记录](releases/v0.3.1/EXECUTION.md)与[性能复验](releases/v0.3.1/PERFORMANCE-REVIEW.md)。 |
 | 宿主机部署入口 | 部署目录 `/opt/elder-rag`，生效组合由该目录的私有 `.env` 中的 `COMPOSE_FILE` 指定。应用回环监听 `127.0.0.1:18081`，对外由 Nginx 提供 HTTPS。 |
-| 私有资料和恢复记录 | 私有根目录为 `/opt/elder-rag-private`，实际两套资料、模型、图集和反馈路径从运行组合查。发布记录位于 `releases/current-release.json` 与 `releases/rollback-release.json`。 |
+| 私有资料和恢复记录 | 私有根目录为 `/opt/elder-rag-private`，实际三套资料、模型、图集和反馈路径从运行组合查。发布记录位于 `releases/current-release.json` 与 `releases/rollback-release.json`。 |
 | SSH 与账号 | 复用已获授权的部署身份和已核对的主机指纹。CI 由已有 `DEPLOY_*` secrets 提供连接参数。新接手者通过项目维护者获得对应服务器访问权限。 |
 
 日常查看先打开公开入口和对应的 Actions 运行。需要定位服务器问题时，获授权后查实际容器、当前与回滚记录及可用空间。源码发布和私有资料激活各自核验。旧站点操作和历史网络表现见[部署历史](archive/DEPLOYMENT-HISTORY.md)。
 
-现有站点按私有显式 Compose 运行原版／法魂及各自资料、向量、图片、反馈挂载。下面的仓库示例不是该私有组合的完整副本。源码发布使用 `scripts/deploy_source.py` 沿用当前运行组合和已接受的系统／Python 运行时，只替换应用源码与网页资源；具体实施和真实运行结果见[部署接续记录](archive/releases/2026-10-28-search/search-serving-followup-20261028/EXECUTION.md)。私有资料与运行时升级仍需单独处理，不随源码推送更换。
+现有站点按私有显式 Compose 运行原版／法魂／重回巅峰及各自资料、向量、图片、反馈挂载。下面的仓库示例不是该私有组合的完整副本。源码发布使用 `scripts/deploy_source.py` 沿用当前运行组合和已接受的系统／Python 运行时，只替换应用源码与网页资源；具体实施和真实运行结果见[部署接续记录](archive/releases/2026-10-28-search/search-serving-followup-20261028/EXECUTION.md)。私有资料与运行时升级仍需单独处理，不随源码推送更换。
 
 ## 部署边界
 

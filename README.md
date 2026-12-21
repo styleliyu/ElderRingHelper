@@ -4,15 +4,15 @@
 
 **《艾尔登法环》中英双语资料检索与只读 MCP 服务，支持原版（含黄金树幽影 DLC）、法魂与重回巅峰标准模式。**
 
-[v0.3.1 三库发布候选](docs/releases/v0.3.1/EXECUTION.md)已通过本地验证，重回巅峰共 4,479 个主词条。下方在线入口与数据规模对应此前公开版本，第三库尚未公开上线。
+[v0.3.1 三库已上线](docs/releases/v0.3.1/EXECUTION.md)。原版 3,951 条，法魂 5,754 条，重回巅峰标准模式 4,479 条。
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![MCP Ready](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-6E40C9)](docs/guides/MCP.md)
-[![Datasets](https://img.shields.io/badge/Datasets-原版%2BDLC%20(3%2C951)%20%7C%20法魂%20Mod%20(5%2C754)-C8A45D)](https://rag.still-fantasy.com/ui/)
+[![Datasets](https://img.shields.io/badge/Datasets-原版%2BDLC%20(3%2C951)%20%7C%20法魂%20Mod%20(5%2C754)%20%7C%20重回巅峰%20(4%2C479)-C8A45D)](https://rag.still-fantasy.com/ui/)
 
 **简体中文** · [English](README.en.md)
 
-[打开在线网站（游戏原版）](https://rag.still-fantasy.com/ui/) · [打开在线网站（法魂 Mod）](https://rag.still-fantasy.com/ui/?dataset=convergence) · [English Site](https://rag.still-fantasy.com/ui/?lang=en) · [MCP 接入说明](docs/guides/MCP.md)
+[打开在线网站（游戏原版）](https://rag.still-fantasy.com/ui/) · [打开在线网站（法魂 Mod）](https://rag.still-fantasy.com/ui/?dataset=convergence) · [English Site](https://rag.still-fantasy.com/ui/?lang=en) · [重回巅峰 Mod](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne) · [MCP 接入说明](docs/guides/MCP.md)
 
 <br />
 

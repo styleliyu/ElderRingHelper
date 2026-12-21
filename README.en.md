@@ -4,15 +4,15 @@
 
 **Bilingual search and a read-only MCP server for Elden Ring, Shadow of the Erdtree, The Convergence and The Hollow Throne (standard mode).**
 
-The [v0.3.1 release candidate](docs/releases/v0.3.1/EXECUTION.md) passed local checks with three datasets, including 4,479 catalog entries for The Hollow Throne. The live links and counts below refer to the earlier public version. The third dataset is pending public release.
+[v0.3.1 is live](docs/releases/v0.3.1/EXECUTION.md) with 3,951 base game entries, 5,754 Convergence entries and 4,479 entries for The Hollow Throne in standard mode.
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![MCP Ready](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-6E40C9)](docs/guides/MCP.md)
-[![Datasets](https://img.shields.io/badge/Datasets-Base%2BDLC%20(3%2C951)%20%7C%20Convergence%20(5%2C754)-C8A45D)](https://rag.still-fantasy.com/ui/?lang=en)
+[![Datasets](https://img.shields.io/badge/Datasets-Base%2BDLC%20(3%2C951)%20%7C%20Convergence%20(5%2C754)%20%7C%20The%20Hollow%20Throne%20(4%2C479)-C8A45D)](https://rag.still-fantasy.com/ui/?lang=en)
 
 [简体中文](README.md) · **English**
 
-[Live Web App (Base Game)](https://rag.still-fantasy.com/ui/?lang=en) · [Live Web App (Convergence Mod)](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [MCP Setup](docs/guides/MCP.md)
+[Live Web App (Base Game)](https://rag.still-fantasy.com/ui/?lang=en) · [Live Web App (Convergence Mod)](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [The Hollow Throne](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne&lang=en) · [MCP Setup](docs/guides/MCP.md)
 
 <br />
 

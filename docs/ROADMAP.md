@@ -1,6 +1,6 @@
 # ElderRingHelper 版本路线
 
-当前按 [v0.3.1 三库](releases/v0.3.1/EXECUTION.md)准备发布。v0.2.7 至 v0.3.0 已归档。v0.3.2 起为规划。实际生产记录见[当前状态](project/CURRENT-STATE.md)。
+[v0.3.1 三库](releases/v0.3.1/EXECUTION.md)已发布。v0.2.7 至 v0.3.0 已归档。v0.3.2 起为规划。实际生产记录见[当前状态](project/CURRENT-STATE.md)。
 
 ## 先确认质量，再扩充资料
 

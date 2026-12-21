@@ -1,6 +1,6 @@
 # v0.3.1 方案 B 完整性修复与独立复验
 
-2026-12-21，基于 e56f2b3 及当前工作区。Windows 专项验收通过。Linux 限额实测待完成。未重建候选、修改默认指针或部署。
+2026-12-21，基于 e56f2b3 及当前工作区。Windows 专项验收通过。后续生产发布记录见[三库清单](EXECUTION.md)。
 
 ## 修复与边界
 
@@ -37,9 +37,15 @@ Windows，ONNX，OMP、OpenBLAS、MKL 线程数均为 1。双库峰值 1093.4 Mi
 
 峰值接近，冷启动、首查和尾延迟仍落后。四轮结果不能单独归因到此次完整性修复。历史对照在清理前完成，当时使用另一份原版物理副本。原始汇总保存在私有验收目录，当前流程不再需要旧候选。
 
-## Linux 容器待验
+## Linux 三库上线短测
 
-本机无 Docker，WSL 未安装。已通过 Linux 指标模拟测试、路径映射测试及内外两层 Bash 语法检查。未实测容器峰值、OOM、持续换页及延迟。隔离主机需提供 cgroup v2、Docker、含 Bash、Git、uv 及 Python 3.11 环境的镜像和原始私有数据。将匹配的原始 runtime-manifest.json、model.onnx、tokenizer.json 放在 --onnx-dir 指定目录，保持清单原文。使用全新输出目录。
+2026-12-21 在同机独立容器使用 1200 MiB 内存和 848 MiB Swap 上限。以名刀月隐（原版、法魂）和风暴王剑（重回巅峰）轮询，每档 36 次热查询。重启前串行和并发 2 的 P95 分别为 13.55 和 28.74 毫秒，重启后分别为 12.85 和 30.97 毫秒。仅覆盖这三种请求，与 Windows 混合负载不可直接比较。
+
+正式容器上线后采样匿名页约 687 MiB，文件页约 496 MiB。峰值触及上限，Swap 使用 0，OOM 与 OOM kill 均为 0。宿主内核忽略每容器 swappiness 参数，实测内存与 Swap 上限已生效。未做长时压力测试。
+
+## 独立复现入口（未跑完整四轮 Linux 脚本）
+
+本机无 Docker，WSL 未安装。已通过 Linux 指标模拟测试、路径映射测试及内外两层 Bash 语法检查。上述实测直接使用生产候选容器与 HTTP 探针。隔离主机需提供 cgroup v2、Docker、含 Bash、Git、uv 及 Python 3.11 环境的镜像和原始私有数据。将匹配的原始 runtime-manifest.json、model.onnx、tokenizer.json 放在 --onnx-dir 指定目录，保持清单原文。使用全新输出目录。
 
 ```bash
 bash scripts/verify_linux_capacity.sh --image eldenring-rag:local \

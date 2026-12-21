@@ -1,10 +1,10 @@
 # 当前项目状态
 
-**2026-12-21 按 [v0.3.1 三库](../releases/v0.3.1/EXECUTION.md)准备发布。** 原版、法魂与重回巅峰标准模式已在本地同时挂载。重回巅峰有 4,479 个主词条，新增 45、修改 841。独立题通过 30/30，详见[交接](../HANDOFF.md)。
+**2026-12-21 [v0.3.1 三库](../releases/v0.3.1/EXECUTION.md)已上线。** 原版、法魂与重回巅峰标准模式已在公网同时可用。重回巅峰有 4,479 个主词条，新增 45、修改 841。独立题通过 30/30，详见[交接](../HANDOFF.md)。
 
-[性能复验](../releases/v0.3.1/PERFORMANCE-REVIEW.md)保留不同测量条件。Linux 容器容量和公开分发许可仍待确认。以下生产记录不代表已上线第三库。
+[性能复验](../releases/v0.3.1/PERFORMANCE-REVIEW.md)保留不同测量条件。当前镜像 revision 为 8823a87，恢复点为 a25f905。三库公网搜索、目录、详情和图片均通过。Linux 短测未发生 OOM，仍需长期观测。
 
-## 生产交付记录
+## 早期生产交付记录
 
 2026-12-20 只读核验了[新机资源与双库绑定](SERVER-CAPACITY.md)，运行镜像 revision 为 a25f905。以下为 2026-11-28 旧机记录，当时交付的产品版本为 **v0.2.6**（`79e7af5`），已在 [ElderRingHelper](https://rag.still-fantasy.com/ui/) 启用。历史版本见 [v0.2.5 交付记录](../archive/releases/v0.2.5/EXECUTION.md)、[v0.2.4 交付记录](../archive/releases/v0.2.4/EXECUTION.md)、[v0.2.3 版本记录](../archive/releases/v0.2.3/EXECUTION.md)与[UI 升级记录](../archive/releases/2026-11-25-ui/EXECUTION.md)。
 
