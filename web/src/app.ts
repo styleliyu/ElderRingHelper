@@ -346,7 +346,23 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const feedback = element("a", "auxiliary-button", t("反馈", "Feedback")); feedback.href = "#/feedback";
     tools.append(exploration, feedback, settingsHost, service);
     const controls = element("div", "header-controls");
-    controls.append(datasetHost, langToggle, menu);
+    const datasetControl = element("div", "dataset-control");
+    datasetControl.append(datasetHost);
+    const creator = dataset === "the-hollow-throne"
+      ? { name: "TransientMoon", url: "https://space.bilibili.com/17365442" }
+      : dataset === "convergence"
+        ? { name: "Convergence Team", url: "https://www.convergencemod.com/" }
+        : null;
+    if (creator) {
+      const credit = element("a", "mod-credit", t("作者 ", "By ") + creator.name + " ↗");
+      credit.href = creator.url;
+      credit.target = "_blank";
+      credit.rel = "noopener noreferrer";
+      credit.title = t("Mod 原作者", "Mod creator") + " · " + creator.name;
+      credit.setAttribute("aria-label", credit.title);
+      datasetControl.append(credit);
+    }
+    controls.append(datasetControl, langToggle, menu);
     header.append(brand, nav, controls);
     updateDatasetSelector(datasetHost);
 

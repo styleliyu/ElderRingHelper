@@ -336,7 +336,17 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
   min-width: 0;
 }
 
+.dataset-control { display: grid; justify-items: center; min-width: 0; }
 .dataset-selector-host { min-width: 0; }
+.mod-credit {
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: var(--color-accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  white-space: nowrap;
+}
+.mod-credit:hover { color: var(--color-ink); }
 .dataset-label {
   display: inline-flex;
   align-items: center;

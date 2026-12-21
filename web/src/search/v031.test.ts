@@ -65,9 +65,18 @@ describe("v0.3.1 The Hollow Throne multi-mod filter and detail UI", () => {
     expect(window.location.search).toBe("?dataset=the-hollow-throne");
     expect(window.location.hash).toBe("#/search?mod_diff=changed");
 
+    const credit = root.querySelector<HTMLAnchorElement>(".mod-credit")!;
+    expect(credit.href).toBe("https://space.bilibili.com/17365442");
+    expect(credit.textContent).toContain("TransientMoon");
+    expect(credit.rel).toContain("noopener");
+    const modSelect = root.querySelector<HTMLSelectElement>(".dataset-selector select")!;
+    modSelect.value = "convergence";
+    modSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(root.querySelector<HTMLAnchorElement>(".mod-credit")?.href).toBe("https://www.convergencemod.com/");
     const selectorAfter = root.querySelector<HTMLSelectElement>('[aria-label="选择资料集"]')!;
     selectorAfter.value = "eldenring";
     selectorAfter.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(root.querySelector(".mod-credit")).toBeNull();
     expect(window.location.search).toBe("");
     expect(window.location.hash).toBe("#/search");
 
