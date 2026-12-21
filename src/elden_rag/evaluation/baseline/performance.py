@@ -90,19 +90,19 @@ def verify_inputs() -> dict:
     canonical = expected.pop("config_lf")
     if actual["config"] != expected["config"] and lf_digest(CONFIG) == canonical:
         expected["config"] = actual["config"]
-    if os.environ.get("ELDEN_RAG_BENCHMARK_ROOT"):
-        for name, binding in expected["datasets"].items():
-            if actual["datasets"][name].get("rag") != binding["rag"]:
-                raise ValueError("unmatched candidate build")
-            prefix = f"rag/{binding['rag']}/fuzzy-index"
-            meta = read(BASE / name / (prefix + ".json"))
-            hashes = actual["datasets"][name]["files"]
-            if (meta["build_id"] != binding["rag"] or meta["config_sha256"] != digest(CONFIG.with_name("fuzzy.toml"))
-                    or meta["database_sha256"] != binding["files"][f"rag/{binding['rag']}/knowledge.sqlite3"]
-                    or meta["sha256"] != hashes[prefix + ".bin"]):
-                raise ValueError("unmatched fuzzy index")
-            for suffix in (".bin", ".json"):
-                binding["files"][prefix + suffix] = hashes[prefix + suffix]
+    # The deployed projections add prebuilt fuzzy indexes to the locked source files.
+    for name, binding in expected["datasets"].items():
+        if actual["datasets"][name].get("rag") != binding["rag"]:
+            raise ValueError("unmatched candidate build")
+        prefix = f"rag/{binding['rag']}/fuzzy-index"
+        meta = read(BASE / name / (prefix + ".json"))
+        hashes = actual["datasets"][name]["files"]
+        if (meta["build_id"] != binding["rag"] or meta["config_sha256"] != digest(CONFIG.with_name("fuzzy.toml"))
+                or meta["database_sha256"] != binding["files"][f"rag/{binding['rag']}/knowledge.sqlite3"]
+                or meta["sha256"] != hashes[prefix + ".bin"]):
+            raise ValueError("unmatched fuzzy index")
+        for suffix in (".bin", ".json"):
+            binding["files"][prefix + suffix] = hashes[prefix + suffix]
     if actual != expected:
         raise ValueError("unmatched candidate or config")
     return actual

@@ -10,7 +10,6 @@
 #   bash scripts/verify_linux_capacity.sh \
 #     --image eldenring-rag:local \
 #     --overlay-release artifacts/rag/v031-overlay-r2/release-ov1 \
-#     --legacy-release artifacts/rag/v031-tht/release-v1c \
 #     --out artifacts/rag/v031-performance/linux-capacity
 #
 # Never point this script at production hosts or live containers.
@@ -19,7 +18,6 @@ set -euo pipefail
 
 IMAGE="eldenring-rag:local"
 OVERLAY_RELEASE="artifacts/rag/v031-overlay-r2/release-ov1"
-LEGACY_RELEASE="artifacts/rag/v031-tht/release-v1c"
 OUT_DIR="artifacts/rag/v031-performance/linux-capacity"
 ONNX_DIR="artifacts/rag/linux-onnx"
 ROUNDS=4
@@ -30,7 +28,6 @@ while [[ $# -gt 0 ]]; do
     --onnx-dir) ONNX_DIR="$2"; shift 2 ;;
     --image) IMAGE="$2"; shift 2 ;;
     --overlay-release) OVERLAY_RELEASE="$2"; shift 2 ;;
-    --legacy-release) LEGACY_RELEASE="$2"; shift 2 ;;
     --out) OUT_DIR="$2"; shift 2 ;;
     --rounds) ROUNDS="$2"; shift 2 ;;
     --worker-timeout) WORKER_TIMEOUT="$2"; shift 2 ;;
@@ -49,7 +46,6 @@ cd "$REPO_ROOT"
 ONNX_DIR="$(cd "$ONNX_DIR" && pwd)"
 mkdir -p "${OUT_DIR}"
 echo "[linux-capacity] image=${IMAGE} limits=(memory=1200m, swap=848m, cpus=2)"
-echo "[linux-capacity] overlay=${OVERLAY_RELEASE} legacy=${LEGACY_RELEASE} rounds=${ROUNDS}"
 
 docker run --rm -i \
   --name "elden-v031-capacity-check-$$" \
@@ -64,11 +60,10 @@ docker run --rm -i \
   -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/workspace \
   -v "${REPO_ROOT}:/workspace" -v "${ONNX_DIR}:/onnx:ro" \
   -w /workspace --entrypoint bash "${IMAGE}" \
-  -s -- "$OUT_DIR" "$OVERLAY_RELEASE" "$LEGACY_RELEASE" "$ROUNDS" "$WORKER_TIMEOUT" <<'CONTAINER'
+  -s -- "$OUT_DIR" "$OVERLAY_RELEASE" "$ROUNDS" "$WORKER_TIMEOUT" <<'CONTAINER'
 set -euo pipefail
 OUT_DIR=$1
 OVERLAY_RELEASE=$2
-LEGACY_RELEASE=$3
 CGROUP_DIR=/sys/fs/cgroup
 [[ $(cat "$CGROUP_DIR/memory.max") == 1258291200 ]]
 [[ $(cat "$CGROUP_DIR/memory.swap.max") == 889192448 ]]
@@ -110,8 +105,8 @@ PY
 )
 export ELDEN_RAG_BENCHMARK_WINDOWS_ARTIFACTS="$windows_root"
 snapshot_cgroup before_benchmark | tee "$OUT_DIR/cgroup-before.txt"
-/tmp/bench-venv/bin/python scripts/benchmark_overlay_compare.py \
-  --out "$OUT_DIR/bench-compare-4r" --legacy-release "$LEGACY_RELEASE" \
-  --overlay-release "$OVERLAY_RELEASE" --rounds "$4" --worker-timeout "$5"
+/tmp/bench-venv/bin/python scripts/benchmark_tht_datasets.py "$OUT_DIR/three-datasets" \
+  --release "$OVERLAY_RELEASE" \
+  --rounds "$3" --worker-timeout "$4"
 awk '$1=="oom" || $1=="oom_kill" {print; n++; total+=$2} END {exit (n!=2 || total!=0)}' "$CGROUP_DIR/memory.events"
 CONTAINER

@@ -1,8 +1,4 @@
-"""Stage-6 benchmark: 2-dataset baseline vs real 3-dataset (eldenring + convergence + the-hollow-throne).
-
-Uses 4 alternating independent worker processes: (2,3), (3,2), (2,3), (3,2).
-Does NOT modify or replace the existing scripts/benchmark_datasets.py sample benchmark.
-"""
+"""Measure only the current three-dataset release in isolated processes."""
 from __future__ import annotations
 
 import argparse
@@ -18,23 +14,11 @@ from fastapi.testclient import TestClient
 
 from compare_search_responses import business
 from elden_rag.evaluation.baseline.inputs import CONFIG, DATASETS, current, read, root, service, write
-from elden_rag.evaluation.baseline.performance import QUERIES, distribution, memory, start_run
+from elden_rag.evaluation.baseline.performance import QUERIES, distribution, memory, verify_inputs
 from elden_rag.evaluation.baseline.suite import fingerprint
 from elden_rag.ingest.tht_audit import DATASET_ID
 from elden_rag.interfaces.api import create_app
-from verify_tht_integration import make_three_dataset_registry
-
-from elden_rag.evaluation.baseline.http import registry as base_registry
-
-
-def _make_two_dataset_registry(work_dir: Path) -> Path:
-    entry = read(base_registry(work_dir))["datasets"][0]
-    from verify_tht_integration import _pub
-
-    entry.update(publication=_pub("convergence"))
-    path = work_dir / "two-datasets-v2.json"
-    write(path, {"schema_version": 2, "base": _pub("eldenring"), "datasets": [entry]})
-    return path
+from verify_tht_integration import RELEASE, make_three_dataset_registry
 
 
 def _check(ok: bool, message: str) -> None:
@@ -42,9 +26,9 @@ def _check(ok: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def run_worker(out: Path, tht_release: Path | None) -> None:
+def run_worker(out: Path, tht_release: Path) -> None:
     out.mkdir(parents=True, exist_ok=False)
-    reg_path = make_three_dataset_registry(out, tht_release, include_images=True) if tht_release else _make_two_dataset_registry(out)
+    reg_path = make_three_dataset_registry(out, tht_release, include_images=True)
     entries = read(reg_path)["datasets"]
     builds = {
         "eldenring": current("eldenring", "rag")["active_build_id"],
@@ -94,19 +78,15 @@ def run_worker(out: Path, tht_release: Path | None) -> None:
             first.append(do_search(("eldenring", "名刀月隐")))
             _check(first[0]["response"] == first[-1]["response"], "return to base changed results")
 
-            if tht_release:
-                tht_prefix = prefixes[DATASET_ID]
-                cat = client.post(tht_prefix + "catalog", json={}).json()
-                _check(cat["total"] == 4479, f"unexpected tht catalog total: {cat['total']}")
-                det = client.get(tht_prefix + "entries/er:weapon:3120000/detail")
-                det.raise_for_status()
-                _check(det.json()["entry"]["entity_id"] == "er:weapon:3120000", "wrong tht detail")
-            else:
-                _check(client.get(f"/datasets/{DATASET_ID}/v1/health").status_code == 404, "tht still mounted")
+            tht_prefix = prefixes[DATASET_ID]
+            cat = client.post(tht_prefix + "catalog", json={}).json()
+            _check(cat["total"] == 4479, f"unexpected tht catalog total: {cat['total']}")
+            det = client.get(tht_prefix + "entries/er:weapon:3120000/detail")
+            det.raise_for_status()
+            _check(det.json()["entry"]["entity_id"] == "er:weapon:3120000", "wrong tht detail")
 
             jobs = [(n, q) for q in [*QUERIES.values(), "Moonveil"] for n in DATASETS]
-            if tht_release:
-                jobs += [(DATASET_ID, q) for q in ("风暴王剑", "化身护符", "Longsword", "梅琳娜", "贝勒的灾暴")]
+            jobs += [(DATASET_ID, q) for q in ("风暴王剑", "化身护符", "Longsword", "梅琳娜", "贝勒的灾暴")]
             warm = [do_search(job) for job in jobs]
             batches: dict[str, Any] = {}
             for workers in (1, 2):
@@ -132,79 +112,66 @@ def run_worker(out: Path, tht_release: Path | None) -> None:
 
 
 def summarize(out: Path, rounds: int) -> dict[str, Any]:
-    results: dict[str, Any] = {}
-    reference = None
-    for k in (2, 3):
-        runs = [read(out / f"{k}-{i}/result.json") for i in range(rounds)]
-        for result in runs:
-            old = [r["response"] for r in result["warm"] if r["name"] in DATASETS]
-            reference = reference or old
-            _check(reference == old, "old dataset responses drifted across 2-vs-3 benchmark")
-        ds_names = (*DATASETS, DATASET_ID) if k == 3 else DATASETS
-        results[str(k)] = {
-            "startup_ms": distribution([r["startup"] for r in runs]),
-            "ready_mib": [round(r["loaded"]["rss"] / 2**20, 1) for r in runs],
-            "peak_mib": [round(r["end"]["peak"] / 2**20, 1) for r in runs],
-            "peak_max_mib": round(max(r["end"]["peak"] for r in runs) / 2**20, 1),
-            "end_mib": [round(r["end"]["rss"] / 2**20, 1) for r in runs],
-            "page_fault_delta": [r["end"]["page_faults"] - r["before"]["page_faults"] for r in runs],
-            "first_ms": [[round(v["ms"], 1) for v in r["first"]] for r in runs],
-            "latency_ms": {
-                w: {
-                    n: distribution([v["ms"] for r in runs for v in r["batches"][w]["rows"] if v["name"] == n])
-                    for n in ds_names
-                }
-                for w in ("1", "2")
-            },
-        }
+    runs = [read(out / f"run-{i}/result.json") for i in range(rounds)]
+    reference = [row["response"] for row in runs[0]["warm"]]
+    for run in runs:
+        _check([row["response"] for row in run["warm"]] == reference, "response drift across rounds")
+    ds_names = (*DATASETS, DATASET_ID)
+    first_slots = {}
+    for idx, sname in enumerate((*ds_names, "eldenring_return")):
+        first_slots[sname] = distribution([r["first"][idx]["ms"] for r in runs])
 
-    delta_peak = round(results["3"]["peak_max_mib"] - results["2"]["peak_max_mib"], 1)
-    return {
-        "schema_version": 1,
-        "rounds": rounds,
-        "old_datasets_zero_drift": True,
-        "results": results,
-        "delta_peak_mib": delta_peak,
-        "capacity_assessment": {
-            "linux_container_hard_limit_mib": 1200,
-            "linux_swap_mib": 848,
-            "windows_3ds_peak_mib": results["3"]["peak_max_mib"],
-            "windows_2ds_peak_mib": results["2"]["peak_max_mib"],
-            "delta_3_minus_2_mib": delta_peak,
-            "warning": (
-                "Measured on Windows host (working set & page faults). "
-                "Cannot be treated directly as Linux cgroup RSS/PSS capacity guarantee; "
-                "must verify Linux container RSS under 1200 MiB hard limit prior to production rollout."
-            ),
+    stats = {
+        "startup_ms": distribution([r["startup"] for r in runs]),
+        "first_query_ms": first_slots,
+        "first_query_raw_ms": [[round(v["ms"], 1) for v in r["first"]] for r in runs],
+        "ready_mib": [round(r["loaded"]["rss"] / 2**20, 1) for r in runs],
+        "ready_max_mib": round(max(r["loaded"]["rss"] for r in runs) / 2**20, 1),
+        "peak_mib": [round(r["end"]["peak"] / 2**20, 1) for r in runs],
+        "peak_max_mib": round(max(r["end"]["peak"] for r in runs) / 2**20, 1),
+        "peak_median_mib": round(distribution([r["end"]["peak"] / 2**20 for r in runs])["p50"], 1),
+        "end_mib": [round(r["end"]["rss"] / 2**20, 1) for r in runs],
+        "page_fault_delta": [r["end"]["page_faults"] - r["before"]["page_faults"] for r in runs],
+        "latency_ms": {
+            w: {
+                n: distribution([v["ms"] for r in runs for v in r["batches"][w]["rows"] if v["name"] == n])
+                for n in ds_names
+            }
+            for w in ("1", "2")
+        },
+        "qps": {
+            w: distribution([r["batches"][w]["qps"] for r in runs])
+            for w in ("1", "2")
         },
     }
+    return stats
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--release", type=Path)
+    parser.add_argument("--release", type=Path, default=RELEASE)
+    parser.add_argument("--rounds", type=int, default=4)
+    parser.add_argument("--worker-timeout", type=int, default=300)
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args()
-
     if args.worker:
         run_worker(args.out, args.release)
         return 0
-
-    if not args.release:
-        parser.error("--release required")
-    start_run(args.out)
-    for i, order in enumerate(((2, 3), (3, 2), (2, 3), (3, 2))):
-        for k in order:
-            cmd = [sys.executable, __file__, str(args.out / f"{k}-{i}"), "--worker"]
-            if k == 3:
-                cmd.extend(["--release", str(args.release)])
-            subprocess.run(cmd, check=True)
-    summary = summarize(args.out, 4)
-    write(args.out / "summary.json", summary)
-    import json
-
-    print(json.dumps(summary["capacity_assessment"], ensure_ascii=False, indent=2))
+    if args.rounds < 1 or args.worker_timeout < 1:
+        parser.error("rounds and worker timeout must be positive")
+    verify_inputs()
+    args.out.mkdir(parents=True, exist_ok=False)
+    for i in range(args.rounds):
+        subprocess.run(
+            [sys.executable, __file__, str(args.out / f"run-{i}"), "--worker", "--release", str(args.release)],
+            check=True, timeout=args.worker_timeout,
+        )
+    result = summarize(args.out, args.rounds)
+    result["platform"] = sys.platform
+    result["build"] = read(args.release / "rag/current-manifest.json")["active_build_id"]
+    write(args.out / "summary.json", result)
+    print(args.out / "summary.json")
     return 0
 
 

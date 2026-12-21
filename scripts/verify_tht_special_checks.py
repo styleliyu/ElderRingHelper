@@ -506,7 +506,7 @@ def main() -> int:
     parser.add_argument(
         "--store",
         type=Path,
-        default=Path("artifacts/rag/v031-tht/release-v1c/standard.sqlite3"),
+        default=Path("artifacts/rag/v031-overlay-r2/release-ov1/standard.sqlite3"),
     )
     parser.add_argument(
         "--standard-params",
@@ -526,7 +526,7 @@ def main() -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("artifacts/rag/v031-tht/stage4-checks/special-checks.json"),
+        default=Path("artifacts/rag/v031-release/special-checks.json"),
     )
     args = parser.parse_args()
 

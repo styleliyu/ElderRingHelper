@@ -17,7 +17,7 @@ from .probes import probes
 from .performance import distribution, memory, start_run
 
 
-def registry(out: Path) -> Path:
+def convergence_entry(out: Path) -> dict:
     name = "convergence"
     vector = vector_path(name)
     entry = dict(id=name, label="Convergence", project_root=str(Path.cwd()), data_root=str(Path("data").resolve()),
@@ -27,6 +27,11 @@ def registry(out: Path) -> Path:
                  runtime_manifest_path=str(benchmark_runtime(read(vector))),
                  rag_build_id=current(name, "rag")["active_build_id"],
                  detail_build_id=current(name, "detail")["active_build_id"])
+    return entry
+
+
+def registry(out: Path) -> Path:
+    entry = convergence_entry(out)
     path = out / "registry.json"
     write(path, dict(schema_version=1, datasets=[entry]))
     return path

@@ -12,7 +12,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from elden_rag.domain.dataset import Release, ReleaseSpec
-from elden_rag.evaluation.baseline.http import registry as base_registry
+from elden_rag.evaluation.baseline.http import convergence_entry
 from elden_rag.evaluation.baseline.inputs import CONFIG, current, read, root, service, write
 from elden_rag.ingest.convergence import read_param
 from elden_rag.ingest.knowledge import Writer, create_store
@@ -21,6 +21,7 @@ from elden_rag.ingest.tht_audit import DATASET_ID
 from elden_rag.interfaces.api import create_app
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+RELEASE = Path("artifacts/rag/v031-overlay-r2/release-ov1")
 
 
 def _pub(name: str) -> dict[str, Any]:
@@ -67,7 +68,7 @@ def verify_merchant_exclusion(release_dir: Path) -> None:
 
 def make_three_dataset_registry(work_dir: Path, tht_release_dir: Path, *, include_images: bool = True) -> Path:
     verify_merchant_exclusion(tht_release_dir)
-    entry = read(base_registry(work_dir))["datasets"][0]
+    entry = convergence_entry(work_dir)
     entry.update(publication=_pub("convergence"))
     rag_manifest = read(tht_release_dir / "rag/current-manifest.json")
     detail_manifest = read(tht_release_dir / "detail/current-manifest.json")
@@ -493,9 +494,9 @@ def run_verification(release_dir: Path, audit_dir: Path, output_path: Path) -> d
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release-dir", type=Path, default=Path("artifacts/rag/v031-tht/release-v1c"))
+    parser.add_argument("--release-dir", type=Path, default=RELEASE)
     parser.add_argument("--audit-dir", type=Path, default=Path("artifacts/rag/v031-tht/audit"))
-    parser.add_argument("--output", type=Path, default=Path("artifacts/rag/v031-tht/stage5-verify/integration-report.json"))
+    parser.add_argument("--output", type=Path, default=Path("artifacts/rag/v031-release/integration-report.json"))
     args = parser.parse_args()
 
     report = run_verification(args.release_dir, args.audit_dir, args.output)

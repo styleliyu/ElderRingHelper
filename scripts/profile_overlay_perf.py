@@ -1,7 +1,6 @@
 """Detailed startup & query stage profiler for v0.3.1 Plan B performance optimization.
 
-Runs `3ds_v1c` and `3ds_ov1` (explicitly targeting R2 release-ov1) in isolated
-subprocesses with full ONNX enabled, capturing:
+Runs the selected three-dataset release in an isolated subprocess with full ONNX enabled, capturing:
 1. Workspace input fingerprint.
 2. Per-stage startup latency, RSS/peak memory, file SHA-256 call counts & bytes,
    and whether ServingReads / Fuzzy / Structured / Vector caches are active.
@@ -37,7 +36,7 @@ from elden_rag.evaluation.baseline.inputs import CONFIG, DATASETS, current, read
 from elden_rag.evaluation.baseline.performance import QUERIES, distribution, memory  # noqa: E402
 from elden_rag.evaluation.baseline.suite import fingerprint  # noqa: E402
 from elden_rag.ingest.tht_audit import DATASET_ID  # noqa: E402
-from verify_overlay_regression_suite import collect_workspace_fingerprint  # noqa: E402
+from workspace_fingerprint import collect_workspace_fingerprint  # noqa: E402
 from verify_tht_integration import make_three_dataset_registry  # noqa: E402
 
 
@@ -454,7 +453,6 @@ def run_worker(out: Path, release_dir: Path, label: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--v1c", type=Path, default=Path("artifacts/rag/v031-tht/release-v1c"))
     parser.add_argument("--ov1", type=Path, default=Path("artifacts/rag/v031-overlay-r2/release-ov1"))
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--label", type=str)
@@ -470,45 +468,13 @@ def main() -> int:
     ws_fp = collect_workspace_fingerprint()
     write(args.out / "workspace-fingerprint.json", ws_fp)
 
-    for label, rel in (("v1c", args.v1c), ("ov1_r2", args.ov1)):
-        print(f"[profile] running isolated worker: {label} ({rel})", flush=True)
-        subprocess.run(
-            [sys.executable, __file__, "--worker", "--out", str(args.out), "--label", label, "--release", str(rel)],
-            check=True,
-            timeout=300,
-        )
-
-    p_v1c = read(args.out / "profile-v1c.json")
-    p_ov1 = read(args.out / "profile-ov1_r2.json")
-    summary = {
-        "workspace_fingerprint_sha256": ws_fp["workspace_fingerprint_sha256"],
-        "v1c": {
-            "startup_ms": p_v1c["startup_ms"],
-            "ready_mib": p_v1c["ready_mib"],
-            "peak_mib": p_v1c["peak_mib"],
-            "total_hash_ms": p_v1c["startup_file_hashes_summary"]["total_hash_ms"],
-            "total_bytes_hashed_mib": round(p_v1c["startup_file_hashes_summary"]["total_bytes_hashed"] / 2**20, 1),
-            "runtime_state": p_v1c["runtime_state"],
-            "w1_tht_p50_p95": (round(p_v1c["batches"]["w1"]["tht_latency"]["p50"], 2), round(p_v1c["batches"]["w1"]["tht_latency"]["p95"], 2)),
-            "w2_tht_p50_p95": (round(p_v1c["batches"]["w2"]["tht_latency"]["p50"], 2), round(p_v1c["batches"]["w2"]["tht_latency"]["p95"], 2)),
-        },
-        "ov1_r2": {
-            "startup_ms": p_ov1["startup_ms"],
-            "ready_mib": p_ov1["ready_mib"],
-            "peak_mib": p_ov1["peak_mib"],
-            "total_hash_ms": p_ov1["startup_file_hashes_summary"]["total_hash_ms"],
-            "total_bytes_hashed_mib": round(p_ov1["startup_file_hashes_summary"]["total_bytes_hashed"] / 2**20, 1),
-            "runtime_state": p_ov1["runtime_state"],
-            "w1_tht_p50_p95": (round(p_ov1["batches"]["w1"]["tht_latency"]["p50"], 2), round(p_ov1["batches"]["w1"]["tht_latency"]["p95"], 2)),
-            "w2_tht_p50_p95": (round(p_ov1["batches"]["w2"]["tht_latency"]["p50"], 2), round(p_ov1["batches"]["w2"]["tht_latency"]["p95"], 2)),
-        },
-        "old_dataset_fingerprints_identical": (
-            [r for r in p_v1c["warm_fingerprints"] if r["name"] in DATASETS]
-            == [r for r in p_ov1["warm_fingerprints"] if r["name"] in DATASETS]
-        ),
-    }
-    write(args.out / "profile-summary.json", summary)
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    subprocess.run(
+        [sys.executable, __file__, "--worker", "--out", str(args.out), "--label", "ov1_r2", "--release", str(args.ov1)],
+        check=True,
+        timeout=300,
+    )
+    result = read(args.out / "profile-ov1_r2.json")
+    print(json.dumps(result["runtime_state"], ensure_ascii=False, indent=2))
     return 0
 
 

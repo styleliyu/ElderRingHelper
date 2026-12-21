@@ -791,10 +791,10 @@ def run_audit(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline-dir", type=Path, default=Path("artifacts/rag/v031-overlay/shared-baseline/eldenring-1.17.1"))
-    parser.add_argument("--ov1", type=Path, default=Path("artifacts/rag/v031-overlay/release-ov1"))
-    parser.add_argument("--ov2", type=Path, default=Path("artifacts/rag/v031-overlay/release-ov2"))
-    parser.add_argument("--v1c", type=Path, default=Path("artifacts/rag/v031-tht/release-v1c"))
-    parser.add_argument("--v2c", type=Path, default=Path("artifacts/rag/v031-tht/release-v2c"))
+    parser.add_argument("--ov1", type=Path, required=True)
+    parser.add_argument("--ov2", type=Path, required=True)
+    parser.add_argument("--v1c", type=Path, required=True)
+    parser.add_argument("--v2c", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("artifacts/rag/v031-overlay/reports/overlay-audit.json"))
     args = parser.parse_args()
 

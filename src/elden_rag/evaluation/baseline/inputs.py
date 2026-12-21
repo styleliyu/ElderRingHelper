@@ -6,7 +6,7 @@ import sqlite3
 import os
 from pathlib import Path
 
-BASE = Path(os.environ.get("ELDEN_RAG_BENCHMARK_ROOT", "artifacts/rag/v0.2.6-candidate"))
+BASE = Path(os.environ.get("ELDEN_RAG_BENCHMARK_ROOT", "artifacts/rag/v029/pair"))
 LOCK = Path("evals/v0.2.8/inputs.json")
 DATASETS = ("eldenring", "convergence")
 CONFIG = Path("config/rag/local-full.toml")
