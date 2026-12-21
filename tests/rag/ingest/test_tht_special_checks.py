@@ -24,6 +24,32 @@ _create_mini_decoded_tht = _ADAPTER_TEST["_create_mini_decoded_tht"]
 ROOT = Path(__file__).resolve().parents[3]
 
 
+@pytest.mark.parametrize("stale_layer", ["standard", "rag", "detail"])
+def test_mount_rejects_per_item_grace_shop_in_any_layer(tmp_path: Path, stale_layer: str) -> None:
+    verify = runpy.run_path(str(ROOT / "scripts/verify_tht_integration.py"))["verify_merchant_exclusion"]
+    for layer in ("standard", "rag", "detail"):
+        if layer == "standard":
+            path = tmp_path / "standard.sqlite3"
+            table, column = "routes", "method"
+        else:
+            folder = tmp_path / layer
+            folder.mkdir()
+            path = folder / "db.sqlite3"
+            (folder / "current-manifest.json").write_text(json.dumps({"database_path": path.name}), encoding="utf-8")
+            table, column = "acquisitions", "acquisition_type"
+        db = sqlite3.connect(path)
+        try:
+            db.execute(f"CREATE TABLE {table} ({column} TEXT)")
+            db.execute(f"INSERT INTO {table} VALUES ('merchant')")
+            if layer == stale_layer:
+                db.execute(f"INSERT INTO {table} VALUES ('omnipotent_merchant')")
+            db.commit()
+        finally:
+            db.close()
+    with pytest.raises(ValueError, match=f"^{stale_layer}: found 1 "):
+        verify(tmp_path)
+
+
 def _write_fake_dds(path: Path, width: int = 1024, height: int = 1024) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     header = bytearray(128)

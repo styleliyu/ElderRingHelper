@@ -97,9 +97,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
     def enrichments_for_entity(self, entity_id: str) -> tuple[dict[str, Any], ...]:
         if self.public_only:
             return ()
-        if not self._connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_enrichments'"
-        ).fetchone():
+        if not self._table_exists("entry_enrichments"):
             return ()
         rows = self._connection.execute(
             "SELECT section_json FROM entry_enrichments WHERE entity_id=? AND build_id=? "
@@ -330,8 +328,12 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         if self.public_only or not self._table_exists("entry_enrichments"):
             return
         for row in self._connection.execute(
-            "SELECT entity_id, json_extract(section_json, '$.data.status') FROM entry_enrichments "
-            "WHERE build_id=? AND visibility='local_only' AND kind='dataset_diff' ORDER BY entity_id",
+            "SELECT ee.entity_id, json_extract(ee.section_json, '$.data.status') "
+            "FROM entry_enrichments AS ee "
+            "JOIN entities AS e ON e.build_id = ee.build_id AND e.entity_id = ee.entity_id "
+            "WHERE ee.build_id=? AND ee.visibility='local_only' AND ee.kind='dataset_diff' "
+            "AND (e.identity_primary = 1 OR e.identity_id IS NULL OR e.identity_id NOT LIKE '%:goods-appearance:%') "
+            "ORDER BY ee.entity_id",
             (self.build_id,),
         ):
             if row[1]:
@@ -346,9 +348,43 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         ):
             yield {'entity_id': row[0], 'slots': json.loads(row[1] or '{}')}
 
+    def _decode_row(self, table: str, row: sqlite3.Row) -> dict[str, Any]:
+        values = super()._decode_row(table, row)
+        if table == "detail_records":
+            comp = values.get("computed")
+            if isinstance(comp, dict) and comp.get("_ov_patch") == 1:
+                from elden_rag.storage.overlay import merge_equipment_computed_dict
+                values["computed"] = merge_equipment_computed_dict(
+                    comp.get("base"),
+                    comp.get("meta"),
+                    comp.get("ov"),
+                    comp.get("rm"),
+                    values.get("source_refs") or (),
+                )
+        return values
+
     def iter_catalog_weapons(self):
         """Read only the fields and base variant used by catalog facets."""
         if self.public_only:
+            return
+        if getattr(self, "_overlay_mode", False):
+            for rec in self.iter_detail_records():
+                if rec["detail_kind"] not in ("weapon", "shield", "ammo"):
+                    continue
+                base = rec.get("base") or {}
+                cats = base.get("categories") or {}
+                rows = ((rec.get("computed") or {}).get("equipment") or {}).get("rows") or ()
+                base_rows = [
+                    r for r in rows
+                    if (r.get("affinity") in ("standard", None)) and r.get("upgrade_level") == 0
+                ]
+                yield {
+                    "entity_id": rec["entity_id"],
+                    "detail_kind": rec["detail_kind"],
+                    "context": rec["context"],
+                    "base": {"categories": {"weapon_type": cats.get("weapon_type")}, "weight": base.get("weight")},
+                    "computed": {"equipment": {"rows": base_rows}},
+                }
             return
         for row in self._connection.execute(
             """
@@ -395,6 +431,40 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         if projection is not None and projection.kind == 'detail':
             return projection.equipment(branches=branches,manual=manual,entity_ids=entity_ids,
                                         contexts=contexts,include_configurations=include_configurations)
+        if getattr(self, "_overlay_mode", False):
+            equipment_ids = frozenset(row[0] for row in self._connection.execute(
+                "SELECT DISTINCT entity_id FROM detail_records WHERE build_id=? AND detail_kind IN ('weapon','shield','ammo')",
+                (self.build_id,),
+            ))
+            matches_ov: dict[str, list[dict[str, Any]]] = {}
+            by_ent = self.detail_records_for_entities(entity_ids)
+            for eid, recs in by_ent.items():
+                for rec in recs:
+                    if rec["detail_kind"] not in ("weapon", "shield", "ammo") or rec["context"] not in contexts:
+                        continue
+                    for values in ((rec.get("computed") or {}).get("equipment") or {}).get("rows") or ():
+                        if not all(p.matches(values) for p in manual):
+                            continue
+                        if branches:
+                            hits = [i for i, branch in enumerate(branches) if all(p.matches(values) for p in branch)]
+                            if not hits:
+                                continue
+                        else:
+                            hits = []
+                        if not include_configurations:
+                            matches_ov[eid] = []
+                            break
+                        configs = matches_ov.setdefault(eid, [])
+                        if len(configs) < 8:
+                            configs.append({
+                                "context": rec["context"],
+                                "affinity": values.get("affinity"),
+                                "upgrade_level": values.get("upgrade_level"),
+                                "branches": hits,
+                                "values": {key: values.get(key) for key in ("weight", "requirements", "fp_cost", "stamina_cost", "status_buildup")},
+                            })
+            return {eid: tuple(rows) for eid, rows in matches_ov.items()}, equipment_ids
+
         from elden_rag.retrieval.conditions import FIELD_LABELS
 
         def predicate_sql(predicate: NumericPredicate) -> tuple[str, list[Any]]:
@@ -1091,9 +1161,18 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         parameters.append(game_version.strip())
 
     def _table_exists(self, table: str) -> bool:
+        if getattr(self, "_overlay_mode", False):
+            if (
+                self._connection.execute(
+                    "SELECT 1 FROM sqlite_temp_master WHERE type IN ('table', 'view') AND name = ?",
+                    (table,),
+                ).fetchone()
+                is not None
+            ):
+                return True
         return (
             self._connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?",
                 (table,),
             ).fetchone()
             is not None

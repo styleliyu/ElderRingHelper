@@ -639,16 +639,23 @@ def _load_standard_snapshot(
                 }
             )
 
-        # Dataset diff enrichments from Stage-3 reviewed manifest (primary entities only so catalog facets never conflict)
+        # Dataset diff enrichments from Stage-3 reviewed manifest.
+        # Keep primary entities plus all goods-appearance replacement members so old-ID detail
+        # links always preserve their own verified diff mapping (catalog mod_diff facets filter
+        # to primary entities in DetailReadOnlyRepository.iter_catalog_mod_diff).
+        goods_appearance_prefix = f"er:identity:entry:{DATASET_ID}:goods-appearance:"
+
         for eid, ent in sorted(entity_map.items()):
-            if ent["identity_primary"] != 1:
-                continue
             rmeta = review_entities.get(eid)
             if not rmeta:
                 continue
             status = str(rmeta.get("diff_status") or "")
             if status not in _VALID_DIFF_STATUSES:
                 continue
+            if ent["identity_primary"] != 1:
+                ident = str(ent.get("identity_id") or "")
+                if not ident.startswith(goods_appearance_prefix):
+                    continue
             paired_id = rmeta.get("original_entity_id")
             paired_zh = base_names.get(str(paired_id), {}).get("zh") if paired_id else None
             paired_en = base_names.get(str(paired_id), {}).get("en") if paired_id else None
@@ -745,6 +752,8 @@ def _populate_database(
     release_version: str,
     data_version: str,
     snapshot: dict[str, Any],
+    dataset_id: str = DATASET_ID,
+    category_label: str = "重回巅峰词条",
 ) -> None:
     db.execute("PRAGMA cache_size=-65536")
     db.execute("PRAGMA temp_store=MEMORY")
@@ -754,7 +763,7 @@ def _populate_database(
     aliases_by_entity = snapshot["aliases_by_entity"]
     default_skill_name_by_weapon = snapshot["default_skill_name_by_weapon"]
 
-    # 1. Sources (deduplicated across entities, strict dataset='the-hollow-throne')
+    # 1. Sources (deduplicated across entities, strict dataset ownership)
     inserted_source_keys: set[tuple[str, str, str, str | None, str, str]] = set()
 
     def _register_source(ref: dict[str, Any]) -> None:
@@ -767,7 +776,7 @@ def _populate_database(
         db.execute(
             "INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                skey, build_id, ref["source_id"], "fact", ref["path"], DATASET_ID, ref["file"],
+                skey, build_id, ref["source_id"], "fact", ref["path"], dataset_id, ref["file"],
                 ref["license"], None, ref["revision"], ref["captured_at"], release_version,
                 ref["usage_restrictions"], rec_json, ref["table"], ref["url"],
             ),
@@ -869,7 +878,7 @@ def _populate_database(
                 lines.append("；".join(parts))
 
         text = "\n".join(line for line in lines if line.strip())
-        doc_id = f"{DATASET_ID}:entry:{eid}"
+        doc_id = f"{dataset_id}:entry:{eid}"
         chunk_hash = _sha256_text(f"{eid}|{text}")
         chunk_id = f"chunk:{chunk_hash[:32]}"
         evidence_id = f"evidence:{chunk_hash[:32]}"
@@ -877,7 +886,7 @@ def _populate_database(
         db.execute(
             "INSERT INTO chunks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                chunk_id, build_id, evidence_id, "item_description", "重回巅峰词条", ent["entity_type"],
+                chunk_id, build_id, evidence_id, "item_description", category_label, ent["entity_type"],
                 title, text, "zh-CN", _canonical_json([doc_id]),
                 _canonical_json([{"document_id": doc_id, "document_sequence": 0, "start": 0, "end": len(text)}]),
                 "[]", 0, 1, None, None, _canonical_json([eid]),

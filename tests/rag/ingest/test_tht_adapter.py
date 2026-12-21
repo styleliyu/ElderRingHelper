@@ -527,3 +527,182 @@ def test_tht_adapter_rejects_mismatched_expected_regulation_digest(tmp_path: Pat
                 ),
             )
             import_tht_standard(writer, decoded, expected_regulation_sha256="f" * 64)
+
+
+def test_tht_adapter_groups_goods_appearance_replacements_and_rejects_counterexamples(tmp_path: Path) -> None:
+    decoded = _create_mini_decoded_tht(tmp_path)
+    reg = decoded / "regulation-bin"
+    zh_item = decoded / "msg/zhocn/item_dlc02-msgbnd-dcx"
+
+    # Extend EquipParamGoods with appearanceReplaceItemId valid pair + all counterexamples
+    _write_xml(
+        reg / "EquipParamGoods.param.xml",
+        _build_param(
+            [
+                ("goodsType", "u8", "0"),
+                ("isConsume", "u8", "0"),
+                ("consumeMP", "s16", "-1"),
+                ("consumeHP", "s16", "-1"),
+                ("reinforceGoodsId", "s32", "-1"),
+                ("appearanceReplaceItemId", "s32", "-1"),
+                ("refId_default", "s32", "-1"),
+                ("iconId", "u16", "2000"),
+            ],
+            [
+                # Existing baseline goods
+                {"id": 2007015, "goodsType": 5, "iconId": 40012},
+                {"id": 20680, "goodsType": 2, "iconId": 2100},
+                {"id": 150, "goodsType": 0, "isConsume": 1, "iconId": 2101},
+                {"id": 232000, "goodsType": 7, "consumeMP": 100, "reinforceGoodsId": 232001, "iconId": 40005},
+                {"id": 232001, "goodsType": 7, "consumeMP": 105, "reinforceGoodsId": -1, "iconId": 40005},
+                # 1. Valid 1-to-1 appearance replacement (Tarnished's Furled Finger 100 -> 170)
+                {"id": 100, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": 170, "iconId": 1},
+                {"id": 170, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": -1, "iconId": 575},
+                # 2. Type conflict (Festering Bloody Finger 111 consumable -> 183 item)
+                {"id": 111, "goodsType": 0, "isConsume": 1, "appearanceReplaceItemId": 183, "iconId": 8},
+                {"id": 183, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": -1, "iconId": 675},
+                # 3. Chain: 301 -> 302 -> 303
+                {"id": 301, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": 302},
+                {"id": 302, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": 303},
+                {"id": 303, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": -1},
+                # 4. Cycle: 401 -> 402 -> 401
+                {"id": 401, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": 402},
+                {"id": 402, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": 401},
+                # 5. Multi-inbound: 501 -> 503, 502 -> 503
+                {"id": 501, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": 503},
+                {"id": 502, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": 503},
+                {"id": 503, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": -1},
+                # 6. Different descriptions: 601 -> 602
+                {"id": 601, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": 602},
+                {"id": 602, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": -1},
+                # 7. Empty description: 701 -> 702
+                {"id": 701, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": 702},
+                {"id": 702, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": -1},
+                # 8. Same name without appearanceReplaceItemId (e.g. twin crystal tears)
+                {"id": 11002, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": -1},
+                {"id": 11003, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": -1},
+            ],
+        ),
+    )
+
+    # Add acquisition routes on both 100 and 170 so we confirm neither route is dropped
+    _write_xml(
+        reg / "ItemLotParam_map.param.xml",
+        _build_param(
+            [("lotItemId01", "s32", "0"), ("lotItemCategory01", "s32", "0"), ("lotItemNum01", "u16", "0"), ("getItemFlagId", "u32", "0")],
+            [
+                {"id": 100001, "lotItemId01": 1500, "lotItemCategory01": 4, "lotItemNum01": 1, "getItemFlagId": 7777},
+                {"id": 100100, "lotItemId01": 100, "lotItemCategory01": 1, "lotItemNum01": 1, "getItemFlagId": 8100},
+                {"id": 100170, "lotItemId01": 170, "lotItemCategory01": 1, "lotItemNum01": 1, "getItemFlagId": 8170},
+            ],
+        ),
+    )
+
+    _write_xml(
+        zh_item / "GoodsName.fmg.xml",
+        _build_fmg([
+            (2007015, "贝勒的灾暴"), (20680, "罗亚果实"), (150, "火焰壶"),
+            (232000, "梅琳娜"), (232001, "梅琳娜＋１"),
+            (100, "褪色者勾指"), (170, "褪色者勾指"),
+            (111, "溃烂血指"), (183, "溃烂血指"),
+            (301, "链式道具"), (302, "链式道具"), (303, "链式道具"),
+            (401, "循环道具"), (402, "循环道具"),
+            (501, "多入边道具"), (502, "多入边道具"), (503, "多入边道具"),
+            (601, "异述道具"), (602, "异述道具"),
+            (701, "无述道具"), (702, "无述道具"),
+            (11002, "红结晶露滴"), (11003, "红结晶露滴"),
+        ]),
+    )
+    _write_xml(
+        zh_item / "GoodsCaption.fmg.xml",
+        _build_fmg([
+            (100, "多人联机游玩专用道具。写下协助召唤记号。"),
+            (170, "多人联机游玩专用道具。写下协助召唤记号。"),
+            (111, "多人联机游玩专用道具。能尝试入侵其他世界。"),
+            (183, "多人联机游玩专用道具。能尝试入侵其他世界。"),
+            (301, "相同链式说明。"), (302, "相同链式说明。"), (303, "相同链式说明。"),
+            (401, "相同循环说明。"), (402, "相同循环说明。"),
+            (501, "相同多入边说明。"), (502, "相同多入边说明。"), (503, "相同多入边说明。"),
+            (601, "说明版本一。"), (602, "说明版本二。"),
+            (11002, "混入灵药圣杯瓶的结晶露滴。"), (11003, "混入灵药圣杯瓶的结晶露滴。"),
+        ]),
+    )
+    # Same-name distinct locations must stay independent
+    _write_xml(
+        zh_item / "PlaceName.fmg.xml",
+        _build_fmg([(140004, "满月幻境"), (140010, "小黄金树"), (140011, "小黄金树")]),
+    )
+
+    store_path = tmp_path / "dedup.sqlite3"
+    owner = Release(game="eldenring", dataset="the-hollow-throne", release=THT_RELEASE_VERSION)
+    baseline = Release(game="eldenring", dataset="eldenring", release="1.17.1")
+    with create_store(store_path) as db:
+        Writer(
+            db,
+            ReleaseSpec(identity=baseline, scope="excerpt", languages=("zh-CN", "en"), label_en="Base Game"),
+        ).bind("0" * 64, "1" * 64)
+        writer = Writer(
+            db,
+            ReleaseSpec(
+                identity=owner,
+                baseline=baseline,
+                scope="overlay",
+                languages=("zh-CN", "zh-Hant"),
+                label_en="The Hollow Throne Mod",
+            ),
+        )
+        report = import_tht_standard(writer, decoded)
+        writer.bind("2" * 64, "3" * 64)
+
+        rel = release_id(owner)
+        entities = {r["id"]: dict(r) for r in db.execute("SELECT * FROM entities WHERE release=?", (rel,))}
+
+        # Valid pair 100 -> 170 grouped under THT's own goods-appearance identity
+        expected_identity = "er:identity:entry:the-hollow-throne:goods-appearance:100"
+        assert entities["er:goods:100"]["identity_id"] == expected_identity
+        assert entities["er:goods:170"]["identity_id"] == expected_identity
+        assert entities["er:goods:100"]["primary_flag"] == 1
+        assert entities["er:goods:170"]["primary_flag"] == 0
+        assert report["totals"]["goods_appearance_groups"] == 1
+
+        # Both entities retain source proofs for both EquipParamGoods#100 and EquipParamGoods#170
+        for eid in ("er:goods:100", "er:goods:170"):
+            proof = entities[eid]["proof"]
+            src_ids = {
+                json.loads(r[0])["source_id"]
+                for r in db.execute(
+                    "SELECT s.metadata FROM evidence_sources es "
+                    "JOIN sources s ON s.release=es.release AND s.digest=es.source "
+                    "WHERE es.release=? AND es.bundle=?",
+                    (rel, proof),
+                )
+            }
+            assert {"the-hollow-throne:EquipParamGoods:100", "the-hollow-throne:EquipParamGoods:170"} <= src_ids
+
+        # Routes on both 100 and 170 are preserved intact
+        route_entities = {r[0] for r in db.execute("SELECT entity FROM routes WHERE release=?", (rel,))}
+        assert {"er:goods:100", "er:goods:170"} <= route_entities
+
+        # All counterexamples stay independent (identity_id=None, primary_flag=1)
+        for ungrouped_id in (
+            "er:goods:111", "er:goods:183",  # type conflict consumable vs item
+            "er:goods:301", "er:goods:302", "er:goods:303",  # chain
+            "er:goods:401", "er:goods:402",  # cycle
+            "er:goods:501", "er:goods:502", "er:goods:503",  # multi-inbound
+            "er:goods:601", "er:goods:602",  # different description
+            "er:goods:701", "er:goods:702",  # empty description
+            "er:goods:11002", "er:goods:11003",  # same name without link
+            "er:place:140010", "er:place:140011",  # same-name distinct locations
+        ):
+            assert entities[ungrouped_id]["identity_id"] is None, f"{ungrouped_id} must not be grouped"
+            assert entities[ungrouped_id]["primary_flag"] == 1
+
+        # Existing weapon affinity & spirit ash reinforcement groups remain untouched
+        assert entities["er:weapon:2000000"]["identity_id"] == "er:identity:entry:the-hollow-throne:weapon:2000000"
+        assert entities["er:weapon:2000100"]["identity_id"] == "er:identity:entry:the-hollow-throne:weapon:2000000"
+        assert entities["er:weapon:2000000"]["primary_flag"] == 1
+        assert entities["er:weapon:2000100"]["primary_flag"] == 0
+        assert entities["er:goods:232000"]["identity_id"] == "er:identity:entry:the-hollow-throne:goods:232000"
+        assert entities["er:goods:232001"]["identity_id"] == "er:identity:entry:the-hollow-throne:goods:232000"
+        assert entities["er:goods:232000"]["primary_flag"] == 1
+        assert entities["er:goods:232001"]["primary_flag"] == 0

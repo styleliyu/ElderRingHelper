@@ -382,6 +382,7 @@ def create_app(
     dataset_id: str = "eldenring",
     datasets_config_path: Path | str | None = None,
     detail_output_root: Path | str | None = None,
+    mount_context: Any | None = None,
 ) -> FastAPI:
     """Create an app; an unavailable index remains inspectable via health/version."""
 
@@ -409,6 +410,7 @@ def create_app(
                 output_root=output_root,
                 config_path=config_path,
                 project_root=project_root,
+                mount_context=mount_context,
             )
         except (
             ConfigurationError,
@@ -454,7 +456,11 @@ def create_app(
                 and getattr(prepared, "_connection", None) is not None
                 and prepared.manifest == json.loads((detail_root / "current-manifest.json").read_text(encoding="utf-8"))
             )
-            detail_repository = prepared if reuse_detail else DetailReadOnlyRepository.open_current(detail_root)
+            detail_repository = (
+                prepared
+                if reuse_detail
+                else DetailReadOnlyRepository.open_current(detail_root, mount_context=mount_context)
+            )
             detail_projection_service = SearchService(
                 detail_repository,
                 defer_retrieval=True,
@@ -483,11 +489,15 @@ def create_app(
                 "crafting_ready": "recipes" in counts
                 and "recipe_ingredients" in counts,
             }
-        except (RepositoryVersionError, FileNotFoundError, OSError, ValueError):
+        except (RepositoryVersionError, FileNotFoundError, OSError, ValueError) as exc:
+            from elden_rag.storage.overlay import OverlayBaselineError
+
             detail_diagnostics = {
                 "status": "schema_unavailable",
                 "schema_version": 1,
                 "crafting_ready": False,
+                "overlay_baseline_error": isinstance(exc, OverlayBaselineError),
+                "detail": str(exc) if isinstance(exc, OverlayBaselineError) else None,
                 "message": "schema v2 详情库尚未构建或未通过校验",
             }
     if facade is None:

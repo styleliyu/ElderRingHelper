@@ -97,7 +97,7 @@ def run_worker(out: Path, tht_release: Path | None) -> None:
             if tht_release:
                 tht_prefix = prefixes[DATASET_ID]
                 cat = client.post(tht_prefix + "catalog", json={}).json()
-                _check(cat["total"] == 4490, f"unexpected tht catalog total: {cat['total']}")
+                _check(cat["total"] == 4479, f"unexpected tht catalog total: {cat['total']}")
                 det = client.get(tht_prefix + "entries/er:weapon:3120000/detail")
                 det.raise_for_status()
                 _check(det.json()["entry"]["entity_id"] == "er:weapon:3120000", "wrong tht detail")

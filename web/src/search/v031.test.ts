@@ -139,4 +139,71 @@ describe("v0.3.1 The Hollow Throne multi-mod filter and detail UI", () => {
     expect(headers).toEqual(["字段", "游戏原版", "重回巅峰 Mod", "变化"]);
     dispose();
   });
+
+  it("preserves saved legacy replacement IDs and opens old-ID detail cleanly for The Hollow Throne", async () => {
+    setLocale("zh");
+    const { SavedLibrary, renderSavedPage } = await import("../saved");
+    const library = new SavedLibrary();
+    library.set("the-hollow-throne", { kind: "entry", id: "er:goods:100", label: "褪色者勾指", entryType: "item" }, true);
+    library.set("the-hollow-throne", { kind: "entry", id: "er:goods:170", label: "褪色者勾指", entryType: "item" }, true);
+
+    const savedHost = document.createElement("div");
+    renderSavedPage(savedHost, library, "the-hollow-throne");
+    const hrefs = [...savedHost.querySelectorAll<HTMLAnchorElement>("a.saved-item__link")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toContain("#/entry/er%3Agoods%3A100");
+    expect(hrefs).toContain("#/entry/er%3Agoods%3A170");
+
+    const oldDetail: EntryDetailResponse = {
+      schema_version: "entry-detail-v1",
+      build_id: "p5-1234567890abcdef",
+      profile: "local-full",
+      status: "found",
+      entry: {
+        entity_id: "er:goods:170",
+        entity_type: "item",
+        subcategory: "items.multiplayer",
+        detail_kind: "item",
+        name_zh: "褪色者勾指",
+        name_en: "Tarnished's Furled Finger",
+        aliases: [],
+        is_dlc: false,
+        description: "多人联机游玩专用道具。",
+        availability: "available",
+      },
+      sections: [
+        {
+          kind: "dataset_diff",
+          availability: "available",
+          context: {},
+          source_refs: [],
+          data: {
+            dataset_id: "the-hollow-throne",
+            paired_dataset_id: "eldenring",
+            paired_entity_id: "er:goods:170",
+            paired_name_zh: "褪色者勾指",
+            status: "unchanged",
+            compared_dimensions: ["EquipParamGoods"],
+            diff_items: [],
+            coverage_note: "确认沿用原版 1.17.1。",
+          },
+        },
+      ],
+      links: { self: "/datasets/the-hollow-throne/v1/entries/er:goods:170", legacy_entity: "/datasets/the-hollow-throne/v1/entities/er:goods:170" },
+    };
+    const api = { datasetId: "the-hollow-throne", entryDetail: vi.fn().mockResolvedValue(oldDetail) } as unknown as ApiClient;
+    const container = document.createElement("main");
+    document.body.append(container);
+    const dispose = mountEntryDetailPage(container, {
+      api,
+      entityId: "er:goods:170",
+      query: new URLSearchParams(),
+      navigate: vi.fn(),
+      currentUrl: () => "http://localhost/ui/?dataset=the-hollow-throne#/entry/er%3Agoods%3A170",
+    });
+    await vi.waitFor(() => expect(container.querySelector(".dataset-jump-link")).not.toBeNull());
+    expect(container.querySelector(".detail-tag--mod-diff")?.textContent).toBe("沿用原版");
+    expect(container.querySelector<HTMLAnchorElement>(".dataset-jump-link")?.getAttribute("href")).toContain("#/entry/er%3Agoods%3A170");
+    dispose();
+    window.localStorage.clear();
+  });
 });

@@ -1136,6 +1136,73 @@ class _NumpyFilterIndex:
         return np.intersect1d(eligible, record_eligible, assume_unique=True)
 
 
+class _SharedVectorBuffer:
+    """Thread-safe reference-counted holder for an immutable read-only vector array.
+
+    Allows OverlayNumpyVectorStore to share an already-verified read-only base vector
+    mmap with NumpyVectorStore without mutating or closing the base store, supporting
+    arbitrary close orders cleanly.
+    """
+
+    def __init__(self, vectors: Any) -> None:
+        self._lock = threading.Lock()
+        self._vectors = vectors
+        self._refcount = 1
+
+    def acquire(self) -> Any:
+        with self._lock:
+            if self._vectors is None or self._refcount <= 0:
+                raise VectorStoreIntegrityError("shared vector buffer is already closed")
+            self._refcount += 1
+            return self._vectors
+
+    def release(self) -> None:
+        with self._lock:
+            if self._refcount > 0:
+                self._refcount -= 1
+                if self._refcount == 0:
+                    self._vectors = None
+
+
+def _verify_npy_vectors_stream_sha256(
+    vectors_path: Path,
+    *,
+    expected_shape: tuple[int, int],
+    expected_sha256: str,
+) -> None:
+    """Verify .npy float32 C-contiguous shape, finiteness and payload SHA-256 using a 1 MiB buffer (0 mmap growth)."""
+    np = _require_numpy()
+    from numpy.lib import format as npy_format
+
+    with vectors_path.open("rb") as fh:
+        version = npy_format.read_magic(fh)
+        if version == (1, 0):
+            shape, fortran_order, dtype = npy_format.read_array_header_1_0(fh)
+        elif version == (2, 0):
+            shape, fortran_order, dtype = npy_format.read_array_header_2_0(fh)
+        else:
+            shape, fortran_order, dtype = npy_format._read_array_header(fh, version)
+        if dtype != np.dtype(np.float32) or fortran_order or tuple(shape) != expected_shape:
+            raise VectorStoreIntegrityError("NumPy vectors do not match manifest shape, order or dtype")
+        expected_bytes = int(expected_shape[0]) * int(expected_shape[1]) * 4
+        digest = hashlib.sha256()
+        total = 0
+        # 1 MiB is divisible by 4 bytes so every block aligns to float32 elements
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            total += len(chunk)
+            if len(chunk) % 4 == 0:
+                if not np.isfinite(np.frombuffer(chunk, dtype=dtype)).all():
+                    raise VectorStoreIntegrityError("NumPy vectors contain non-finite values")
+            digest.update(chunk)
+        if total != expected_bytes:
+            raise VectorStoreIntegrityError("NumPy vectors byte length differs from manifest")
+        if digest.hexdigest() != expected_sha256:
+            raise VectorStoreIntegrityError("NumPy vectors differ from manifest")
+
+
 class NumpyVectorStore:
     """Read-only mmap query facade with manifest-bound metadata sidecar."""
 
@@ -1157,6 +1224,7 @@ class NumpyVectorStore:
         self.manifest_path = manifest_path
         self.manifest = dict(manifest)
         self.vectors = vectors
+        self._vector_buffer: _SharedVectorBuffer | None = _SharedVectorBuffer(vectors)
         self.chunk_ids = tuple(str(value) for value in chunk_ids)
         self.point_ids = tuple(str(value) for value in point_ids)
         self.payloads = tuple(dict(value) for value in payloads) if _copy_payloads else tuple(payloads)
@@ -1164,6 +1232,13 @@ class NumpyVectorStore:
         self.collection_name = "numpy_mmap_sidecar"
         self._filter_index_lock = threading.Lock()
         self._filter_index_cache: _NumpyFilterIndex | None = None
+
+    def acquire_shared_vectors(self) -> tuple[_SharedVectorBuffer, Any]:
+        """Acquire a ref-counted read-only handle to this store's immutable vector matrix."""
+        buf = self._vector_buffer
+        if buf is None or self.vectors is None:
+            raise VectorStoreIntegrityError("NumpyVectorStore is closed")
+        return buf, buf.acquire()
 
     @property
     def _filter_index(self) -> _NumpyFilterIndex:
@@ -1178,8 +1253,11 @@ class NumpyVectorStore:
 
     @classmethod
     def open(cls, manifest_path: Path | str) -> "NumpyVectorStore":
+        from elden_rag.storage.overlay import file_identity
+
         np = _require_numpy()
         path = Path(manifest_path).resolve()
+        manifest_identity = file_identity(path) if path.is_file() else None
         manifest = _load_json(path)
         required = (
             "manifest_version", "backend", "build_id", "dimension", "point_count",
@@ -1215,6 +1293,7 @@ class NumpyVectorStore:
             raise VectorStoreIntegrityError("NumPy vector path escapes the build directory")
         if not vectors_path.is_file() or not sidecar_path.is_file():
             raise VectorStoreIntegrityError("NumPy vector files do not exist")
+        vector_identity = file_identity(vectors_path)
         try:
             vectors = np.load(vectors_path, mmap_mode="r", allow_pickle=False)
             sidecar_bytes = sidecar_path.read_bytes()
@@ -1260,7 +1339,9 @@ class NumpyVectorStore:
                 raise VectorStoreIntegrityError("NumPy payload sidecar differs from manifest")
         if vectors_digest.hexdigest() != str(manifest["vectors_sha256"]):
             raise VectorStoreIntegrityError("NumPy vectors differ from manifest")
-        return cls(
+        if file_identity(path) != manifest_identity or file_identity(vectors_path) != vector_identity:
+            raise VectorStoreIntegrityError("NumPy files changed during verification")
+        store = cls(
             vectors_path=vectors_path,
             sidecar_path=sidecar_path,
             manifest_path=path,
@@ -1271,6 +1352,9 @@ class NumpyVectorStore:
             payloads=payloads,
             _copy_payloads=False,
         )
+        store.verified_file_identities = (manifest_identity, vector_identity)
+        store.verified_sidecar_sha256 = hashlib.sha256(sidecar_bytes).hexdigest()
+        return store
 
     @property
     def build_id(self) -> str:
@@ -1278,6 +1362,10 @@ class NumpyVectorStore:
 
     def close(self) -> None:
         self.vectors = None
+        buf = getattr(self, "_vector_buffer", None)
+        if buf is not None:
+            buf.release()
+            self._vector_buffer = None
 
     def __enter__(self) -> "NumpyVectorStore":
         return self
@@ -2070,6 +2158,520 @@ def build_vector_index_from_repository(
         )
 
 
+_OVERLAY_NUMPY_MANIFEST_VERSION = "overlay-numpy-v1"
+
+
+def build_overlay_numpy_vector_index(
+    *,
+    base_manifest_path: Path | str,
+    output_dir: Path | str,
+    plan_id: str,
+    build_id: str,
+    database_sha256: str,
+    chunk_schema_sha256: str,
+    candidate: EmbeddingCandidate,
+    protocol: EmbeddingProtocol,
+    query_instruction_mode: str,
+    vector_top_k: int,
+    reused_entries: Sequence[Mapping[str, Any]],
+    delta_chunks: Sequence[Mapping[str, Any]],
+    delta_vectors: Any,
+    delta_entities: Mapping[str, Mapping[str, Any]],
+    delta_stats_by_entity: Mapping[str, Iterable[str]] | None = None,
+    selection: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a sparse overlay NumPy vector index reusing verified base vectors by text_sha256."""
+    np = _require_numpy()
+    base_manifest_file = Path(base_manifest_path).resolve()
+    if not base_manifest_file.is_file():
+        raise VectorStoreIntegrityError(f"base vector manifest does not exist: {base_manifest_file}")
+    base_store = NumpyVectorStore.open(base_manifest_file)
+    try:
+        # Strict model/protocol/mode parity check
+        if base_store.manifest.get("candidate") != candidate.as_dict():
+            raise VectorStoreIntegrityError("overlay vector candidate differs from base vector manifest")
+        if base_store.manifest.get("protocol") != protocol.as_dict():
+            raise VectorStoreIntegrityError("overlay vector protocol differs from base vector manifest")
+        if base_store.manifest.get("query_instruction_mode") != query_instruction_mode:
+            raise VectorStoreIntegrityError("overlay query_instruction_mode differs from base vector manifest")
+
+        base_manifest_sha = _file_sha256(base_manifest_file)
+        base_chunk_count = len(base_store.chunk_ids)
+
+        normalized_reused: list[dict[str, Any]] = []
+        seen_reused_chunks: set[str] = set()
+        for entry in reused_entries:
+            idx = int(entry["base_index"])
+            if not (0 <= idx < base_chunk_count):
+                raise VectorStoreIntegrityError(f"reused base_index out of range: {idx}")
+            b_cid = str(entry["base_chunk_id"])
+            if base_store.chunk_ids[idx] != b_cid:
+                raise VectorStoreIntegrityError(
+                    f"reused base_chunk_id mismatch at {idx}: {b_cid} != {base_store.chunk_ids[idx]}"
+                )
+            cid = str(entry["chunk_id"])
+            if cid in seen_reused_chunks:
+                raise VectorStoreIntegrityError(f"duplicate reused chunk_id: {cid}")
+            seen_reused_chunks.add(cid)
+            t_sha = str(entry["text_sha256"])
+            if len(t_sha) != 64:
+                raise VectorStoreIntegrityError("reused vector entry requires 64-char text_sha256")
+            payload = dict(entry["payload"])
+            normalized_reused.append({
+                "base_index": idx,
+                "base_chunk_id": b_cid,
+                "chunk_id": cid,
+                "evidence_id": str(entry["evidence_id"]),
+                "point_id": point_id(build_id=build_id, chunk_id=cid),
+                "entity_id": str(entry["entity_id"]),
+                "text_sha256": t_sha,
+                "payload": payload,
+            })
+        normalized_reused.sort(key=lambda item: item["chunk_id"])
+
+        ordered_delta = sorted(delta_chunks, key=lambda c: str(c["chunk_id"]))
+        delta_chunk_ids = tuple(str(c["chunk_id"]) for c in ordered_delta)
+        if set(delta_chunk_ids) & seen_reused_chunks:
+            raise VectorStoreIntegrityError("chunk_id appears in both reused and delta vector sets")
+
+        # Align delta vectors with sorted delta_chunks if caller passed unsorted
+        if ordered_delta:
+            orig_order = {str(c["chunk_id"]): i for i, c in enumerate(delta_chunks)}
+            raw_vecs = normalize_vectors(delta_vectors, expected_dimension=candidate.embedding_dimension)
+            if raw_vecs.shape != (len(ordered_delta), candidate.embedding_dimension):
+                raise VectorStoreIntegrityError("delta vector count does not match delta_chunks count")
+            aligned_delta_vecs = np.ascontiguousarray(
+                raw_vecs[[orig_order[cid] for cid in delta_chunk_ids]],
+                dtype=np.float32,
+            )
+        else:
+            aligned_delta_vecs = np.empty((0, candidate.embedding_dimension), dtype=np.float32)
+
+        delta_point_ids = tuple(point_id(build_id=build_id, chunk_id=cid) for cid in delta_chunk_ids)
+        delta_payloads = tuple(
+            _payload_for_chunk(c, entities=delta_entities, stats_by_entity=delta_stats_by_entity or {})
+            for c in ordered_delta
+        )
+
+        out_dir = Path(output_dir).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        delta_vectors_path = out_dir / "delta-vectors.npy"
+        sidecar_path = out_dir / "sidecar.json"
+        manifest_path = out_dir / "vector-manifest.json"
+
+        np.save(delta_vectors_path, aligned_delta_vecs, allow_pickle=False)
+
+        sidecar = {
+            "schema_version": 1,
+            "build_id": build_id,
+            "reused": normalized_reused,
+            "delta_chunk_ids": list(delta_chunk_ids),
+            "delta_point_ids": list(delta_point_ids),
+            "delta_payloads": list(delta_payloads),
+        }
+        sidecar_bytes = json.dumps(
+            sidecar, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        sidecar_path.write_bytes(sidecar_bytes)
+
+        try:
+            rel_base_manifest = base_manifest_file.relative_to(out_dir).as_posix()
+        except ValueError:
+            rel_base_manifest = str(base_manifest_file)
+
+        manifest = {
+            "schema_version": 1,
+            "manifest_version": _OVERLAY_NUMPY_MANIFEST_VERSION,
+            "backend": "numpy_overlay_mmap_sidecar",
+            "plan_id": plan_id,
+            "build_id": build_id,
+            "database_sha256": database_sha256,
+            "chunk_schema_sha256": chunk_schema_sha256,
+            "candidate": candidate.as_dict(),
+            "protocol": protocol.as_dict(),
+            "query_instruction_mode": query_instruction_mode,
+            "vector_top_k": vector_top_k,
+            "distance": "Dot",
+            "similarity": "cosine_via_l2_normalized_dot",
+            "vectors_normalized": True,
+            "dimension": candidate.embedding_dimension,
+            "reused_count": len(normalized_reused),
+            "delta_count": len(delta_chunk_ids),
+            "point_count": len(normalized_reused) + len(delta_chunk_ids),
+            "chunk_count": len(normalized_reused) + len(delta_chunk_ids),
+            "base_binding": {
+                "manifest_path": rel_base_manifest,
+                "manifest_sha256": base_manifest_sha,
+                "build_id": base_store.build_id,
+                "vectors_sha256": str(base_store.manifest["vectors_sha256"]),
+                "point_count": base_chunk_count,
+            },
+            "paths": {
+                "delta_vectors": delta_vectors_path.name,
+                "sidecar": sidecar_path.name,
+            },
+            "delta_vectors_sha256": _sha256_vectors(aligned_delta_vecs),
+            "sidecar_sha256": hashlib.sha256(sidecar_bytes).hexdigest(),
+            "reused_text_hashes_sha256": _sha256_sequence([r["text_sha256"] for r in normalized_reused]),
+            "selection": dict(selection or {}),
+        }
+        _write_json_atomic(manifest_path, manifest)
+        return manifest
+    finally:
+        base_store.close()
+
+
+class OverlayNumpyVectorStore:
+    """Zero-copy read-only mmap overlay vector store combining verified base + delta vectors."""
+
+    def __init__(
+        self,
+        *,
+        manifest_path: Path,
+        manifest: Mapping[str, Any],
+        base_vectors: Any,
+        base_vector_buffer: _SharedVectorBuffer,
+        reused_base_shared: bool,
+        delta_vectors: Any,
+        reused_base_indices: Any,
+        reused_chunk_ids: tuple[str, ...],
+        reused_point_ids: tuple[str, ...],
+        reused_payloads: tuple[Mapping[str, Any], ...],
+        delta_chunk_ids: tuple[str, ...],
+        delta_point_ids: tuple[str, ...],
+        delta_payloads: tuple[Mapping[str, Any], ...],
+    ) -> None:
+        self.manifest_path = manifest_path
+        self.manifest = dict(manifest)
+        self.base_vectors = base_vectors
+        self._base_vector_buffer: _SharedVectorBuffer | None = base_vector_buffer
+        self.reused_base_shared = bool(reused_base_shared)
+        self.delta_vectors = delta_vectors
+        self.reused_base_indices = reused_base_indices
+        self.reused_chunk_ids = reused_chunk_ids
+        self.reused_point_ids = reused_point_ids
+        self.reused_payloads = reused_payloads
+        self.delta_chunk_ids = delta_chunk_ids
+        self.delta_point_ids = delta_point_ids
+        self.delta_payloads = delta_payloads
+        self.dimension = int(manifest["dimension"])
+        self.collection_name = "numpy_overlay_mmap_sidecar"
+        self._lock = threading.Lock()
+        self._reused_filter_cache: _NumpyFilterIndex | None = None
+        self._delta_filter_cache: _NumpyFilterIndex | None = None
+
+    @property
+    def build_id(self) -> str:
+        return str(self.manifest["build_id"])
+
+    @property
+    def _reused_filter(self) -> _NumpyFilterIndex:
+        idx = self._reused_filter_cache
+        if idx is None:
+            with self._lock:
+                idx = self._reused_filter_cache
+                if idx is None:
+                    idx = _NumpyFilterIndex(self.reused_payloads)
+                    self._reused_filter_cache = idx
+        return idx
+
+    @property
+    def _delta_filter(self) -> _NumpyFilterIndex:
+        idx = self._delta_filter_cache
+        if idx is None:
+            with self._lock:
+                idx = self._delta_filter_cache
+                if idx is None:
+                    idx = _NumpyFilterIndex(self.delta_payloads)
+                    self._delta_filter_cache = idx
+        return idx
+
+    @classmethod
+    def open(
+        cls,
+        manifest_path: Path | str,
+        *,
+        mount_context: Any | None = None,
+    ) -> "OverlayNumpyVectorStore":
+        from elden_rag.storage.overlay import OverlayBaselineError
+
+        np = _require_numpy()
+        path = Path(manifest_path).resolve()
+        manifest = _load_json(path)
+        if manifest.get("backend") != "numpy_overlay_mmap_sidecar" or manifest.get("manifest_version") != _OVERLAY_NUMPY_MANIFEST_VERSION:
+            raise VectorStoreIntegrityError("unsupported overlay NumPy vector manifest")
+        base_binding = manifest.get("base_binding")
+        if not isinstance(base_binding, Mapping):
+            raise OverlayBaselineError("overlay vector manifest missing base_binding")
+        raw_base_m = base_binding.get("manifest_path")
+        expected_base_m_sha = base_binding.get("manifest_sha256")
+        if not isinstance(raw_base_m, str) or not isinstance(expected_base_m_sha, str):
+            raise OverlayBaselineError("overlay vector base_binding incomplete")
+        from elden_rag.storage.overlay import resolve_base_path
+
+        base_m_path = resolve_base_path(raw_base_m, path.parent)
+        if not base_m_path.is_file():
+            raise OverlayBaselineError(f"overlay base vector manifest missing: {base_m_path}")
+        actual_base_m_sha = (
+            mount_context.verified_file_sha256(base_m_path)
+            if mount_context is not None
+            else _file_sha256(base_m_path)
+        )
+        if actual_base_m_sha != expected_base_m_sha:
+            raise OverlayBaselineError("overlay base vector manifest SHA-256 mismatch")
+
+        expected_base_build = str(base_binding.get("build_id") or "")
+        expected_base_vec_sha = str(base_binding.get("vectors_sha256") or "")
+        base_manifest = _load_json(base_m_path)
+        if str(base_manifest.get("build_id") or "") != expected_base_build:
+            raise OverlayBaselineError("overlay base vector build_id mismatch")
+        if str(base_manifest.get("vectors_sha256") or "") != expected_base_vec_sha:
+            raise OverlayBaselineError("overlay base vectors_sha256 mismatch")
+        if base_manifest.get("candidate") != manifest.get("candidate"):
+            raise OverlayBaselineError("overlay vector candidate mismatch with base")
+        if base_manifest.get("protocol") != manifest.get("protocol"):
+            raise OverlayBaselineError("overlay vector protocol mismatch with base")
+
+        base_paths = base_manifest.get("paths") or {}
+        base_root = base_m_path.parent.resolve()
+        base_vectors_path = (base_root / str(base_paths.get("vectors") or "")).resolve()
+        base_sidecar_path = (base_root / str(base_paths.get("sidecar") or "")).resolve()
+        if not base_vectors_path.is_relative_to(base_root) or not base_sidecar_path.is_relative_to(base_root):
+            raise OverlayBaselineError("overlay base vector path escapes build directory")
+        if not base_vectors_path.is_file() or not base_sidecar_path.is_file():
+            raise OverlayBaselineError("overlay base vector or sidecar file missing")
+
+        base_vector_buffer: _SharedVectorBuffer | None = None
+        base_vectors: Any = None
+        base_chunk_ids: tuple[str, ...] = ()
+        reused_base_shared = False
+
+        # Prefer sharing the already-verified immutable base vector handle from THIS mount session.
+        # NEVER mutate or close the shared base store!
+        shared_match = (
+            mount_context.find_shared_vector_store(
+                base_manifest_path=base_m_path,
+                base_manifest_sha256=expected_base_m_sha,
+                base_vectors_path=base_vectors_path,
+                expected_build_id=expected_base_build,
+                expected_vectors_sha256=expected_base_vec_sha,
+                expected_candidate=manifest["candidate"],
+                expected_protocol=manifest["protocol"],
+            )
+            if mount_context is not None
+            else None
+        )
+
+        if shared_match is not None:
+            shared_store, same_physical_vectors = shared_match
+            try:
+                if not same_physical_vectors:
+                    # Different physical copy path: still verify exact target file bytes with a
+                    # 1 MiB streaming buffer (0 mmap / 0 sidecar-dict growth) before sharing!
+                    _verify_npy_vectors_stream_sha256(
+                        base_vectors_path,
+                        expected_shape=(int(base_manifest["point_count"]), int(base_manifest["dimension"])),
+                        expected_sha256=expected_base_vec_sha,
+                    )
+                # A shared vectors.npy does not establish the identity of its sidecar.
+                if _file_sha256(base_sidecar_path) != shared_store.verified_sidecar_sha256:
+                    base_sidecar_bytes = base_sidecar_path.read_bytes()
+                    if not _verify_canonical_sidecar(
+                        base_sidecar_bytes,
+                        build_id=expected_base_build,
+                        chunk_ids_sha256=str(base_manifest["chunk_ids_sha256"]),
+                        point_ids_sha256=str(base_manifest["point_ids_sha256"]),
+                        payload_sha256=str(base_manifest["payload_sha256"]),
+                    ):
+                        raise OverlayBaselineError("overlay base sidecar integrity mismatch")
+                base_chunk_ids = shared_store.chunk_ids
+                base_vector_buffer, base_vectors = shared_store.acquire_shared_vectors()
+                reused_base_shared = True
+            except VectorStoreIntegrityError as exc:
+                raise OverlayBaselineError(f"overlay base vector integrity check failed: {exc}") from exc
+        else:
+            try:
+                exclusive_base = NumpyVectorStore.open(base_m_path)
+            except VectorStoreIntegrityError as exc:
+                raise OverlayBaselineError(f"overlay base vector integrity check failed: {exc}") from exc
+            try:
+                base_chunk_ids = exclusive_base.chunk_ids
+                base_vector_buffer, base_vectors = exclusive_base.acquire_shared_vectors()
+            finally:
+                # Closing our exclusive temporary facade releases its 20k sidecar Python objects
+                # immediately while our acquired _SharedVectorBuffer lease keeps base_vectors alive!
+                exclusive_base.close()
+
+        try:
+            paths = manifest.get("paths") or {}
+            delta_vectors_path = (path.parent / str(paths["delta_vectors"])).resolve()
+            sidecar_path = (path.parent / str(paths["sidecar"])).resolve()
+            if not delta_vectors_path.is_relative_to(path.parent) or not sidecar_path.is_relative_to(path.parent):
+                raise VectorStoreIntegrityError("overlay vector path escapes manifest directory")
+            if not delta_vectors_path.is_file() or not sidecar_path.is_file():
+                raise VectorStoreIntegrityError("overlay delta vector or sidecar file missing")
+
+            sidecar_bytes = sidecar_path.read_bytes()
+            if hashlib.sha256(sidecar_bytes).hexdigest() != str(manifest.get("sidecar_sha256") or ""):
+                raise VectorStoreIntegrityError("overlay vector sidecar SHA-256 mismatch")
+            sidecar = json.loads(sidecar_bytes.decode("utf-8"))
+            if sidecar.get("build_id") != manifest.get("build_id"):
+                raise VectorStoreIntegrityError("overlay sidecar build_id mismatch")
+
+            reused_raw = sidecar.get("reused") or []
+            reused_base_indices = np.asarray([int(r["base_index"]) for r in reused_raw], dtype=np.int64)
+            base_len = len(base_chunk_ids)
+            for item in reused_raw:
+                idx = int(item["base_index"])
+                if not (0 <= idx < base_len) or base_chunk_ids[idx] != str(item["base_chunk_id"]):
+                    raise OverlayBaselineError("overlay reused vector base_index/chunk_id binding mismatch")
+
+            if _sha256_sequence([str(r["text_sha256"]) for r in reused_raw]) != str(manifest.get("reused_text_hashes_sha256") or ""):
+                raise VectorStoreIntegrityError("overlay reused_text_hashes_sha256 mismatch")
+
+            delta_vecs = np.load(delta_vectors_path, mmap_mode="r", allow_pickle=False)
+            if delta_vecs.dtype != np.float32 or delta_vecs.shape != (int(manifest["delta_count"]), int(manifest["dimension"])):
+                raise VectorStoreIntegrityError("overlay delta vectors shape/dtype mismatch")
+            if len(delta_vecs):
+                dv_digest = hashlib.sha256()
+                for start in range(0, len(delta_vecs), 1024):
+                    block = delta_vecs[start : start + 1024]
+                    if not np.isfinite(block).all():
+                        raise VectorStoreIntegrityError("overlay delta vectors contain non-finite values")
+                    dv_digest.update(memoryview(block) if block.flags.c_contiguous else block.tobytes(order="C"))
+                actual_dv_sha = dv_digest.hexdigest()
+            else:
+                actual_dv_sha = hashlib.sha256(b"").hexdigest()
+            if actual_dv_sha != str(manifest.get("delta_vectors_sha256") or ""):
+                raise VectorStoreIntegrityError("overlay delta vectors SHA-256 mismatch")
+
+            assert base_vector_buffer is not None
+            return cls(
+                manifest_path=path,
+                manifest=manifest,
+                base_vectors=base_vectors,
+                base_vector_buffer=base_vector_buffer,
+                reused_base_shared=reused_base_shared,
+                delta_vectors=delta_vecs,
+                reused_base_indices=reused_base_indices,
+                reused_chunk_ids=tuple(str(r["chunk_id"]) for r in reused_raw),
+                reused_point_ids=tuple(str(r["point_id"]) for r in reused_raw),
+                reused_payloads=tuple(r["payload"] for r in reused_raw),
+                delta_chunk_ids=tuple(str(v) for v in sidecar.get("delta_chunk_ids") or ()),
+                delta_point_ids=tuple(str(v) for v in sidecar.get("delta_point_ids") or ()),
+                delta_payloads=tuple(sidecar.get("delta_payloads") or ()),
+            )
+        except Exception:
+            if base_vector_buffer is not None:
+                base_vector_buffer.release()
+            raise
+
+    def close(self) -> None:
+        self.delta_vectors = None
+        self.base_vectors = None
+        if self._base_vector_buffer is not None:
+            self._base_vector_buffer.release()
+            self._base_vector_buffer = None
+
+    def __enter__(self) -> "OverlayNumpyVectorStore":
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        self.close()
+
+    def search(
+        self,
+        query_vector: Any,
+        *,
+        limit: int,
+        entity_types: Sequence[str] = (),
+        allowed_entity_ids: frozenset[str] | None = None,
+        content_scope: str = "all",
+        stat_context: str = "any",
+        public_only: bool = False,
+    ) -> tuple[VectorHit, ...]:
+        if limit < 1 or limit > 10000:
+            raise ValueError("limit must be between 1 and 10000")
+        if content_scope not in {"all", "base", "dlc"}:
+            raise ValueError("content_scope must be all, base, or dlc")
+        if stat_context not in {"any", "default_pve", "shared", "pve", "pvp"}:
+            raise ValueError("unsupported stat_context")
+        if allowed_entity_ids is not None and not allowed_entity_ids:
+            return ()
+        if self.base_vectors is None or self.delta_vectors is None:
+            raise ValueError("OverlayNumpyVectorStore is closed")
+
+        values = normalize_vectors(query_vector, expected_dimension=self.dimension)
+        if values.shape != (1, self.dimension):
+            raise ValueError("query vector must contain exactly one vector")
+        q = values[0]
+        np = _require_numpy()
+
+        candidates: list[tuple[float, str, str, Mapping[str, Any]]] = []
+
+        # 1. Reused base vectors (ONLY effective reused rows; stale/removed excluded BEFORE Top-K!)
+        if len(self.reused_chunk_ids):
+            elig_r = self._reused_filter.select(
+                entity_types=entity_types,
+                content_scope=content_scope,
+                stat_context=stat_context,
+                public_only=public_only,
+                allowed_entity_ids=allowed_entity_ids,
+            )
+            if len(elig_r):
+                base_rows = self.reused_base_indices[elig_r]
+                scores_r = self.base_vectors[base_rows] @ q
+                pos_r = np.arange(len(elig_r))
+                if len(scores_r) > limit:
+                    cutoff = np.partition(scores_r, -limit)[-limit]
+                    pos_r = np.flatnonzero(scores_r >= cutoff)
+                for p in pos_r:
+                    ri = int(elig_r[int(p)])
+                    candidates.append((
+                        float(scores_r[int(p)]),
+                        self.reused_chunk_ids[ri],
+                        self.reused_point_ids[ri],
+                        self.reused_payloads[ri],
+                    ))
+
+        # 2. Local delta vectors (avoid large fancy-index matrix copies when selection is dense!)
+        if len(self.delta_chunk_ids):
+            elig_d = self._delta_filter.select(
+                entity_types=entity_types,
+                content_scope=content_scope,
+                stat_context=stat_context,
+                public_only=public_only,
+                allowed_entity_ids=allowed_entity_ids,
+            )
+            n_elig = len(elig_d)
+            if n_elig:
+                n_delta = len(self.delta_chunk_ids)
+                if n_elig == n_delta:
+                    scores_d = self.delta_vectors @ q
+                elif n_elig * 2 >= n_delta:
+                    scores_d = (self.delta_vectors @ q)[elig_d]
+                else:
+                    scores_d = self.delta_vectors[elig_d] @ q
+                pos_d = np.arange(n_elig)
+                if len(scores_d) > limit:
+                    cutoff = np.partition(scores_d, -limit)[-limit]
+                    pos_d = np.flatnonzero(scores_d >= cutoff)
+                for p in pos_d:
+                    di = int(elig_d[int(p)])
+                    candidates.append((
+                        float(scores_d[int(p)]),
+                        self.delta_chunk_ids[di],
+                        self.delta_point_ids[di],
+                        self.delta_payloads[di],
+                    ))
+
+        candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+        return tuple(
+            VectorHit(point_id=pid, score=score, payload=payload)
+            for score, _cid, pid, payload in candidates[:limit]
+        )
+
+
 __all__ = [
     "VectorBuildResult",
     "VectorDependencyError",
@@ -2078,6 +2680,8 @@ __all__ = [
     "NumpyVectorBuildResult",
     "NumpyVectorIndexBuilder",
     "NumpyVectorStore",
+    "OverlayNumpyVectorStore",
+    "build_overlay_numpy_vector_index",
     "FlatQdrantBuildResult",
     "FlatQdrantIndexBuilder",
     "FlatQdrantVectorStore",

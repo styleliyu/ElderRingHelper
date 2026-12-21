@@ -19,6 +19,18 @@ QUERIES = {
 
 
 def memory() -> dict:
+    if sys.platform == "linux":
+        import resource
+
+        status = Path("/proc/self/status").read_text(encoding="ascii", errors="replace")
+        fields = {
+            line.split(":", 1)[0]: int(line.split()[1]) * 1024
+            for line in status.splitlines()
+            if line.startswith(("VmRSS:", "VmHWM:"))
+        }
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        return dict(peak=fields["VmHWM"], rss=fields["VmRSS"],
+                    page_faults=usage.ru_minflt + usage.ru_majflt)
     if os.name != "nt":
         return {}
     # PROCESS_MEMORY_COUNTERS has two DWORDs followed by eight SIZE_T fields.

@@ -34,6 +34,9 @@ _ROOT = Path(__file__).resolve().parents[3]
 _PROJECTION_FIELDS = ('_entities', '_anchor_values', '_facts', '_acquisitions', '_stats', '_row_indexes',
                       '_stat_field_index', '_acquisition_field_indexes', '_entity_anchor_index', '_index_stats')
 _CJK_OR_WORD = re.compile(r"[^\w\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002FA1F]+", re.UNICODE)
+_ASCII_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_CJK_RUN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002FA1F]+")
+_SKIP_INDEX_ROW_KEYS = frozenset({"source_refs", "payload", "requirements", "prerequisites", "source_tags"})
 
 _THEME_TERMS: dict[str, frozenset[str]] = {
     "fire": frozenset({"fire", "flame", "火", "火焰", "火属性"}),
@@ -185,23 +188,94 @@ def _index_tokens(value: Any) -> tuple[str, ...]:
     normalized = _norm(value)
     if not normalized:
         return ()
-    values: set[str] = set(re.findall(r"[a-z0-9_]+", normalized))
-    for run in re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002FA1F]+", normalized):
+    values: set[str] = set(_ASCII_TOKEN_RE.findall(normalized))
+    for run in _CJK_RUN_RE.findall(normalized):
+        n = len(run)
         values.add(run)
-        values.update(run[index : index + 1] for index in range(len(run)))
-        for size in (2, 3, 4):
-            values.update(run[index : index + size] for index in range(max(0, len(run) - size + 1)))
-    return tuple(value for value in values if value)
+        values.update(run)
+        if n >= 2:
+            for i in range(n - 1):
+                values.add(run[i : i + 2])
+            if n >= 3:
+                for i in range(n - 2):
+                    values.add(run[i : i + 3])
+                if n >= 4:
+                    for i in range(n - 3):
+                        values.add(run[i : i + 4])
+    return tuple(values)
+
+
+def _make_build_tokenizer() -> Callable[[Any], tuple[str, ...]]:
+    """Create a construction-scoped unbounded dict cache that is freed as soon as __init__ returns."""
+    cache: dict[Any, tuple[str, ...]] = {}
+    ascii_findall = _ASCII_TOKEN_RE.findall
+    cjk_findall = _CJK_RUN_RE.findall
+
+    def tokenize(value: Any) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        val_type = type(value)
+        key = value if val_type is str else (val_type, value)
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        if val_type is str:
+            if value.isascii():
+                normalized = value.lower()
+                result = tuple(dict.fromkeys(ascii_findall(normalized)))
+                cache[key] = result
+                return result
+            normalized = normalize_query(value)
+        elif val_type is int or val_type is float:
+            normalized = str(value).lower()
+            result = tuple(dict.fromkeys(ascii_findall(normalized)))
+            cache[key] = result
+            return result
+        else:
+            normalized = normalize_query(str(value))
+        if not normalized:
+            cache[key] = ()
+            return ()
+        hit_norm = cache.get(normalized)
+        if hit_norm is not None:
+            cache[key] = hit_norm
+            return hit_norm
+        values: set[str] = set(ascii_findall(normalized))
+        for run in cjk_findall(normalized):
+            n = len(run)
+            values.add(run)
+            values.update(run)
+            if n >= 2:
+                for i in range(n - 1):
+                    values.add(run[i : i + 2])
+                if n >= 3:
+                    for i in range(n - 2):
+                        values.add(run[i : i + 3])
+                    if n >= 4:
+                        for i in range(n - 3):
+                            values.add(run[i : i + 4])
+        result = tuple(values)
+        cache[normalized] = result
+        cache[key] = result
+        return result
+
+    return tokenize
 
 
 def _index_row_values(row: Mapping[str, Any]) -> tuple[Any, ...]:
     values: list[Any] = []
     for key, value in row.items():
-        if key in {"source_refs", "payload", "requirements", "prerequisites", "source_tags"}:
+        if key in _SKIP_INDEX_ROW_KEYS:
             continue
         if isinstance(value, (str, int, float)):
             values.append(value)
     return tuple(values)
+
+
+_COMPATIBLE_STRUCTURED_V1_RULES = (
+    '383fc292aa9e914bbe9473500b56674e71917998277f898b037b26afdee32f89',
+    'def8c67f071101961351abeb9a26360a630b2d848e5d20ce3e101e855922b905',
+)
 
 
 class StructuredRetriever:
@@ -222,6 +296,7 @@ class StructuredRetriever:
         ranking_config_path: Path | str | None = None,
         evidence_limit: int = 12,
         use_prepared: bool = True,
+        mount_context: Any | None = None,
     ) -> None:
         if evidence_limit < 1 or evidence_limit > 10000:
             raise ValueError("evidence_limit must be between 1 and 10000")
@@ -231,7 +306,9 @@ class StructuredRetriever:
         )
         self.evidence_limit = evidence_limit
         self.prepared = False
-        if use_prepared and self._open_prepared():
+        self._prepared_path: Path | None = None
+        self._prepared_file_sha256: str | None = None
+        if use_prepared and self._open_prepared(mount_context=mount_context):
             return
         entity_rows = (
             repository.iter_retrieval_entities()
@@ -269,8 +346,8 @@ class StructuredRetriever:
             else repository.iter_stats()
         )
         # Repeated field values only need tokenizing once during construction.
-        # The bounded cache is local: it does not remain resident for queries.
-        index_tokens = lru_cache(maxsize=8192, typed=True)(_index_tokens)
+        # The cache is local: it does not remain resident for queries.
+        index_tokens = _make_build_tokenizer()
         self._entity_index_tokens = {
             entity_id: frozenset(token for value in (
                 entity.get("name_zh"), entity.get("name_en"), *aliases.get(entity_id, ()),
@@ -340,6 +417,10 @@ class StructuredRetriever:
         database = getattr(self.repository, 'database_path', None)
         return Path(database).with_name('structured-search.json') if database is not None else None
 
+    def _overlay_projection_path(self) -> Path | None:
+        database = getattr(self.repository, 'database_path', None)
+        return Path(database).with_name('structured-overlay.json') if database is not None else None
+
     def _projection_binding(self) -> dict[str, Any]:
         rules = ''.join(path.read_text(encoding='utf-8') for path in (Path(__file__), Path(__file__).with_name('base.py')))
         return {'version': 1, 'build_id': self.repository.build_id,
@@ -347,13 +428,20 @@ class StructuredRetriever:
                 'public_only': bool(getattr(self.repository, 'public_only', False)),
                 'rules': hashlib.sha256(rules.encode('utf-8')).hexdigest()}
 
-    def _open_prepared(self) -> bool:
+    def _open_prepared(self, *, mount_context: Any | None = None) -> bool:
+        ov_path = self._overlay_projection_path()
+        if ov_path is not None and ov_path.is_file():
+            if self._open_overlay_prepared(ov_path, mount_context=mount_context):
+                return True
         path = self._projection_path()
         if path is None or not path.is_file():
             return False
         try:
-            payload = json.loads(path.read_text(encoding='utf-8'))
-            if payload.get('binding') != self._projection_binding():
+            raw_bytes = path.read_bytes()
+            payload = json.loads(raw_bytes.decode('utf-8'))
+            expected = self._projection_binding()
+            actual = payload.get('binding')
+            if actual != expected and not any(actual == {**expected, 'rules': r} for r in _COMPATIBLE_STRUCTURED_V1_RULES):
                 logging.getLogger(__name__).info('Prepared structured search version changed; rebuilding from the selected repository')
                 return False
             data = payload['data']
@@ -370,11 +458,234 @@ class StructuredRetriever:
             self._acquisition_field_indexes = {key: postings(value) for key, value in data['_acquisition_field_indexes'].items()}
             self._entity_anchor_index = postings(data['_entity_anchor_index'])
             self._index_stats = data['_index_stats']
+            self._prepared_path = path.resolve()
+            self._prepared_file_sha256 = hashlib.sha256(raw_bytes).hexdigest()
             self.prepared = True
             return True
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             logging.getLogger(__name__).warning('Prepared structured search is invalid; rebuilding from the selected repository')
             return False
+
+    def _open_overlay_prepared(self, ov_path: Path, *, mount_context: Any | None = None) -> bool:
+        """Load compact disk overlay delta + shared base structured-search.json."""
+        try:
+            from elden_rag.storage.overlay import resolve_base_path, sha256_file
+            payload = json.loads(ov_path.read_text(encoding='utf-8'))
+            expected = {**self._projection_binding(), 'version': 2, 'overlay': True}
+            actual = payload.get('binding')
+            if actual != expected and not any(
+                actual == {**expected, 'rules': r} for r in _COMPATIBLE_STRUCTURED_V1_RULES
+            ):
+                return False
+            base_info = payload.get('base_binding') or {}
+            base_path = resolve_base_path(str(base_info['path']), ov_path.parent)
+            expected_base_sha = str(base_info['sha256'])
+            if not base_path.is_file():
+                return False
+            actual_base_sha = (
+                mount_context.verified_file_sha256(base_path)
+                if mount_context is not None
+                else sha256_file(base_path)
+            )
+            if actual_base_sha != expected_base_sha:
+                return False
+
+            # Prefer the already-mounted immutable base StructuredRetriever (same mount & verified SHA-256)
+            # to avoid re-parsing the ~15 MB base JSON into temporary Python dicts.
+            shared_base = (
+                mount_context.find_shared_structured_retriever(
+                    base_path=base_path,
+                    expected_sha256=expected_base_sha,
+                )
+                if mount_context is not None
+                else None
+            )
+            delta = payload['delta']
+            reused_eids_list = delta['reused_entity_ids']
+            reused_anchor_eids = delta['reused_anchor_entity_ids']
+            reused_acq_eids_list = delta['reused_acquisition_entity_ids']
+
+            if shared_base is not None:
+                base_entities = shared_base._entities
+                base_anchors = shared_base._anchor_values
+                base_acquisitions = shared_base._acquisitions
+                base_stats = shared_base._stats
+            else:
+                base_data = json.loads(base_path.read_text(encoding='utf-8'))['data']
+                base_entities = base_data['_entities']
+                base_anchors = base_data['_anchor_values']
+                base_acquisitions = base_data['_acquisitions']
+                base_stats = base_data['_stats']
+
+            reused_eids = set(reused_eids_list)
+            entities = (
+                {eid: base_entities[eid] for eid in reused_eids_list if eid in base_entities}
+                if reused_eids_list
+                else {}
+            )
+            entities.update(delta['local_entities'])
+            self._entities = entities
+
+            if shared_base is not None:
+                anchors: dict[str, tuple[tuple[str, str], ...]] = {
+                    eid: base_anchors[eid]
+                    for eid in reused_anchor_eids
+                    if eid in base_anchors
+                }
+            else:
+                anchors = {
+                    eid: tuple(tuple(pair) for pair in base_anchors[eid])
+                    for eid in reused_anchor_eids
+                    if eid in base_anchors
+                }
+            for eid, pairs in delta['local_anchor_values'].items():
+                anchors[eid] = tuple(tuple(pair) for pair in pairs)
+            self._anchor_values = anchors
+
+            if reused_acq_eids_list:
+                removed_acqs = set(delta['removed_acquisition_ids'])
+                reused_acq_eids = set(reused_acq_eids_list)
+                acqs = [
+                    row for row in base_acquisitions
+                    if row['entity_id'] in reused_acq_eids and row['acquisition_id'] not in removed_acqs
+                ]
+                acqs.extend(delta['local_acquisitions'])
+                acqs.sort(key=lambda r: r['acquisition_id'])
+            else:
+                acqs = list(delta['local_acquisitions'])
+                acqs.sort(key=lambda r: r['acquisition_id'])
+            self._acquisitions = tuple(acqs)
+
+            if reused_eids:
+                excluded_stat_keys = {tuple(pair) for pair in delta['excluded_stat_keys']}
+                stats = [
+                    row for row in base_stats
+                    if row['entity_id'] in reused_eids and (row['entity_id'], row['context']) not in excluded_stat_keys
+                ]
+                stats.extend(delta['local_stats'])
+                stats.sort(key=lambda r: r['stat_id'])
+            else:
+                stats = list(delta['local_stats'])
+                stats.sort(key=lambda r: r['stat_id'])
+            self._stats = tuple(stats)
+            self._facts = tuple(delta.get('local_facts') or ())
+
+            # Build lightweight in-memory lookup indexes from merged rows
+            index_tokens = _make_build_tokenizer()
+            self._row_indexes = {
+                'facts': self._build_row_index(self._facts, tokenize=index_tokens),
+                'acquisitions': self._build_row_index(self._acquisitions, tokenize=index_tokens),
+                'stats': self._build_row_index(self._stats, tokenize=index_tokens),
+            }
+            self._stat_field_index = MappingProxyType({
+                field: tuple(i for i, row in enumerate(self._stats) if _stat_value(row, field) is not None)
+                for field in (
+                    'weight', 'fp_cost', 'stamina_cost', 'upgrade_level', 'requirements',
+                    'damage_types.physical', 'damage_types.magic', 'damage_types.fire',
+                    'damage_types.lightning', 'damage_types.holy', 'status_buildup.bleed',
+                    'status_buildup.frost', 'status_buildup.poison', 'status_buildup.scarlet_rot',
+                    'status_buildup.sleep', 'status_buildup.madness', 'status_buildup.death_blight',
+                )
+            })
+            self._acquisition_field_indexes = {
+                field: self._build_field_index(self._acquisitions, field, tokenize=index_tokens)
+                for field in ('region', 'location', 'acquisition_type')
+            }
+            self._entity_anchor_index = self._build_entity_anchor_index_from_anchors(tokenize=index_tokens)
+            self._index_stats = {
+                name: {'rows': len(rows), 'keys': len(index['by_token']), 'entities': len(index['by_entity'])}
+                for name, rows in (('facts', self._facts), ('acquisitions', self._acquisitions), ('stats', self._stats))
+                for index in (self._row_indexes[name],)
+            }
+            self.prepared = True
+            return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            logging.getLogger(__name__).warning('Prepared overlay structured search invalid; rebuilding from repository')
+            return False
+
+    def write_overlay_projection(self, *, base_projection_path: Path) -> Path:
+        """Write compact disk delta structured-overlay.json bound to base structured-base.json."""
+        from elden_rag.storage.overlay import sha256_file
+        ov_path = self._overlay_projection_path()
+        if ov_path is None:
+            raise ValueError('overlay structured projection requires repository database_path')
+        base_resolved = base_projection_path.resolve()
+        base_sha = sha256_file(base_resolved)
+        base_data = json.loads(base_resolved.read_text(encoding='utf-8'))['data']
+        base_entities = base_data['_entities']
+        base_anchors = {k: tuple(tuple(p) for p in v) for k, v in base_data['_anchor_values'].items()}
+        base_acqs = {r['acquisition_id']: r for r in base_data['_acquisitions']}
+        base_stats = {(r['entity_id'], r['context']): r for r in base_data['_stats']}
+
+        reused_eids: list[str] = []
+        local_entities: dict[str, Any] = {}
+        for eid, ent in sorted(self._entities.items()):
+            if base_entities.get(eid) == ent:
+                reused_eids.append(eid)
+            else:
+                local_entities[eid] = ent
+
+        reused_anchor_eids: list[str] = []
+        local_anchors: dict[str, Any] = {}
+        for eid, pairs in sorted(self._anchor_values.items()):
+            if base_anchors.get(eid) == pairs:
+                reused_anchor_eids.append(eid)
+            else:
+                local_anchors[eid] = [list(p) for p in pairs]
+
+        mod_acq_map = {r['acquisition_id']: r for r in self._acquisitions}
+        reused_acq_eids = sorted({r['entity_id'] for aid, r in mod_acq_map.items() if base_acqs.get(aid) == r})
+        reused_acq_eid_set = set(reused_acq_eids)
+        removed_acq_ids = sorted(
+            aid for aid, r in base_acqs.items()
+            if r['entity_id'] in reused_acq_eid_set and mod_acq_map.get(aid) != r
+        )
+        local_acqs = [
+            r for aid, r in sorted(mod_acq_map.items())
+            if not (r['entity_id'] in reused_acq_eid_set and base_acqs.get(aid) == r)
+        ]
+
+        reused_eid_set = set(reused_eids)
+        mod_stat_map = {(r['entity_id'], r['context']): r for r in self._stats}
+        excluded_stat_keys = sorted(
+            [eid, ctx] for (eid, ctx), br in base_stats.items()
+            if eid in reused_eid_set and mod_stat_map.get((eid, ctx)) != br
+        )
+        local_stats = [
+            r for (eid, ctx), r in sorted(mod_stat_map.items())
+            if not (eid in reused_eid_set and base_stats.get((eid, ctx)) == r)
+        ]
+
+        try:
+            rel_base = base_resolved.relative_to(ov_path.parent).as_posix()
+        except ValueError:
+            rel_base = str(base_resolved)
+
+        payload = {
+            'binding': {**self._projection_binding(), 'version': 2, 'overlay': True},
+            'base_binding': {'path': rel_base, 'sha256': base_sha},
+            'delta': {
+                'reused_entity_ids': reused_eids,
+                'local_entities': local_entities,
+                'reused_anchor_entity_ids': reused_anchor_eids,
+                'local_anchor_values': local_anchors,
+                'reused_acquisition_entity_ids': reused_acq_eids,
+                'removed_acquisition_ids': removed_acq_ids,
+                'local_acquisitions': local_acqs,
+                'excluded_stat_keys': excluded_stat_keys,
+                'local_stats': local_stats,
+                'local_facts': list(self._facts),
+            },
+        }
+        fd, temporary = tempfile.mkstemp(prefix='.structured-ov-', suffix='.json', dir=ov_path.parent)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                json.dump(payload, handle, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+            os.replace(temporary, ov_path)
+        finally:
+            if Path(temporary).exists():
+                Path(temporary).unlink()
+        return ov_path
 
     def write_projection(self) -> Path:
         """Prepare immutable row/name postings as part of dataset construction."""
@@ -560,22 +871,34 @@ class StructuredRetriever:
         rows: tuple[Mapping[str, Any], ...],
         *, tokenize: Callable[[Any], tuple[str, ...]] = _index_tokens,
     ) -> Mapping[str, Mapping[str, tuple[int, ...]]]:
-        by_token: dict[str, set[int]] = defaultdict(set)
-        by_entity: dict[str, set[int]] = defaultdict(set)
+        by_token: dict[str, list[int]] = {}
+        by_entity: dict[str, list[int]] = {}
+        skip_keys = _SKIP_INDEX_ROW_KEYS
         for index, row in enumerate(rows):
-            entity_id = str(row.get("entity_id") or "")
+            entity_id = row.get("entity_id")
             if entity_id:
-                by_entity[entity_id].add(index)
-            for value in _index_row_values(row):
+                eid_str = str(entity_id)
+                e_bucket = by_entity.get(eid_str)
+                if e_bucket is None:
+                    by_entity[eid_str] = [index]
+                elif e_bucket[-1] != index:
+                    e_bucket.append(index)
+            for key, value in row.items():
+                if key in skip_keys or not isinstance(value, (str, int, float)):
+                    continue
                 for token in tokenize(value):
-                    by_token[token].add(index)
+                    t_bucket = by_token.get(token)
+                    if t_bucket is None:
+                        by_token[token] = [index]
+                    elif t_bucket[-1] != index:
+                        t_bucket.append(index)
         return MappingProxyType(
             {
                 "by_token": MappingProxyType(
-                    {key: tuple(sorted(values)) for key, values in by_token.items()}
+                    {key: tuple(values) for key, values in by_token.items()}
                 ),
                 "by_entity": MappingProxyType(
-                    {key: tuple(sorted(values)) for key, values in by_entity.items()}
+                    {key: tuple(values) for key, values in by_entity.items()}
                 ),
             }
         )
@@ -586,21 +909,48 @@ class StructuredRetriever:
         field: str,
         *, tokenize: Callable[[Any], tuple[str, ...]] = _index_tokens,
     ) -> Mapping[str, tuple[int, ...]]:
-        by_token: dict[str, set[int]] = defaultdict(set)
+        by_token: dict[str, list[int]] = {}
         for index, row in enumerate(rows):
             for token in tokenize(row.get(field)):
-                by_token[token].add(index)
+                t_bucket = by_token.get(token)
+                if t_bucket is None:
+                    by_token[token] = [index]
+                elif t_bucket[-1] != index:
+                    t_bucket.append(index)
         return MappingProxyType(
-            {key: tuple(sorted(values)) for key, values in by_token.items()}
+            {key: tuple(values) for key, values in by_token.items()}
         )
 
     def _build_entity_anchor_index(self) -> Mapping[str, tuple[str, ...]]:
-        by_token: dict[str, set[str]] = defaultdict(set)
-        for entity_id, tokens in self._entity_index_tokens.items():
-            for token in tokens:
-                by_token[token].add(str(entity_id))
+        by_token: dict[str, list[str]] = {}
+        for entity_id in sorted(self._entity_index_tokens):
+            eid_str = str(entity_id)
+            for token in self._entity_index_tokens[entity_id]:
+                bucket = by_token.get(token)
+                if bucket is None:
+                    by_token[token] = [eid_str]
+                elif bucket[-1] != eid_str:
+                    bucket.append(eid_str)
         return MappingProxyType(
-            {key: tuple(sorted(values)) for key, values in by_token.items()}
+            {key: tuple(values) for key, values in by_token.items()}
+        )
+
+    def _build_entity_anchor_index_from_anchors(
+        self,
+        *, tokenize: Callable[[Any], tuple[str, ...]] = _index_tokens,
+    ) -> Mapping[str, tuple[str, ...]]:
+        by_token: dict[str, list[str]] = {}
+        for entity_id in sorted(self._anchor_values):
+            eid_str = str(entity_id)
+            for value, _compact_v in self._anchor_values[entity_id]:
+                for token in tokenize(value):
+                    bucket = by_token.get(token)
+                    if bucket is None:
+                        by_token[token] = [eid_str]
+                    elif bucket[-1] != eid_str:
+                        bucket.append(eid_str)
+        return MappingProxyType(
+            {key: tuple(values) for key, values in by_token.items()}
         )
 
     @staticmethod

@@ -210,32 +210,43 @@ def _make_source_ref(
     revision: str,
     table: str,
     record_id: str,
+    dataset_id: str = DATASET_ID,
+    release_version: str = THT_RELEASE_VERSION,
+    license_str: str = THT_LICENSE,
+    usage_restrictions: str = THT_USAGE_RESTRICTIONS,
 ) -> dict[str, Any]:
     return {
-        "dataset": DATASET_ID,
+        "dataset": dataset_id,
         "source_id": source_id,
         "kind": "fact",
         "file": path,
-        "path": f"local://{DATASET_ID}/{path}#{record_id}",
+        "path": f"local://{dataset_id}/{path}#{record_id}",
         "revision": revision,
         "record_ids": [record_id],
         "table": table,
-        "game_version": THT_RELEASE_VERSION,
-        "license": THT_LICENSE,
-        "usage_restrictions": THT_USAGE_RESTRICTIONS,
+        "game_version": release_version,
+        "license": license_str,
+        "usage_restrictions": usage_restrictions,
     }
 
 
-def _param_source_ref_obj(table: str, record_id: str, table_sha: str):
+def _param_source_ref_obj(
+    table: str,
+    record_id: str,
+    table_sha: str,
+    *,
+    dataset_id: str = DATASET_ID,
+    release_version: str = THT_RELEASE_VERSION,
+):
     from elden_rag.domain.detail_mechanics import ParamSourceRef
 
     return ParamSourceRef(
-        source_id=f"{DATASET_ID}:{table}:{record_id}",
+        source_id=f"{dataset_id}:{table}:{record_id}",
         table=table,
         record_id=record_id,
         revision=f"sha256:{table_sha}",
         captured_at="2026-12-20",
-        game_version=THT_RELEASE_VERSION,
+        game_version=release_version,
         extractor_version="WitchyBND-3.0.1.0",
         visibility="local_only",
     )
@@ -321,6 +332,44 @@ def _weapon_affinity_groups(
     return result
 
 
+def _goods_appearance_replacement_groups(
+    goods_candidates: dict[str, dict[str, Any]],
+    goods_table: Any,
+    *,
+    identity_namespace: str = DATASET_ID,
+) -> dict[str, tuple[str, int, tuple[str, str]]]:
+    """Group verified 1-to-1 EquipParamGoods.appearanceReplaceItemId pairs under dataset's own identity."""
+    replacements = {
+        rid: str(row.values["appearanceReplaceItemId"])
+        for rid, row in goods_table.rows.items()
+        if isinstance(row.values.get("appearanceReplaceItemId"), int)
+        and row.values["appearanceReplaceItemId"] > 0
+    }
+    inbound = Counter(replacements.values())
+    grouped: dict[str, tuple[str, int, tuple[str, str]]] = {}
+    for key, target in sorted(replacements.items(), key=lambda kv: int(kv[0])):
+        primary = goods_candidates.get(key)
+        replacement = goods_candidates.get(target)
+        if not primary or not replacement or key == target or target not in goods_table.rows:
+            continue
+        if key in inbound or target in replacements or inbound[target] != 1:
+            continue
+        if primary["identity_id"] or replacement["identity_id"]:
+            continue
+        if not primary["name_zh"] or not primary["description"]:
+            continue
+        if any(
+            primary[field] != replacement[field]
+            for field in ("entity_type", "subcategory", "name_zh", "name_en", "description")
+        ):
+            continue
+        identity = f"er:identity:entry:{identity_namespace}:goods-appearance:{key}"
+        pair = (key, target)
+        grouped[key] = (identity, 1, pair)
+        grouped[target] = (identity, 0, pair)
+    return grouped
+
+
 def _is_valid_place_id(
     record_id: str,
     referenced_place_ids: set[str],
@@ -343,10 +392,50 @@ def import_tht_standard(
 ) -> dict[str, Any]:
     """Import verified The Hollow Throne standard-mode extractions into the standard store."""
     root = decoded_standard_root.resolve()
-    reg_bin = root / "regulation.bin"
-    reg_dir = root / "regulation-bin"
-    zh_dir = root / "msg/zhocn"
-    tw_dir = root / "msg/zhotw"
+    return import_regulation_standard(
+        writer,
+        reg_bin=root / "regulation.bin",
+        reg_dir=root / "regulation-bin",
+        zh_dir=root / "msg/zhocn",
+        tw_dir=root / "msg/zhotw",
+        en_dir=None,
+        text_relative_root=root,
+        dataset_id=DATASET_ID,
+        release_version=THT_RELEASE_VERSION,
+        formula_version=THT_FORMULA_VERSION,
+        license_str=THT_LICENSE,
+        usage_restrictions=THT_USAGE_RESTRICTIONS,
+        identity_namespace=DATASET_ID,
+        route_prefix="tht",
+        expected_regulation_sha256=expected_regulation_sha256,
+    )
+
+
+def import_regulation_standard(
+    writer: Writer,
+    *,
+    reg_bin: Path,
+    reg_dir: Path,
+    zh_dir: Path,
+    tw_dir: Path | None = None,
+    en_dir: Path | None = None,
+    text_relative_root: Path | None = None,
+    dataset_id: str = DATASET_ID,
+    release_version: str = THT_RELEASE_VERSION,
+    formula_version: str = THT_FORMULA_VERSION,
+    license_str: str = THT_LICENSE,
+    usage_restrictions: str = THT_USAGE_RESTRICTIONS,
+    identity_namespace: str = DATASET_ID,
+    route_prefix: str = "tht",
+    expected_regulation_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Generic standard-mode regulation+FMG extractor shared by Vanilla 1.17.1 baseline and Mods."""
+    reg_bin = reg_bin.resolve()
+    reg_dir = reg_dir.resolve()
+    zh_dir = zh_dir.resolve()
+    tw_dir = tw_dir.resolve() if tw_dir is not None else None
+    en_dir = en_dir.resolve() if en_dir is not None else None
+    zh_rel_root = text_relative_root.resolve() if text_relative_root is not None else zh_dir.parent
 
     if not reg_bin.is_file() or not reg_dir.is_dir() or not zh_dir.is_dir():
         raise ThtAdapterError("decoded standard directory is missing regulation.bin, regulation-bin, or msg/zhocn")
@@ -365,9 +454,11 @@ def import_tht_standard(
     stats_by_source: dict[str, SourceStats] = defaultdict(SourceStats)
     anomalies: list[dict[str, Any]] = []
 
-    zh_texts, zh_text_issues = _read_tht_texts(zh_dir, root)
-    tw_texts, tw_text_issues = _read_tht_texts(tw_dir, root) if tw_dir.is_dir() else ({}, [])
-    for issue in (*zh_text_issues, *tw_text_issues):
+    zh_texts, zh_text_issues = _read_tht_texts(zh_dir, zh_rel_root)
+    tw_texts, tw_text_issues = _read_tht_texts(tw_dir, zh_rel_root) if (tw_dir is not None and tw_dir.is_dir()) else ({}, [])
+    en_rel_root = en_dir.parent if en_dir is not None else zh_rel_root
+    en_texts, en_text_issues = _read_tht_texts(en_dir, en_rel_root) if (en_dir is not None and en_dir.is_dir()) else ({}, [])
+    for issue in (*zh_text_issues, *tw_text_issues, *en_text_issues):
         _record_issue(
             writer,
             anomalies,
@@ -379,17 +470,22 @@ def import_tht_standard(
             detail="conflicting non-null FMG entries at same patch layer",
         )
 
-    text_file_hashes: dict[str, str] = {}
+    text_file_hashes: dict[tuple[Path, str], str] = {}
 
-    def text_ref(row: TextRow) -> dict[str, Any]:
-        if row.source_file not in text_file_hashes:
-            text_file_hashes[row.source_file] = file_sha256(root / row.source_file)
+    def text_ref(row: TextRow, *, base_root: Path = zh_rel_root) -> dict[str, Any]:
+        hkey = (base_root, row.source_file)
+        if hkey not in text_file_hashes:
+            text_file_hashes[hkey] = file_sha256(base_root / row.source_file)
         return _make_source_ref(
-            source_id=f"{DATASET_ID}:{row.table}:{row.record_id}:L{row.layer}",
+            source_id=f"{dataset_id}:{row.table}:{row.record_id}:L{row.layer}",
             path=row.source_file,
-            revision="sha256:" + text_file_hashes[row.source_file],
+            revision="sha256:" + text_file_hashes[hkey],
             table=row.table,
             record_id=row.record_id,
+            dataset_id=dataset_id,
+            release_version=release_version,
+            license_str=license_str,
+            usage_restrictions=usage_restrictions,
         )
 
     table_field_whitelists: dict[str, frozenset[str] | None] = {
@@ -416,7 +512,8 @@ def import_tht_standard(
             "residentSpEffectId3", "residentSpEffectId4", "iconId",
         }),
         "EquipParamGoods": frozenset({
-            "goodsType", "isConsume", "consumeMP", "consumeHP", "reinforceGoodsId", "refId_default", "iconId",
+            "goodsType", "isConsume", "consumeMP", "consumeHP", "reinforceGoodsId",
+            "appearanceReplaceItemId", "refId_default", "iconId",
         }),
         "EquipParamGem": frozenset({
             "swordArtsParamId", "iconId",
@@ -501,15 +598,22 @@ def import_tht_standard(
 
     def param_ref(table_name: str, record_id: str) -> dict[str, Any]:
         return _make_source_ref(
-            source_id=f"{DATASET_ID}:{table_name}:{record_id}",
+            source_id=f"{dataset_id}:{table_name}:{record_id}",
             path=f"regulation-bin/{table_name}.param.xml",
             revision="sha256:" + tables[table_name].sha256,
             table=table_name,
             record_id=record_id,
+            dataset_id=dataset_id,
+            release_version=release_version,
+            license_str=license_str,
+            usage_restrictions=usage_restrictions,
         )
 
     def param_ref_obj(table_name: str, record_id: str):
-        return _param_source_ref_obj(table_name, record_id, tables[table_name].sha256)
+        return _param_source_ref_obj(
+            table_name, record_id, tables[table_name].sha256,
+            dataset_id=dataset_id, release_version=release_version,
+        )
 
     # Pre-compute referenced Place IDs from BonfireWarpParam & WorldMapPointParam
     referenced_place_ids: set[str] = set()
@@ -563,6 +667,8 @@ def import_tht_standard(
 
     entities_meta: dict[str, dict[str, Any]] = {}
     named_param_ids: dict[str, set[str]] = defaultdict(set)
+    pending_entities: list[dict[str, Any]] = []
+    goods_candidates: dict[str, dict[str, Any]] = {}
 
     for family, prefix, param_name, default_kind in families:
         fmg_name = f"{family}Name"
@@ -719,57 +825,103 @@ def import_tht_standard(
             primary_flag = 1
             if family == "Weapon" and rid in weapon_affinities:
                 root_id, aff_name = weapon_affinities[rid]
-                identity_id = f"er:identity:entry:{DATASET_ID}:weapon:{root_id}"
+                identity_id = f"er:identity:entry:{identity_namespace}:weapon:{root_id}"
                 form_id = f"affinity:{aff_name}"
                 primary_flag = 1 if rid == root_id else 0
             elif family == "Goods" and kind == "spirit_ash" and rid in ash_chains:
                 root_id, level = ash_chains[rid]
-                identity_id = f"er:identity:entry:{DATASET_ID}:goods:{root_id}"
+                identity_id = f"er:identity:entry:{identity_namespace}:goods:{root_id}"
                 form_id = f"reinforcement:{level}"
                 primary_flag = 1 if level == 0 else 0
 
-            writer.entity({
-                "entity_id": entity_id,
-                "entity_type": kind,
-                "subcategory": subcategory,
-                "game_id": game_id,
-                "identity_id": identity_id,
-                "form_id": form_id,
-                "identity_primary": primary_flag,
-                "is_dlc": None,
-                "description": description,
-                "verification_status": "verified_by_game_id" if param_row is not None else "verified_source_record_identity",
-                "name_zh": name_zh,
-                "name_en": None,
-                "name_zh_normalized": _norm_name(name_zh),
-                "name_en_normalized": None,
-                "source_refs_json": json.dumps(refs, ensure_ascii=False),
-            })
+            name_en: str | None = None
+            en_row = en_texts.get((fmg_name, rid))
+            if en_row and en_row.text:
+                cand_en = display_text(en_row.text)
+                if not _is_placeholder(cand_en):
+                    name_en = cand_en
+                    refs.append(text_ref(en_row, base_root=en_rel_root))
 
-            # Preserve Traditional Chinese variant name when distinct
             tw_row = tw_texts.get((fmg_name, rid))
+            name_tw: str | None = None
             if tw_row and tw_row.text:
-                name_tw = display_text(tw_row.text)
-                if not _is_placeholder(name_tw) and _norm_name(name_tw) != _norm_name(name_zh):
-                    writer.db.execute(
-                        "INSERT OR IGNORE INTO names VALUES(?,?,?,?,?,?)",
-                        (writer.key, entity_id, "variant_zh_hant", "zh-Hant", name_tw, _norm_name(name_tw)),
-                    )
+                cand_tw = display_text(tw_row.text)
+                if not _is_placeholder(cand_tw) and _norm_name(cand_tw) != _norm_name(name_zh):
+                    name_tw = cand_tw
 
-            entities_meta[entity_id] = {
+            pending = {
                 "entity_id": entity_id,
                 "family": family,
                 "record_id": rid,
                 "entity_type": kind,
                 "subcategory": subcategory,
-                "name_zh": name_zh,
-                "name_en": None,
+                "game_id": game_id,
                 "identity_id": identity_id,
                 "form_id": form_id,
                 "primary_flag": primary_flag,
                 "description": description,
+                "verification_status": "verified_by_game_id" if param_row is not None else "verified_source_record_identity",
+                "name_zh": name_zh,
+                "name_en": name_en,
+                "name_tw": name_tw,
+                "refs": refs,
             }
+            pending_entities.append(pending)
+            if family == "Goods":
+                goods_candidates[rid] = pending
             src_stat.imported_count += 1
+
+    appearance_groups = _goods_appearance_replacement_groups(
+        goods_candidates, tables["EquipParamGoods"], identity_namespace=identity_namespace
+    )
+    for rid, (identity, primary_flag, (src_rid, dst_rid)) in appearance_groups.items():
+        pending = goods_candidates[rid]
+        pending["identity_id"] = identity
+        pending["primary_flag"] = primary_flag
+        seen_src_ids = {ref["source_id"] for ref in pending["refs"]}
+        for ref in (param_ref("EquipParamGoods", src_rid), param_ref("EquipParamGoods", dst_rid)):
+            if ref["source_id"] not in seen_src_ids:
+                pending["refs"].append(ref)
+                seen_src_ids.add(ref["source_id"])
+
+    for pending in pending_entities:
+        entity_id = pending["entity_id"]
+        name_zh = pending["name_zh"]
+        writer.entity({
+            "entity_id": entity_id,
+            "entity_type": pending["entity_type"],
+            "subcategory": pending["subcategory"],
+            "game_id": pending["game_id"],
+            "identity_id": pending["identity_id"],
+            "form_id": pending["form_id"],
+            "identity_primary": pending["primary_flag"],
+            "is_dlc": None,
+            "description": pending["description"],
+            "verification_status": pending["verification_status"],
+            "name_zh": name_zh,
+            "name_en": pending["name_en"],
+            "name_zh_normalized": _norm_name(name_zh),
+            "name_en_normalized": _norm_name(pending["name_en"]) if pending["name_en"] else None,
+            "source_refs_json": json.dumps(pending["refs"], ensure_ascii=False),
+        })
+        if pending["name_tw"]:
+            writer.db.execute(
+                "INSERT OR IGNORE INTO names VALUES(?,?,?,?,?,?)",
+                (writer.key, entity_id, "variant_zh_hant", "zh-Hant", pending["name_tw"], _norm_name(pending["name_tw"])),
+            )
+        entities_meta[entity_id] = {
+            "entity_id": entity_id,
+            "family": pending["family"],
+            "record_id": pending["record_id"],
+            "entity_type": pending["entity_type"],
+            "subcategory": pending["subcategory"],
+            "name_zh": name_zh,
+            "name_en": pending["name_en"],
+            "identity_id": pending["identity_id"],
+            "form_id": pending["form_id"],
+            "primary_flag": pending["primary_flag"],
+            "description": pending["description"],
+        }
 
     # Resolve SwordArtsParam rows whose ArtsName lives at row.textId (e.g. 4990->503 Kick, 8000->4200 Shield Strike)
     sa_table = tables["SwordArtsParam"]
@@ -793,6 +945,11 @@ def import_tht_standard(
         description = "\n\n".join(display_text(r.text or "") for r in body_rows) or None
         refs = [param_ref("SwordArtsParam", rid), text_ref(title_row), *(text_ref(r) for r in body_rows)]
         entity_id = f"er:skill:{rid}"
+        name_en_sa: str | None = None
+        en_sa_row = en_texts.get(("ArtsName", str(text_id)))
+        if en_sa_row and en_sa_row.text and not _is_placeholder(display_text(en_sa_row.text)):
+            name_en_sa = display_text(en_sa_row.text)
+            refs.append(text_ref(en_sa_row, base_root=en_rel_root))
         writer.entity({
             "entity_id": entity_id,
             "entity_type": "skill",
@@ -805,9 +962,9 @@ def import_tht_standard(
             "description": description,
             "verification_status": "verified_by_game_id",
             "name_zh": name_zh,
-            "name_en": None,
+            "name_en": name_en_sa,
             "name_zh_normalized": _norm_name(name_zh),
-            "name_en_normalized": None,
+            "name_en_normalized": _norm_name(name_en_sa) if name_en_sa else None,
             "source_refs_json": json.dumps(refs, ensure_ascii=False),
         })
         tw_row = tw_texts.get(("ArtsName", str(text_id)))
@@ -907,6 +1064,11 @@ def import_tht_standard(
         if desc_pair:
             refs.append(text_ref(desc_pair[1]))
         eid = f"er:class:{cid}"
+        name_en_cls: str | None = None
+        en_menu = en_texts.get(("GR_MenuText", menu_id))
+        if en_menu and en_menu.text and not _is_placeholder(display_text(en_menu.text)):
+            name_en_cls = display_text(en_menu.text)
+            refs.append(text_ref(en_menu, base_root=en_rel_root))
         writer.entity({
             "entity_id": eid,
             "entity_type": "class",
@@ -919,9 +1081,9 @@ def import_tht_standard(
             "description": description,
             "verification_status": "verified_by_game_id",
             "name_zh": name_zh,
-            "name_en": None,
+            "name_en": name_en_cls,
             "name_zh_normalized": _norm_name(name_zh),
-            "name_en_normalized": None,
+            "name_en_normalized": _norm_name(name_en_cls) if name_en_cls else None,
             "source_refs_json": json.dumps(refs, ensure_ascii=False),
         })
         tw_menu = tw_texts.get(("GR_MenuText", menu_id))
@@ -1030,6 +1192,10 @@ def import_tht_standard(
                             revision=s["revision"],
                             table=s["table"],
                             record_id=s["record_id"],
+                            dataset_id=dataset_id,
+                            release_version=release_version,
+                            license_str=license_str,
+                            usage_restrictions=usage_restrictions,
                         )
                         for s in variant["source_refs"]
                     ]
@@ -1037,7 +1203,7 @@ def import_tht_standard(
                     weight_val = variant.get("weight")
                     writer.db.execute(
                         "INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (writer.key, eid, THT_RELEASE_VERSION, "shared", meta.get("form_id"), aff,
+                        (writer.key, eid, release_version, "shared", meta.get("form_id"), aff,
                          lvl, cfg_id, weight_val if (weight_val is not None and weight_val >= 0) else None,
                          None, None, proof),
                     )
@@ -1071,10 +1237,10 @@ def import_tht_standard(
             ]
             m_proof = writer.evidence([param_ref("EquipParamWeapon", rid)])
             m_id = "mech:" + sha256(f"{eid}:shared".encode()).hexdigest()[:32]
-            computed_json = encode({"formula_version": THT_FORMULA_VERSION, "equipment": eq}) if eq is not None else None
+            computed_json = encode({"formula_version": formula_version, "equipment": eq}) if eq is not None else None
             writer.db.execute(
                 "INSERT INTO mechanics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, proj_kind, m_id,
+                (writer.key, eid, release_version, "shared", None, None, proj_kind, m_id,
                  encode(base_payload), encode({}), encode({}),
                  computed_json,
                  encode(effects_payload), m_proof),
@@ -1090,7 +1256,7 @@ def import_tht_standard(
             wt = p_vals.get("weight")
             writer.db.execute(
                 "INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, None, cfg_id,
+                (writer.key, eid, release_version, "shared", None, None, None, cfg_id,
                  float(wt) if isinstance(wt, (int, float)) and wt >= 0 else None, None, None, proof),
             )
             config_count += 1
@@ -1103,9 +1269,9 @@ def import_tht_standard(
             }
             writer.db.execute(
                 "INSERT INTO mechanics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, "armor", m_id,
+                (writer.key, eid, release_version, "shared", None, None, "armor", m_id,
                  encode({"weight": wt, "armor_slots": slots, "icon_id_m": p_vals.get("iconIdM"), "icon_id_f": p_vals.get("iconIdF")}),
-                 encode({}), encode({}), encode({"formula_version": THT_FORMULA_VERSION, "equipment": eq}),
+                 encode({}), encode({}), encode({"formula_version": formula_version, "equipment": eq}),
                  encode([]), proof),
             )
             mechanic_count += 1
@@ -1129,14 +1295,14 @@ def import_tht_standard(
             wt = a_vals.get("weight")
             writer.db.execute(
                 "INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, None, cfg_id,
+                (writer.key, eid, release_version, "shared", None, None, None, cfg_id,
                  float(wt) if isinstance(wt, (int, float)) and wt >= 0 else None, None, None, proof),
             )
             config_count += 1
             m_id = "mech:" + sha256(f"{eid}:talisman:shared".encode()).hexdigest()[:32]
             writer.db.execute(
                 "INSERT INTO mechanics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, "talisman", m_id,
+                (writer.key, eid, release_version, "shared", None, None, "talisman", m_id,
                  encode({"weight": wt, "ref_id": a_vals.get("refId"), "icon_id": a_vals.get("iconId")}),
                  encode({}), encode({}), None, encode(linked_effects), proof),
             )
@@ -1153,7 +1319,7 @@ def import_tht_standard(
             sta_val = m_vals.get("stamina")
             writer.db.execute(
                 "INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, None, cfg_id, None,
+                (writer.key, eid, release_version, "shared", None, None, None, cfg_id, None,
                  float(mp_val) if isinstance(mp_val, (int, float)) and mp_val >= 0 else None,
                  float(sta_val) if isinstance(sta_val, (int, float)) and sta_val >= 0 else None, proof),
             )
@@ -1166,7 +1332,7 @@ def import_tht_standard(
             m_id = "mech:" + sha256(f"{eid}:{kind}:shared".encode()).hexdigest()[:32]
             writer.db.execute(
                 "INSERT INTO mechanics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (writer.key, eid, THT_RELEASE_VERSION, "shared", None, None, kind, m_id,
+                (writer.key, eid, release_version, "shared", None, None, kind, m_id,
                  encode({
                      "mp": mp_val, "stamina": sta_val, "slot_length": m_vals.get("slotLength"),
                      "requirement_intellect": m_vals.get("requirementIntellect"),
@@ -1186,7 +1352,7 @@ def import_tht_standard(
             mp_val = g_vals.get("consumeMP")
             writer.db.execute(
                 "INSERT INTO configurations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                (writer.key, eid, THT_RELEASE_VERSION, "shared", meta.get("form_id"), None, lvl, cfg_id, None,
+                (writer.key, eid, release_version, "shared", meta.get("form_id"), None, lvl, cfg_id, None,
                  float(mp_val) if isinstance(mp_val, (int, float)) and mp_val >= 0 else None, None, proof),
             )
             config_count += 1
@@ -1293,7 +1459,7 @@ def import_tht_standard(
         repeatable = 1 if (isinstance(sell_qty, int) and sell_qty < 0) else 0
         flag_val = vals.get("eventFlag_forRelease")
         flag_str = str(flag_val) if isinstance(flag_val, int) and flag_val > 0 else None
-        route_id = f"tht:shop:{rid}"
+        route_id = f"{route_prefix}:shop:{rid}"
         proof = writer.evidence([param_ref("ShopLineupParam", rid)])
         writer.db.execute(
             "INSERT INTO routes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1380,7 +1546,7 @@ def import_tht_standard(
         c_proof = writer.evidence([param_ref("ShopLineupParam_Recipe", rid), param_ref("EquipMtrlSetParam", str(mtrl_id))])
         writer.db.execute(
             "INSERT INTO crafts VALUES(?,?,?,?,?,?,?,?,?)",
-            (writer.key, recipe_id, product_eid, out_qty, THT_RELEASE_VERSION,
+            (writer.key, recipe_id, product_eid, out_qty, release_version,
              unlock_flag, "flag_gated" if unlock_flag else "not_required", None, c_proof),
         )
         for mat_eid, qty in sorted(mat_totals.items()):
@@ -1415,7 +1581,7 @@ def import_tht_standard(
             if target_eid not in entities_meta:
                 map_lot_stat.unmapped_count += 1
                 continue
-            route_id = f"tht:map_lot:{rid}:{slot}"
+            route_id = f"{route_prefix}:map_lot:{rid}:{slot}"
             proof = writer.evidence([param_ref("ItemLotParam_map", rid)])
             writer.db.execute(
                 "INSERT INTO routes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1495,14 +1661,15 @@ def import_tht_standard(
     counts_by_type = dict(sorted(Counter(m["entity_type"] for m in entities_meta.values()).items()))
     return {
         "schema_version": 1,
-        "dataset_id": DATASET_ID,
-        "release": THT_RELEASE_VERSION,
-        "mod_version": MOD_VERSION,
+        "dataset_id": dataset_id,
+        "release": release_version,
+        "mod_version": MOD_VERSION if dataset_id == DATASET_ID else release_version,
         "regulation_sha256": reg_sha,
         "regulation_version_code": reg_version,
         "totals": {
             "entities": len(entities_meta),
             "primary_entities": sum(1 for m in entities_meta.values() if m["primary_flag"] == 1),
+            "goods_appearance_groups": len(appearance_groups) // 2,
             "counts_by_type": counts_by_type,
             "configurations": config_count,
             "measurements": measurement_count,

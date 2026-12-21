@@ -268,3 +268,217 @@ def test_tht_projection_normalizes_flag_gated_recipes_to_schema_v2_unmapped(tmp_
     with sqlite3.connect(out_dir / "detail" / detail_manifest["database_path"]) as db:
         rows = db.execute("SELECT unlock_event_flag, unlock_status, unlock_entity_id FROM recipes").fetchall()
         assert rows and all(r == (67000, "unmapped", None) for r in rows)
+
+
+def test_tht_projection_dedups_goods_appearance_and_preserves_old_ids_diff_routes_and_search(tmp_path: Path) -> None:
+    decoded = _create_mini_decoded_tht(tmp_path)
+    reg = decoded / "regulation-bin"
+    zh_item = decoded / "msg/zhocn/item_dlc02-msgbnd-dcx"
+
+    _write_xml(
+        reg / "EquipParamGoods.param.xml",
+        _param(
+            [
+                ("goodsType", "u8", "0"),
+                ("isConsume", "u8", "0"),
+                ("consumeMP", "s16", "-1"),
+                ("consumeHP", "s16", "-1"),
+                ("reinforceGoodsId", "s32", "-1"),
+                ("appearanceReplaceItemId", "s32", "-1"),
+                ("refId_default", "s32", "-1"),
+                ("iconId", "u16", "2000"),
+            ],
+            [
+                {"id": 2007015, "goodsType": 5, "iconId": 40012},
+                {"id": 20680, "goodsType": 2, "iconId": 2100},
+                {"id": 150, "goodsType": 0, "isConsume": 1, "iconId": 2101},
+                {"id": 232000, "goodsType": 7, "consumeMP": 100, "reinforceGoodsId": 232001, "iconId": 40005},
+                {"id": 232001, "goodsType": 7, "consumeMP": 105, "reinforceGoodsId": -1, "iconId": 40005},
+                {"id": 100, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": 170, "iconId": 1},
+                {"id": 170, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": -1, "iconId": 575},
+                {"id": 111, "goodsType": 0, "isConsume": 1, "appearanceReplaceItemId": 183, "iconId": 8},
+                {"id": 183, "goodsType": 0, "isConsume": 0, "appearanceReplaceItemId": -1, "iconId": 675},
+            ],
+        ),
+    )
+    _write_xml(
+        reg / "ItemLotParam_map.param.xml",
+        _param(
+            [("lotItemId01", "s32", "0"), ("lotItemCategory01", "s32", "0"), ("lotItemNum01", "u16", "0"), ("getItemFlagId", "u32", "0")],
+            [
+                {"id": 100100, "lotItemId01": 100, "lotItemCategory01": 1, "lotItemNum01": 1, "getItemFlagId": 8100},
+                {"id": 100170, "lotItemId01": 170, "lotItemCategory01": 1, "lotItemNum01": 1, "getItemFlagId": 8170},
+            ],
+        ),
+    )
+    _write_xml(
+        zh_item / "GoodsName.fmg.xml",
+        _fmg([
+            (2007015, "贝勒的灾暴"), (20680, "罗亚果实"), (150, "火焰壶"),
+            (232000, "梅琳娜"), (232001, "梅琳娜＋１"),
+            (100, "褪色者勾指"), (170, "褪色者勾指"),
+            (111, "溃烂血指"), (183, "溃烂血指"),
+        ]),
+    )
+    _write_xml(
+        zh_item / "GoodsCaption.fmg.xml",
+        _fmg([
+            (100, "多人联机游玩专用道具。写下协助召唤记号。"),
+            (170, "多人联机游玩专用道具。写下协助召唤记号。"),
+            (111, "多人联机游玩专用道具。能尝试入侵其他世界。"),
+            (183, "多人联机游玩专用道具。能尝试入侵其他世界。"),
+        ]),
+    )
+
+    van_params = tmp_path / "van_params"
+    van_zh = tmp_path / "van_zh"
+    van_en = tmp_path / "van_en"
+    van_params.mkdir(parents=True, exist_ok=True)
+    for xml_file in reg.glob("*.param.xml"):
+        (van_params / xml_file.name).write_text(xml_file.read_text(encoding="utf-8"), encoding="utf-8")
+    _write_xml(van_zh / "GoodsName.fmg.xml", _fmg([(100, "褪色者勾指"), (170, "褪色者勾指"), (111, "溃烂血指"), (183, "溃烂血指")]))
+    _write_xml(
+        van_zh / "GoodsCaption.fmg.xml",
+        _fmg([
+            (100, "多人联机游玩专用道具。写下协助召唤记号。"),
+            (170, "多人联机游玩专用道具。写下协助召唤记号。"),
+            (111, "多人联机游玩专用道具。能尝试入侵其他世界。"),
+            (183, "多人联机游玩专用道具。能尝试入侵其他世界。"),
+        ]),
+    )
+    _write_xml(
+        van_en / "GoodsName.fmg.xml",
+        _fmg([
+            (100, "Tarnished's Furled Finger"),
+            (170, "Tarnished's Furled Finger"),
+            (111, "Festering Bloody Finger"),
+            (183, "Festering Bloody Finger"),
+        ]),
+    )
+
+    store_path = tmp_path / "standard-dedup.sqlite3"
+    base_rel = Release(game="eldenring", dataset="eldenring", release="1.17.1")
+    mod_rel = Release(game="eldenring", dataset="the-hollow-throne", release=THT_RELEASE_VERSION)
+    src_ref = json.dumps([{"source_id": "base:test", "revision": "1.17.1"}])
+
+    with create_store(store_path) as db:
+        bw = Writer(
+            db,
+            Publication(
+                identity=base_rel, scope="excerpt", languages=("zh-CN", "en"), label_en="Base Game",
+                rag_sha256="a" * 64, detail_sha256="b" * 64,
+            ),
+        )
+        for gid, gkind, gzh, gen, gdesc in [
+            ("er:goods:100", "item", "褪色者勾指", "Tarnished's Furled Finger", "多人联机游玩专用道具。写下协助召唤记号。"),
+            ("er:goods:170", "item", "褪色者勾指", "Tarnished's Furled Finger", "多人联机游玩专用道具。写下协助召唤记号。"),
+            ("er:goods:111", "consumable", "溃烂血指", "Festering Bloody Finger", "多人联机游玩专用道具。能尝试入侵其他世界。"),
+            ("er:goods:183", "item", "溃烂血指", "Festering Bloody Finger", "多人联机游玩专用道具。能尝试入侵其他世界。"),
+        ]:
+            bw.entity({
+                "entity_id": gid, "game_id": f"Goods:{gid.rsplit(':', 1)[1]}", "entity_type": gkind,
+                "subcategory": "items.multiplayer", "name_zh": gzh, "name_en": gen,
+                "name_zh_normalized": gzh, "name_en_normalized": gen.lower(),
+                "identity_id": None, "form_id": None, "identity_primary": 1, "is_dlc": 0,
+                "description": gdesc, "verification_status": "verified", "source_refs_json": src_ref,
+            })
+
+        mw = Writer(
+            db,
+            ReleaseSpec(
+                identity=mod_rel, baseline=base_rel, scope="overlay",
+                languages=("zh-CN", "zh-Hant"), label_en="The Hollow Throne Mod",
+            ),
+        )
+        import_tht_standard(mw, decoded)
+        review = compare_tht_against_vanilla(
+            base_writer=bw,
+            mod_writer=mw,
+            vanilla_param_dir=van_params,
+            vanilla_zh_dir=van_zh,
+            vanilla_en_dir=van_en,
+            mod_decoded_root=decoded,
+        )
+        mw.bind("c" * 64, "d" * 64)
+
+    review_path = tmp_path / "review-dedup.json"
+    review_path.write_text(json.dumps(review, ensure_ascii=False, indent=2), encoding="utf-8")
+    out_dir = tmp_path / "release_dedup"
+    project_tht_from_standard(
+        standard_store_path=store_path,
+        review_manifest_path=review_path,
+        output_dir=out_dir,
+        release_version=THT_RELEASE_VERSION,
+        prepare_serving=True,
+        build_vectors=False,
+    )
+
+    service = SearchService.open(
+        output_root=out_dir / "rag",
+        detail_output_root=out_dir / "detail",
+        config_path=Path("config/rag/local-full.toml"),
+        project_root=Path("."),
+        data_root=decoded,
+    )
+    app = None
+    try:
+        app = create_app(
+            service,
+            output_root=out_dir / "rag",
+            detail_output_root=out_dir / "detail",
+            config_path=Path("config/rag/local-full.toml"),
+            project_root=Path("."),
+            dataset_id="the-hollow-throne",
+            ui_enabled=False,
+            ui_default_entry=False,
+            mcp_enabled=False,
+        )
+        with TestClient(app) as client:
+            # 1. Catalog groups 100 & 170 into one primary entry, keeps 111 & 183 separate
+            cat_finger = client.post("/v1/catalog", json={"query": "褪色者勾指"}).json()
+            assert cat_finger["total"] == 1
+            assert [i["id"] for i in cat_finger["items"]] == ["er:goods:100"]
+
+            cat_blood = client.post("/v1/catalog", json={"query": "溃烂血指"}).json()
+            assert cat_blood["total"] == 2
+            assert {i["id"] for i in cat_blood["items"]} == {"er:goods:111", "er:goods:183"}
+
+            # 2. Search returns a single deduplicated result for 褪色者勾指 (and article link maps old ID 170 -> 100)
+            s_resp = client.post("/v1/search", json={"query": "褪色者勾指", "limit": 10}).json()
+            s_ids = [r["entity_id"] for g in s_resp["groups"] for r in g["results"]]
+            assert s_ids.count("er:goods:100") == 1
+            assert "er:goods:170" not in s_ids
+            assert app.state.catalog_service.article_links.get("er:goods:170") == "er:goods:100"
+
+            # 3. Primary detail aggregates both acquisition routes, both source_refs and dataset_diff
+            d_100 = client.get("/v1/entries/er:goods:100/detail").json()
+            assert d_100["entry"]["identity_id"] == "er:identity:entry:the-hollow-throne:goods-appearance:100"
+            assert d_100["entry"]["identity_primary"] is True
+            acq_sec = next(s for s in d_100["sections"] if s["kind"] == "acquisition")
+            acq_ids = {a["acquisition_id"] for a in acq_sec["data"]["records"]}
+            assert {"tht:map_lot:100100:1", "tht:map_lot:100170:1"} <= acq_ids
+            diff_100 = next(s for s in d_100["sections"] if s["kind"] == "dataset_diff")
+            assert diff_100["data"]["status"] == "unchanged"
+            assert diff_100["data"]["paired_entity_id"] == "er:goods:100"
+
+            # 4. Old link er:goods:170 stays 200 OK with preserved original ID, identity, sources & dataset_diff
+            leg_170 = client.get("/v1/entities/er:goods:170")
+            assert leg_170.status_code == 200 and leg_170.json()["status"] == "found"
+            d_170_resp = client.get("/v1/entries/er:goods:170/detail")
+            assert d_170_resp.status_code == 200
+            d_170 = d_170_resp.json()
+            assert d_170["entry"]["entity_id"] == "er:goods:170"
+            assert d_170["entry"]["identity_id"] == "er:identity:entry:the-hollow-throne:goods-appearance:100"
+            assert d_170["entry"]["identity_primary"] is False
+            overview_170 = next(s for s in d_170["sections"] if s["kind"] == "overview")
+            src_170 = {r["source_id"] for r in overview_170["source_refs"]}
+            assert {"the-hollow-throne:EquipParamGoods:100", "the-hollow-throne:EquipParamGoods:170"} <= src_170
+            diff_170 = next(s for s in d_170["sections"] if s["kind"] == "dataset_diff")
+            assert diff_170["data"]["status"] == "unchanged"
+            assert diff_170["data"]["paired_entity_id"] == "er:goods:170"
+    finally:
+        service.close()
+        if app is not None and hasattr(app.state, "detail_projection_service") and app.state.detail_projection_service:
+            app.state.detail_projection_service.close()
+        if app is not None and hasattr(app.state, "catalog_service") and app.state.catalog_service:
+            app.state.catalog_service.close()

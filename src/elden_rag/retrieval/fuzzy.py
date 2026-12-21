@@ -261,6 +261,11 @@ class FuzzyAliasIndex:
         self.repository = repository
         self.config = config
         self.loaded_from_cache = False
+        self._overlay_fuzzy = False
+        self._base_deletions: Mapping[str, tuple[int, ...]] = {}
+        self._base_index_to_record: dict[int, int] = {}
+        self._delta_deletions: Mapping[str, tuple[int, ...]] = {}
+        self._delta_index_to_record: tuple[int, ...] = ()
         self.records: tuple[dict[str, Any], ...] = ()
         self.deletions: Mapping[str, tuple[int, ...]] = {}
         self.last_diagnostics: dict[str, Any] = {
@@ -285,6 +290,15 @@ class FuzzyAliasIndex:
         self._cache_binding = {"format": "packed-deletions-v1", "build_id": getattr(repository, "build_id", None),
             "database_sha256": manifest.get("database_sha256"), "config_sha256": config.sha256,
             "records": len(records)}
+
+        # Check overlay delta fuzzy cache first (shares base mmap deletions + tiny delta deletions!)
+        if self._cache_path is not None and self._cache_path.with_name("fuzzy-overlay.json").is_file():
+            try:
+                if self._load_overlay_cache(self._cache_path.with_name("fuzzy-overlay.json")):
+                    return
+            except (OSError, ValueError, KeyError, struct.error, OverflowError):
+                pass
+
         if self._cache_path is not None and self._cache_path.with_suffix(".json").is_file():
             try:
                 self.deletions = _PackedDeletionBuckets.read(self._cache_path, self._cache_binding, len(records))
@@ -323,6 +337,33 @@ class FuzzyAliasIndex:
             buckets[signature] = indexes
         self.deletions = _PackedDeletionBuckets(buckets)
 
+    def _load_overlay_cache(self, meta_path: Path) -> bool:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta.get("format") != "packed-deletions-overlay-v1":
+            return False
+        for k in ("build_id", "database_sha256", "config_sha256", "records"):
+            if meta.get(k) != self._cache_binding.get(k):
+                return False
+        from elden_rag.storage.overlay import resolve_base_path
+
+        base_bin = resolve_base_path(str(meta["base_bin_path"]), meta_path.parent)
+        base_binding = dict(meta["base_binding"])
+        base_buckets = _PackedDeletionBuckets.read(base_bin, base_binding, int(base_binding["records"]))
+
+        delta_bin = (meta_path.parent / str(meta["delta_bin_path"])).resolve()
+        delta_binding = dict(meta["delta_binding"])
+        delta_buckets = _PackedDeletionBuckets.read(delta_bin, delta_binding, int(delta_binding["records"]))
+
+        base_pairs = meta["base_index_pairs"]
+        delta_map = meta["delta_record_indices"]
+        self._base_deletions = base_buckets
+        self._base_index_to_record = {int(b_idx): int(r_idx) for b_idx, r_idx in base_pairs}
+        self._delta_deletions = delta_buckets
+        self._delta_index_to_record = tuple(int(r_idx) for r_idx in delta_map)
+        self._overlay_fuzzy = True
+        self.loaded_from_cache = True
+        return True
+
     def write_cache(self) -> None:
         """Explicit offline build step; serving never writes into an index."""
         if self._cache_path is None or not isinstance(self.deletions, _PackedDeletionBuckets) or sys.byteorder != "little":
@@ -349,7 +390,20 @@ class FuzzyAliasIndex:
         )
         for signature in signatures:
             bucket_count = 0
-            for record_index in self.deletions.get(signature, ()):
+            if self._overlay_fuzzy:
+                merged: list[int] = []
+                for b_idx in self._base_deletions.get(signature, ()):
+                    mapped = self._base_index_to_record.get(b_idx)
+                    if mapped is not None:
+                        merged.append(mapped)
+                for d_idx in self._delta_deletions.get(signature, ()):
+                    merged.append(self._delta_index_to_record[d_idx])
+                if len(merged) > 1:
+                    merged.sort()
+                posting_iter = merged
+            else:
+                posting_iter = self.deletions.get(signature, ())
+            for record_index in posting_iter:
                 record = self.records[record_index]
                 if request.allowed_entity_ids is not None and record.get("entity_id") not in request.allowed_entity_ids:
                     continue
@@ -431,10 +485,102 @@ class FuzzyAliasIndex:
         return tuple(results)
 
 
+def prepare_overlay_fuzzy_index(
+    repository: ReadOnlyRepository,
+    config: FuzzySearchConfig,
+    *,
+    base_repository: ReadOnlyRepository,
+    base_bin_path: Path,
+) -> Path:
+    """Build a compact delta fuzzy index sharing base_bin_path mmap deletions."""
+    base_records: list[dict[str, Any]] = []
+    for source in base_repository.iter_alias_records():
+        normalized = normalize_fuzzy_text(str(source.get("alias") or ""))
+        if len(normalized) < config.min_query_length:
+            continue
+        base_records.append({**source, "fuzzy_normalized_alias": normalized})
+    base_key_to_idx: dict[tuple[str, str, str], int] = {}
+    for idx, rec in enumerate(base_records):
+        key = (str(rec.get("entity_id") or ""), str(rec.get("alias_type") or ""), str(rec["fuzzy_normalized_alias"]))
+        base_key_to_idx.setdefault(key, idx)
+
+    mod_records: list[dict[str, Any]] = []
+    for source in repository.iter_alias_records():
+        normalized = normalize_fuzzy_text(str(source.get("alias") or ""))
+        if len(normalized) < config.min_query_length:
+            continue
+        mod_records.append({**source, "fuzzy_normalized_alias": normalized})
+
+    base_index_pairs: list[list[int]] = []
+    delta_record_indices: list[int] = []
+    delta_spellings: dict[str, list[int]] = defaultdict(list)
+    used_base_indices: set[int] = set()
+    for mod_idx, rec in enumerate(mod_records):
+        key = (str(rec.get("entity_id") or ""), str(rec.get("alias_type") or ""), str(rec["fuzzy_normalized_alias"]))
+        b_idx = base_key_to_idx.get(key)
+        if b_idx is not None and b_idx not in used_base_indices:
+            used_base_indices.add(b_idx)
+            base_index_pairs.append([b_idx, mod_idx])
+        else:
+            d_local_idx = len(delta_record_indices)
+            delta_record_indices.append(mod_idx)
+            delta_spellings[rec["fuzzy_normalized_alias"]].append(d_local_idx)
+
+    delta_buckets: dict[str, list[int]] = defaultdict(list)
+    for normalized, d_idxs in delta_spellings.items():
+        for sig in _delete_signatures(normalized, config.max_edit_distance, limit=config.max_delete_variants):
+            delta_buckets[sig].extend(d_idxs)
+    for sig, idxs in delta_buckets.items():
+        if len(idxs) > 1:
+            idxs.sort()
+        delta_buckets[sig] = idxs
+
+    out_dir = repository.database_path.parent
+    delta_bin_path = out_dir / "fuzzy-delta.bin"
+    delta_binding = {
+        "format": "packed-deletions-v1",
+        "build_id": repository.build_id,
+        "database_sha256": repository.manifest.get("database_sha256"),
+        "config_sha256": config.sha256,
+        "records": len(delta_record_indices),
+    }
+    _PackedDeletionBuckets(delta_buckets).write(delta_bin_path, delta_binding)
+
+    base_meta = json.loads(base_bin_path.with_suffix(".json").read_text(encoding="utf-8"))
+    base_binding = {k: base_meta[k] for k in ("format", "build_id", "database_sha256", "config_sha256", "records")}
+    try:
+        rel_base_bin = base_bin_path.resolve().relative_to(out_dir).as_posix()
+    except ValueError:
+        rel_base_bin = str(base_bin_path.resolve())
+
+    meta_path = out_dir / "fuzzy-overlay.json"
+    meta = {
+        "format": "packed-deletions-overlay-v1",
+        "build_id": repository.build_id,
+        "database_sha256": repository.manifest.get("database_sha256"),
+        "config_sha256": config.sha256,
+        "records": len(mod_records),
+        "reused_count": len(base_index_pairs),
+        "delta_count": len(delta_record_indices),
+        "base_bin_path": rel_base_bin,
+        "base_binding": base_binding,
+        "delta_bin_path": delta_bin_path.name,
+        "delta_binding": delta_binding,
+        "base_index_pairs": base_index_pairs,
+        "delta_record_indices": delta_record_indices,
+    }
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    return meta_path
+
+
+FuzzyRetriever = FuzzyAliasIndex
+
 __all__ = [
     "FuzzyAliasIndex",
+    "FuzzyRetriever",
     "FuzzyConfigError",
     "FuzzySearchConfig",
     "bounded_damerau_levenshtein",
     "normalize_fuzzy_text",
+    "prepare_overlay_fuzzy_index",
 ]

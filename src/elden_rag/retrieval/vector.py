@@ -20,6 +20,7 @@ from elden_rag.retrieval.embedding import EmbeddingAdapter
 from elden_rag.storage.vector_store import (
     FlatQdrantVectorStore,
     NumpyVectorStore,
+    OverlayNumpyVectorStore,
     VectorHit,
     VectorStore,
 )
@@ -152,6 +153,7 @@ class VectorRetriever:
         instruction_mode: str | None = None,
         search_k: int | None = None,
         evidence_limit: int = 1,
+        mount_context: Any | None = None,
     ) -> "VectorRetriever":
         """Open a vector index only after its manifest has been validated."""
 
@@ -161,7 +163,9 @@ class VectorRetriever:
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"invalid vector manifest {manifest_file}: {exc}") from exc
         backend = str(manifest.get("backend") or "")
-        if backend == "numpy_mmap_sidecar":
+        if backend == "numpy_overlay_mmap_sidecar":
+            store = OverlayNumpyVectorStore.open(manifest_file, mount_context=mount_context)
+        elif backend == "numpy_mmap_sidecar":
             store = NumpyVectorStore.open(manifest_file)
         elif backend == "qdrant_flat_payload":
             store = FlatQdrantVectorStore.open(manifest_file)

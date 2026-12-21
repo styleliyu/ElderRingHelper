@@ -12,7 +12,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import uvicorn
 
-from .inputs import CONFIG, DATASETS, HYBRID, current, digest, read, root, service, vector_path, write
+from .inputs import CONFIG, DATASETS, HYBRID, benchmark_runtime, current, digest, read, root, service, vector_path, write
 from .probes import probes
 from .performance import distribution, memory, start_run
 
@@ -24,7 +24,7 @@ def registry(out: Path) -> Path:
                  rag_root=str(root(name, "rag").resolve()), detail_root=str(root(name, "detail").resolve()),
                  config_path=str(CONFIG.resolve()), hybrid_config_path=str(HYBRID.resolve()),
                  feedback_root=str((out / "feedback").resolve()), vector_manifest_path=str(vector.resolve()),
-                 runtime_manifest_path=read(vector)["selection"]["runtime_manifest_path"],
+                 runtime_manifest_path=str(benchmark_runtime(read(vector))),
                  rag_build_id=current(name, "rag")["active_build_id"],
                  detail_build_id=current(name, "detail")["active_build_id"])
     path = out / "registry.json"

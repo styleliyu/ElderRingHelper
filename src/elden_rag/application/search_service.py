@@ -74,6 +74,7 @@ from elden_rag.storage import (
     ReadOnlyRepository,
     RepositoryVersionError,
 )
+from elden_rag.storage.vector_store import OverlayNumpyVectorStore
 
 
 API_SCHEMA_VERSION = "p1-search-v1"
@@ -234,6 +235,7 @@ class SearchService:
         owns_quest_projection_repository: bool = False,
         player_results_enabled: bool = True,
         defer_retrieval: bool = False,
+        mount_context: Any | None = None,
     ) -> None:
         if profile is not Profile.LOCAL_FULL:
             raise ValueError("only local-full is supported")
@@ -268,14 +270,18 @@ class SearchService:
             EvidenceHydrator(repository) if hybrid_engine is not None else None
         )
         self._owns_vector_retriever = False
+        self._mount_context = mount_context
         # The resolver is built once from immutable repository metadata.  It
         # is intentionally absent from the public request schema and can be
         # removed to recover the historical P1 planner behavior.
         # Detail-only projections read rows directly; they never need a second
         # copy of the planner, aliases or structured search indexes.
-        if not defer_retrieval:
-            self.planner
-            self.retrievers
+        try:
+            if not defer_retrieval:
+                self.planner
+                self.retrievers
+        finally:
+            self._mount_context = None
 
     @cached_property
     def planner(self) -> QueryPlanner:
@@ -285,7 +291,10 @@ class SearchService:
     def retrievers(self) -> dict[str, Any]:
         return {
             "exact": ExactRetriever(self.repository),
-            "structured": StructuredRetriever(self.repository),
+            "structured": StructuredRetriever(
+                self.repository,
+                mount_context=getattr(self, "_mount_context", None),
+            ),
             "bm25": BM25Retriever(self.repository),
         }
 
@@ -309,6 +318,7 @@ class SearchService:
         player_results_enabled: bool | None = None,
         data_root: Path | str | None = None,
         detail_output_root: Path | str | None = None,
+        mount_context: Any | None = None,
     ) -> "SearchService":
         quest_projection_repository: ReadOnlyRepository | None = None
         owns_quest_projection_repository = False
@@ -414,30 +424,46 @@ class SearchService:
         need_adapter_task = (
             want_vector and preparse_error is None and embedding_adapter is None and manifest is not None
         )
+        vector_backend = str(manifest.get("backend") or "") if manifest is not None else ""
         need_numpy_store_task = (
             want_vector
             and preparse_error is None
             and manifest is not None
             and manifest_path is not None
-            and str(manifest.get("backend") or "") == "numpy_mmap_sidecar"
+            and vector_backend in {"numpy_mmap_sidecar", "numpy_overlay_mmap_sidecar"}
         )
 
         # Overlap independent GIL-releasing I/O and SHA-256 verification across
-        # RAG SQLite, detail SQLite, ONNX runtime, and NumPy vector sidecar.
+        # RAG SQLite, detail SQLite, ONNX runtime, and NumPy/Overlay vector sidecar.
         task_count = 1 + int(detail_root is not None) + int(need_adapter_task) + int(need_numpy_store_task)
         detail_future: Future[DetailReadOnlyRepository] | None = None
         adapter_future: Future[Any] | None = None
-        store_future: Future[NumpyVectorStore] | None = None
+        store_future: Future[Any] | None = None
         if task_count > 1:
             with ThreadPoolExecutor(max_workers=task_count) as pool:
-                repo_future = pool.submit(ReadOnlyRepository.open_current, output_root)
+                repo_future = pool.submit(
+                    ReadOnlyRepository.open_current,
+                    output_root,
+                    mount_context=mount_context,
+                )
                 if detail_root is not None:
-                    detail_future = pool.submit(DetailReadOnlyRepository.open_current, detail_root)
+                    detail_future = pool.submit(
+                        DetailReadOnlyRepository.open_current,
+                        detail_root,
+                        mount_context=mount_context,
+                    )
                 if need_adapter_task:
                     adapter_future = pool.submit(_build_adapter)
                 if need_numpy_store_task:
                     assert manifest_path is not None
-                    store_future = pool.submit(NumpyVectorStore.open, manifest_path)
+                    if vector_backend == "numpy_overlay_mmap_sidecar":
+                        store_future = pool.submit(
+                            OverlayNumpyVectorStore.open,
+                            manifest_path,
+                            mount_context=mount_context,
+                        )
+                    else:
+                        store_future = pool.submit(NumpyVectorStore.open, manifest_path)
                 try:
                     repository = repo_future.result()
                 except Exception:
@@ -462,7 +488,7 @@ class SearchService:
                         quest_projection_repository = None
                         owns_quest_projection_repository = False
                 if want_vector:
-                    preopened_store: NumpyVectorStore | None = None
+                    preopened_store: Any | None = None
                     try:
                         if preparse_error is not None:
                             raise preparse_error
@@ -483,6 +509,7 @@ class SearchService:
                                 repository,
                                 manifest_path=str(vector_manifest_path),
                                 adapter=adapter,
+                                mount_context=mount_context,
                             )
                     except (EmbeddingError, ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
                         if preopened_store is not None:
@@ -495,11 +522,12 @@ class SearchService:
                         vector_retriever = None
                         logging.getLogger(__name__).warning("Hybrid unavailable; using lexical/structured retrieval: %s", exc)
         else:
-            repository = ReadOnlyRepository.open_current(output_root)
+            repository = ReadOnlyRepository.open_current(output_root, mount_context=mount_context)
             if detail_root is not None:
                 try:
                     quest_projection_repository = DetailReadOnlyRepository.open_current(
-                        detail_root
+                        detail_root,
+                        mount_context=mount_context,
                     )
                     owns_quest_projection_repository = True
                 except (RepositoryVersionError, FileNotFoundError, OSError, ValueError):
@@ -529,6 +557,7 @@ class SearchService:
                         repository,
                         manifest_path=str(vector_manifest_path),
                         adapter=adapter,
+                        mount_context=mount_context,
                     )
                 except (EmbeddingError, ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
                     vector_retriever = None
@@ -548,6 +577,7 @@ class SearchService:
                 quest_search_enabled=quest_search_enabled,
                 quest_projection_repository=quest_projection_repository,
                 owns_quest_projection_repository=owns_quest_projection_repository,
+                mount_context=mount_context,
             )
             active._owns_vector_retriever = vector_retriever is not None
             return active
@@ -562,6 +592,7 @@ class SearchService:
             quest_search_enabled=quest_search_enabled,
             quest_projection_repository=quest_projection_repository,
             owns_quest_projection_repository=owns_quest_projection_repository,
+            mount_context=mount_context,
         )
 
     @property

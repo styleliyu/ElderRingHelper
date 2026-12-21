@@ -23,11 +23,14 @@ import xml.etree.ElementTree as ET
 
 from elden_rag.domain.dataset import Address, Evidence, Fact, Inherit, Mapping, Release, Slot
 from elden_rag.ingest.convergence import display_text
+from elden_rag.ingest.convergence_sources import LOT_TYPES, SHOP_TYPES
 from elden_rag.ingest.detail_mechanics import _parse_scalar
 from elden_rag.ingest.knowledge import Writer, encode, release_id
 from elden_rag.ingest.tht_adapter import (
+    OMNIPOTENT_SHOP_MIN_ID,
     THT_LICENSE,
     THT_RELEASE_VERSION,
+    WEAPON_SKILL_COMPATIBILITY,
     _is_placeholder,
     _norm_name,
     _read_tht_texts,
@@ -35,7 +38,7 @@ from elden_rag.ingest.tht_adapter import (
 from elden_rag.ingest.tht_audit import DATASET_ID
 
 
-DIFF_RULES_VERSION = "tht-diff-v1-2026-12-20"
+DIFF_RULES_VERSION = "tht-diff-v2-overlay-2026-12-21"
 
 # Explicitly reviewed reused-ID replacements verified against 教程与说明.pdf & decoded zhocn FMGs.
 # Each entry maps Mod entity_id -> concise Chinese review reason.
@@ -126,7 +129,40 @@ _WEAPON_COMPARE_FIELDS: tuple[tuple[str, str, str, str | None], ...] = (
     ("isEnhance", "可附魔标记", "other", None),
     ("reinforceTypeId", "强化模板编号", "other", None),
     ("attackElementCorrectId", "属性补正表编号", "other", None),
+    ("saWeaponDamage", "武器削韧值", "attack", None),
+    ("guardBaseRepel", "防御弹刀等级", "defense", None),
+    ("guardmotionCategory", "防御动作类别", "defense", None),
+    ("guardCutCancelRate", "破防穿透率", "attack", "%"),
+    ("correctType_Blood", "出血补正曲线", "status", None),
+    ("correctType_Madness", "发狂补正曲线", "status", None),
+    ("correctType_Poison", "中毒补正曲线", "status", None),
+    ("correctType_Sleep", "睡眠补正曲线", "status", None),
+    ("wepRegainHp", "攻击回复生命量", "other", None),
+    ("isNormalAttackType", "普通物理属性", "attack", None),
+    ("isSlashAttackType", "斩击物理属性", "attack", None),
+    ("isBlowAttackType", "打击物理属性", "attack", None),
+    ("isThrustAttackType", "突刺物理属性", "attack", None),
+    ("stealthAtkRate", "潜行处决倍率", "attack", None),
+    ("weakA_DamageRate", "特攻倍率 A", "attack", None),
+    ("weakB_DamageRate", "特攻倍率 B", "attack", None),
+    ("weakC_DamageRate", "特攻倍率 C", "attack", None),
+    ("weakD_DamageRate", "特攻倍率 D", "attack", None),
+    ("weakE_DamageRate", "特攻倍率 E", "attack", None),
+    ("weakF_DamageRate", "特攻倍率 F", "attack", None),
+    ("spAttributeVariationValue", "特殊属性变化值", "other", None),
 )
+
+_WEAPON_UNVERIFIED_VISUAL_COLS: frozenset[str] = frozenset({
+    "traceDmyIdTail0",
+    "enchantSfxSize",
+    "traceSfxId0",
+})
+
+_WEAPON_UI_ANNOTATION_COLS: frozenset[str] = frozenset({
+    "spEffectMsgId0",
+    "spEffectMsgId1",
+    "spEffectMsgId2",
+})
 
 _PROTECTOR_COMPARE_FIELDS: tuple[tuple[str, str, str, str | None], ...] = (
     ("weight", "重量", "weight", None),
@@ -155,6 +191,7 @@ _PROTECTOR_COMPARE_FIELDS: tuple[tuple[str, str, str, str | None], ...] = (
 
 _ACCESSORY_COMPARE_FIELDS: tuple[tuple[str, str, str, str | None], ...] = (
     ("weight", "重量", "weight", None),
+    ("rarity", "稀有度", "other", None),
     ("refId", "主效果编号", "other", None),
     ("residentSpEffectId1", "常驻效果 1", "other", None),
     ("residentSpEffectId2", "常驻效果 2", "other", None),
@@ -170,6 +207,9 @@ _MAGIC_COMPARE_FIELDS: tuple[tuple[str, str, str, str | None], ...] = (
     ("requirementFaith", "信仰需求", "requirement", None),
     ("requirementLuck", "感应需求", "requirement", None),
     ("behaviorId", "行为编号", "other", None),
+    ("subCategory1", "法术流派子分类 1", "other", None),
+    ("subCategory2", "法术流派子分类 2", "other", None),
+    ("analogDexterityMax", "施法速度灵巧上限", "other", None),
 )
 
 _GOODS_COMPARE_FIELDS: tuple[tuple[str, str, str, str | None], ...] = (
@@ -179,6 +219,9 @@ _GOODS_COMPARE_FIELDS: tuple[tuple[str, str, str, str | None], ...] = (
     ("maxRepositoryNum", "木箱上限", "other", None),
     ("refId_default", "默认效果编号", "other", None),
     ("reinforceGoodsId", "下一强化编号", "other", None),
+    ("isRemoveItem_forGameClear", "进入新周目时移除", "other", None),
+    ("aiUseJudgeId", "AI 使用判定编号", "other", None),
+    ("opmeMenuType", "菜单使用行为类型", "other", None),
 )
 
 _SWORD_ARTS_COMPARE_FIELDS: tuple[tuple[str, str, str, str | None], ...] = (
@@ -461,6 +504,8 @@ def compare_tht_against_vanilla(
         "BuddyParam",
         "NpcParam",
         "BonfireWarpParam",
+        "ShopLineupParam",
+        "ItemLotParam_map",
     )
     v_tables = {name: _load_param_optional(vanilla_param_dir, name) for name in table_names}
     m_tables = {name: _load_param_optional(mod_param_dir, name) for name in table_names}
@@ -468,6 +513,87 @@ def compare_tht_against_vanilla(
     v_zh, _ = _read_tht_texts(vanilla_zh_dir, vanilla_zh_dir)
     v_en, _ = _read_tht_texts(vanilla_en_dir, vanilla_en_dir)
     m_zh, _ = _read_tht_texts(mod_decoded_root / "msg/zhocn", mod_decoded_root)
+
+    # Pre-compute regular acquisition signatures only for tables present on BOTH sides
+    # (missing table on either side must NEVER be treated as added/removed!)
+    has_both_shop = v_tables.get("ShopLineupParam") is not None and m_tables.get("ShopLineupParam") is not None
+    has_both_lot = v_tables.get("ItemLotParam_map") is not None and m_tables.get("ItemLotParam_map") is not None
+
+    def _route_signatures(tbls: dict[str, _SparseParamTable | None]) -> dict[str, set[tuple[Any, ...]]]:
+        sigs: dict[str, set[tuple[Any, ...]]] = defaultdict(set)
+        shop_tbl = tbls.get("ShopLineupParam") if has_both_shop else None
+        if shop_tbl is not None:
+            for r_id, row in shop_tbl.rows.items():
+                if int(r_id) >= OMNIPOTENT_SHOP_MIN_ID:
+                    continue
+                eq_id = row.get("equipId")
+                eq_t = row.get("equipType")
+                if not isinstance(eq_id, int) or eq_id <= 0:
+                    continue
+                pref = SHOP_TYPES.get(eq_t) if isinstance(eq_t, int) else None
+                if not pref:
+                    continue
+                sigs[f"er:{pref}:{eq_id}"].add((
+                    "shop", r_id, eq_t, _norm_val(row.get("value")), _norm_val(row.get("mtrlId")),
+                    _norm_val(row.get("eventFlag_forRelease")), _norm_val(row.get("sellQuantity")),
+                    _norm_val(row.get("costType")), _norm_val(row.get("setNum")),
+                ))
+        lot_tbl = tbls.get("ItemLotParam_map") if has_both_lot else None
+        if lot_tbl is not None:
+            for r_id, row in lot_tbl.rows.items():
+                flag = _norm_val(row.get("getItemFlagId"))
+                for s_idx in range(1, 9):
+                    iid = row.get(f"lotItemId{s_idx:02d}")
+                    cat = row.get(f"lotItemCategory{s_idx:02d}")
+                    num = _norm_val(row.get(f"lotItemNum{s_idx:02d}"))
+                    if not isinstance(iid, int) or iid <= 0:
+                        continue
+                    pref = LOT_TYPES.get(cat) if isinstance(cat, int) else None
+                    if not pref:
+                        continue
+                    sigs[f"er:{pref}:{iid}"].add(("map_lot", r_id, s_idx, flag, num))
+        return sigs
+
+    v_route_sigs = _route_signatures(v_tables)
+    m_route_sigs = _route_signatures(m_tables)
+    has_both_gems = (
+        v_tables.get("EquipParamGem") is not None
+        and m_tables.get("EquipParamGem") is not None
+        and any(fam == "GemName" for fam, _ in v_zh)
+        and any(fam == "GemName" for fam, _ in m_zh)
+    )
+
+    # Pre-compute named compatible ash-of-war identity sets per weapon_type code.
+    # Reused-ID replacement gems (e.g. er:gem:10700) carry distinct identity tag ("mod_replaced")
+    # so they are NEVER falsely treated as identical to the replaced vanilla ash of war!
+    def _compat_gem_sets(
+        gem_tbl: _SparseParamTable | None,
+        texts_zh: dict[tuple[str, str], Any],
+        *,
+        is_mod: bool,
+    ) -> dict[int, set[tuple[str, int, str]]]:
+        by_wt: dict[int, set[tuple[str, int, str]]] = defaultdict(set)
+        if gem_tbl is None:
+            return by_wt
+        named_gems = {
+            r_id for (fam, r_id), row in texts_zh.items()
+            if fam == "GemName" and row.text and not _is_placeholder(display_text(row.text))
+        }
+        for g_id, row in gem_tbl.rows.items():
+            if g_id == "0" or g_id not in named_gems:
+                continue
+            sa_id = row.get("swordArtsParamId")
+            if not isinstance(sa_id, int) or sa_id <= 0:
+                continue
+            eid_gem = f"er:gem:{g_id}"
+            ident_tag = "mod_reused_replaced" if (is_mod and eid_gem in REVIEWED_REUSED_ID_REPLACEMENTS) else "canonical"
+            for wt_code, (_cat, col) in WEAPON_SKILL_COMPATIBILITY.items():
+                if row.get(col) == 1:
+                    by_wt[wt_code].add((g_id, sa_id, ident_tag))
+        return by_wt
+
+    v_compat_gems = _compat_gem_sets(v_tables.get("EquipParamGem"), v_zh, is_mod=False)
+    m_compat_gems = _compat_gem_sets(m_tables.get("EquipParamGem"), m_zh, is_mod=True)
 
     # Read persisted entities from both releases
     base_entities = {
@@ -668,6 +794,86 @@ def compare_tht_against_vanilla(
                         role_label="默认战技参数", cache=indirect_cache,
                     ):
                         complete = False
+                # Compare replaceable compatible ash-of-war list (respecting true identity of reused-ID gems)
+                m_gm = mr.get("gemMountType")
+                m_wt = mr.get("wepType")
+                if has_both_gems and m_gm == 2 and isinstance(m_wt, int) and m_wt in WEAPON_SKILL_COMPATIBILITY:
+                    dims.append("compatible_ashes")
+                    v_set = v_compat_gems.get(m_wt, set())
+                    m_set = m_compat_gems.get(m_wt, set())
+                    if v_set != m_set:
+                        added_gems = sorted(m_set - v_set)
+                        removed_gems = sorted(v_set - m_set)
+                        parts = []
+                        if added_gems:
+                            parts.append("新增 " + ", ".join(f"Gem#{g}" for g, _, _ in added_gems[:5]))
+                        if removed_gems:
+                            parts.append("移除 " + ", ".join(f"Gem#{g}" for g, _, _ in removed_gems[:5]))
+                        diff_items.append({
+                            "field": "compatible_ashes",
+                            "label": "可装配战灰兼容列表",
+                            "vanilla_value": f"{len(v_set)} 项",
+                            "mod_value": f"{len(m_set)} 项（{'；'.join(parts)}）",
+                            "delta": f"+{len(added_gems)} / -{len(removed_gems)}",
+                            "unit": None,
+                            "category": "other",
+                        })
+                # Compare affinity variant sub-rows (100-step offsets) and their ReinforceParamWeapon tables
+                # so standard-unchanged weapons whose Fire/Heavy/Magic/etc. affinity scaling changed are caught!
+                if rid.isdigit() and int(rid) % 10000 == 0 and v_tables["EquipParamWeapon"] and m_tables["EquipParamWeapon"]:
+                    w_vt = v_tables["EquipParamWeapon"]
+                    w_mt = m_tables["EquipParamWeapon"]
+                    base_int = int(rid)
+                    changed_aff_offsets: list[int] = []
+                    for step in range(1, 13):
+                        sub_key = str(base_int + step * 100)
+                        v_sub = w_vt.rows.get(sub_key)
+                        m_sub = w_mt.rows.get(sub_key)
+                        if v_sub is None and m_sub is None:
+                            continue
+                        if (v_sub is None) != (m_sub is None):
+                            changed_aff_offsets.append(step)
+                            continue
+                        assert v_sub is not None and m_sub is not None
+                        sub_changed = any(
+                            not _vals_equal(v_sub.get(col), m_sub.get(col))
+                            for col, _, _, _ in _WEAPON_COMPARE_FIELDS
+                        )
+                        if not sub_changed:
+                            sub_reinf = m_sub.get("reinforceTypeId")
+                            if isinstance(sub_reinf, int) and _vals_equal(v_sub.get("reinforceTypeId"), sub_reinf):
+                                r_vt = v_tables.get("ReinforceParamWeapon")
+                                r_mt = m_tables.get("ReinforceParamWeapon")
+                                if r_vt and r_mt:
+                                    for off in (0, 1, 5, 10, 12, 25):
+                                        rk = str(sub_reinf + off)
+                                        vr_r = r_vt.rows.get(rk)
+                                        mr_r = r_mt.rows.get(rk)
+                                        if vr_r is not None and mr_r is not None and _row_diff_fields(vr_r, mr_r):
+                                            sub_changed = True
+                                            break
+                        if sub_changed:
+                            changed_aff_offsets.append(step)
+                    if changed_aff_offsets:
+                        dims.append("affinity_variants")
+                        diff_items.append({
+                            "field": "EquipParamWeapon.affinity_variants",
+                            "label": "武器质变子行与强化倍率",
+                            "vanilla_value": "原版质变强化模板",
+                            "mod_value": f"{len(changed_aff_offsets)} 种质变（偏移 {', '.join(f'+{s*100}' for s in changed_aff_offsets[:6])}）数值或强化倍率变更",
+                            "delta": f"{len(changed_aff_offsets)} 种质变变更",
+                            "unit": None,
+                            "category": "attack",
+                        })
+
+                # Unverified visual-only VFX hooks: do NOT blindly mark modified or unchanged; keep partial if no other diff
+                if not diff_items:
+                    vis_changed = [
+                        col for col in sorted(_WEAPON_UNVERIFIED_VISUAL_COLS)
+                        if not _vals_equal(vr.get(col), mr.get(col))
+                    ]
+                    if vis_changed:
+                        complete = False
 
         elif family == "Protector":
             dims.extend(["EquipParamProtector", "SpEffectParam"])
@@ -806,6 +1012,29 @@ def compare_tht_against_vanilla(
             complete = False
             if family == "Place" and v_tables["BonfireWarpParam"] and m_tables["BonfireWarpParam"]:
                 dims.append("BonfireWarpParam")
+
+        # Regular acquisition route comparison (excludes omnipotent grace merchant >= 9080000)
+        if family in {"Weapon", "Protector", "Accessory", "Goods", "Gem"} and (has_both_lot or has_both_shop):
+            dims.append("acquisitions")
+            v_rs = v_route_sigs.get(original_id, set())
+            m_rs = m_route_sigs.get(entity_id, set())
+            if v_rs != m_rs:
+                added_r = sorted(m_rs - v_rs)
+                removed_r = sorted(v_rs - m_rs)
+                summary_parts = []
+                if added_r:
+                    summary_parts.append(f"新增 {len(added_r)} 条（如 {added_r[0][0]}#{added_r[0][1]}）")
+                if removed_r:
+                    summary_parts.append(f"移除 {len(removed_r)} 条（如 {removed_r[0][0]}#{removed_r[0][1]}）")
+                diff_items.append({
+                    "field": "acquisitions",
+                    "label": "常规获取途径",
+                    "vanilla_value": f"{len(v_rs)} 条",
+                    "mod_value": f"{len(m_rs)} 条（{'；'.join(summary_parts)}）",
+                    "delta": f"+{len(added_r)} / -{len(removed_r)}",
+                    "unit": None,
+                    "category": "acquisition",
+                })
 
         if diff_items:
             status = "modified"

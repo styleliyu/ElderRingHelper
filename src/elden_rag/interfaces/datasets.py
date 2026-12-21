@@ -75,6 +75,7 @@ def install_datasets(app: FastAPI, path: Path | str | None) -> None:
     from elden_rag.interfaces.api import create_app
 
     app.state.dataset_apps = {}
+    app.state.dataset_mount_errors = {}
     choices: list[dict[str, Any]] = [{"id": "eldenring", "label": "游戏原版", "api_prefix": "", "available": app.state.search_service is not None}]
     if path is not None:
         config_path = Path(path).resolve()
@@ -87,63 +88,125 @@ def install_datasets(app: FastAPI, path: Path | str | None) -> None:
             choices[0].update(_publication(app, "eldenring", base))
             _check_roots(app, config, config_path.parent)
         try:
-            for entry in config["datasets"]:
-                key = entry["id"]
-                if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", key) or key == "eldenring" or key in app.state.dataset_apps:
-                    raise ValueError("invalid or duplicate dataset registration")
-                publication = Publication.model_validate(entry["publication"]) if base else None
-                if publication and publication.baseline and publication.baseline != base.identity:
-                    raise ValueError("registered baseline does not match base release")
-                def location(field: str) -> Path:
-                    return (config_path.parent / entry[field]).resolve()
-                runtime_path, project = location("config_path"), location("project_root")
-                rag, detail, data = location("rag_root"), location("detail_root"), location("data_root")
-                if not data.is_dir() or rag == detail:
-                    raise ValueError("dataset inputs and distinct index roots are required")
-                feedback = location("feedback_root")
-                if any(feedback.is_relative_to(root) or root.is_relative_to(feedback) for root in (rag, detail, data)):
-                    raise ValueError("dataset feedback must remain outside knowledge assets")
-                runtime = load_config(runtime_path)
-                encoder = _shared_encoder(app.state.search_service, location("runtime_manifest_path"))
-                service = SearchService.open(output_root=rag, config_path=runtime_path, project_root=project,
-                    data_root=data, detail_output_root=detail,
-                    hybrid_config_path=location("hybrid_config_path"),
-                    vector_manifest_path=location("vector_manifest_path"),
-                    runtime_manifest_path=location("runtime_manifest_path"), embedding_adapter=encoder)
-                child = None
-                try:
-                    if entry.get("rag_build_id") != service.repository.build_id:
-                        raise ValueError("dataset RAG build does not match registration")
-                    # Reject a foreign corpus even when two datasets reuse entity IDs.
-                    if service.repository.has_foreign_chunk_sources(key):
-                        raise ValueError("dataset source ownership mismatch")
-                    child = create_app(service, output_root=rag, config_path=runtime_path, project_root=project,
-                        detail_output_root=detail, dataset_id=key, ui_enabled=False, ui_default_entry=False,
-                        feedback_config=replace(runtime.feedback, directory=str(feedback)),
-                        entry_images_root=location("images_root") if entry.get("images_root") else None)
-                    if child.state.detail_diagnostics.get("build_id") != entry.get("detail_build_id") or child.state.detail_diagnostics.get("status") != "ready":
-                        raise ValueError("dataset detail build does not match registration")
-                    projection = child.state.detail_projection_service
-                    baseline = projection.repository.manifest.get("rag_baseline", {}) if projection is not None else {}
-                    if baseline.get("build_id") != service.repository.build_id or baseline.get("database_sha256") != service.repository.manifest["database_sha256"]:
-                        raise ValueError("dataset detail/RAG source binding mismatch")
-                    if entry.get("require_hybrid", True) and service.vector_retriever is None:
-                        raise ValueError("registered dataset requires its bound vector runtime")
-                    metadata = _publication(child, key, publication) if publication else {}
-                except Exception:
-                    service.close()
-                    if child is not None:
-                        if child.state.detail_projection_service is not None:
-                            child.state.detail_projection_service.close()
-                        if child.state.catalog_service is not None:
-                            child.state.catalog_service.close()
-                    raise
-                child.state.dataset_owns_service = True
-                app.state.dataset_apps[key] = child
-                prefix = f"/datasets/{key}"
-                app.mount(prefix, child, name=f"dataset-{key}")
-                choices.append({"id": key, "label": entry["label"], "version": entry.get("version"),
-                                "api_prefix": prefix, "available": True, **metadata})
+            from elden_rag.storage.overlay import OverlayBaselineError, OverlayMountContext
+            from elden_rag.storage.vector_store import VectorStoreIntegrityError
+
+            with OverlayMountContext() as mount_ctx:
+                main_service = app.state.search_service
+                if main_service is not None:
+                    main_repo = getattr(main_service, "repository", None)
+                    if main_repo is not None:
+                        main_db = getattr(main_repo, "database_path", None)
+                        main_sha = (getattr(main_repo, "manifest", None) or {}).get("database_sha256")
+                        if main_db is not None and main_sha:
+                            mount_ctx.register_verified_file(
+                                Path(main_db), str(main_sha), getattr(main_repo, "verified_database_identity", None)
+                            )
+                    main_vec_store = getattr(getattr(main_service, "vector_retriever", None), "store", None)
+                    if main_vec_store is not None:
+                        mount_ctx.register_vector_store(main_vec_store)
+                    main_retrievers = main_service.__dict__.get("retrievers")
+                    if isinstance(main_retrievers, dict) and "structured" in main_retrievers:
+                        mount_ctx.register_structured_retriever(main_retrievers["structured"])
+                main_detail_service = getattr(app.state, "detail_projection_service", None)
+                if main_detail_service is not None:
+                    main_detail_repo = getattr(main_detail_service, "repository", None)
+                    if main_detail_repo is not None:
+                        main_detail_db = getattr(main_detail_repo, "database_path", None)
+                        main_detail_sha = (getattr(main_detail_repo, "manifest", None) or {}).get("database_sha256")
+                        if main_detail_db is not None and main_detail_sha:
+                            mount_ctx.register_verified_file(
+                                Path(main_detail_db), str(main_detail_sha), getattr(main_detail_repo, "verified_database_identity", None)
+                            )
+
+                for entry in config["datasets"]:
+                    key = entry["id"]
+                    if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", key) or key == "eldenring" or key in app.state.dataset_apps:
+                        raise ValueError("invalid or duplicate dataset registration")
+                    publication = Publication.model_validate(entry["publication"]) if base else None
+                    is_overlay_entry = bool(
+                        (publication and publication.scope == "overlay")
+                        or entry.get("overlay_isolated", False)
+                    )
+                    if publication and publication.baseline and publication.baseline != base.identity:
+                        if is_overlay_entry and entry.get("isolate_overlay_failure", False):
+                            app.state.dataset_mount_errors[key] = "registered baseline does not match base release"
+                            continue
+                        raise ValueError("registered baseline does not match base release")
+                    def location(field: str) -> Path:
+                        return (config_path.parent / entry[field]).resolve()
+                    runtime_path, project = location("config_path"), location("project_root")
+                    rag, detail, data = location("rag_root"), location("detail_root"), location("data_root")
+                    if not data.is_dir() or rag == detail:
+                        raise ValueError("dataset inputs and distinct index roots are required")
+                    feedback = location("feedback_root")
+                    if any(feedback.is_relative_to(root) or root.is_relative_to(feedback) for root in (rag, detail, data)):
+                        raise ValueError("dataset feedback must remain outside knowledge assets")
+                    runtime = load_config(runtime_path)
+                    encoder = _shared_encoder(app.state.search_service, location("runtime_manifest_path"))
+                    service = None
+                    child = None
+                    try:
+                        service = SearchService.open(output_root=rag, config_path=runtime_path, project_root=project,
+                            data_root=data, detail_output_root=detail,
+                            hybrid_config_path=location("hybrid_config_path"),
+                            vector_manifest_path=location("vector_manifest_path"),
+                            runtime_manifest_path=location("runtime_manifest_path"), embedding_adapter=encoder,
+                            mount_context=mount_ctx)
+                        if entry.get("rag_build_id") != service.repository.build_id:
+                            raise ValueError("dataset RAG build does not match registration")
+                        # Reject a foreign corpus even when two datasets reuse entity IDs.
+                        if service.repository.has_foreign_chunk_sources(key):
+                            raise ValueError("dataset source ownership mismatch")
+                        child = create_app(service, output_root=rag, config_path=runtime_path, project_root=project,
+                            detail_output_root=detail, dataset_id=key, ui_enabled=False, ui_default_entry=False,
+                            feedback_config=replace(runtime.feedback, directory=str(feedback)),
+                            entry_images_root=location("images_root") if entry.get("images_root") else None,
+                            mount_context=mount_ctx)
+                        if child.state.detail_diagnostics.get("build_id") != entry.get("detail_build_id") or child.state.detail_diagnostics.get("status") != "ready":
+                            detail_err = str(child.state.detail_diagnostics.get("detail") or "")
+                            if is_overlay_entry and (
+                                child.state.detail_diagnostics.get("overlay_baseline_error")
+                                or "overlay base" in detail_err.lower()
+                            ):
+                                raise OverlayBaselineError(detail_err or "dataset detail overlay baseline mismatch")
+                            raise ValueError("dataset detail build does not match registration")
+                        projection = child.state.detail_projection_service
+                        baseline = projection.repository.manifest.get("rag_baseline", {}) if projection is not None else {}
+                        if baseline.get("build_id") != service.repository.build_id or baseline.get("database_sha256") != service.repository.manifest["database_sha256"]:
+                            raise ValueError("dataset detail/RAG source binding mismatch")
+                        if entry.get("require_hybrid", True) and service.vector_retriever is None:
+                            if is_overlay_entry:
+                                raise OverlayBaselineError("overlay dataset vector baseline failed verification")
+                            raise ValueError("registered dataset requires its bound vector runtime")
+                        metadata = _publication(child, key, publication) if publication else {}
+                    except (OverlayBaselineError, VectorStoreIntegrityError) as exc:
+                        if service is not None:
+                            service.close()
+                        if child is not None:
+                            if child.state.detail_projection_service is not None:
+                                child.state.detail_projection_service.close()
+                            if child.state.catalog_service is not None:
+                                child.state.catalog_service.close()
+                        if is_overlay_entry:
+                            app.state.dataset_mount_errors[key] = str(exc)
+                            continue
+                        raise
+                    except Exception:
+                        if service is not None:
+                            service.close()
+                        if child is not None:
+                            if child.state.detail_projection_service is not None:
+                                child.state.detail_projection_service.close()
+                            if child.state.catalog_service is not None:
+                                child.state.catalog_service.close()
+                        raise
+                    child.state.dataset_owns_service = True
+                    app.state.dataset_apps[key] = child
+                    prefix = f"/datasets/{key}"
+                    app.mount(prefix, child, name=f"dataset-{key}")
+                    choices.append({"id": key, "label": entry["label"], "version": entry.get("version"),
+                                    "api_prefix": prefix, "available": True, **metadata})
         except Exception:
             for child in app.state.dataset_apps.values():
                 child.state.search_service.close()

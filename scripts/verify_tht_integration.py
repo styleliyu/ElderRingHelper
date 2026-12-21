@@ -38,7 +38,35 @@ def _pub(name: str) -> dict[str, Any]:
     }
 
 
+def verify_merchant_exclusion(release_dir: Path) -> None:
+    from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
+    from elden_rag.storage.overlay import open_standard_store_ro
+
+    with closing(open_standard_store_ro(release_dir / "standard.sqlite3")) as db:
+        count = db.execute("SELECT COUNT(*) FROM routes WHERE method='omnipotent_merchant'").fetchone()[0]
+        if count:
+            raise ValueError(f"standard: found {count} per-item omnipotent merchant routes")
+
+    for layer, repo_cls in (("rag", ReadOnlyRepository), ("detail", DetailReadOnlyRepository)):
+        manifest = read(release_dir / layer / "current-manifest.json")
+        if "overlay_base" in manifest:
+            with repo_cls.open_current(release_dir / layer) as repo:
+                count = repo._connection.execute(
+                    "SELECT COUNT(*) FROM acquisitions WHERE build_id=? AND acquisition_type='omnipotent_merchant'",
+                    (repo.build_id,),
+                ).fetchone()[0]
+        else:
+            db_path = release_dir / layer / manifest["database_path"]
+            with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                count = db.execute(
+                    "SELECT COUNT(*) FROM acquisitions WHERE acquisition_type='omnipotent_merchant'"
+                ).fetchone()[0]
+        if count:
+            raise ValueError(f"{layer}: found {count} per-item omnipotent merchant routes")
+
+
 def make_three_dataset_registry(work_dir: Path, tht_release_dir: Path, *, include_images: bool = True) -> Path:
+    verify_merchant_exclusion(tht_release_dir)
     entry = read(base_registry(work_dir))["datasets"][0]
     entry.update(publication=_pub("convergence"))
     rag_manifest = read(tht_release_dir / "rag/current-manifest.json")
@@ -248,7 +276,7 @@ def run_verification(release_dir: Path, audit_dir: Path, output_path: Path) -> d
                     r = client.post(prefix + "catalog", json=payload)
                     r.raise_for_status()
                     tiers[tier] = r.json()["total"]
-                assert tiers["all"] == 4490, f"unexpected primary catalog count: {tiers['all']}"
+                assert tiers["all"] == 4479, f"unexpected primary catalog count: {tiers['all']}"
                 assert tiers["added"] > 0 and tiers["modified"] > 0 and tiers["unchanged"] > 0
                 assert tiers["changed"] == tiers["added"] + tiers["modified"]
 
@@ -333,14 +361,94 @@ def run_verification(release_dir: Path, audit_dir: Path, output_path: Path) -> d
                 v_ls = client.get(f"/v1/entries/{diff_ls['paired_entity_id']}/detail")
                 assert v_ls.status_code == 200 and v_ls.headers["x-elden-dataset"] == "eldenring"
 
-                # Verify omnipotent_merchant completely excluded from served detail DB
-                detail_manifest = read(release_dir / "detail/current-manifest.json")
-                with closing(sqlite3.connect(release_dir / "detail" / detail_manifest["database_path"])) as ddb:
-                    omni_count = ddb.execute(
-                        "SELECT COUNT(*) FROM acquisitions WHERE acquisition_type='omnipotent_merchant'"
-                    ).fetchone()[0]
-                    assert omni_count == 0
-                    acq_dist = dict(ddb.execute("SELECT acquisition_type, COUNT(*) FROM acquisitions GROUP BY acquisition_type").fetchall())
+                # 4b. Goods appearance-replacement dedup verification (11 pairs grouped, 111/183 type conflict preserved)
+                dedup_pairs = [
+                    ("100", "170", "褪色者勾指"),
+                    ("101", "171", "斗士勾指"),
+                    ("102", "172", "血指"),
+                    ("104", "174", "白秘文戒指"),
+                    ("105", "175", "蓝秘文戒指"),
+                    ("108", "178", "嘲弄者舌头"),
+                    ("109", "179", "金色小雕像"),
+                    ("110", "180", "红色小雕像"),
+                    ("112", "184", "叛律指头"),
+                    ("130", "181", "灵马哨笛"),
+                    ("150", "182", "唤勾指药"),
+                ]
+                for primary_rid, replace_rid, zh_name in dedup_pairs:
+                    cat_q = client.post(prefix + "catalog", json={"query": zh_name}).json()
+                    matched_ids = [item["id"] for item in cat_q["items"] if item["name"] == zh_name]
+                    assert matched_ids == [f"er:goods:{primary_rid}"], (
+                        f"expected single primary er:goods:{primary_rid} for {zh_name}, got {matched_ids}"
+                    )
+                    # Old replacement ID link stays 200 OK with preserved identity, sources & dataset_diff
+                    old_resp = client.get(prefix + f"entries/er:goods:{replace_rid}/detail")
+                    assert old_resp.status_code == 200, f"old replacement ID er:goods:{replace_rid} returned {old_resp.status_code}"
+                    old_body = old_resp.json()
+                    assert old_body["entry"]["entity_id"] == f"er:goods:{replace_rid}"
+                    assert old_body["entry"]["identity_id"] == f"er:identity:entry:{DATASET_ID}:goods-appearance:{primary_rid}"
+                    assert old_body["entry"]["identity_primary"] is False
+                    assert any(s["kind"] == "dataset_diff" for s in old_body["sections"]), (
+                        f"missing dataset_diff on old replacement ID er:goods:{replace_rid}"
+                    )
+                # Type-conflict pair Festering Bloody Finger (111 consumable vs 183 item) stays independent
+                cat_festering = client.post(prefix + "catalog", json={"query": "溃烂血指"}).json()
+                festering_ids = {item["id"] for item in cat_festering["items"] if item["name"] == "溃烂血指"}
+                assert festering_ids == {"er:goods:111", "er:goods:183"}, f"unexpected 溃烂血指 entries: {festering_ids}"
+                # Search first-page & cursor continuation consistency on grouped items (no duplicate 100/170 or 150/182)
+                s_p1_resp = client.post(
+                    prefix + "search",
+                    json={"query": "勾指", "entity_types": ["item"], "limit": 20, "limit_per_group": 2, "retain_results": True},
+                )
+                s_p1_resp.raise_for_status()
+                s_p1 = s_p1_resp.json()
+                remedy_pages = [s_p1]
+                next_cursor = s_p1.get("next_cursor")
+                while next_cursor and len(remedy_pages) < 5:
+                    s_next_resp = client.post(
+                        prefix + "search",
+                        json={
+                            "query": "勾指",
+                            "entity_types": ["item"],
+                            "limit": 20,
+                            "limit_per_group": 2,
+                            "cursor": next_cursor,
+                            "retain_results": True,
+                        },
+                    )
+                    s_next_resp.raise_for_status()
+                    s_next = s_next_resp.json()
+                    remedy_pages.append(s_next)
+                    next_cursor = s_next.get("next_cursor")
+                remedy_ids = [
+                    r["entity_id"]
+                    for page in remedy_pages
+                    for g in page["groups"]
+                    for r in g["results"]
+                ]
+                assert len(remedy_pages) >= 2, f"expected cursor continuation page for 勾指, got {len(remedy_pages)} page(s)"
+                assert {"er:goods:100", "er:goods:101", "er:goods:150"} <= set(remedy_ids), (
+                    f"missing grouped primary items in search pages: {remedy_ids}"
+                )
+                assert not ({"er:goods:170", "er:goods:171", "er:goods:182"} & set(remedy_ids)), (
+                    f"replacement ID leaked into search results: {remedy_ids}"
+                )
+                assert len(remedy_ids) == len(set(remedy_ids)), f"duplicate hits across search pages: {remedy_ids}"
+                d_remedy = client.get(prefix + "entries/er:goods:150/detail").json()
+                remedy_acq = next(s for s in d_remedy["sections"] if s["kind"] == "acquisition")
+                assert len(remedy_acq["data"]["records"]) == 41, (
+                    f"expected 41 acquisitions for er:goods:150, got {len(remedy_acq['data']['records'])}"
+                )
+
+                from elden_rag.storage import DetailReadOnlyRepository
+
+                with DetailReadOnlyRepository.open_current(release_dir / "detail") as d_repo:
+                    acq_dist = dict(
+                        d_repo._connection.execute(
+                            "SELECT acquisition_type, COUNT(*) FROM acquisitions WHERE build_id=? GROUP BY acquisition_type",
+                            (d_repo.build_id,),
+                        ).fetchall()
+                    )
 
                 # 5. Raw standard-mode XML spot-check (>=25 entries)
                 spot = _spot_check_against_raw_standard(client, audit_dir / "decoded/standard")
@@ -368,6 +476,12 @@ def run_verification(release_dir: Path, audit_dir: Path, output_path: Path) -> d
             "melina_reinforcement_variants": len(d_melina["reinforcement"]["variants"]),
             "longsword_image_none_no_vanilla_borrow": d_longsword["image"] is None,
         },
+        "dedup_verified": {
+            "goods_appearance_pairs_checked": len(dedup_pairs),
+            "festering_bloody_finger_kept_independent": sorted(festering_ids),
+            "remedy_acquisitions_preserved": len(remedy_acq["data"]["records"]),
+            "search_pages_unique_count": len(remedy_ids),
+        },
         "acquisitions_distribution_no_omnipotent": acq_dist,
         "spot_check_raw_standard": spot,
         "randomizer_negative_check": rand_check,
@@ -379,7 +493,7 @@ def run_verification(release_dir: Path, audit_dir: Path, output_path: Path) -> d
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release-dir", type=Path, default=Path("artifacts/rag/v031-tht/release-v1b"))
+    parser.add_argument("--release-dir", type=Path, default=Path("artifacts/rag/v031-tht/release-v1c"))
     parser.add_argument("--audit-dir", type=Path, default=Path("artifacts/rag/v031-tht/audit"))
     parser.add_argument("--output", type=Path, default=Path("artifacts/rag/v031-tht/stage5-verify/integration-report.json"))
     args = parser.parse_args()

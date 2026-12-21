@@ -271,7 +271,10 @@ def fold_candidates(
     for key, bucket in buckets.items():
         bucket.sort(key=candidate_sort_key)
         if key[:1] == ("identity",) and any(
-            str(metadata[item.entity_id].get("identity_id") or "").startswith("er:identity:entry:convergence:npc:")
+            str(metadata[item.entity_id].get("identity_id") or "").startswith((
+                "er:identity:entry:convergence:npc:",
+                "er:identity:entry:the-hollow-throne:goods-appearance:",
+            ))
             for item in bucket
         ):
             bucket.sort(key=lambda item: (not metadata[item.entity_id].get("identity_primary"), candidate_sort_key(item)))

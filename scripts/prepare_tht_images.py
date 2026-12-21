@@ -45,7 +45,9 @@ def build_tht_image_pack(
     owner = Release(game="eldenring", dataset=DATASET_ID, release=release_version)
     rel_key = release_id(owner)
 
-    with closing(sqlite3.connect(f"file:{standard_store.resolve().as_posix()}?mode=ro", uri=True)) as db:
+    from elden_rag.storage.overlay import open_standard_store_ro
+
+    with closing(open_standard_store_ro(standard_store)) as db:
         db.row_factory = sqlite3.Row
         row = db.execute("SELECT id FROM releases WHERE id=?", (rel_key,)).fetchone()
         if row is None:

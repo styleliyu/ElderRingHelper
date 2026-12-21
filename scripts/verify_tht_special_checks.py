@@ -50,6 +50,8 @@ def _check_a_configurations_and_contexts(
     db: sqlite3.Connection,
     rel: str,
     review_manifest: dict[str, Any],
+    *,
+    release_version: str = THT_RELEASE_VERSION,
 ) -> dict[str, Any]:
     context_counts = {
         str(r[0]): int(r[1])
@@ -83,7 +85,7 @@ def _check_a_configurations_and_contexts(
         rel,
         "shared",
         (Bound("damage_types", "physical", "attack_points", ">=", float(std_max["phys"]) - 0.1),),
-        version=THT_RELEASE_VERSION,
+        version=release_version,
         affinity="standard",
         level=int(std_min["level"]),
     )
@@ -92,7 +94,7 @@ def _check_a_configurations_and_contexts(
         rel,
         "shared",
         (Bound("damage_types", "physical", "attack_points", ">=", float(std_max["phys"]) - 0.1),),
-        version=THT_RELEASE_VERSION,
+        version=release_version,
         affinity="standard",
         level=int(std_max["level"]),
     )
@@ -110,7 +112,7 @@ def _check_a_configurations_and_contexts(
                 Bound("scaling", "strength", "factor", ">=", float(hvy_max["str_scale"]) - 0.01),
                 Bound("damage_types", "physical", "attack_points", ">=", float(std_max["phys"]) - 0.1),
             ),
-            version=THT_RELEASE_VERSION,
+            version=release_version,
             affinity="standard",
         )
         if pair[0] == longsword
@@ -504,7 +506,7 @@ def main() -> int:
     parser.add_argument(
         "--store",
         type=Path,
-        default=Path("artifacts/rag/v031-tht/stage3-diff-v5/stage3-diff-store.sqlite3"),
+        default=Path("artifacts/rag/v031-tht/release-v1c/standard.sqlite3"),
     )
     parser.add_argument(
         "--standard-params",
@@ -534,12 +536,25 @@ def main() -> int:
     review_path = args.store.parent / "review-manifest.json"
     review_manifest = json.loads(review_path.read_text(encoding="utf-8")) if review_path.exists() else {}
 
-    with closing(sqlite3.connect(f"file:{args.store.as_posix()}?mode=ro", uri=True)) as db:
+    from elden_rag.storage.overlay import open_standard_store_ro
+
+    with closing(open_standard_store_ro(args.store)) as db:
         db.row_factory = sqlite3.Row
+        rel_version = THT_RELEASE_VERSION
+        rel_row = db.execute("SELECT id, version FROM releases WHERE id=?", (rel,)).fetchone()
+        if rel_row is None:
+            rel_row = db.execute(
+                "SELECT id, version FROM releases WHERE dataset='the-hollow-throne' ORDER BY version DESC LIMIT 1"
+            ).fetchone()
+        if rel_row is not None:
+            rel = str(rel_row["id"])
+            rel_version = str(rel_row["version"])
         report = {
             "schema_version": 1,
             "release": rel,
-            "check_a_configurations_and_contexts": _check_a_configurations_and_contexts(db, rel, review_manifest),
+            "check_a_configurations_and_contexts": _check_a_configurations_and_contexts(
+                db, rel, review_manifest, release_version=rel_version
+            ),
             "check_b_skills_and_compatible_ashes": _check_b_skills_and_compatible_ashes(db, rel),
             "check_c_acquisitions_crafts_drops_classes": _check_c_acquisitions_crafts_drops_classes(db, rel),
             "check_d_icons_permissions_and_fallback": _check_d_icons_permissions_and_fallback(

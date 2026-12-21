@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import unicodedata
 from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Iterator
@@ -84,6 +87,7 @@ class ReadOnlyRepository:
         *,
         manifest_path: Path | str | None = None,
         public_only: bool = False,
+        mount_context: Any | None = None,
     ) -> None:
         self.database_path = Path(database_path).resolve()
         self.public_only = public_only
@@ -108,29 +112,159 @@ class ReadOnlyRepository:
                 **self._current_manifest,
                 "active_build_id": build_id,
             }
-        self._validate_selected_path()
+        local_mount_ctx: Any | None = None
+        active_mount_ctx = mount_context
+        has_ov_manifest = "overlay_base" in self._current_manifest
+        if has_ov_manifest:
+            from elden_rag.storage.overlay import OverlayBaselineError, OverlayMountContext
+
+            if active_mount_ctx is None:
+                local_mount_ctx = OverlayMountContext()
+                active_mount_ctx = local_mount_ctx
+            self._prefetch_overlay_hashes(active_mount_ctx)
+        self._overlay_mode = False
+        self._overlay_base_info: dict[str, Any] | None = None
+        self._overlay_source_defaults: dict[str, Any] | None = None
+        self._overlay_field_defaults: dict[str, dict[str, Any]] = {}
+        self._overlay_has_acq_linked: bool = False
+        self._owner_tid = threading.get_ident()
+        self._conn_tls = threading.local()
+        self._conn_lock = threading.Lock()
+        self._extra_connections: list[sqlite3.Connection] = []
+        self._closed = False
         uri = f"file:{quote(self.database_path.as_posix(), safe='/:%') }?mode=ro"
+        self._db_uri = uri
         try:
+            self._validate_selected_path(mount_context=active_mount_ctx)
             # FastAPI executes synchronous handlers in worker threads.  This
             # connection is immutable/query-only, so cross-thread reads are
             # safe and never broaden the repository's write boundary.
             self._connection = sqlite3.connect(uri, uri=True, check_same_thread=False)
             self._connection.row_factory = sqlite3.Row
+            from elden_rag.storage.overlay import (
+                OverlayBaselineError,
+                attach_overlay_runtime_db,
+                is_overlay_database,
+            )
+            has_ov_table = is_overlay_database(self._connection)
+            if has_ov_table or has_ov_manifest:
+                if not has_ov_table:
+                    raise OverlayBaselineError("manifest specifies overlay_base but database has no ov_binding")
+                schema_ver = int(getattr(self, "database_schema_version", 1))
+                self._overlay_base_info = attach_overlay_runtime_db(
+                    self._connection,
+                    manifest=self._current_manifest,
+                    manifest_root=self._manifest_root,
+                    build_id=self.build_id,
+                    schema_version=schema_ver,
+                    mount_context=active_mount_ctx,
+                )
+                self._overlay_source_defaults = self._overlay_base_info.get("source_defaults")
+                self._overlay_field_defaults = dict(self._overlay_base_info.get("field_defaults") or {})
+                self._overlay_has_acq_linked = bool(self._overlay_base_info.get("has_acq_linked", False))
+                self._overlay_mode = True
             self._connection.execute("PRAGMA query_only = ON")
             self._connection.execute("PRAGMA foreign_keys = ON")
             self._validate_database()
             from elden_rag.storage.serving_reads import ServingReads
-            self._serving_reads = ServingReads.open(self)
+            self._serving_reads = ServingReads.open(self, mount_context=active_mount_ctx)
         except RepositoryVersionError:
             self.close()
             raise
         except sqlite3.Error as exc:
             self.close()
             raise RepositoryVersionError(f"cannot open read-only database: {exc}") from exc
+        finally:
+            if local_mount_ctx is not None:
+                local_mount_ctx.close()
+
+    def _prefetch_overlay_hashes(self, mount_context: Any) -> None:
+        """Hash independent read-only overlay files in parallel on the detail critical path (zero bytes skipped)."""
+        from elden_rag.storage.overlay import OverlayBaselineError, resolve_base_path
+
+        # Only fan out on schema_version==2 (large detail DB critical path); RAG opens concurrently
+        # alongside detail in SearchService.open, so keeping max_workers=2 avoids thread oversubscription.
+        if int(getattr(self, "database_schema_version", 1)) != 2:
+            return
+        targets: list[Path] = []
+        if isinstance(self._current_manifest.get("database_sha256"), str) and self.database_path.is_file():
+            targets.append(self.database_path)
+        ov_base = self._current_manifest.get("overlay_base")
+        if isinstance(ov_base, Mapping):
+            for key in ("database_path", "baseline_manifest_path"):
+                raw = ov_base.get(key)
+                if isinstance(raw, str) and raw:
+                    resolved = resolve_base_path(raw, self._manifest_root)
+                    if resolved.is_file():
+                        targets.append(resolved)
+        sr_path = self.database_path.with_name("serving-reads.sqlite3")
+        if sr_path.is_file():
+            try:
+                sr_uri = f"file:{quote(sr_path.as_posix(), safe='/:%')}?mode=ro"
+                with closing(sqlite3.connect(sr_uri, uri=True)) as sr_db:
+                    row = sr_db.execute("SELECT payload FROM metadata").fetchone()
+                    if row is not None and row[0]:
+                        meta = json.loads(row[0])
+                        if isinstance(meta, dict) and meta.get("overlay"):
+                            sr_base = (meta.get("overlay_base") or {}).get("path")
+                            if isinstance(sr_base, str) and sr_base:
+                                resolved = resolve_base_path(sr_base, sr_path.parent)
+                                if resolved.is_file():
+                                    targets.append(resolved)
+            except (sqlite3.Error, ValueError, TypeError, OSError):
+                pass
+        unique = list(dict.fromkeys(p.resolve() for p in targets))
+        if len(unique) < 2:
+            return
+        # Schedule largest file first so the 2 workers balance (base_detail vs mod_detail + base_serving_reads)
+        unique.sort(key=lambda p: p.stat().st_size, reverse=True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(mount_context.verified_file_sha256, p) for p in unique]
+            for fut in futures:
+                try:
+                    fut.result()
+                except OverlayBaselineError:
+                    raise
+                except OSError:
+                    pass
+
+    def _ro_conn(self) -> sqlite3.Connection:
+        """Return a thread-local read-only SQLite connection in overlay mode to avoid C-mutex contention."""
+        if not self._overlay_mode or threading.get_ident() == self._owner_tid:
+            return self._connection
+        conn = getattr(self._conn_tls, "conn", None)
+        if conn is not None:
+            return conn
+        with self._conn_lock:
+            if self._closed:
+                return self._connection
+            conn = sqlite3.connect(self._db_uri, uri=True, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            try:
+                base_info = self._overlay_base_info or {}
+                base_uri = base_info.get("base_uri")
+                views_sql = base_info.get("views_sql")
+                if base_uri:
+                    conn.execute("ATTACH DATABASE ? AS base", (base_uri,))
+                if views_sql:
+                    conn.executescript(views_sql)
+                conn.execute("PRAGMA query_only = ON")
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("PRAGMA cache_size = -2000")
+            except Exception:
+                conn.close()
+                raise
+            self._conn_tls.conn = conn
+            self._extra_connections.append(conn)
+            return conn
 
     @classmethod
     def open_current(
-        cls, output_root: Path | str, *, public_only: bool = False
+        cls,
+        output_root: Path | str,
+        *,
+        public_only: bool = False,
+        mount_context: Any | None = None,
     ) -> "ReadOnlyRepository":
         root = Path(output_root).resolve()
         manifest = _read_json(root / "current-manifest.json")
@@ -144,6 +278,7 @@ class ReadOnlyRepository:
             database_path,
             manifest_path=root / "current-manifest.json",
             public_only=public_only,
+            mount_context=mount_context,
         )
 
     @classmethod
@@ -177,8 +312,25 @@ class ReadOnlyRepository:
     def close(self) -> None:
         projection = getattr(self, '_serving_reads', None)
         if projection is not None:
-            projection.db.close()
+            if hasattr(projection, 'close'):
+                projection.close()
+            else:
+                projection.db.close()
             self._serving_reads = None
+        conn_lock = getattr(self, "_conn_lock", None)
+        extra_conns = getattr(self, "_extra_connections", None)
+        if conn_lock is not None and extra_conns is not None:
+            with conn_lock:
+                self._closed = True
+                for extra in extra_conns:
+                    try:
+                        extra.close()
+                    except Exception:
+                        pass
+                extra_conns.clear()
+        conn_tls = getattr(self, "_conn_tls", None)
+        if conn_tls is not None and hasattr(conn_tls, "conn"):
+            conn_tls.conn = None
         connection = getattr(self, "_connection", None)
         if connection is not None:
             connection.close()
@@ -191,6 +343,8 @@ class ReadOnlyRepository:
         self.close()
 
     def get_entity(self, entity_id: str) -> dict[str, Any] | None:
+        if getattr(self, "_overlay_mode", False):
+            return self._overlay_get_entities_many((str(entity_id),)).get(str(entity_id))
         value = self._one("entities", "entity_id = ?", (entity_id,))
         return self._redact_entity(value)
 
@@ -206,10 +360,298 @@ class ReadOnlyRepository:
         )
         return tuple(self._decode_row('acquisitions', row) for row in rows)
 
+    @cached_property
+    def _overlay_alias_removed_set(self) -> frozenset[tuple[str, str, str]]:
+        """Cache immutable ov_alias_removed rows (~661 rows) to avoid correlated NOT EXISTS subqueries."""
+        if not getattr(self, "_overlay_mode", False):
+            return frozenset()
+        rows = self._ro_conn().execute(
+            "SELECT entity_id, alias_type, normalized_alias FROM main.ov_alias_removed"
+        ).fetchall()
+        return frozenset((str(r[0]), str(r[1]), str(r[2])) for r in rows)
+
+    def _overlay_get_entity_headers_many(self, ids: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+        """Lightweight 6-column entity header point-lookup for alias mention resolution.
+
+        Skips reading `description`, `ov_source_pool`, `source_refs_json`, and description recipes.
+        """
+        if not ids:
+            return {}
+        if self.public_only:
+            full = self._overlay_get_entities_many(ids)
+            return {
+                eid: {
+                    "entity_id": eid,
+                    "identity_id": ent.get("identity_id"),
+                    "form_id": ent.get("form_id"),
+                    "identity_primary": bool(ent.get("identity_primary")),
+                    "name_zh": ent.get("name_zh"),
+                    "name_en": ent.get("name_en"),
+                }
+                for eid, ent in full.items()
+            }
+        base_bid = str((self._overlay_base_info or {}).get("build_id") or "")
+        field_defaults = getattr(self, "_overlay_field_defaults", None) or {}
+        conn = self._ro_conn()
+        header_fields = ("identity_id", "form_id", "identity_primary", "name_zh", "name_en")
+        header_defaults = [
+            (col, rule.get("rule_kind"), rule.get("value"))
+            for col in header_fields
+            if (rule := field_defaults.get(col)) is not None and rule.get("rule_kind") in ("clear", "const")
+        ]
+        result: dict[str, dict[str, Any]] = {}
+        for batch in self._batches(ids):
+            ph = ",".join("?" for _ in batch)
+            members = conn.execute(
+                f"SELECT entity_id, base_entity_id, storage_mode "
+                f"FROM main.ov_members WHERE entity_id IN ({ph}) AND storage_mode != 'tombstone'",
+                batch,
+            ).fetchall()
+            if not members:
+                continue
+            local_ids = [str(m[0]) for m in members if m[2] in ("local_full", "standalone_unverified")]
+            base_needed = [str(m[1]) for m in members if m[2] in ("inherited_full", "field_override") and m[1]]
+            patch_ids = [str(m[0]) for m in members if m[2] == "field_override"]
+
+            local_rows: dict[str, sqlite3.Row] = {}
+            if local_ids:
+                lph = ",".join("?" for _ in local_ids)
+                for r in conn.execute(
+                    f"SELECT entity_id, identity_id, form_id, identity_primary, name_zh, name_en "
+                    f"FROM main.ov_entity_local WHERE entity_id IN ({lph})",
+                    local_ids,
+                ):
+                    local_rows[str(r[0])] = r
+
+            base_rows: dict[str, sqlite3.Row] = {}
+            if base_needed:
+                bph = ",".join("?" for _ in base_needed)
+                for r in conn.execute(
+                    f"SELECT entity_id, identity_id, form_id, identity_primary, name_zh, name_en "
+                    f"FROM base.entities WHERE build_id = ? AND entity_id IN ({bph})",
+                    (base_bid, *base_needed),
+                ):
+                    base_rows[str(r[0])] = r
+
+            patch_rows: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+            if patch_ids:
+                pph = ",".join("?" for _ in patch_ids)
+                for r in conn.execute(
+                    f"SELECT entity_id, patch_json, cleared_fields_json "
+                    f"FROM main.ov_entity_patches WHERE entity_id IN ({pph})",
+                    patch_ids,
+                ):
+                    patch_rows[str(r[0])] = (json.loads(r[1]), json.loads(r[2]))
+
+            for m in members:
+                eid = str(m[0])
+                smode = str(m[2])
+                if smode in ("local_full", "standalone_unverified"):
+                    lr = local_rows.get(eid)
+                    if lr is None:
+                        continue
+                    result[eid] = {
+                        "entity_id": eid,
+                        "identity_id": lr[1],
+                        "form_id": lr[2],
+                        "identity_primary": bool(lr[3]),
+                        "name_zh": lr[4],
+                        "name_en": lr[5],
+                    }
+                else:
+                    br = base_rows.get(str(m[1]))
+                    if br is None:
+                        continue
+                    ent: dict[str, Any] = {
+                        "entity_id": eid,
+                        "identity_id": br[1],
+                        "form_id": br[2],
+                        "identity_primary": br[3],
+                        "name_zh": br[4],
+                        "name_en": br[5],
+                    }
+                    if header_defaults:
+                        for fcol, rk, fval in header_defaults:
+                            ent[fcol] = None if rk == "clear" else fval
+                    if smode == "field_override" and eid in patch_rows:
+                        pmap, cmap = patch_rows[eid]
+                        for col in header_fields:
+                            if col in cmap:
+                                ent[col] = None
+                            elif col in pmap:
+                                ent[col] = pmap[col]
+                    ent["identity_primary"] = bool(ent["identity_primary"])
+                    result[eid] = ent
+        return result
+
+    def _overlay_get_entities_many(self, ids: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+        """Primary-key point-lookup over ov_members + base.entities + ov_entity_patches + ov_entity_local.
+
+        Avoids SQLite materializing the 3-branch UNION ALL `entities` TEMP VIEW on small point/batch lookups.
+        """
+        if not ids:
+            return {}
+        from elden_rag.storage.overlay import (
+            ENTITY_OVERLAY_FIELDS,
+            decode_verbatim_description_recipe,
+            expand_source_refs_list,
+        )
+
+        overlay_field_set = frozenset(ENTITY_OVERLAY_FIELDS)
+        base_bid = str((self._overlay_base_info or {}).get("build_id") or "")
+        ov_defaults = self._overlay_source_defaults
+        field_defaults = getattr(self, "_overlay_field_defaults", None) or {}
+        conn = self._ro_conn()
+        result: dict[str, dict[str, Any]] = {}
+
+        for batch in self._batches(ids):
+            ph = ",".join("?" for _ in batch)
+            members = conn.execute(
+                f"SELECT entity_id, base_entity_id, storage_mode, source_ref_id "
+                f"FROM main.ov_members WHERE entity_id IN ({ph}) AND storage_mode != 'tombstone'",
+                batch,
+            ).fetchall()
+            if not members:
+                continue
+
+            ref_ids = sorted({int(m[3]) for m in members if m[3] is not None})
+            src_by_ref: dict[int, list[Any]] = {}
+            if ref_ids:
+                rph = ",".join("?" for _ in ref_ids)
+                for sr in conn.execute(
+                    f"SELECT ref_id, payload_json FROM main.ov_source_pool WHERE ref_id IN ({rph})",
+                    ref_ids,
+                ):
+                    parsed = json.loads(sr[1])
+                    if ov_defaults is not None and isinstance(parsed, list) and parsed and isinstance(parsed[0], dict) and "i" in parsed[0]:
+                        parsed = expand_source_refs_list(parsed, ov_defaults)
+                    src_by_ref[int(sr[0])] = parsed
+
+            local_ids = [str(m[0]) for m in members if m[2] in ("local_full", "standalone_unverified")]
+            base_needed = [str(m[1]) for m in members if m[2] in ("inherited_full", "field_override") and m[1]]
+            patch_ids = [str(m[0]) for m in members if m[2] == "field_override"]
+
+            entity_cols = (
+                "entity_id, game_id, entity_type, subcategory, name_zh, name_en, "
+                "name_zh_normalized, name_en_normalized, identity_id, form_id, "
+                "identity_primary, is_dlc, description, verification_status, source_refs_json"
+            )
+            local_rows: dict[str, sqlite3.Row] = {}
+            if local_ids:
+                lph = ",".join("?" for _ in local_ids)
+                for r in conn.execute(f"SELECT {entity_cols} FROM main.ov_entity_local WHERE entity_id IN ({lph})", local_ids):
+                    local_rows[str(r[0])] = r
+
+            base_rows: dict[str, sqlite3.Row] = {}
+            if base_needed:
+                bph = ",".join("?" for _ in base_needed)
+                for r in conn.execute(
+                    f"SELECT {entity_cols} FROM base.entities WHERE build_id = ? AND entity_id IN ({bph})",
+                    (base_bid, *base_needed),
+                ):
+                    base_rows[str(r[0])] = r
+
+            patch_rows: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+            if patch_ids:
+                pph = ",".join("?" for _ in patch_ids)
+                for r in conn.execute(
+                    f"SELECT entity_id, patch_json, cleared_fields_json FROM main.ov_entity_patches WHERE entity_id IN ({pph})",
+                    patch_ids,
+                ):
+                    patch_rows[str(r[0])] = (json.loads(r[1]), json.loads(r[2]))
+
+            for m in members:
+                eid = str(m[0])
+                smode = str(m[2])
+                sref_id = m[3]
+                if smode in ("local_full", "standalone_unverified"):
+                    lr = local_rows.get(eid)
+                    if lr is None:
+                        continue
+                    ent: dict[str, Any] = {
+                        "entity_id": eid,
+                        "build_id": self.build_id,
+                        "game_id": lr[1],
+                        "entity_type": lr[2],
+                        "subcategory": lr[3],
+                        "name_zh": lr[4],
+                        "name_en": lr[5],
+                        "name_zh_normalized": lr[6],
+                        "name_en_normalized": lr[7],
+                        "identity_id": lr[8],
+                        "form_id": lr[9],
+                        "identity_primary": lr[10],
+                        "is_dlc": lr[11],
+                        "description": lr[12],
+                        "verification_status": lr[13],
+                        "source_refs": src_by_ref[int(sref_id)] if sref_id is not None and int(sref_id) in src_by_ref else json.loads(lr[14]),
+                    }
+                else:
+                    beid = str(m[1])
+                    br = base_rows.get(beid)
+                    if br is None:
+                        continue
+                    ent = {
+                        "entity_id": eid,
+                        "build_id": self.build_id,
+                        "game_id": br[1],
+                        "entity_type": br[2],
+                        "subcategory": br[3],
+                        "name_zh": br[4],
+                        "name_en": br[5],
+                        "name_zh_normalized": br[6],
+                        "name_en_normalized": br[7],
+                        "identity_id": br[8],
+                        "form_id": br[9],
+                        "identity_primary": br[10],
+                        "is_dlc": br[11],
+                        "description": br[12],
+                        "verification_status": br[13],
+                        "source_refs": src_by_ref[int(sref_id)] if sref_id is not None and int(sref_id) in src_by_ref else json.loads(br[14]),
+                    }
+                    # Apply dataset-level field defaults (before per-entity sparse patches)
+                    if field_defaults:
+                        for fcol, frule in field_defaults.items():
+                            rk = frule.get("rule_kind")
+                            if rk == "clear":
+                                ent[fcol] = None
+                            elif rk == "const":
+                                ent[fcol] = frule.get("value")
+                    if smode == "field_override" and eid in patch_rows:
+                        pmap, cmap = patch_rows[eid]
+                        for col, pval in pmap.items():
+                            if col in overlay_field_set and col not in cmap:
+                                if col == "description" and isinstance(pval, dict) and "_ref" in pval:
+                                    ent[col] = decode_verbatim_description_recipe(br[12], pval)
+                                else:
+                                    ent[col] = pval
+                        for col in cmap:
+                            if col in overlay_field_set:
+                                ent[col] = None
+                    # Derived field rule (runs after name_zh override, unless name_zh_normalized was explicitly patched/cleared)
+                    zh_norm_rule = field_defaults.get("name_zh_normalized")
+                    if zh_norm_rule and zh_norm_rule.get("rule_kind") == "derive_zh_norm":
+                        explicit_norm = (
+                            smode == "field_override"
+                            and eid in patch_rows
+                            and ("name_zh_normalized" in patch_rows[eid][0] or "name_zh_normalized" in patch_rows[eid][1])
+                        )
+                        if not explicit_norm:
+                            eff_zh = ent.get("name_zh")
+                            ent["name_zh_normalized"] = (
+                                None if eff_zh is None else str(eff_zh).strip().lower()
+                            )
+                redacted = self._redact_entity(ent)
+                if redacted is not None:
+                    result[eid] = redacted
+        return {eid: result[eid] for eid in ids if eid in result}
+
     def get_entities_many(self, entity_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         """Resolve a bounded set of entities with one query per SQL batch."""
 
         ids = self._normalise_id_batch(entity_ids)
+        if getattr(self, "_overlay_mode", False):
+            return self._overlay_get_entities_many(ids)
         result: dict[str, dict[str, Any]] = {}
         for batch in self._batches(ids):
             placeholders = ",".join("?" for _ in batch)
@@ -395,6 +837,62 @@ class ReadOnlyRepository:
         self._validate_limit(limit)
         normalized = " ".join(unicodedata.normalize("NFKC", alias).casefold().split())
         scope_sql, scope_parameters = self._entity_scope_sql(entity_types, content_scope, allowed_entity_ids)
+        if getattr(self, "_overlay_mode", False):
+            # Two-step index lookup avoids SQLite materializing `aliases JOIN entities` UNION ALL views.
+            conn = self._ro_conn()
+            base_bid = str((self._overlay_base_info or {}).get("build_id") or "")
+            removed_aliases = self._overlay_alias_removed_set
+            alias_rows: list[tuple[str, str, str, str]] = []
+            for r in conn.execute(
+                "SELECT m.entity_id, a.alias, a.alias_type, a.alias_id "
+                "FROM base.aliases AS a "
+                "JOIN main.ov_members AS m ON m.base_entity_id = a.entity_id "
+                " AND m.storage_mode IN ('inherited_full', 'field_override') "
+                "WHERE a.build_id = ? AND a.normalized_alias = ?",
+                (base_bid, normalized),
+            ):
+                eid_s, a_val_s, a_type_s, aid_s = str(r[0]), str(r[1]), str(r[2]), str(r[3])
+                if removed_aliases and (eid_s, a_type_s, normalized) in removed_aliases:
+                    continue
+                if allowed_entity_ids is not None and eid_s not in allowed_entity_ids:
+                    continue
+                alias_rows.append((eid_s, a_val_s, a_type_s, aid_s))
+            for r in conn.execute(
+                "SELECT entity_id, alias, alias_type, alias_id "
+                "FROM main.ov_alias_local WHERE normalized_alias = ?",
+                (normalized,),
+            ):
+                eid_s = str(r[0])
+                if allowed_entity_ids is not None and eid_s not in allowed_entity_ids:
+                    continue
+                alias_rows.append((eid_s, str(r[1]), str(r[2]), str(r[3])))
+            if not alias_rows:
+                return ()
+            alias_rows.sort(key=lambda x: (x[2], x[0], x[3]))
+            if not entity_types and content_scope == "all" and not self.public_only:
+                alias_rows = alias_rows[:limit]
+            ent_map = self._overlay_get_entities_many(tuple(dict.fromkeys(x[0] for x in alias_rows)))
+            type_set = set(entity_types) if entity_types else None
+            out: list[dict[str, Any]] = []
+            for eid, a_val, a_type, _aid in alias_rows:
+                ent = ent_map.get(eid)
+                if ent is None:
+                    continue
+                if type_set is not None and ent.get("entity_type") not in type_set:
+                    continue
+                if content_scope == "base" and ent.get("is_dlc") != 0:
+                    continue
+                if content_scope == "dlc" and ent.get("is_dlc") != 1:
+                    continue
+                out.append({
+                    "entity_id": eid,
+                    "alias": a_val,
+                    "alias_type": a_type,
+                    "entity": ent,
+                })
+                if len(out) >= limit:
+                    break
+            return tuple(out)
         rows = self._connection.execute(
             f"""
             SELECT a.entity_id AS matched_entity_id,
@@ -471,9 +969,10 @@ class ReadOnlyRepository:
 
     @cached_property
     def _name_contains_rows(self) -> tuple[tuple[Any, ...], ...]:
+        table_expr = "entities" if getattr(self, "_overlay_mode", False) else "entities NOT INDEXED"
         rows = self._connection.execute(
-            "SELECT entity_id, name_zh_normalized, name_en_normalized, entity_type, is_dlc "
-            "FROM entities NOT INDEXED WHERE build_id=? AND (?=0 OR subcategory NOT IN ('arrow', 'bolt'))",
+            f"SELECT entity_id, name_zh_normalized, name_en_normalized, entity_type, is_dlc "
+            f"FROM {table_expr} WHERE build_id=? AND (?=0 OR subcategory NOT IN ('arrow', 'bolt'))",
             (self.build_id, int(self.public_only)),
         )
         return tuple((row[0], str(row[1] or "").replace(" ", ""),
@@ -493,9 +992,73 @@ class ReadOnlyRepository:
         )
         if not normalized:
             return ()
+        if getattr(self, "_overlay_mode", False) and not self.public_only:
+            keys, meta = self._overlay_alias_mention_index
+            hit_indices = [idx for compact, idx in keys if compact in normalized]
+            if not hit_indices:
+                return ()
+            raw_hits = [meta[idx] for idx in hit_indices]
+            raw_hits.sort(key=lambda x: (-len(x[3].replace(" ", "")), x[3], x[2], x[0], x[4]))
+            top_hits = raw_hits[:limit]
+            ent_map = self._overlay_get_entity_headers_many(tuple(dict.fromkeys(x[0] for x in top_hits)))
+            out_mentions: list[dict[str, Any]] = []
+            for eid, a_val, a_type, _norm, _aid in top_hits:
+                ent = ent_map.get(eid)
+                if ent is None:
+                    continue
+                out_mentions.append({
+                    "entity_id": eid,
+                    "alias": a_val,
+                    "alias_type": a_type,
+                    "entity": ent,
+                })
+            return tuple(out_mentions)
         alias_ids = tuple(alias_id for compact, alias_id in self._alias_mention_keys if compact in normalized)
         if not alias_ids:
             return ()
+        if getattr(self, "_overlay_mode", False):
+            # Two-step index lookup avoids joining two UNION ALL TEMP VIEWs.
+            conn = self._ro_conn()
+            base_bid = str((self._overlay_base_info or {}).get("build_id") or "")
+            removed_aliases = self._overlay_alias_removed_set
+            raw_hits = []
+            for batch in self._batches(alias_ids):
+                ph = ",".join("?" for _ in batch)
+                for r in conn.execute(
+                    f"SELECT m.entity_id, a.alias, a.alias_type, a.normalized_alias, a.alias_id "
+                    f"FROM base.aliases AS a "
+                    f"JOIN main.ov_members AS m ON m.base_entity_id = a.entity_id "
+                    f" AND m.storage_mode IN ('inherited_full', 'field_override') "
+                    f"WHERE a.build_id = ? AND a.alias_id IN ({ph})",
+                    (base_bid, *batch),
+                ):
+                    eid_s, a_val_s, a_type_s, norm_s, aid_s = str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4])
+                    if removed_aliases and (eid_s, a_type_s, norm_s) in removed_aliases:
+                        continue
+                    raw_hits.append((eid_s, a_val_s, a_type_s, norm_s, aid_s))
+                for r in conn.execute(
+                    f"SELECT entity_id, alias, alias_type, normalized_alias, alias_id "
+                    f"FROM main.ov_alias_local WHERE alias_id IN ({ph})",
+                    batch,
+                ):
+                    raw_hits.append((str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4])))
+            if not raw_hits:
+                return ()
+            raw_hits.sort(key=lambda x: (-len(x[3].replace(" ", "")), x[3], x[2], x[0], x[4]))
+            top_hits = raw_hits[:limit]
+            ent_map = self._overlay_get_entity_headers_many(tuple(dict.fromkeys(x[0] for x in top_hits)))
+            out_mentions = []
+            for eid, a_val, a_type, _norm, _aid in top_hits:
+                ent = ent_map.get(eid)
+                if ent is None:
+                    continue
+                out_mentions.append({
+                    "entity_id": eid,
+                    "alias": a_val,
+                    "alias_type": a_type,
+                    "entity": ent,
+                })
+            return tuple(out_mentions)
         # A file holds one build. Hint that the small alias-ID set is the selective predicate.
         rows = self._connection.execute(
             """
@@ -540,9 +1103,49 @@ class ReadOnlyRepository:
         )
 
     @cached_property
+    def _overlay_alias_mention_index(
+        self,
+    ) -> tuple[tuple[tuple[str, int], ...], tuple[tuple[str, str, str, str, str], ...]]:
+        """Compact 2-tuple scan keys + parallel metadata table for zero-SQL alias mention matching."""
+        conn = self._ro_conn()
+        base_bid = str((self._overlay_base_info or {}).get("build_id") or "")
+        removed_aliases = self._overlay_alias_removed_set
+        keys: list[tuple[str, int]] = []
+        meta: list[tuple[str, str, str, str, str]] = []
+        idx = 0
+        for r in conn.execute(
+            "SELECT m.entity_id, a.alias, a.alias_type, a.normalized_alias, a.alias_id "
+            "FROM main.ov_members AS m "
+            "JOIN base.aliases AS a ON a.build_id = ? AND a.entity_id = m.base_entity_id "
+            "WHERE m.storage_mode IN ('inherited_full', 'field_override')",
+            (base_bid,),
+        ):
+            norm_s = str(r[3])
+            compact = norm_s.replace(" ", "")
+            if len(compact) < 2:
+                continue
+            eid_s, a_val_s, a_type_s, aid_s = str(r[0]), str(r[1]), str(r[2]), str(r[4])
+            if removed_aliases and (eid_s, a_type_s, norm_s) in removed_aliases:
+                continue
+            keys.append((compact, idx))
+            meta.append((eid_s, a_val_s, a_type_s, norm_s, aid_s))
+            idx += 1
+        for r in conn.execute(
+            "SELECT entity_id, alias, alias_type, normalized_alias, alias_id FROM main.ov_alias_local"
+        ):
+            norm_s = str(r[3])
+            compact = norm_s.replace(" ", "")
+            if len(compact) < 2:
+                continue
+            keys.append((compact, idx))
+            meta.append((str(r[0]), str(r[1]), str(r[2]), norm_s, str(r[4])))
+            idx += 1
+        return tuple(keys), tuple(meta)
+
+    @cached_property
     def _alias_mention_keys(self) -> tuple[tuple[str, str], ...]:
         # Read all keys sequentially, preserving the stable order used by iter_alias_records.
-        source = "aliases AS a NOT INDEXED"
+        source = "aliases AS a" if getattr(self, "_overlay_mode", False) else "aliases AS a NOT INDEXED"
         scope = ""
         if self.public_only:
             source += " JOIN entities AS e ON e.entity_id = a.entity_id AND e.build_id = a.build_id"
@@ -581,6 +1184,48 @@ class ReadOnlyRepository:
     def find_entities_by_name(self, name: str, *, limit: int = 50) -> tuple[dict[str, Any], ...]:
         self._validate_limit(limit)
         normalized = " ".join(unicodedata.normalize("NFKC", name).casefold().split())
+        raw_norm = " ".join(name.strip().split()).lower()
+        match_norms = {normalized, raw_norm}
+        if getattr(self, "_overlay_mode", False):
+            # Use indexed alias lookup + primary-key point lookup instead of scanning 3-way `entities` view.
+            hits = self.find_alias_matches(normalized, limit=limit * 4)
+            if raw_norm != normalized:
+                hits = (*hits, *self.find_alias_matches(raw_norm, limit=limit * 4))
+            seen_ids: list[str] = []
+            seen_set: set[str] = set()
+            ent_map: dict[str, dict[str, Any]] = {}
+            for h in hits:
+                ent = h["entity"]
+                eid = str(ent["entity_id"])
+                ent_map[eid] = ent
+                if eid in seen_set:
+                    continue
+                if ent.get("name_zh_normalized") in match_norms or ent.get("name_en_normalized") in match_norms:
+                    seen_set.add(eid)
+                    seen_ids.append(eid)
+            if not seen_ids:
+                # Fallback for entities without alias rows or fullwidth/halfwidth differences
+                ph = ",".join("?" for _ in match_norms)
+                m_tuple = tuple(sorted(match_norms))
+                rows = self._connection.execute(
+                    f"""
+                    SELECT * FROM entities
+                    WHERE build_id = ? AND (name_zh_normalized IN ({ph}) OR name_en_normalized IN ({ph}))
+                    ORDER BY entity_id
+                    LIMIT ?
+                    """,
+                    (self.build_id, *m_tuple, *m_tuple, limit),
+                ).fetchall()
+                for row in rows:
+                    value = self._redact_entity(self._decode_row("entities", row))
+                    if value is not None:
+                        eid = str(value["entity_id"])
+                        ent_map[eid] = value
+                        if eid not in seen_set:
+                            seen_set.add(eid)
+                            seen_ids.append(eid)
+            seen_ids.sort()
+            return tuple(ent_map[eid] for eid in seen_ids[:limit] if eid in ent_map)
         rows = self._connection.execute(
             """
             SELECT * FROM entities
@@ -691,8 +1336,7 @@ class ReadOnlyRepository:
             FROM entities
             WHERE build_id = ?
               AND (? = 0 OR subcategory NOT IN ('arrow', 'bolt'))
-            ORDER BY rowid
-            """,
+            ORDER BY """ + ("entity_id" if getattr(self, "_overlay_mode", False) else "rowid"),
             (self.build_id, int(self.public_only)),
         )
         name_rows = []
@@ -710,23 +1354,30 @@ class ReadOnlyRepository:
         if self.public_only:
             yield from self.iter_entities()
             return
+        is_ov = getattr(self, "_overlay_mode", False)
+        if is_ov:
+            from elden_rag.storage.overlay import decode_overlay_description
         for row in self._connection.execute(
             "SELECT entity_id, entity_type, subcategory, name_zh, name_en, "
             "identity_id, identity_primary, is_dlc, description FROM entities WHERE build_id=? ORDER BY entity_id",
             (self.build_id,),
         ):
-            yield dict(row)
+            val = dict(row)
+            if is_ov and val.get("description") is not None:
+                val["description"] = decode_overlay_description(val["description"])
+            yield val
 
     def iter_retrieval_facts(self) -> Iterator[dict[str, Any]]:
         """Yield only fact columns consumed by StructuredRetriever."""
 
+        order_col = "fact_id" if getattr(self, "_overlay_mode", False) else "rowid"
         rows = self._connection.execute(
-            """
+            f"""
             SELECT fact_id, entity_id, fact_type, theme, subtype, relation,
                    basis, evidence, include_in_build
             FROM facts
             WHERE build_id = ?
-            ORDER BY rowid
+            ORDER BY {order_col}
             """,
             (self.build_id,),
         )
@@ -736,15 +1387,16 @@ class ReadOnlyRepository:
     def iter_retrieval_acquisitions(self) -> Iterator[dict[str, Any]]:
         """Yield only acquisition columns consumed by StructuredRetriever."""
 
+        order_col = "acquisition_id" if getattr(self, "_overlay_mode", False) else "rowid"
         rows = self._connection.execute(
-            """
+            f"""
             SELECT acquisition_id, entity_id, region, location,
                    acquisition_type, source_entity_id, earliest_stage,
                    is_repeatable, local_param_row_id, source_flag_id,
                    source_record_id, verification_status
             FROM acquisitions
             WHERE build_id = ?
-            ORDER BY rowid
+            ORDER BY {order_col}
             """,
             (self.build_id,),
         )
@@ -754,15 +1406,16 @@ class ReadOnlyRepository:
     def iter_retrieval_stats(self) -> Iterator[dict[str, Any]]:
         """Yield numeric fields without decoding unused structured payloads."""
 
+        order_col = "stat_id" if getattr(self, "_overlay_mode", False) else "rowid"
         rows = self._connection.execute(
-            """
+            f"""
             SELECT stat_id, entity_id, game_version, context,
                    damage_types_json, requirements_json, weight, fp_cost, stamina_cost,
                    status_buildup_json,
                    upgrade_level, affinity
             FROM stats
             WHERE build_id = ?
-            ORDER BY rowid
+            ORDER BY {order_col}
             """,
             (self.build_id,),
         )
@@ -920,6 +1573,9 @@ class ReadOnlyRepository:
     @staticmethod
     def _decode_skill_relation_row(row: sqlite3.Row) -> dict[str, Any]:
         value = dict(row)
+        if isinstance(value.get("description"), str) and value["description"].startswith('{"_ov_desc":1,'):
+            from elden_rag.storage.overlay import decode_overlay_description
+            value["description"] = decode_overlay_description(value["description"])
         value["source_refs"] = json.loads(value.pop("source_refs_json"))
         value["gem_entity_ids"] = json.loads(value.pop("gem_entity_ids_json", "[]"))
         value["entity_source_refs"] = json.loads(value.pop("entity_source_refs_json"))
@@ -946,8 +1602,14 @@ class ReadOnlyRepository:
         return value
 
     def _table_exists(self, table: str) -> bool:
+        if getattr(self, "_overlay_mode", False):
+            if self._connection.execute(
+                "SELECT 1 FROM sqlite_temp_master WHERE type IN ('table', 'view') AND name = ?",
+                (table,),
+            ).fetchone() is not None:
+                return True
         return self._connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?",
             (table,),
         ).fetchone() is not None
 
@@ -997,6 +1659,15 @@ class ReadOnlyRepository:
             clauses.append(f"e.entity_id IN ({','.join('?' for _ in entity_ids)})")
             parameters.extend(entity_ids)
         parameters.append(limit)
+        if getattr(self, "_overlay_mode", False):
+            return self._search_overlay_chunks_fts(
+                match_query,
+                limit=limit,
+                entity_types=entity_types,
+                content_scope=content_scope,
+                entity_ids=entity_ids,
+                allowed_entity_ids=allowed_entity_ids,
+            )
         projection = getattr(self, '_serving_reads', None)
         projected = projection is not None and projection.kind == 'rag'
         if projected:
@@ -1039,6 +1710,175 @@ class ReadOnlyRepository:
             values["bm25_score"] = float(row["bm25_score"])
             result.append(values)
         return tuple(result)
+
+    def _search_overlay_chunks_fts(
+        self,
+        match_query: str,
+        *,
+        limit: int,
+        entity_types: tuple[str, ...],
+        content_scope: str,
+        entity_ids: tuple[str, ...],
+        allowed_entity_ids: frozenset[str] | None,
+    ) -> tuple[dict[str, Any], ...]:
+        """Dual-channel FTS5 over inherited baseline chunks + local delta chunks.
+
+        Stale, overridden, and tombstoned baseline chunks are excluded via the
+        ``ov_chunks_inherited`` allowlist BEFORE Top-K truncation, and entity scope
+        metadata is hydrated via primary-key point lookups (never joining the 3-way
+        `entities` UNION ALL view).
+        """
+        base_bid = str((self._overlay_base_info or {}).get("build_id") or "")
+        conn = self._ro_conn()
+        has_inh_chunks = getattr(self, "_overlay_has_inherited_chunks", None)
+        if has_inh_chunks is None:
+            has_inh_chunks = (
+                conn.execute("SELECT 1 FROM main.ov_chunks_inherited LIMIT 1").fetchone()
+                is not None
+            )
+            self._overlay_has_inherited_chunks = has_inh_chunks
+
+        has_scope_filter = bool(entity_types or content_scope != "all" or allowed_entity_ids is not None or entity_ids)
+        fetch_limit = max(limit * 16, 400) if has_scope_filter else limit
+        eid_filter_set: frozenset[str] | None = None
+        if entity_ids and allowed_entity_ids is not None:
+            eid_filter_set = frozenset(entity_ids) & allowed_entity_ids
+        elif entity_ids:
+            eid_filter_set = frozenset(entity_ids)
+        elif allowed_entity_ids is not None:
+            eid_filter_set = allowed_entity_ids
+
+        base_rows: list[sqlite3.Row] = []
+        local_rows: list[sqlite3.Row] = []
+        try:
+            if has_inh_chunks:
+                base_rows = conn.execute(
+                    """
+                    SELECT ic.chunk_id AS chunk_id,
+                           ? AS build_id,
+                           ic.evidence_id AS evidence_id,
+                           bc.content_type,
+                           COALESCE(ic.category_override, bc.category) AS category,
+                           bc.subcategory,
+                           bc.title,
+                           bc.text,
+                           bc.language,
+                           COALESCE(ic.document_ids_json, bc.document_ids_json) AS document_ids_json,
+                           COALESCE(ic.document_spans_json, bc.document_spans_json) AS document_spans_json,
+                           bc.overlap_document_ids_json,
+                           bc.sequence_index,
+                           bc.sequence_count,
+                           bc.scene_id,
+                           bc.speaker,
+                           COALESCE(ic.entity_ids_json, bc.entity_ids_json) AS entity_ids_json,
+                           bc.evidence_kind,
+                           bc.evidence_strength,
+                           COALESCE(sp.payload_json, ic.sources_json) AS sources_json,
+                           COALESCE(ic.game_version_override, bc.game_version) AS game_version,
+                           COALESCE(ic.data_version_override, bc.data_version) AS data_version,
+                           bc.rule_version,
+                           bc.content_hash,
+                           CASE WHEN ic.has_is_dlc_override = 1 THEN ic.is_dlc_override ELSE bc.is_dlc END AS is_dlc,
+                           bc.publicly_releasable,
+                           ic.entity_id AS matched_entity_id,
+                           ce.method AS matched_link_method,
+                           ce.matched_value AS matched_value,
+                           bm25(chunks_fts) AS bm25_score
+                    FROM base.chunks_fts
+                    JOIN base.chunks AS bc ON bc.rowid = base.chunks_fts.rowid AND bc.build_id = ?
+                    JOIN main.ov_chunks_inherited AS ic ON ic.base_chunk_id = bc.chunk_id
+                    LEFT JOIN main.ov_source_pool AS sp ON sp.ref_id = ic.source_ref_id
+                    LEFT JOIN base.chunk_entities AS ce ON ce.build_id = bc.build_id AND ce.chunk_id = bc.chunk_id
+                    WHERE chunks_fts MATCH ? AND (? = 0 OR bc.publicly_releasable = 1)
+                    ORDER BY bm25(chunks_fts), ic.chunk_id, ic.entity_id
+                    LIMIT ?
+                    """,
+                    (self.build_id, base_bid, match_query, int(self.public_only), fetch_limit),
+                ).fetchall()
+
+            local_rows = conn.execute(
+                """
+                SELECT c.chunk_id,
+                       ? AS build_id,
+                       c.evidence_id,
+                       c.content_type,
+                       c.category,
+                       c.subcategory,
+                       c.title,
+                       c.text,
+                       c.language,
+                       c.document_ids_json,
+                       c.document_spans_json,
+                       c.overlap_document_ids_json,
+                       c.sequence_index,
+                       c.sequence_count,
+                       c.scene_id,
+                       c.speaker,
+                       c.entity_ids_json,
+                       c.evidence_kind,
+                       c.evidence_strength,
+                       COALESCE(sp.payload_json, c.sources_json) AS sources_json,
+                       c.game_version,
+                       c.data_version,
+                       c.rule_version,
+                       c.content_hash,
+                       c.is_dlc,
+                       c.publicly_releasable,
+                       ce.entity_id AS matched_entity_id,
+                       ce.method AS matched_link_method,
+                       ce.matched_value AS matched_value,
+                       bm25(ov_chunks_fts) AS bm25_score
+                FROM main.ov_chunks_fts
+                JOIN main.ov_chunks_local AS c ON c.rowid = main.ov_chunks_fts.rowid
+                LEFT JOIN main.ov_source_pool AS sp ON sp.ref_id = c.source_ref_id
+                LEFT JOIN main.ov_chunk_entities_local AS ce ON ce.chunk_id = c.chunk_id
+                WHERE ov_chunks_fts MATCH ? AND (? = 0 OR c.publicly_releasable = 1)
+                ORDER BY bm25(ov_chunks_fts), c.chunk_id, COALESCE(ce.entity_id, '')
+                LIMIT ?
+                """,
+                (self.build_id, match_query, int(self.public_only), fetch_limit),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise ValueError(f"invalid FTS query: {exc}") from exc
+
+        all_rows = (*base_rows, *local_rows)
+        if not all_rows:
+            return ()
+        cand_eids = tuple(dict.fromkeys(str(r["matched_entity_id"]) for r in all_rows if r["matched_entity_id"]))
+        ent_map = self._overlay_get_entities_many(cand_eids)
+        type_set = set(entity_types) if entity_types else None
+
+        combined: list[dict[str, Any]] = []
+        for row in all_rows:
+            eid = str(row["matched_entity_id"] or "")
+            ent = ent_map.get(eid)
+            if ent is None:
+                continue
+            if type_set is not None and ent.get("entity_type") not in type_set:
+                continue
+            if content_scope == "base" and ent.get("is_dlc") != 0:
+                continue
+            if content_scope == "dlc" and ent.get("is_dlc") != 1:
+                continue
+            if eid_filter_set is not None and eid not in eid_filter_set:
+                continue
+            values = self._decode_row("chunks", row)
+            values["matched_entity_id"] = eid
+            values["matched_entity_type"] = ent.get("entity_type")
+            values["matched_entity_is_dlc"] = ent.get("is_dlc")
+            values["matched_link_method"] = row["matched_link_method"]
+            values["matched_value"] = row["matched_value"]
+            values["bm25_score"] = float(row["bm25_score"])
+            combined.append(values)
+
+        combined.sort(
+            key=lambda r: (
+                float(r["bm25_score"]),
+                str(r["chunk_id"]),
+                str(r.get("matched_entity_id") or ""),
+            )
+        )
+        return tuple(combined[:limit])
 
     def _ranked_fts_rows(self, match_query: str, *, limit: int, entity_types: tuple[str, ...],
                          content_scope: str, entity_ids: tuple[str, ...],
@@ -1241,6 +2081,66 @@ class ReadOnlyRepository:
     def acquisitions_for_entities(
         self, entity_ids: Iterable[str]
     ) -> dict[str, tuple[dict[str, Any], ...]]:
+        if getattr(self, "_overlay_mode", False):
+            from elden_rag.storage.overlay import overlay_linked_acquisitions_select_sql
+
+            conn = self._ro_conn()
+            ids = self._normalise_id_batch(entity_ids)
+            base_bid = str((self._overlay_base_info or {}).get("build_id") or "")
+            has_linked = getattr(self, "_overlay_has_acq_linked", False)
+            grouped: dict[str, list[dict[str, Any]]] = {eid: [] for eid in ids}
+            for batch in self._batches(ids):
+                ph = ",".join("?" for _ in batch)
+                base_rows = conn.execute(
+                    f"""
+                    SELECT a.acquisition_id, ? AS build_id, m.entity_id AS entity_id,
+                           a.region, a.location, a.acquisition_type, a.source_entity_id,
+                           a.requirements_json, a.prerequisites_json, a.earliest_stage,
+                           a.is_repeatable, a.local_param_row_id, a.source_flag_id,
+                           a.source_record_id, a.source_tags_json, a.verification_status,
+                           COALESCE(sp.payload_json, a.source_refs_json) AS source_refs_json
+                    FROM main.ov_members AS m
+                    JOIN base.acquisitions AS a ON a.build_id = ? AND a.entity_id = m.base_entity_id
+                    LEFT JOIN main.ov_source_pool AS sp ON sp.ref_id = m.source_ref_id
+                    WHERE m.entity_id IN ({ph})
+                      AND m.storage_mode IN ('inherited_full', 'field_override')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM main.ov_acquisitions_removed AS r
+                          WHERE r.acquisition_id = a.acquisition_id
+                      )
+                    """,
+                    (self.build_id, base_bid, *batch),
+                ).fetchall()
+                local_rows = conn.execute(
+                    f"""
+                    SELECT l.acquisition_id, ? AS build_id, l.entity_id,
+                           l.region, l.location, l.acquisition_type, l.source_entity_id,
+                           l.requirements_json, l.prerequisites_json, l.earliest_stage,
+                           l.is_repeatable, l.local_param_row_id, l.source_flag_id,
+                           l.source_record_id, l.source_tags_json, l.verification_status,
+                           COALESCE(sp.payload_json, l.source_refs_json) AS source_refs_json
+                    FROM main.ov_acquisitions_local AS l
+                    LEFT JOIN main.ov_source_pool AS sp ON sp.ref_id = l.source_ref_id
+                    WHERE l.entity_id IN ({ph})
+                    """,
+                    (self.build_id, *batch),
+                ).fetchall()
+                linked_rows = (
+                    conn.execute(
+                        f"{overlay_linked_acquisitions_select_sql('?', '?')} WHERE ln.entity_id IN ({ph})",
+                        (self.build_id, base_bid, *batch),
+                    ).fetchall()
+                    if has_linked
+                    else ()
+                )
+                for row in (*base_rows, *local_rows, *linked_rows):
+                    val = self._decode_row("acquisitions", row)
+                    eid = str(val.get("entity_id") or "")
+                    if eid in grouped:
+                        grouped[eid].append(val)
+            for eid in grouped:
+                grouped[eid].sort(key=lambda r: str(r.get("acquisition_id") or ""))
+            return {eid: tuple(grouped[eid]) for eid in ids}
         return self._structured_rows_for_entities("acquisitions", "acquisition_id", entity_ids)
 
     def relations_for_entity(self, entity_id: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
@@ -1327,14 +2227,29 @@ class ReadOnlyRepository:
 
     def has_foreign_chunk_sources(self, dataset_id: str) -> bool:
         """Check source ownership without loading chunk text or other JSON fields."""
-        sql = """
-              SELECT 1 FROM chunks AS c LEFT JOIN json_each(c.sources_json) AS source
-              WHERE c.build_id = ? AND (json_type(c.sources_json) != 'array'
-                  OR json_extract(source.value, '$.dataset') IS NOT ?)
-        """
+        ov_defaults = getattr(self, "_overlay_source_defaults", None)
+        default_ds = ov_defaults.get("dataset") if isinstance(ov_defaults, dict) else None
+        if default_ds is not None:
+            sql = """
+                  SELECT 1 FROM chunks AS c LEFT JOIN json_each(c.sources_json) AS source
+                  WHERE c.build_id = ? AND (json_type(c.sources_json) != 'array'
+                      OR source.value IS NULL
+                      OR COALESCE(
+                          json_extract(source.value, '$.dataset'),
+                          CASE WHEN json_extract(source.value, '$.i') IS NOT NULL THEN ? ELSE NULL END
+                      ) IS NOT ?)
+            """
+            params: tuple[Any, ...] = (self.build_id, default_ds, dataset_id)
+        else:
+            sql = """
+                  SELECT 1 FROM chunks AS c LEFT JOIN json_each(c.sources_json) AS source
+                  WHERE c.build_id = ? AND (json_type(c.sources_json) != 'array'
+                      OR json_extract(source.value, '$.dataset') IS NOT ?)
+            """
+            params = (self.build_id, dataset_id)
         if self.public_only:
             sql += " AND c.publicly_releasable = 1"
-        return self._connection.execute(sql + " LIMIT 1", (self.build_id, dataset_id)).fetchone() is not None
+        return self._connection.execute(sql + " LIMIT 1", params).fetchone() is not None
 
     def entity_ids_with_stats(self, contexts: frozenset[str]) -> frozenset[str]:
         return frozenset(row[0] for row in self._connection.execute(
@@ -1404,7 +2319,7 @@ class ReadOnlyRepository:
             for table in tables
         }
 
-    def _validate_selected_path(self) -> None:
+    def _validate_selected_path(self, *, mount_context: Any | None = None) -> None:
         expected = self._current_manifest.get("database_path")
         if not isinstance(expected, str):
             raise RepositoryVersionError("current manifest has no database_path")
@@ -1414,8 +2329,21 @@ class ReadOnlyRepository:
                 f"database path/version mismatch: manifest={expected_path}, requested={self.database_path}"
             )
         expected_hash = self._current_manifest.get("database_sha256")
-        if isinstance(expected_hash, str) and _hash_file(self.database_path) != expected_hash:
-            raise RepositoryVersionError("database hash does not match current manifest")
+        self.verified_database_identity = None
+        if isinstance(expected_hash, str):
+            from elden_rag.storage.overlay import file_identity
+
+            identity = file_identity(self.database_path)
+            actual_hash = (
+                mount_context.verified_file_sha256(self.database_path)
+                if mount_context is not None
+                else _hash_file(self.database_path)
+            )
+            if actual_hash != expected_hash:
+                raise RepositoryVersionError("database hash does not match current manifest")
+            if file_identity(self.database_path) != identity:
+                raise RepositoryVersionError("database changed during verification")
+            self.verified_database_identity = identity
 
     def _validate_database(self) -> None:
         row = self._connection.execute(
@@ -1447,7 +2375,19 @@ class ReadOnlyRepository:
         return self._decode_row(table, row) if row is not None else None
 
     def _iter_table(self, table: str, *, limit: int | None) -> Iterator[dict[str, Any]]:
-        sql = f"SELECT * FROM {table} WHERE build_id = ? ORDER BY rowid"
+        order_col = "rowid"
+        if getattr(self, "_overlay_mode", False):
+            order_col = {
+                "entities": "entity_id",
+                "aliases": "alias_id",
+                "facts": "fact_id",
+                "stats": "stat_id",
+                "acquisitions": "acquisition_id",
+                "relations": "relationship_id",
+                "chunks": "chunk_id",
+                "sources": "source_key",
+            }.get(table, "1")
+        sql = f"SELECT * FROM {table} WHERE build_id = ? ORDER BY {order_col}"
         parameters: tuple[Any, ...] = (self.build_id,)
         if limit is not None:
             self._validate_limit(limit)
@@ -1458,9 +2398,25 @@ class ReadOnlyRepository:
 
     def _decode_row(self, table: str, row: sqlite3.Row) -> dict[str, Any]:
         values = dict(row)
+        if table == "entities" and isinstance(values.get("description"), str) and values["description"].startswith('{"_ov_desc":1,'):
+            from elden_rag.storage.overlay import decode_overlay_description
+            values["description"] = decode_overlay_description(values["description"])
+        ov_defaults = getattr(self, "_overlay_source_defaults", None)
         for column in self._JSON_COLUMNS.get(table, frozenset()):
             raw = values.get(column)
-            values[column.removesuffix("_json")] = None if raw is None else json.loads(raw)
+            decoded = None if raw is None else json.loads(raw)
+            key = column.removesuffix("_json")
+            if (
+                ov_defaults is not None
+                and key in ("source_refs", "sources")
+                and isinstance(decoded, list)
+                and decoded
+                and isinstance(decoded[0], dict)
+                and "i" in decoded[0]
+            ):
+                from elden_rag.storage.overlay import expand_source_refs_list
+                decoded = expand_source_refs_list(decoded, ov_defaults)
+            values[key] = decoded
             del values[column]
         return values
 

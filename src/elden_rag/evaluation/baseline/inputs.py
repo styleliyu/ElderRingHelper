@@ -50,6 +50,10 @@ def vector_path(name: str) -> Path:
     return root(name, "rag") / current(name, "rag")["active_build_id"] / "hybrid/vector-manifest.json"
 
 
+def benchmark_runtime(vector: dict) -> Path:
+    return Path(os.environ.get("ELDEN_RAG_BENCHMARK_ONNX", vector["selection"]["runtime_manifest_path"]))
+
+
 def bindings(name: str) -> dict:
     rag, detail = (current(name, k) for k in ("rag", "detail"))
     vector = read(vector_path(name))
@@ -63,7 +67,7 @@ def bindings(name: str) -> dict:
     for source in (detail["rag_baseline"], vector):
         if (source["build_id"], source["database_sha256"]) != (rag["active_build_id"], rag["database_sha256"]):
             raise ValueError(f"{name} source mismatch")
-    runtime = Path(vector["selection"]["runtime_manifest_path"])
+    runtime = benchmark_runtime(vector)
     return dict(rag=rag["active_build_id"], detail=detail["active_build_id"],
                 version=detail["options"]["detail_game_version"], points=vector["point_count"],
                 model=vector["candidate"], runtime=digest(runtime),
@@ -97,6 +101,7 @@ def service(name: str, hybrid: bool = True):
     instance = SearchService.open(output_root=root(name, "rag"), detail_output_root=root(name, "detail"),
                                   config_path=CONFIG, data_root="data", detailed_timing=True,
                                   hybrid_enabled=None if hybrid else False,
+                                  runtime_manifest_path=os.environ.get("ELDEN_RAG_BENCHMARK_ONNX") if hybrid else None,
                                   vector_manifest_path=vector_path(name) if hybrid else None)
     if instance.repository.build_id != current(name, "rag")["active_build_id"] or (
             hybrid and instance.vector_retriever is None) or instance.quest_projection_repository is None:

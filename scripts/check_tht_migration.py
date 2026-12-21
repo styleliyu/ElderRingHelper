@@ -62,7 +62,7 @@ def inspect_state(reg_path: Path, tht_release: Path | None, eval_suite: dict[str
             _check(len(choices) == 3 and choices[-1]["release"] == expected_pub["identity"], "wrong mounted THT release")
             build_id = read(tht_release / "rag/current-manifest.json")["active_build_id"]
             cat_all = client.post(prefix + "catalog", json={}).json()["total"]
-            _check(cat_all == 4490, f"unexpected catalog total: {cat_all}")
+            _check(cat_all == 4479, f"unexpected catalog total: {cat_all}")
 
             # Run independent THT evaluation suite
             pos_pass = 0
