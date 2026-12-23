@@ -240,6 +240,7 @@ def test_existing_entity_projection_routes_to_typed_sections(
 def test_existing_numeric_and_boolean_values_are_not_treated_as_missing() -> None:
     fake = _response(
         "weapon",
+        acquisition_region="Limgrave",
         stats=[
             {
                 "game_version": "1.17.1",
@@ -309,7 +310,7 @@ def test_weapon_capabilities_and_player_contexts_come_from_available_rows() -> N
     weapon = next(section for section in detail.sections if section.kind == "weapon")
     assert weapon.data is not None
     assert weapon.data.supports_affinity is True
-    assert weapon.data.available_affinities == ("keen", "standard")
+    assert weapon.data.available_affinities == ("standard", "keen")
     assert weapon.data.available_contexts == ("shared", "pve", "pvp")
     assert len(weapon.data.stats) == 1
     assert weapon.data.stats[0].damage_types == {"physical": 120}
@@ -345,6 +346,7 @@ def test_acquisition_preserves_list_requirements_and_per_record_provenance() -> 
          "prerequisites": ["先取得信物"], "game_version": "1.17.1",
          "source_refs": [{"source_id": "one", "game_version": "1.17.1", "path": "D:/private"}]},
         {"acquisition_id": "second", "acquisition_type": "merchant",
+         "region": "Roundtable Hold",
          "requirements": None, "prerequisites": [],
          "source_refs": [{"source_id": "two", "game_version": "1.16"}]},
     ])

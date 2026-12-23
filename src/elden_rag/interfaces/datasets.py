@@ -158,10 +158,14 @@ def install_datasets(app: FastAPI, path: Path | str | None) -> None:
                         # Reject a foreign corpus even when two datasets reuse entity IDs.
                         if service.repository.has_foreign_chunk_sources(key):
                             raise ValueError("dataset source ownership mismatch")
+                        base_image_store = getattr(app.state, "entry_images", None)
+                        source_image_stores = {"eldenring": base_image_store} if base_image_store is not None else None
                         child = create_app(service, output_root=rag, config_path=runtime_path, project_root=project,
                             detail_output_root=detail, dataset_id=key, ui_enabled=False, ui_default_entry=False,
                             feedback_config=replace(runtime.feedback, directory=str(feedback)),
                             entry_images_root=location("images_root") if entry.get("images_root") else None,
+                            entry_image_mapping_path=location("image_mapping_manifest") if entry.get("image_mapping_manifest") else None,
+                            source_image_stores=source_image_stores,
                             mount_context=mount_ctx)
                         if child.state.detail_diagnostics.get("build_id") != entry.get("detail_build_id") or child.state.detail_diagnostics.get("status") != "ready":
                             detail_err = str(child.state.detail_diagnostics.get("detail") or "")
@@ -171,6 +175,13 @@ def install_datasets(app: FastAPI, path: Path | str | None) -> None:
                             ):
                                 raise OverlayBaselineError(detail_err or "dataset detail overlay baseline mismatch")
                             raise ValueError("dataset detail build does not match registration")
+                        if entry.get("image_mapping_manifest"):
+                            images = child.state.entry_images
+                            mapping = images.mapping_meta if images else None
+                            if not mapping or entry["detail_build_id"] not in images.mapping_build_ids:
+                                raise ValueError("registered image mapping does not match detail build")
+                            if publication and mapping["target_release"] != publication.identity.release:
+                                raise ValueError("registered image mapping does not match dataset release")
                         projection = child.state.detail_projection_service
                         baseline = projection.repository.manifest.get("rag_baseline", {}) if projection is not None else {}
                         if baseline.get("build_id") != service.repository.build_id or baseline.get("database_sha256") != service.repository.manifest["database_sha256"]:

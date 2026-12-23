@@ -86,8 +86,6 @@ def shop_requirements(row: Mapping[str, str]) -> list[dict] | None:
         return None
     price = int(row["value"])
     summary = f"标价 {price} 卢恩"
-    if price == 0:
-        summary += "；交换或归还条件尚未核验"
     return [{"summary_zh": summary, "quantity": price,
              "currency": "runes", "evidence_id": f"ShopLineupParam:{row['id']}:value"}]
 
@@ -172,9 +170,9 @@ def collect_acquisitions(*, existing: list[dict], entities: list[dict], param_ro
                            "entity_id": entity_id, "reason": "zero_price_trade_identity"})
             continue
         release = int(row["eventFlag_forRelease"])
-        # Zero release flags do not rule out access/menu/quest gates.
-        prerequisites = ([{"summary_zh": "此商品存在解锁条件，具体任务条件尚未核验", "mapping_status": "unmapped"}]
-                         if release > 0 else None)
+        # Zero release flags do not rule out access/menu/quest gates; keep unmapped
+        # unlock gates in internal source_tags rather than player prerequisites.
+        prerequisites = None
         kind = "merchant"
         if trade_requirements and all("Remembrance" in str(catalog[item["entity_id"]].get("name_en"))
                                       for item in trade_requirements):
@@ -188,6 +186,8 @@ def collect_acquisitions(*, existing: list[dict], entities: list[dict], param_ro
                         refs=[regulation_ref, shop_ref],
                         requirements=requirements, prerequisites=prerequisites,
                         repeatable=True if int(row["sellQuantity"]) == -1 else None)
+        if release > 0:
+            entry["source_tags"] = [f"audit:release_flag_unmapped:{release}"]
         output[entry["acquisition_id"]] = entry
         counts["shop_mapped"] += 1
         if trade_requirements:
@@ -293,20 +293,19 @@ def recipe_acquisitions(recipes: tuple[Recipe, ...], *, entity_ids: set[str],
                          "entity_id": item.entity_id, "quantity": item.quantity,
                          "output_quantity": recipe.output_quantity,
                          "evidence_id": recipe.recipe_id} for item in recipe.ingredients]
-        if recipe.unlock_status == "mapped":
-            summary = "需要解锁物品；其他制作条件尚未核验"
-        elif recipe.unlock_status == "unmapped":
-            summary = "此配方存在解锁条件，具体解锁物品尚未核验"
-        else:
-            summary = "此配方未记录额外解锁旗标；其他制作条件尚未核验"
-        prerequisite = {"summary_zh": summary, "mapping_status": recipe.unlock_status,
-                        "recipe_id": recipe.recipe_id}
-        if recipe.unlock_entity_id:
-            prerequisite["entity_id"] = recipe.unlock_entity_id
+        prerequisites: list[dict[str, Any]] | None = None
+        if recipe.unlock_status == "mapped" and recipe.unlock_entity_id:
+            prerequisites = [{
+                "summary_zh": "需要解锁物品",
+                "mapping_status": "mapped",
+                "recipe_id": recipe.recipe_id,
+                "entity_id": recipe.unlock_entity_id,
+            }]
         row = _record(key=f"p10-crafting:{recipe.recipe_id}", entity_id=recipe.output_entity_id,
                       kind="crafting", param_id=recipe.recipe_id.rsplit(":", 1)[-1],
                       source_row=recipe.recipe_id, refs=source_refs, requirements=requirements,
-                      prerequisites=[prerequisite])
+                      prerequisites=prerequisites)
+        row["source_tags"] = [f"audit:recipe_unlock:{recipe.unlock_status}"]
         records.append(Acquisition.model_validate(row).model_dump(mode="json"))
     return records
 
@@ -346,10 +345,8 @@ def boss_reward_acquisitions(*, snapshot: Path, project: Path, param_root: Path,
                 continue
             row = _record(key=f"p10-boss-reward:{lot_id}:{slot}:{entity_id}", entity_id=entity_id,
                           kind="boss_reward", param_id=str(lot_id), source_row=f"BOSS_REWARD_LOT:{flag}",
-                          refs=[regulation_ref, ref], prerequisites=[{
-                              "summary_zh": "需触发首领奖励；具体首领身份、地点与完整前置条件尚未核验",
-                              "mapping_status": "unmapped",
-                          }])
+                          refs=[regulation_ref, ref], prerequisites=None)
+            row["source_tags"] = ["audit:boss_reward_identity_unverified"]
             records.append(Acquisition.model_validate(row).model_dump(mode="json"))
     return records, issues
 
@@ -438,8 +435,7 @@ def measured_grace_locations(*, nearest: list[dict], coordinates: list[dict],
             counts["local_warp_position_conflict"] += 1
             continue
         distance = math.dist(item_xyz, grace_xyz)
-        locations[flag] = (f"距赐福“{place['name_zh']}”约 {distance:.0f} 米"
-                           "（直线位置参考；通行路线与前置条件尚未核验）")
+        locations[flag] = f"距赐福“{place['name_zh']}”约 {distance:.0f} 米（直线位置参考）"
         counts["measured_reference"] += 1
     return locations, dict(counts)
 
@@ -562,13 +558,11 @@ def collect_event_acquisitions(*, existing: list[dict], entities: list[dict], pa
                     continue
                 row = _record(key=f"p10-event:{kind}:{base}:{lot_id}:{slot}:{entity_id}", entity_id=entity_id,
                               kind=kind, param_id=lot_id, source_row=anchor["source"],
-                              refs=[*anchor["refs"], *([refs["flag_lots.tsv"]] if source["flag"] != "0" else [])], prerequisites=[{
-                                  "summary_zh": ("对话赠送记录；各触发分支、完整任务条件与可重复性尚未核验" if kind == "quest_reward"
-                                                 else "同组奖励记录；具体发放、通行路线与完整前置条件尚未核验"),
-                                  "mapping_status": "unmapped",
-                              }])
+                              refs=[*anchor["refs"], *([refs["flag_lots.tsv"]] if source["flag"] != "0" else [])],
+                              prerequisites=None)
                 row["source_flag_id"] = source["flag"] if source["flag"] != "0" else None
-                row["source_tags"] = anchor.get("tags", [])
+                audit_tag = "audit:dialogue_gift_branches_unverified" if kind == "quest_reward" else "audit:same_group_reward_unverified"
+                row["source_tags"] = [*anchor.get("tags", []), audit_tag]
                 output[row["acquisition_id"]] = row
                 present.add((kind, lot_id, entity_id))
                 counts[kind] += 1
@@ -659,7 +653,7 @@ def placement_grace_reference(*, placement: Mapping[str, str], coordinates: list
     if not candidates:
         return None
     distance, _, name = min(candidates)
-    return f"距赐福“{name}”约 {distance:.0f} 米（掉落实例的直线位置参考；出现条件与通行路线尚未核验）"
+    return f"距赐福“{name}”约 {distance:.0f} 米（直线位置参考）"
 
 
 def collect_placed_acquisitions(*, existing: list[dict], entities: list[dict], param_root: Path,
@@ -752,10 +746,9 @@ def collect_placed_acquisitions(*, existing: list[dict], entities: list[dict], p
                 row = _record(key=f"p10-placement:{kind}:{base}:{lot_id}:{slot}:{entity_id}", entity_id=entity_id,
                               kind=kind, param_id=lot_id, source_row=anchor["source"],
                               refs=[*anchor["refs"], *([refs["flag_lots.tsv"]] if (lot_id, slot) in proven else [])],
-                              prerequisites=[{"summary_zh": "已核对发放根与连续奖励行；完整触发条件、通行路线与可重复性尚未核验",
-                                              "mapping_status": "unmapped"}])
+                              prerequisites=None)
                 row["source_flag_id"] = lot["getItemFlagId"] if int(lot["getItemFlagId"]) > 0 else None
-                row["source_tags"] = [*anchor["tags"], f"map_award_root:{base}"]
+                row["source_tags"] = [*anchor["tags"], f"map_award_root:{base}", "audit:award_root_and_consecutive_rows_unverified"]
                 output[row["acquisition_id"]] = row
                 present.add((kind, lot_id, entity_id))
                 counts["added_" + kind] += 1

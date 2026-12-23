@@ -79,6 +79,137 @@ WEAPON_SKILL_COMPATIBILITY: dict[int, tuple[str, str]] = {
 }
 
 _PLACEHOLDER_RE = re.compile(r"^(?:\[error\]|\[dummy\]|<error>|dummy|dlc dummy|\*+)$", re.IGNORECASE)
+_FMG_TAG_RE = re.compile(r"</?(?:font|color|size|b|i|u)(?:\s+[^>]*)?>", re.IGNORECASE)
+_THT_SCALING_ROW_MIN = 100
+_THT_SCALING_ROW_MAX = 119
+_FULLWIDTH_GRADE_MAP = str.maketrans("ＵＳＡＢＣＤＥ＋－", "USABCDE+-")
+
+
+def strip_fmg_rich_text(text: str | None) -> str:
+    """Strip FMG rich-text markup (e.g. ``<font color=...>``) while preserving readable text."""
+    if not text:
+        return ""
+    cleaned = _FMG_TAG_RE.sub("", display_text(text))
+    cleaned = re.sub(r"[ \t]+", " ", cleaned).strip()
+    return cleaned
+
+
+def read_tht_weapon_effects(zh_dir: Path | None) -> dict[str, str]:
+    """Read and sanitize THT/vanilla ``WeaponEffect*.fmg.xml`` passive effect descriptions."""
+    if zh_dir is None or not zh_dir.is_dir():
+        return {}
+    by_id: dict[str, tuple[int, str]] = {}
+    for xml_path in sorted(zh_dir.rglob("*WeaponEffect*.fmg.xml")):
+        layer = 0
+        parts_lower = xml_path.as_posix().lower()
+        if "dlc02" in parts_lower:
+            layer = 2
+        elif "dlc01" in parts_lower:
+            layer = 1
+        try:
+            root = ET.parse(xml_path).getroot()
+        except ET.ParseError:
+            continue
+        for node in root.findall("./entries/text"):
+            rid = node.attrib.get("id")
+            raw = "".join(node.itertext())
+            if not rid or not raw or raw.strip() == "%null%":
+                continue
+            cleaned = strip_fmg_rich_text(raw)
+            if not cleaned or _is_placeholder(cleaned):
+                continue
+            prev = by_id.get(rid)
+            if prev is None or layer >= prev[0]:
+                by_id[rid] = (layer, cleaned)
+    return {rid: val for rid, (_, val) in sorted(by_id.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)}
+
+
+def _read_gr_menu_texts(zh_dir: Path | None) -> dict[str, str]:
+    if zh_dir is None or not zh_dir.is_dir():
+        return {}
+    by_id: dict[str, tuple[int, str]] = {}
+    for xml_path in sorted(zh_dir.rglob("*GR_MenuText*.fmg.xml")):
+        layer = 0
+        parts_lower = xml_path.as_posix().lower()
+        if "dlc02" in parts_lower:
+            layer = 2
+        elif "dlc01" in parts_lower:
+            layer = 1
+        try:
+            root = ET.parse(xml_path).getroot()
+        except ET.ParseError:
+            continue
+        for node in root.findall("./entries/text"):
+            rid = node.attrib.get("id")
+            raw = "".join(node.itertext())
+            if not rid or not raw or raw.strip() == "%null%":
+                continue
+            cleaned = strip_fmg_rich_text(raw)
+            if cleaned:
+                prev = by_id.get(rid)
+                if prev is None or layer >= prev[0]:
+                    by_id[rid] = (layer, cleaned)
+    return {rid: val for rid, (_, val) in by_id.items()}
+
+
+def read_tht_scaling_thresholds(
+    reg_dir: Path | None,
+    zh_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Read THT's 20-tier weapon scaling grade thresholds from ``MenuValueTableParam`` 100..119.
+
+    Returns rows sorted in descending threshold order (highest grade first).
+    Does NOT modify shared equipment computation modules.
+    """
+    if reg_dir is None:
+        return []
+    param_path = reg_dir / "MenuValueTableParam.param.xml"
+    if not param_path.is_file():
+        return []
+    table = read_param(reg_dir, "MenuValueTableParam", fields=frozenset({"value", "textId", "compareType"}))
+    menu_texts = _read_gr_menu_texts(zh_dir)
+    rows: list[dict[str, Any]] = []
+    for row_id in range(_THT_SCALING_ROW_MIN, _THT_SCALING_ROW_MAX + 1):
+        rec = table.rows.get(str(row_id))
+        if rec is None:
+            # Vanilla uses contiguous 100..106 (leaving 107..109 absent and 110..119 for unrelated UI IDs),
+            # whereas THT populates contiguous 100..119. Stop at the first gap after row 100.
+            if rows:
+                break
+            continue
+        val = rec.values.get("value")
+        tid = rec.values.get("textId")
+        if not isinstance(val, (int, float)):
+            continue
+        text_id_str = str(int(tid)) if isinstance(tid, (int, float)) else str(tid or "")
+        grade = menu_texts.get(text_id_str) or ""
+        grade_ascii = grade.translate(_FULLWIDTH_GRADE_MAP).strip() if grade else ""
+        rows.append({
+            "row_id": row_id,
+            "min_value": int(val) if float(val).is_integer() else float(val),
+            "text_id": text_id_str,
+            "grade": grade or None,
+            "grade_ascii": grade_ascii or None,
+            "compare_type": rec.values.get("compareType"),
+        })
+    rows.sort(key=lambda item: (-float(item["min_value"]), int(item["row_id"])))
+    return rows
+
+
+def classify_tht_scaling_grade(
+    coefficient: float | int,
+    thresholds: list[dict[str, Any]],
+) -> str:
+    """Classify a raw weapon scaling coefficient using THT's 20-tier MenuValueTableParam thresholds."""
+    if not thresholds:
+        return "-"
+    ordered = sorted(thresholds, key=lambda item: (-float(item["min_value"]), int(item["row_id"])))
+    coeff = float(coefficient)
+    for tier in ordered:
+        if coeff >= float(tier["min_value"]):
+            return str(tier.get("grade_ascii") or tier.get("grade") or "-")
+    last = ordered[-1]
+    return str(last.get("grade_ascii") or last.get("grade") or "-")
 
 _SHOP_COST_CURRENCIES: dict[int, tuple[str, str]] = {
     0: ("merchant", "runes"),
@@ -497,6 +628,7 @@ def import_regulation_standard(
             "staminaGuardDef", "reinforceTypeId", "attackElementCorrectId", "swordArtsParamId",
             "spEffectBehaviorId0", "spEffectBehaviorId1", "spEffectBehaviorId2",
             "residentSpEffectId", "residentSpEffectId1", "residentSpEffectId2",
+            "spEffectMsgId0", "spEffectMsgId1", "spEffectMsgId2",
             "wepType", "gemMountType", "disableGemAttr", "originEquipWep", "iconId", "isEnhance",
         }),
         "EquipParamProtector": frozenset({
@@ -550,6 +682,7 @@ def import_regulation_standard(
         }),
         "ShopLineupParam": frozenset({
             "equipId", "equipType", "value", "costType", "sellQuantity", "eventFlag_forRelease",
+            "eventFlag_forStock", "mtrlId", "setNum",
         }),
         "ShopLineupParam_Recipe": frozenset({
             "equipId", "equipType", "setNum", "mtrlId", "eventFlag_forRelease",
@@ -560,17 +693,22 @@ def import_regulation_standard(
             *(f"itemNum{i:02d}" for i in range(1, 7)),
         }),
         "ItemLotParam_map": frozenset({
-            "getItemFlagId",
+            "getItemFlagId", "cumulateReset",
             *(f"lotItemId{i:02d}" for i in range(1, 9)),
             *(f"lotItemCategory{i:02d}" for i in range(1, 9)),
             *(f"lotItemNum{i:02d}" for i in range(1, 9)),
+            *(f"lotItemBasePoint{i:02d}" for i in range(1, 9)),
+            *(f"cumulateLotPoint{i:02d}" for i in range(1, 9)),
         }),
         "ItemLotParam_enemy": frozenset({
+            "cumulateReset",
             *(f"lotItemId{i:02d}" for i in range(1, 9)),
             *(f"lotItemCategory{i:02d}" for i in range(1, 9)),
             *(f"lotItemNum{i:02d}" for i in range(1, 9)),
+            *(f"lotItemBasePoint{i:02d}" for i in range(1, 9)),
+            *(f"cumulateLotPoint{i:02d}" for i in range(1, 9)),
         }),
-        "NpcParam": frozenset({"nameId", "itemLotId_enemy"}),
+        "NpcParam": frozenset({"nameId", "itemLotId_enemy", "itemLotId_map"}),
         "BonfireWarpParam": frozenset({"textId1", "bonfireSubCategoryId"}),
         "WorldMapPointParam": frozenset({"textId1", "textId3"}),
         "BuddyParam": frozenset({"npcParamId"}),
@@ -983,7 +1121,7 @@ def import_regulation_standard(
             "entity_type": "skill",
             "subcategory": "skill",
             "name_zh": name_zh,
-            "name_en": None,
+            "name_en": name_en_sa,
             "identity_id": None,
             "form_id": None,
             "primary_flag": 1,
@@ -1126,11 +1264,13 @@ def import_regulation_standard(
                 )
         entities_meta[eid] = {
             "entity_id": eid, "family": "Class", "record_id": cid, "entity_type": "class",
-            "subcategory": "class", "name_zh": name_zh, "name_en": None, "primary_flag": 1,
+            "subcategory": "class", "name_zh": name_zh, "name_en": name_en_cls, "primary_flag": 1,
         }
         chara_stat.imported_count += 1
 
     # 3. Configurations, Measurements, Mechanics (same-config, affinity & upgrade-level exact)
+    weapon_effect_texts = read_tht_weapon_effects(zh_dir)
+    scaling_thresholds = read_tht_scaling_thresholds(reg_dir, zh_dir)
     config_count = 0
     measurement_count = 0
     mechanic_count = 0
@@ -1168,6 +1308,16 @@ def import_regulation_standard(
             if meta["primary_flag"] == 1:
                 include_aff = not is_ammo
                 eq = project_equipment(row, proj_kind, tables, param_ref_obj, include_affinities=include_aff)
+            else:
+                # Populate concrete variant's own reinforcement matrix so direct variant lookups
+                # never produce empty computed_json or zero stats.
+                eq = project_equipment(row, proj_kind, tables, param_ref_obj, include_affinities=False)
+                variant_aff = str(meta.get("form_id") or "").removeprefix("affinity:").strip() or None
+                if variant_aff and eq and isinstance(eq.get("rows"), list):
+                    for variant_row in eq["rows"]:
+                        if variant_row.get("affinity") is None:
+                            variant_row["affinity"] = variant_aff
+            if meta["primary_flag"] == 1 and eq is not None:
                 eq_rows = eq["rows"]
                 # Index anchor levels per affinity (base +0, mid-tier, and max upgrade) in configurations
                 # while keeping the full 0..max_level table inside mechanics.computed.equipment.rows.
@@ -1215,6 +1365,13 @@ def import_regulation_standard(
 
             # Mechanic record holds base weapon metadata; full equipment matrix lives on primary form
             w_vals = row.values
+            wep_effect_msgs: list[dict[str, Any]] = []
+            for msg_slot in ("spEffectMsgId0", "spEffectMsgId1", "spEffectMsgId2"):
+                msg_id = w_vals.get(msg_slot)
+                if isinstance(msg_id, int) and msg_id > 0:
+                    msg_text = weapon_effect_texts.get(str(msg_id))
+                    if msg_text:
+                        wep_effect_msgs.append({"slot": msg_slot, "msg_id": msg_id, "text": msg_text})
             base_payload = {
                 "weight": w_vals.get("weight"),
                 "categories": {
@@ -1228,6 +1385,7 @@ def import_regulation_standard(
                 "attack_element_correct_id": w_vals.get("attackElementCorrectId"),
                 "reinforce_type_id": w_vals.get("reinforceTypeId"),
                 "icon_id": w_vals.get("iconId"),
+                **({"weapon_effects": wep_effect_msgs} if wep_effect_msgs else {}),
             }
             effects_payload = [
                 {"slot": s_field, "sp_effect_id": w_vals.get(s_field)}
@@ -1423,6 +1581,61 @@ def import_regulation_standard(
                         )
                         compatible_imported += 1
 
+    # Shared material set resolver for both ShopLineupParam (purchases/exchanges) and ShopLineupParam_Recipe (crafting)
+    mtrl_table = tables["EquipMtrlSetParam"]
+
+    def _resolve_material_set(
+        mtrl_id: Any,
+        *,
+        owner_table: str,
+        owner_rid: str,
+        owner_stat: SourceStats,
+        issue_prefix: str,
+    ) -> tuple[dict[str, int], bool]:
+        """Return (material_eid -> qty, had_missing_or_unmapped)."""
+        if not isinstance(mtrl_id, int) or mtrl_id < 0:
+            return {}, False
+        mtrl_row = mtrl_table.rows.get(str(mtrl_id))
+        if mtrl_row is None:
+            owner_stat.rejection_reasons["missing_material_set"] += 1
+            _record_issue(
+                writer,
+                anomalies,
+                kind="missing_material_set",
+                source_table=owner_table,
+                record_id=owner_rid,
+                field_name="mtrlId",
+                value=mtrl_id,
+                detail="EquipMtrlSetParam row not found",
+            )
+            return {}, True
+        mat_totals: dict[str, int] = {}
+        missing_any = False
+        for slot in range(1, 7):
+            m_id = mtrl_row.values.get(f"materialId{slot:02d}")
+            m_cate = mtrl_row.values.get(f"materialCate{slot:02d}")
+            m_num = mtrl_row.values.get(f"itemNum{slot:02d}")
+            if not isinstance(m_id, int) or m_id <= 0 or not isinstance(m_num, int) or m_num <= 0:
+                continue
+            m_prefix = MATERIAL_TYPES.get(m_cate)
+            m_eid = f"er:{m_prefix}:{m_id}" if m_prefix else ""
+            if m_eid not in entities_meta:
+                missing_any = True
+                owner_stat.unmapped_count += 1
+                _record_issue(
+                    writer,
+                    anomalies,
+                    kind=f"unmapped_{issue_prefix}_material",
+                    source_table="EquipMtrlSetParam",
+                    record_id=str(mtrl_id),
+                    field_name=f"materialId{slot:02d}",
+                    value=m_eid or m_id,
+                    detail=f"{owner_table} {owner_rid} ingredient not mapped",
+                )
+                continue
+            mat_totals[m_eid] = mat_totals.get(m_eid, 0) + m_num
+        return mat_totals, missing_any
+
     # 5. Acquisition routes: ShopLineupParam (separate regular merchant/exchanges vs omnipotent merchant)
     shop_stat = stats_by_source["ShopLineupParam"]
     shop_table = tables["ShopLineupParam"]
@@ -1454,26 +1667,67 @@ def import_regulation_standard(
             continue
         cost_type = int(vals.get("costType") or 0)
         method, currency = _SHOP_COST_CURRENCIES.get(cost_type, ("merchant", f"cost_type_{cost_type}"))
+        mtrl_id = vals.get("mtrlId")
+        out_qty_raw = vals.get("setNum")
+        out_qty = int(out_qty_raw) if isinstance(out_qty_raw, int) and out_qty_raw > 0 else 1
+        mat_totals, missing_mat = _resolve_material_set(
+            mtrl_id,
+            owner_table="ShopLineupParam",
+            owner_rid=rid,
+            owner_stat=shop_stat,
+            issue_prefix="shop",
+        )
+        if mat_totals and method == "merchant":
+            mat_names = " ".join(str(entities_meta[m].get("name_zh") or "") for m in mat_totals)
+            if "追忆" in mat_names:
+                method = "remembrance_exchange"
+            elif "龙心脏" in mat_names:
+                method = "dragon_communion_exchange"
         tags = ["standard_shop", f"cost_type:{cost_type}"]
+        if mat_totals:
+            tags.append(f"mtrl_id:{mtrl_id}")
+        if missing_mat:
+            tags.append("missing_material")
         sell_qty = vals.get("sellQuantity")
         repeatable = 1 if (isinstance(sell_qty, int) and sell_qty < 0) else 0
         flag_val = vals.get("eventFlag_forRelease")
         flag_str = str(flag_val) if isinstance(flag_val, int) and flag_val > 0 else None
         route_id = f"{route_prefix}:shop:{rid}"
-        proof = writer.evidence([param_ref("ShopLineupParam", rid)])
+        proof_refs = [param_ref("ShopLineupParam", rid)]
+        if isinstance(mtrl_id, int) and mtrl_id >= 0 and str(mtrl_id) in mtrl_table.rows:
+            proof_refs.append(param_ref("EquipMtrlSetParam", str(mtrl_id)))
+        proof = writer.evidence(proof_refs)
         writer.db.execute(
             "INSERT INTO routes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (writer.key, route_id, target_eid, method, None, None, None,
              None, repeatable, rid, flag_str, f"ShopLineupParam:{rid}",
              encode(tags), "verified_param_row", proof),
         )
+        req_seq = 0
         price_val = vals.get("value")
-        if isinstance(price_val, int) and price_val >= 0:
+        # Emit currency condition when price > 0, or when price == 0 with no material set (legacy pure-currency row)
+        if isinstance(price_val, int) and (price_val > 0 or (price_val == 0 and not mat_totals)):
             writer.db.execute(
                 "INSERT INTO conditions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (writer.key, route_id, "requirements", 0, None, price_val, currency, 1, None,
+                (writer.key, route_id, "requirements", req_seq, None, price_val, currency, out_qty, None,
                  f"标价 {price_val} ({currency})", f"ShopLineupParam:{rid}:value", None, None),
             )
+            req_seq += 1
+        for mat_eid, qty in sorted(mat_totals.items()):
+            mat_name = entities_meta[mat_eid].get("name_zh") or mat_eid
+            writer.db.execute(
+                "INSERT INTO conditions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, route_id, "requirements", req_seq, mat_eid, qty, "material", out_qty, None,
+                 f"需 {mat_name} ×{qty}", f"EquipMtrlSetParam:{mtrl_id}:{mat_eid}", None, None),
+            )
+            req_seq += 1
+        if isinstance(sell_qty, int) and sell_qty > 0:
+            writer.db.execute(
+                "INSERT INTO conditions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (writer.key, route_id, "requirements", req_seq, None, sell_qty, "stock_limit", out_qty, None,
+                 f"限购 {sell_qty} 次", f"ShopLineupParam:{rid}:sellQuantity", None, None),
+            )
+            req_seq += 1
         if flag_str is not None:
             writer.db.execute(
                 "INSERT INTO conditions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1482,10 +1736,9 @@ def import_regulation_standard(
             )
         shop_stat.imported_count += 1
 
-    # 6. Crafting: ShopLineupParam_Recipe + EquipMtrlSetParam
+    # 6. Crafting: ShopLineupParam_Recipe + EquipMtrlSetParam (reusing shared material resolver, separate from shops)
     recipe_stat = stats_by_source["ShopLineupParam_Recipe"]
     recipe_table = tables["ShopLineupParam_Recipe"]
-    mtrl_table = tables["EquipMtrlSetParam"]
     recipe_stat.raw_count = len(recipe_table.rows)
     recipe_stat.dedup_count = len(recipe_table.rows)
     ingredients_imported = 0
@@ -1507,35 +1760,23 @@ def import_regulation_standard(
                 record_id=rid, field_name="equipId", value=product_eid, detail="recipe product entity missing",
             )
             continue
-        mtrl_row = mtrl_table.rows.get(str(mtrl_id)) if isinstance(mtrl_id, int) and mtrl_id >= 0 else None
-        if mtrl_row is None:
+        if not isinstance(mtrl_id, int) or mtrl_id < 0 or str(mtrl_id) not in mtrl_table.rows:
             recipe_stat.rejected_count += 1
-            recipe_stat.rejection_reasons["missing_material_set"] += 1
-            _record_issue(
-                writer, anomalies, kind="missing_material_set", source_table="ShopLineupParam_Recipe",
-                record_id=rid, field_name="mtrlId", value=mtrl_id, detail="EquipMtrlSetParam row not found",
+            _resolve_material_set(
+                mtrl_id if isinstance(mtrl_id, int) and mtrl_id >= 0 else 0,
+                owner_table="ShopLineupParam_Recipe",
+                owner_rid=rid,
+                owner_stat=recipe_stat,
+                issue_prefix="recipe",
             )
             continue
-        mat_totals: dict[str, int] = {}
-        missing_mat = False
-        for slot in range(1, 7):
-            m_id = mtrl_row.values.get(f"materialId{slot:02d}")
-            m_cate = mtrl_row.values.get(f"materialCate{slot:02d}")
-            m_num = mtrl_row.values.get(f"itemNum{slot:02d}")
-            if not isinstance(m_id, int) or m_id <= 0 or not isinstance(m_num, int) or m_num <= 0:
-                continue
-            m_prefix = MATERIAL_TYPES.get(m_cate)
-            m_eid = f"er:{m_prefix}:{m_id}" if m_prefix else ""
-            if m_eid not in entities_meta:
-                missing_mat = True
-                recipe_stat.unmapped_count += 1
-                _record_issue(
-                    writer, anomalies, kind="unmapped_recipe_material", source_table="EquipMtrlSetParam",
-                    record_id=str(mtrl_id), field_name=f"materialId{slot:02d}", value=m_eid or m_id,
-                    detail=f"recipe {rid} ingredient not mapped",
-                )
-                continue
-            mat_totals[m_eid] = mat_totals.get(m_eid, 0) + m_num
+        mat_totals, _missing_mat = _resolve_material_set(
+            mtrl_id,
+            owner_table="ShopLineupParam_Recipe",
+            owner_rid=rid,
+            owner_stat=recipe_stat,
+            issue_prefix="recipe",
+        )
         if not mat_totals:
             recipe_stat.rejected_count += 1
             recipe_stat.rejection_reasons["empty_ingredients"] += 1
@@ -1556,17 +1797,42 @@ def import_regulation_standard(
             )
             ingredients_imported += 1
         recipe_stat.imported_count += 1
-        _ = missing_mat
 
-    # 7. Map item lots (ItemLotParam_map -> routes with method='map_lot')
+    def _row_has_positive_weight(vals: Mapping[str, Any]) -> bool:
+        for s in range(1, 9):
+            iid = vals.get(f"lotItemId{s:02d}")
+            if not isinstance(iid, int) or iid <= 0:
+                continue
+            bp = vals.get(f"lotItemBasePoint{s:02d}")
+            cp = vals.get(f"cumulateLotPoint{s:02d}")
+            if (isinstance(bp, (int, float)) and bp > 0) or (isinstance(cp, (int, float)) and cp > 0):
+                return True
+        return False
+
+    def _slot_is_zero_weight(vals: Mapping[str, Any], slot: int, *, row_weighted: bool) -> bool:
+        if not row_weighted:
+            return False
+        bp_key = f"lotItemBasePoint{slot:02d}"
+        cp_key = f"cumulateLotPoint{slot:02d}"
+        if bp_key not in vals and cp_key not in vals:
+            return False
+        bp = vals.get(bp_key)
+        cp = vals.get(cp_key)
+        bp_num = int(bp) if isinstance(bp, (int, float)) else 0
+        cp_num = int(cp) if isinstance(cp, (int, float)) else 0
+        return bp_num <= 0 and cp_num <= 0
+
+    # 7. Map item lots (ItemLotParam_map -> routes with method='map_lot', filtering zero-weight slots)
     map_lot_stat = stats_by_source["ItemLotParam_map"]
     map_lot_table = tables["ItemLotParam_map"]
     map_lot_stat.raw_count = len(map_lot_table.rows)
     map_lot_stat.dedup_count = len(map_lot_table.rows)
+    map_valid_routes = 0
     for rid, row in sorted(map_lot_table.rows.items(), key=lambda kv: int(kv[0])):
         vals = row.values
         flag_val = vals.get("getItemFlagId")
         flag_str = str(flag_val) if isinstance(flag_val, int) and flag_val > 0 else None
+        row_weighted = _row_has_positive_weight(vals)
         row_had_item = False
         for slot in range(1, 9):
             item_id = vals.get(f"lotItemId{slot:02d}")
@@ -1576,6 +1842,10 @@ def import_regulation_standard(
                 continue
             prefix = LOT_TYPES.get(item_cat) if isinstance(item_cat, int) else None
             if not prefix:
+                continue
+            if _slot_is_zero_weight(vals, slot, row_weighted=row_weighted):
+                map_lot_stat.rejected_count += 1
+                map_lot_stat.rejection_reasons["zero_weight_slot"] += 1
                 continue
             target_eid = f"er:{prefix}:{item_id}"
             if target_eid not in entities_meta:
@@ -1597,48 +1867,86 @@ def import_regulation_standard(
                  f"ItemLotParam_map:{rid}:slot{slot}", None, None),
             )
             row_had_item = True
+            map_valid_routes += 1
         if row_had_item:
             map_lot_stat.imported_count += 1
         else:
             map_lot_stat.rejected_count += 1
             map_lot_stat.rejection_reasons["no_mapped_item_slot"] += 1
 
-    # 8. Enemy drops (NpcParam -> ItemLotParam_enemy -> drops)
+    # 8. Enemy drops (NpcParam -> ItemLotParam_enemy group boundaries -> drops & verifiable enemy_drop routes)
     drop_stat = stats_by_source["ItemLotParam_enemy"]
     enemy_lot_table = tables["ItemLotParam_enemy"]
     npc_table = tables["NpcParam"]
     drop_stat.raw_count = len(enemy_lot_table.rows)
     drop_stat.dedup_count = len(enemy_lot_table.rows)
+
+    referenced_enemy_roots: set[int] = {
+        int(npc_row.values["itemLotId_enemy"])
+        for npc_row in npc_table.rows.values()
+        if isinstance(npc_row.values.get("itemLotId_enemy"), int) and npc_row.values["itemLotId_enemy"] > 0
+    }
+    enemy_group_rows: dict[int, list[int]] = {}
+    for root_id in sorted(referenced_enemy_roots):
+        if str(root_id) not in enemy_lot_table.rows:
+            continue
+        group_ids = [root_id]
+        nxt = root_id + 1
+        while str(nxt) in enemy_lot_table.rows and nxt not in referenced_enemy_roots:
+            group_ids.append(nxt)
+            nxt += 1
+        enemy_group_rows[root_id] = group_ids
+
     drop_agg: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
+    enemy_route_agg: dict[tuple[int, int, int, str], tuple[set[str], str | None, int]] = {}
     for npc_rid, npc_row in npc_table.rows.items():
         name_id = npc_row.values.get("nameId")
         lot_id = npc_row.values.get("itemLotId_enemy")
-        if not isinstance(name_id, int) or name_id <= 0 or not isinstance(lot_id, int) or lot_id <= 0:
+        if not isinstance(lot_id, int) or lot_id <= 0:
             continue
-        creature_eid = f"er:npc:{name_id}"
-        if creature_eid not in entities_meta:
-            continue
-        lot_row = enemy_lot_table.rows.get(str(lot_id))
-        if lot_row is None:
+        group_ids = enemy_group_rows.get(lot_id)
+        if not group_ids:
             drop_stat.unmapped_count += 1
             continue
-        for slot in range(1, 9):
-            item_id = lot_row.values.get(f"lotItemId{slot:02d}")
-            item_cat = lot_row.values.get(f"lotItemCategory{slot:02d}")
-            if not isinstance(item_id, int) or item_id <= 0:
-                continue
-            prefix = LOT_TYPES.get(item_cat) if isinstance(item_cat, int) else None
-            if not prefix:
-                continue
-            item_eid = f"er:{prefix}:{item_id}"
-            if item_eid not in entities_meta:
-                drop_stat.unmapped_count += 1
-                continue
-            pair = (creature_eid, item_eid)
-            if pair not in drop_agg:
-                drop_agg[pair] = (set(), set())
-            drop_agg[pair][0].add(npc_rid)
-            drop_agg[pair][1].add(str(lot_id))
+        creature_eid: str | None = (
+            f"er:npc:{name_id}"
+            if isinstance(name_id, int) and name_id > 0 and f"er:npc:{name_id}" in entities_meta
+            else None
+        )
+        for cur_lot_id in group_ids:
+            lot_row = enemy_lot_table.rows[str(cur_lot_id)]
+            vals = lot_row.values
+            enemy_row_weighted = _row_has_positive_weight(vals)
+            for slot in range(1, 9):
+                item_id = vals.get(f"lotItemId{slot:02d}")
+                item_cat = vals.get(f"lotItemCategory{slot:02d}")
+                item_num = vals.get(f"lotItemNum{slot:02d}")
+                if not isinstance(item_id, int) or item_id <= 0:
+                    continue
+                prefix = LOT_TYPES.get(item_cat) if isinstance(item_cat, int) else None
+                if not prefix:
+                    continue
+                if _slot_is_zero_weight(vals, slot, row_weighted=enemy_row_weighted):
+                    drop_stat.rejected_count += 1
+                    drop_stat.rejection_reasons["zero_weight_slot"] += 1
+                    continue
+                item_eid = f"er:{prefix}:{item_id}"
+                if item_eid not in entities_meta:
+                    drop_stat.unmapped_count += 1
+                    continue
+                if creature_eid is not None:
+                    pair = (creature_eid, item_eid)
+                    if pair not in drop_agg:
+                        drop_agg[pair] = (set(), set())
+                    drop_agg[pair][0].add(npc_rid)
+                    drop_agg[pair][1].add(str(cur_lot_id))
+                qty = item_num if isinstance(item_num, int) and item_num > 0 else 1
+                rkey = (lot_id, cur_lot_id, slot, item_eid)
+                if rkey not in enemy_route_agg:
+                    enemy_route_agg[rkey] = (set(), creature_eid, qty)
+                enemy_route_agg[rkey][0].add(npc_rid)
+                if enemy_route_agg[rkey][1] is None and creature_eid is not None:
+                    enemy_route_agg[rkey] = (enemy_route_agg[rkey][0], creature_eid, qty)
 
     for (creature_eid, item_eid), (npc_rows, lot_rows) in sorted(drop_agg.items()):
         sorted_npcs = sorted(npc_rows, key=int)
@@ -1649,6 +1957,36 @@ def import_regulation_standard(
             (writer.key, creature_eid, item_eid, encode(sorted_npcs), encode(sorted_lots), writer.evidence(refs)),
         )
         drop_stat.imported_count += 1
+
+    enemy_routes_imported = 0
+    for (root_lot_id, cur_lot_id, slot, item_eid), (npc_rows, creature_eid, qty) in sorted(enemy_route_agg.items()):
+        sorted_npcs = sorted(npc_rows, key=int)
+        route_id = f"{route_prefix}:enemy_drop:{root_lot_id}:{cur_lot_id}:{slot}"
+        tags = ["enemy_drop", f"lot_group:{root_lot_id}", *(f"npc_param:{rid}" for rid in sorted_npcs)]
+        if creature_eid is None:
+            tags.append("unnamed_npc")
+        refs = [param_ref("NpcParam", sorted_npcs[0]), param_ref("ItemLotParam_enemy", str(cur_lot_id))]
+        writer.db.execute(
+            "INSERT OR IGNORE INTO routes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                writer.key,
+                route_id,
+                item_eid,
+                "enemy_drop",
+                creature_eid,
+                None,
+                None,
+                None,
+                1,
+                str(cur_lot_id),
+                None,
+                f"ItemLotParam_enemy:{cur_lot_id}:{slot}",
+                encode(tags),
+                "verified_param_row",
+                writer.evidence(refs),
+            ),
+        )
+        enemy_routes_imported += 1
 
     # Sanity check: ensure zero ambiguous primary identity groups in this release
     ambiguous = writer.db.execute(
@@ -1680,11 +2018,30 @@ def import_regulation_standard(
             "crafts": recipe_stat.imported_count,
             "ingredients": ingredients_imported,
             "drops": drop_stat.imported_count,
+            "map_routes": map_valid_routes,
+            "enemy_routes": enemy_routes_imported,
+            "shop_routes": shop_stat.imported_count,
             "classes": chara_stat.imported_count,
             "ambiguous_primaries": 0,
             "import_issues_recorded": writer.db.execute(
                 "SELECT count(*) FROM import_issues WHERE release=?", (writer.key,)
             ).fetchone()[0],
+        },
+        "coverage_status": {
+            "shops": "parsed",
+            "recipes": "parsed",
+            "map_lots": "parsed",
+            "enemy_drops": "parsed",
+            "starting_classes": "parsed",
+            "weapon_effects_fmg": "parsed" if weapon_effect_texts else "absent",
+            "scaling_thresholds_table": "parsed" if scaling_thresholds else "absent",
+            "emevd_boss_and_quest_events": "uncovered_no_parser",
+            "talk_esd_quests": "uncovered_no_parser",
+        },
+        "tht_specific": {
+            "weapon_effects_count": len(weapon_effect_texts),
+            "scaling_thresholds_count": len(scaling_thresholds),
+            "scaling_thresholds": scaling_thresholds,
         },
         "sources": {k: v.to_dict() for k, v in sorted(stats_by_source.items())},
         "anomaly_samples": anomalies,

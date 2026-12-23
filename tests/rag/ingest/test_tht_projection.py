@@ -450,13 +450,18 @@ def test_tht_projection_dedups_goods_appearance_and_preserves_old_ids_diff_route
             assert "er:goods:170" not in s_ids
             assert app.state.catalog_service.article_links.get("er:goods:170") == "er:goods:100"
 
-            # 3. Primary detail aggregates both acquisition routes, both source_refs and dataset_diff
+            # 3. Primary detail aggregates both member records' raw routes in DB while filtering unactionable tech placeholders from public output
             d_100 = client.get("/v1/entries/er:goods:100/detail").json()
             assert d_100["entry"]["identity_id"] == "er:identity:entry:the-hollow-throne:goods-appearance:100"
             assert d_100["entry"]["identity_primary"] is True
+            raw_acqs = [
+                r["acquisition_id"]
+                for r in service.repository.iter_acquisitions()
+                if r["entity_id"] in {"er:goods:100", "er:goods:170"}
+            ]
+            assert {"tht:map_lot:100100:1", "tht:map_lot:100170:1"} <= set(raw_acqs)
             acq_sec = next(s for s in d_100["sections"] if s["kind"] == "acquisition")
-            acq_ids = {a["acquisition_id"] for a in acq_sec["data"]["records"]}
-            assert {"tht:map_lot:100100:1", "tht:map_lot:100170:1"} <= acq_ids
+            assert acq_sec["availability"] == "no_data" and acq_sec["data"] is None
             diff_100 = next(s for s in d_100["sections"] if s["kind"] == "dataset_diff")
             assert diff_100["data"]["status"] == "unchanged"
             assert diff_100["data"]["paired_entity_id"] == "er:goods:100"

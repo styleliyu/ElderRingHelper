@@ -34,11 +34,40 @@ from elden_rag.ingest.tht_adapter import (
     _is_placeholder,
     _norm_name,
     _read_tht_texts,
+    read_tht_scaling_thresholds,
+    read_tht_weapon_effects,
 )
 from elden_rag.ingest.tht_audit import DATASET_ID
 
 
-DIFF_RULES_VERSION = "tht-diff-v2-overlay-2026-12-21"
+DIFF_RULES_VERSION = "tht-diff-v3-repair-2026-12-22"
+
+_AUDIT_ONLY_COLS_BY_TABLE: dict[str, frozenset[str]] = {
+    "SpEffectParam": frozenset({
+        "iconId", "vfxId", "vfxId1", "vfxId2", "vfxId3",
+        "vfxId4", "vfxId5", "vfxId6", "vfxId7",
+    }),
+    "NpcParam": frozenset({
+        "thinkId", "defaultLodParamId", "drawType",
+        "soundAddBankId", "soundBankId", "npcType",
+    }),
+    "EquipParamWeapon": frozenset({
+        "iconId", "traceDmyIdTail0", "enchantSfxSize", "traceSfxId0",
+    }),
+    "EquipParamProtector": frozenset({"iconIdM", "iconIdF"}),
+    "EquipParamAccessory": frozenset({"iconId"}),
+    "EquipParamGoods": frozenset({"iconId", "aiUseJudgeId"}),
+    "EquipParamGem": frozenset({"iconId"}),
+}
+
+_AUDIT_ONLY_TABLES: frozenset[str] = frozenset({"NpcThinkParam"})
+_SP_EFFECT_CHAIN_COLS: tuple[str, ...] = (
+    "cycleOccurrenceSpEffectId",
+    "replaceSpEffectId",
+    "applySpEffectId",
+)
+_MAX_INDIRECT_DEPTH = 3
+_SYSTEM_UNARMED_WEAPON_ID = "110000"
 
 # Explicitly reviewed reused-ID replacements verified against 教程与说明.pdf & decoded zhocn FMGs.
 # Each entry maps Mod entity_id -> concise Chinese review reason.
@@ -413,15 +442,22 @@ def _compare_indirect_row(
     v_table: _SparseParamTable | None,
     m_table: _SparseParamTable | None,
     role_label: str,
-    cache: dict[tuple[str, str], tuple[bool, dict[str, Any] | None]] | None = None,
+    cache: dict[tuple[str, str], tuple[bool, dict[str, Any] | None, dict[str, Any] | None]] | None = None,
+    audit_only_diffs: list[dict[str, Any]] | None = None,
 ) -> bool:
-    """Return True if comparison was complete (both rows present or both absent), False if missing dependency."""
+    """Compare one indirect row while strictly separating audit-only columns from gameplay diffs.
+
+    Audit-only columns (e.g. ``SpEffectParam.iconId``, ``NpcParam.thinkId``, ``NpcThinkParam``)
+    are appended to ``audit_only_diffs`` and NEVER enter ``diff_items`` or trigger ``modified``.
+    """
     key = str(row_id)
     cache_key = (table_name, key)
     if cache is not None and cache_key in cache:
-        ok, cached_item = cache[cache_key]
+        ok, cached_item, cached_audit = cache[cache_key]
         if cached_item is not None:
             diff_items.append({**cached_item, "label": f"{role_label} ({table_name}#{key})"})
+        if cached_audit is not None and audit_only_diffs is not None:
+            audit_only_diffs.append({**cached_audit, "label": f"{role_label} ({table_name}#{key})"})
         return ok
     if v_table is None or m_table is None:
         return False
@@ -429,7 +465,7 @@ def _compare_indirect_row(
     m_row = m_table.rows.get(key)
     if v_row is None and m_row is None:
         if cache is not None:
-            cache[cache_key] = (False, None)
+            cache[cache_key] = (False, None, None)
         return False
     if (v_row is None) != (m_row is None):
         item = {
@@ -441,32 +477,132 @@ def _compare_indirect_row(
             "unit": None,
             "category": "other",
         }
+        if table_name in _AUDIT_ONLY_TABLES:
+            if audit_only_diffs is not None:
+                audit_only_diffs.append(item)
+            if cache is not None:
+                cache[cache_key] = (True, None, item)
+            return True
         diff_items.append(item)
         if cache is not None:
-            cache[cache_key] = (True, item)
+            cache[cache_key] = (True, item, None)
         return True
     changed_cols = _row_diff_fields(v_row, m_row)
+    audit_col_set = _AUDIT_ONLY_COLS_BY_TABLE.get(table_name, frozenset())
+    if table_name in _AUDIT_ONLY_TABLES:
+        gameplay_cols: list[str] = []
+        audit_cols = changed_cols
+    else:
+        gameplay_cols = [c for c in changed_cols if c not in audit_col_set]
+        audit_cols = [c for c in changed_cols if c in audit_col_set]
+
     item = None
-    if changed_cols:
+    if gameplay_cols:
         sample = ", ".join(
             f"{c}: {_norm_val(v_row.get(c))}→{_norm_val(m_row.get(c))}"
-            for c in changed_cols[:6]
+            for c in gameplay_cols[:6]
         )
-        if len(changed_cols) > 6:
-            sample += f" 等 {len(changed_cols)} 项"
+        if len(gameplay_cols) > 6:
+            sample += f" 等 {len(gameplay_cols)} 项"
         item = {
             "field": f"{table_name}#{key}",
             "label": f"{role_label} ({table_name}#{key})",
-            "vanilla_value": f"原版 ({len(changed_cols)}项不同)",
+            "vanilla_value": f"原版 ({len(gameplay_cols)}项不同)",
             "mod_value": sample,
-            "delta": f"{len(changed_cols)} 字段改动",
+            "delta": f"{len(gameplay_cols)} 字段改动",
             "unit": None,
             "category": "other",
         }
         diff_items.append(item)
+
+    audit_item = None
+    if audit_cols:
+        audit_sample = ", ".join(
+            f"{c}: {_norm_val(v_row.get(c))}→{_norm_val(m_row.get(c))}"
+            for c in audit_cols[:6]
+        )
+        if len(audit_cols) > 6:
+            audit_sample += f" 等 {len(audit_cols)} 项"
+        audit_item = {
+            "field": f"{table_name}#{key}",
+            "label": f"{role_label} ({table_name}#{key})",
+            "vanilla_value": f"原版 ({len(audit_cols)}项审计列不同)",
+            "mod_value": audit_sample,
+            "delta": f"{len(audit_cols)} 审计字段",
+            "unit": None,
+            "category": "audit_only",
+            "columns": audit_cols,
+        }
+        if audit_only_diffs is not None:
+            audit_only_diffs.append(audit_item)
+
     if cache is not None:
-        cache[cache_key] = (True, item)
+        cache[cache_key] = (True, item, audit_item)
     return True
+
+
+def _trace_sp_effect_chain(
+    diff_items: list[dict[str, Any]],
+    audit_only_diffs: list[dict[str, Any]],
+    *,
+    root_sp_id: int,
+    role_label: str,
+    v_sp: _SparseParamTable | None,
+    m_sp: _SparseParamTable | None,
+    cache: dict[tuple[str, str], tuple[bool, dict[str, Any] | None, dict[str, Any] | None]],
+    visited: set[tuple[str, str]],
+    include_sibling_family: bool = False,
+    excluded_root_ids: set[int] | None = None,
+    max_depth: int = _MAX_INDIRECT_DEPTH,
+) -> bool:
+    """Bounded cycle-safe multi-hop SpEffectParam traversal."""
+    complete = True
+    queue: list[tuple[int, int, str]] = [(root_sp_id, 0, role_label)]
+    if include_sibling_family and root_sp_id % 10 == 0 and (v_sp is not None or m_sp is not None):
+        excl = excluded_root_ids or set()
+        for offset in range(1, 5):
+            cand = root_sp_id + offset
+            if cand in excl:
+                continue
+            cand_s = str(cand)
+            if (v_sp is not None and cand_s in v_sp.rows) or (m_sp is not None and cand_s in m_sp.rows):
+                queue.append((cand, 1, f"{role_label}·连带状态+{offset}"))
+
+    while queue:
+        sp_id, depth, label = queue.pop(0)
+        node_key = ("SpEffectParam", str(sp_id))
+        if node_key in visited or depth > max_depth:
+            continue
+        visited.add(node_key)
+        ok = _compare_indirect_row(
+            diff_items,
+            table_name="SpEffectParam",
+            row_id=sp_id,
+            v_table=v_sp,
+            m_table=m_sp,
+            role_label=label,
+            cache=cache,
+            audit_only_diffs=audit_only_diffs,
+        )
+        if not ok and depth == 0:
+            complete = False
+        if depth >= max_depth:
+            continue
+        next_ids: set[int] = set()
+        for tbl in (v_sp, m_sp):
+            if tbl is None:
+                continue
+            row = tbl.rows.get(str(sp_id))
+            if row is None:
+                continue
+            for col in _SP_EFFECT_CHAIN_COLS:
+                nxt = row.get(col)
+                if isinstance(nxt, int) and nxt > 0:
+                    next_ids.add(nxt)
+        for nxt in sorted(next_ids):
+            if ("SpEffectParam", str(nxt)) not in visited:
+                queue.append((nxt, depth + 1, f"{role_label}→链式效果"))
+    return complete
 
 
 def compare_tht_against_vanilla(
@@ -500,9 +636,12 @@ def compare_tht_against_vanilla(
         "CalcCorrectGraph",
         "Bullet",
         "BehaviorParam_PC",
+        "AtkParam_Pc",
         "CharaInitParam",
         "BuddyParam",
         "NpcParam",
+        "NpcThinkParam",
+        "MenuValueTableParam",
         "BonfireWarpParam",
         "ShopLineupParam",
         "ItemLotParam_map",
@@ -513,6 +652,133 @@ def compare_tht_against_vanilla(
     v_zh, _ = _read_tht_texts(vanilla_zh_dir, vanilla_zh_dir)
     v_en, _ = _read_tht_texts(vanilla_en_dir, vanilla_en_dir)
     m_zh, _ = _read_tht_texts(mod_decoded_root / "msg/zhocn", mod_decoded_root)
+    v_weapon_effects = read_tht_weapon_effects(vanilla_zh_dir)
+    m_weapon_effects = read_tht_weapon_effects(mod_decoded_root / "msg/zhocn")
+
+    # Identify global / category-level impacts so shared behavior categories or scaling tables
+    # are separated into global_impacts instead of inflating individual weapons as modified.
+    global_impacts: list[dict[str, Any]] = []
+    v_scaling_tiers = read_tht_scaling_thresholds(vanilla_param_dir, vanilla_zh_dir)
+    m_scaling_tiers = read_tht_scaling_thresholds(mod_param_dir, mod_decoded_root / "msg/zhocn")
+    if v_scaling_tiers and m_scaling_tiers:
+        v_sig = [(r["row_id"], r["min_value"], r["text_id"]) for r in v_scaling_tiers]
+        m_sig = [(r["row_id"], r["min_value"], r["text_id"]) for r in m_scaling_tiers]
+        if v_sig != m_sig:
+            global_impacts.append({
+                "impact_id": "global:scaling_grade_table",
+                "impact_type": "scaling_grade_table",
+                "table": "MenuValueTableParam",
+                "rows": "100..119",
+                "vanilla_tier_count": len(v_scaling_tiers),
+                "mod_tier_count": len(m_scaling_tiers),
+                "summary": f"武器补正展示分界由原版 {len(v_scaling_tiers)} 档扩展为 {len(m_scaling_tiers)} 档精细分级（MenuValueTableParam#100..119）。",
+            })
+
+    # Pre-index weapon behaviorVariationId sharing & BehaviorParam_PC rows by variationId
+    bvid_weapon_owners: dict[int, set[str]] = defaultdict(set)
+    for wtbl in (v_tables.get("EquipParamWeapon"), m_tables.get("EquipParamWeapon")):
+        if wtbl is None:
+            continue
+        for wrid, wrow in wtbl.rows.items():
+            if not wrid.isdigit() or int(wrid) % 10000 != 0:
+                continue
+            bvid = wrow.get("behaviorVariationId")
+            if isinstance(bvid, int) and bvid > 0:
+                bvid_weapon_owners[bvid].add(wrid)
+
+    def _index_behavior_by_variation(btbl: _SparseParamTable | None) -> dict[int, dict[str, _SparseRow]]:
+        by_v: dict[int, dict[str, _SparseRow]] = defaultdict(dict)
+        if btbl is None:
+            return by_v
+        for brid, brow in btbl.rows.items():
+            vid = brow.get("variationId")
+            if isinstance(vid, int) and vid > 0:
+                by_v[vid][brid] = brow
+        return by_v
+
+    v_beh_by_vid = _index_behavior_by_variation(v_tables.get("BehaviorParam_PC"))
+    m_beh_by_vid = _index_behavior_by_variation(m_tables.get("BehaviorParam_PC"))
+    shared_changed_bvids: dict[int, dict[str, Any]] = {}
+    if v_tables.get("BehaviorParam_PC") is not None and m_tables.get("BehaviorParam_PC") is not None:
+        for bvid, owners in sorted(bvid_weapon_owners.items()):
+            if len(owners) <= 1:
+                continue
+            vb_rows = v_beh_by_vid.get(bvid, {})
+            mb_rows = m_beh_by_vid.get(bvid, {})
+            added_b = sorted(set(mb_rows) - set(vb_rows))
+            removed_b = sorted(set(vb_rows) - set(mb_rows))
+            changed_b = [
+                k for k in sorted(set(vb_rows) & set(mb_rows))
+                if _row_diff_fields(vb_rows[k], mb_rows[k])
+            ]
+            if added_b or removed_b or changed_b:
+                impact = {
+                    "impact_id": f"global:weapon_behavior:{bvid}",
+                    "impact_type": "weapon_category_behavior",
+                    "table": "BehaviorParam_PC",
+                    "variation_id": bvid,
+                    "affected_weapon_count": len(owners),
+                    "added_rows": added_b[:20],
+                    "removed_rows": removed_b[:20],
+                    "changed_rows": changed_b[:20],
+                    "added_count": len(added_b),
+                    "removed_count": len(removed_b),
+                    "changed_count": len(changed_b),
+                    "summary": (
+                        f"共享武器大类 behaviorVariationId={bvid}（覆盖 {len(owners)} 件主武器）在 BehaviorParam_PC 中"
+                        f"新增 {len(added_b)} 行、移除 {len(removed_b)} 行、修改 {len(changed_b)} 行，归为全局/大类影响而不归入单件武器个体改动。"
+                    ),
+                }
+                shared_changed_bvids[bvid] = impact
+                global_impacts.append(impact)
+
+    # All accessory primary refIds so sibling family scanning never crosses into another talisman
+    all_accessory_ref_ids: set[int] = set()
+    for atbl in (v_tables.get("EquipParamAccessory"), m_tables.get("EquipParamAccessory")):
+        if atbl is None:
+            continue
+        for arow in atbl.rows.values():
+            rf = arow.get("refId")
+            if isinstance(rf, int) and rf > 0:
+                all_accessory_ref_ids.add(rf)
+
+    # Special system-row audit: Unarmed (EquipParamWeapon#110000) has no WeaponName FMG but carries real gameplay edits
+    system_row_audits: list[dict[str, Any]] = []
+    v_wep_tbl = v_tables.get("EquipParamWeapon")
+    m_wep_tbl = m_tables.get("EquipParamWeapon")
+    if (
+        v_wep_tbl is not None
+        and m_wep_tbl is not None
+        and _SYSTEM_UNARMED_WEAPON_ID in v_wep_tbl.rows
+        and _SYSTEM_UNARMED_WEAPON_ID in m_wep_tbl.rows
+    ):
+        vu = v_wep_tbl.rows[_SYSTEM_UNARMED_WEAPON_ID]
+        mu = m_wep_tbl.rows[_SYSTEM_UNARMED_WEAPON_ID]
+        u_audit_cols = _AUDIT_ONLY_COLS_BY_TABLE["EquipParamWeapon"]
+        u_changed = _row_diff_fields(vu, mu)
+        u_gameplay = [c for c in u_changed if c not in u_audit_cols]
+        u_audit = [c for c in u_changed if c in u_audit_cols]
+        u_items: list[dict[str, Any]] = []
+        for col in u_gameplay:
+            lv, rv = vu.get(col), mu.get(col)
+            extra_text = None
+            if col in _WEAPON_UI_ANNOTATION_COLS and isinstance(rv, int) and rv > 0:
+                extra_text = m_weapon_effects.get(str(rv))
+            u_items.append({
+                "field": f"EquipParamWeapon.{col}",
+                "vanilla_value": _norm_val(lv),
+                "mod_value": _norm_val(rv),
+                **({"weapon_effect_text": extra_text} if extra_text else {}),
+            })
+        system_row_audits.append({
+            "system_id": f"EquipParamWeapon#{_SYSTEM_UNARMED_WEAPON_ID}",
+            "label": "徒手（系统默认空手行）",
+            "status": "modified" if u_gameplay else "unchanged",
+            "gameplay_diff_count": len(u_gameplay),
+            "audit_only_diff_count": len(u_audit),
+            "diff_items": u_items,
+            "audit_only_columns": u_audit,
+        })
 
     # Pre-compute regular acquisition signatures only for tables present on BOTH sides
     # (missing table on either side must NEVER be treated as added/removed!)
@@ -669,6 +935,12 @@ def compare_tht_against_vanilla(
         seeded_base_facts[base_eid] = seeded
         return seeded
 
+    def _has_vanilla_raw_display_name(family: str, rid: str) -> bool:
+        if family == "Class":
+            return bool(v_tables["CharaInitParam"] and rid in v_tables["CharaInitParam"].rows)
+        name_row = v_zh.get((f"{family}Name", rid))
+        return bool(name_row and name_row.text and not _is_placeholder(display_text(name_row.text)))
+
     def _exists_in_vanilla_raw(family: str, rid: str) -> bool:
         if family == "Class":
             return bool(v_tables["CharaInitParam"] and rid in v_tables["CharaInitParam"].rows)
@@ -683,12 +955,9 @@ def compare_tht_against_vanilla(
         tname = table_map.get(family)
         if tname and v_tables.get(tname) and rid in v_tables[tname].rows:
             return True
-        name_row = v_zh.get((f"{family}Name", rid))
-        if name_row and name_row.text and not _is_placeholder(display_text(name_row.text)):
-            return True
-        return False
+        return _has_vanilla_raw_display_name(family, rid)
 
-    indirect_cache: dict[tuple[str, str], tuple[bool, dict[str, Any] | None]] = {}
+    indirect_cache: dict[tuple[str, str], tuple[bool, dict[str, Any] | None, dict[str, Any] | None]] = {}
 
     def _compare_entity_fields(
         entity_id: str,
@@ -697,11 +966,14 @@ def compare_tht_against_vanilla(
         rid: str,
         orig_rid: str,
         kind: str,
-    ) -> tuple[str, list[str], list[dict[str, Any]], str]:
-        """Return (diff_status, compared_dimensions, diff_items, coverage_note)."""
+    ) -> tuple[str, list[str], list[dict[str, Any]], str, list[dict[str, Any]], list[str]]:
+        """Return (diff_status, compared_dimensions, diff_items, coverage_note, audit_only_diffs, entity_global_impacts)."""
         diff_items: list[dict[str, Any]] = []
+        audit_only_diffs: list[dict[str, Any]] = []
+        entity_global_impacts: list[str] = []
         dims: list[str] = []
         complete = True
+        visited: set[tuple[str, str]] = set()
 
         # Text comparison
         m_name = mod_names_zh.get(entity_id)
@@ -772,12 +1044,130 @@ def compare_tht_against_vanilla(
                             "delta": "变更", "unit": None, "category": "status",
                         })
                     elif isinstance(m_sp, int) and m_sp > 0:
-                        if not _compare_indirect_row(
-                            diff_items, table_name="SpEffectParam", row_id=m_sp,
-                            v_table=v_tables["SpEffectParam"], m_table=m_tables["SpEffectParam"],
-                            role_label=f"武器间接效果({sp_col})", cache=indirect_cache,
+                        if not _trace_sp_effect_chain(
+                            diff_items,
+                            audit_only_diffs,
+                            root_sp_id=m_sp,
+                            role_label=f"武器间接效果({sp_col})",
+                            v_sp=v_tables["SpEffectParam"],
+                            m_sp=m_tables["SpEffectParam"],
+                            cache=indirect_cache,
+                            visited=visited,
                         ):
                             complete = False
+                # Compare weapon passive effect messages (spEffectMsgId0/1/2 + WeaponEffect.fmg text):
+                # - If the bound msg ID itself changed (e.g. -1 -> 2027 on Multi-shot Crossbow), record as gameplay diff.
+                # - If the msg ID is identical (e.g. 1110 == 1110 on Staff of Loss) and only the WeaponEffect UI hint text
+                #   was reworded/recolored, isolate it into audit_only_diffs so UI text polish alone never triggers modified.
+                for msg_col in ("spEffectMsgId0", "spEffectMsgId1", "spEffectMsgId2"):
+                    v_msg = vr.get(msg_col)
+                    m_msg = mr.get(msg_col)
+                    v_msg_txt = v_weapon_effects.get(str(v_msg)) if isinstance(v_msg, int) and v_msg > 0 else None
+                    m_msg_txt = m_weapon_effects.get(str(m_msg)) if isinstance(m_msg, int) and m_msg > 0 else None
+                    if not _vals_equal(v_msg, m_msg):
+                        diff_items.append({
+                            "field": f"EquipParamWeapon.{msg_col}",
+                            "label": f"武器被动特效说明({msg_col})",
+                            "vanilla_value": v_msg_txt or _norm_val(v_msg),
+                            "mod_value": m_msg_txt or _norm_val(m_msg),
+                            "delta": "变更",
+                            "unit": None,
+                            "category": "text",
+                        })
+                    elif (v_msg_txt or "") != (m_msg_txt or ""):
+                        audit_only_diffs.append({
+                            "field": f"WeaponEffect#{m_msg}",
+                            "label": f"武器特效提示文案润色({msg_col})",
+                            "vanilla_value": v_msg_txt,
+                            "mod_value": m_msg_txt,
+                            "delta": "提示文案润色",
+                            "unit": None,
+                            "category": "audit_only",
+                        })
+                # Behavior variation: shared category -> global_impacts (NOT individual modified);
+                # unique weapon-exclusive variation -> bounded multi-hop trace into BehaviorParam_PC / AtkParam_Pc / Bullet / SpEffectParam
+                v_bvid = vr.get("behaviorVariationId")
+                m_bvid = mr.get("behaviorVariationId")
+                if not _vals_equal(v_bvid, m_bvid):
+                    diff_items.append({
+                        "field": "EquipParamWeapon.behaviorVariationId",
+                        "label": "武器动作变体编号",
+                        "vanilla_value": _norm_val(v_bvid),
+                        "mod_value": _norm_val(m_bvid),
+                        "delta": "变更",
+                        "unit": None,
+                        "category": "attack",
+                    })
+                elif isinstance(m_bvid, int) and m_bvid > 0:
+                    if m_bvid in shared_changed_bvids:
+                        entity_global_impacts.append(shared_changed_bvids[m_bvid]["impact_id"])
+                        complete = False
+                    elif len(bvid_weapon_owners.get(m_bvid, set())) == 1:
+                        vb_rows = v_beh_by_vid.get(m_bvid, {})
+                        mb_rows = m_beh_by_vid.get(m_bvid, {})
+                        for beh_key in sorted(set(vb_rows) | set(mb_rows)):
+                            _compare_indirect_row(
+                                diff_items,
+                                table_name="BehaviorParam_PC",
+                                row_id=beh_key,
+                                v_table=v_tables.get("BehaviorParam_PC"),
+                                m_table=m_tables.get("BehaviorParam_PC"),
+                                role_label="专属武器行为参数",
+                                cache=indirect_cache,
+                                audit_only_diffs=audit_only_diffs,
+                            )
+                            m_brow = mb_rows.get(beh_key)
+                            if m_brow is not None:
+                                rtype = m_brow.get("refType")
+                                rtarget = m_brow.get("refId")
+                                if isinstance(rtarget, int) and rtarget > 0:
+                                    if rtype == 0:
+                                        _compare_indirect_row(
+                                            diff_items,
+                                            table_name="AtkParam_Pc",
+                                            row_id=rtarget,
+                                            v_table=v_tables.get("AtkParam_Pc"),
+                                            m_table=m_tables.get("AtkParam_Pc"),
+                                            role_label="专属武器攻击判定",
+                                            cache=indirect_cache,
+                                            audit_only_diffs=audit_only_diffs,
+                                        )
+                                    elif rtype == 1:
+                                        _compare_indirect_row(
+                                            diff_items,
+                                            table_name="Bullet",
+                                            row_id=rtarget,
+                                            v_table=v_tables.get("Bullet"),
+                                            m_table=m_tables.get("Bullet"),
+                                            role_label="专属武器弹体参数",
+                                            cache=indirect_cache,
+                                            audit_only_diffs=audit_only_diffs,
+                                        )
+                                    elif rtype == 2:
+                                        _trace_sp_effect_chain(
+                                            diff_items,
+                                            audit_only_diffs,
+                                            root_sp_id=rtarget,
+                                            role_label="专属武器行为效果",
+                                            v_sp=v_tables.get("SpEffectParam"),
+                                            m_sp=m_tables.get("SpEffectParam"),
+                                            cache=indirect_cache,
+                                            visited=visited,
+                                        )
+                # Audit-only columns on weapon row (iconId / VFX hooks) -> audit_only_diffs only
+                for acol in sorted(_AUDIT_ONLY_COLS_BY_TABLE["EquipParamWeapon"]):
+                    if not _vals_equal(vr.get(acol), mr.get(acol)):
+                        audit_only_diffs.append({
+                            "field": f"EquipParamWeapon.{acol}",
+                            "label": f"武器审计列({acol})",
+                            "vanilla_value": _norm_val(vr.get(acol)),
+                            "mod_value": _norm_val(mr.get(acol)),
+                            "delta": "审计字段",
+                            "unit": None,
+                            "category": "audit_only",
+                        })
+                # TAE/animation events are not parsed; weapons without individual param diffs remain partial
+                complete = False
                 m_aec = mr.get("attackElementCorrectId")
                 if isinstance(m_aec, int) and m_aec > 0 and _vals_equal(vr.get("attackElementCorrectId"), m_aec):
                     if not _compare_indirect_row(
@@ -895,6 +1285,7 @@ def compare_tht_against_vanilla(
                             diff_items, table_name="SpEffectParam", row_id=m_sp,
                             v_table=v_tables["SpEffectParam"], m_table=m_tables["SpEffectParam"],
                             role_label=f"防具常驻效果({sp_col})", cache=indirect_cache,
+                            audit_only_diffs=audit_only_diffs,
                         ):
                             complete = False
 
@@ -907,10 +1298,17 @@ def compare_tht_against_vanilla(
                 for sp_col in ("refId", "residentSpEffectId1", "residentSpEffectId2", "residentSpEffectId3", "residentSpEffectId4"):
                     m_sp = mr.get(sp_col)
                     if isinstance(m_sp, int) and m_sp > 0:
-                        if not _compare_indirect_row(
-                            diff_items, table_name="SpEffectParam", row_id=m_sp,
-                            v_table=v_tables["SpEffectParam"], m_table=m_tables["SpEffectParam"],
-                            role_label=f"护符间接效果({sp_col})", cache=indirect_cache,
+                        if not _trace_sp_effect_chain(
+                            diff_items,
+                            audit_only_diffs,
+                            root_sp_id=m_sp,
+                            role_label=f"护符间接效果({sp_col})",
+                            v_sp=v_tables["SpEffectParam"],
+                            m_sp=m_tables["SpEffectParam"],
+                            cache=indirect_cache,
+                            visited=visited,
+                            include_sibling_family=(sp_col == "refId"),
+                            excluded_root_ids=all_accessory_ref_ids - {m_sp},
                         ):
                             complete = False
 
@@ -939,10 +1337,15 @@ def compare_tht_against_vanilla(
                             role_label=f"法术弹道参数(ref{idx})", cache=indirect_cache,
                         )
                     elif rcat == 2:
-                        _compare_indirect_row(
-                            diff_items, table_name="SpEffectParam", row_id=rid_ref,
-                            v_table=v_tables["SpEffectParam"], m_table=m_tables["SpEffectParam"],
-                            role_label=f"法术间接效果(ref{idx})", cache=indirect_cache,
+                        _trace_sp_effect_chain(
+                            diff_items,
+                            audit_only_diffs,
+                            root_sp_id=rid_ref,
+                            role_label=f"法术间接效果(ref{idx})",
+                            v_sp=v_tables["SpEffectParam"],
+                            m_sp=m_tables["SpEffectParam"],
+                            cache=indirect_cache,
+                            visited=visited,
                         )
 
         elif family == "Goods":
@@ -954,20 +1357,64 @@ def compare_tht_against_vanilla(
                 ref_def = mr.get("refId_default")
                 if isinstance(ref_def, int) and ref_def > 0:
                     if kind == "spirit_ash":
-                        dims.append("BuddyParam")
+                        dims.extend(["BuddyParam", "NpcParam"])
                         if v_tables["BuddyParam"] and m_tables["BuddyParam"]:
                             cand_buddy = ref_def * 100
-                            if str(cand_buddy) in m_tables["BuddyParam"].rows:
+                            buddy_key = str(cand_buddy) if str(cand_buddy) in m_tables["BuddyParam"].rows else (
+                                str(ref_def) if str(ref_def) in m_tables["BuddyParam"].rows else None
+                            )
+                            if buddy_key is not None:
                                 _compare_indirect_row(
-                                    diff_items, table_name="BuddyParam", row_id=cand_buddy,
+                                    diff_items, table_name="BuddyParam", row_id=buddy_key,
                                     v_table=v_tables["BuddyParam"], m_table=m_tables["BuddyParam"],
                                     role_label="骨灰召唤参数", cache=indirect_cache,
+                                    audit_only_diffs=audit_only_diffs,
                                 )
+                                m_brow = m_tables["BuddyParam"].rows.get(buddy_key)
+                                v_brow = v_tables["BuddyParam"].rows.get(buddy_key)
+                                npc_ids: set[int] = set()
+                                think_ids: set[int] = set()
+                                for brow in (v_brow, m_brow):
+                                    if brow is None:
+                                        continue
+                                    nid = brow.get("npcParamId")
+                                    tid = brow.get("npcThinkParamId")
+                                    if isinstance(nid, int) and nid > 0:
+                                        npc_ids.add(nid)
+                                    if isinstance(tid, int) and tid > 0:
+                                        think_ids.add(tid)
+                                for nid in sorted(npc_ids):
+                                    _compare_indirect_row(
+                                        diff_items,
+                                        table_name="NpcParam",
+                                        row_id=nid,
+                                        v_table=v_tables.get("NpcParam"),
+                                        m_table=m_tables.get("NpcParam"),
+                                        role_label="骨灰召唤单位参数",
+                                        cache=indirect_cache,
+                                        audit_only_diffs=audit_only_diffs,
+                                    )
+                                for tid in sorted(think_ids):
+                                    _compare_indirect_row(
+                                        diff_items,
+                                        table_name="NpcThinkParam",
+                                        row_id=tid,
+                                        v_table=v_tables.get("NpcThinkParam"),
+                                        m_table=m_tables.get("NpcThinkParam"),
+                                        role_label="骨灰召唤 AI 参数",
+                                        cache=indirect_cache,
+                                        audit_only_diffs=audit_only_diffs,
+                                    )
                     elif v_tables["SpEffectParam"] and m_tables["SpEffectParam"] and str(ref_def) in m_tables["SpEffectParam"].rows:
-                        _compare_indirect_row(
-                            diff_items, table_name="SpEffectParam", row_id=ref_def,
-                            v_table=v_tables["SpEffectParam"], m_table=m_tables["SpEffectParam"],
-                            role_label="物品默认效果", cache=indirect_cache,
+                        _trace_sp_effect_chain(
+                            diff_items,
+                            audit_only_diffs,
+                            root_sp_id=ref_def,
+                            role_label="物品默认效果",
+                            v_sp=v_tables["SpEffectParam"],
+                            m_sp=m_tables["SpEffectParam"],
+                            cache=indirect_cache,
+                            visited=visited,
                         )
 
         elif family == "Gem":
@@ -976,7 +1423,7 @@ def compare_tht_against_vanilla(
             if vt is None or mt is None or orig_rid not in vt.rows or rid not in mt.rows:
                 complete = False
             else:
-                changed_cols = _row_diff_fields(vt.rows[orig_rid], mt.rows[rid])
+                changed_cols = _row_diff_fields(vt.rows[orig_rid], mt.rows[rid], ignore=_AUDIT_ONLY_COLS_BY_TABLE["EquipParamGem"])
                 if changed_cols:
                     for col in changed_cols[:12]:
                         diff_items.append({
@@ -1044,8 +1491,8 @@ def compare_tht_against_vanilla(
             note = f"已完成主表、间接依赖表（{', '.join(dims)}）及中文文本全量比对，确认沿用原版 1.17.1。"
         else:
             status = "partial"
-            note = f"已比较 {', '.join(dims) or '文本'} 未见差异，但存在动作/AI/事件或未覆盖依赖，仅作部分比较不认定整件沿用。"
-        return status, dims, diff_items, note
+            note = f"已比较 {', '.join(dims) or '文本'} 未见个体玩法差异，但存在动作/TAE/AI/共享大类行为或未覆盖依赖，仅作部分比较不认定整件沿用。"
+        return status, dims, diff_items, note, audit_only_diffs, entity_global_impacts
 
     # 1. Emit tombstones for reviewed reused-ID replacements (status='removed')
     removed_records: list[dict[str, Any]] = []
@@ -1176,7 +1623,7 @@ def compare_tht_against_vanilla(
             _, orig_rid = _entity_family_and_id(orig_eid)
             base_seeded = _ensure_base_seeded(orig_eid)
             proof = _evidence(mod_owner, source="tht-split-review", revision=DIFF_RULES_VERSION, locator=f"{eid}<-{orig_eid}", license_str=THT_LICENSE)
-            d_status, dims, d_items, c_note = _compare_entity_fields(eid, orig_eid, fam, rid, orig_rid, meta["kind"])
+            d_status, dims, d_items, c_note, audit_diffs, g_impacts = _compare_entity_fields(eid, orig_eid, fam, rid, orig_rid, meta["kind"])
             if d_status == "unchanged":
                 d_status = "modified"
             local_facts.append(Fact(address=mod_addr, slot=_slot("name_en", "text"), state="uncollected", value=None, evidence=local_ev))
@@ -1190,6 +1637,8 @@ def compare_tht_against_vanilla(
             entity_reviews[eid] = {
                 "mapping_status": "matched", "diff_status": d_status, "original_entity_id": orig_eid,
                 "inherited_name_en": None, "compared_dimensions": dims, "diff_items": d_items,
+                "audit_only_diffs": audit_diffs, "global_impacts": g_impacts,
+                "completeness": "complete" if d_status == "unchanged" else ("partial" if d_status == "partial" else "evidenced_change"),
                 "coverage_note": f"{split_reason}。{c_note}",
             }
             continue
@@ -1205,7 +1654,7 @@ def compare_tht_against_vanilla(
                 locator=f"{eid}=={eid}",
                 license_str=THT_LICENSE,
             )
-            d_status, dims, d_items, c_note = _compare_entity_fields(eid, eid, fam, rid, rid, meta["kind"])
+            d_status, dims, d_items, c_note, audit_diffs, g_impacts = _compare_entity_fields(eid, eid, fam, rid, rid, meta["kind"])
             inherit_rules: list[Inherit] = []
             inherited_en: str | None = None
             en_slot = _slot("name_en", "text")
@@ -1232,6 +1681,8 @@ def compare_tht_against_vanilla(
             entity_reviews[eid] = {
                 "mapping_status": "matched", "diff_status": d_status, "original_entity_id": eid,
                 "inherited_name_en": inherited_en, "compared_dimensions": dims, "diff_items": d_items,
+                "audit_only_diffs": audit_diffs, "global_impacts": g_impacts,
+                "completeness": "complete" if d_status == "unchanged" else ("partial" if d_status == "partial" else "evidenced_change"),
                 "coverage_note": c_note,
             }
             continue
@@ -1255,15 +1706,42 @@ def compare_tht_against_vanilla(
                 "diff_items": [], "coverage_note": "经核对原版 1.17.1 参数与中文消息包均无该行，确认为重回巅峰新增内容。",
             }
         else:
-            # Exists in vanilla 1.17.1 raw data, simply unindexed in legacy vanilla store -> NEVER mark added!
+            # Exists in vanilla 1.17.1 raw data, absent from base entity store.
+            # If vanilla had NO display name (unnamed/unused vanilla param slot activated by Mod, e.g. Arts#407),
+            # compare raw vanilla vs Mod param rows so genuine gameplay parameter edits (like FP 8->10) are caught!
             local_facts.append(Fact(address=mod_addr, slot=_slot("name_en", "text"), state="uncollected", value=None, evidence=local_ev))
             mod_writer.resolve(Mapping(target=mod_addr, status="unknown"), local_facts, [], [])
             mapping_counts["unknown"] += 1
+            if not _has_vanilla_raw_display_name(fam, rid):
+                d_status, dims, d_items, c_note, audit_diffs, g_impacts = _compare_entity_fields(
+                    eid, eid, fam, rid, rid, meta["kind"]
+                )
+                # Exclude pure name/description diffs caused by vanilla slot being unnamed (%null%)
+                param_diffs = [d for d in d_items if d.get("field") not in {"name_zh", "description"}]
+                if param_diffs:
+                    diff_counts["modified"] += 1
+                    entity_reviews[eid] = {
+                        "mapping_status": "unknown",
+                        "diff_status": "modified",
+                        "original_entity_id": None,
+                        "inherited_name_en": None,
+                        "compared_dimensions": dims,
+                        "diff_items": param_diffs,
+                        "audit_only_diffs": audit_diffs,
+                        "global_impacts": g_impacts,
+                        "completeness": "evidenced_change",
+                        "coverage_note": (
+                            f"原版 1.17.1 参数表存在该未命名槽位（FMG 无显示名），重回巅峰启用命名并修改了 "
+                            f"{len(param_diffs)} 项底层参数。{c_note}"
+                        ),
+                    }
+                    continue
             diff_counts["unknown"] += 1
             entity_reviews[eid] = {
                 "mapping_status": "unknown", "diff_status": "unknown", "original_entity_id": None,
                 "inherited_name_en": None, "compared_dimensions": ["vanilla_1.17.1_raw_presence_check"],
-                "diff_items": [],
+                "diff_items": [], "audit_only_diffs": [], "global_impacts": [],
+                "completeness": "unknown",
                 "coverage_note": "该行在原版 1.17.1 原始资料中已存在，但原版历史详情库未收录对应词条，按契约保留为未确认(unknown)，不误判为 Mod 新增。",
             }
 
@@ -1315,8 +1793,15 @@ def compare_tht_against_vanilla(
             "reused_id_conflicts": len(reused_id_conflicts),
             "splits_recorded": len(splits_recorded),
             "homonyms_detected": len(homonyms),
+            "global_impacts_count": len(global_impacts),
+            "system_row_audits_count": len(system_row_audits),
+            "entities_with_audit_only_diffs": sum(
+                1 for r in entity_reviews.values() if r.get("audit_only_diffs")
+            ),
             "field_comparison_counts": fc_counts,
         },
+        "global_impacts": global_impacts,
+        "system_row_audits": system_row_audits,
         "removed_tombstones": removed_records,
         "reused_id_conflicts": reused_id_conflicts,
         "splits": splits_recorded,

@@ -16,9 +16,10 @@ import time
 import unicodedata
 from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from elden_rag import __version__
+from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.search_projection import (
     description_has_subject_support,
     description_coverage_scores,
@@ -150,6 +151,8 @@ class ResultView(_Model):
     article_name: str | None = None
     matching_configurations: list[dict[str, Any]] = Field(default_factory=list)
     same_name_hint: str | None = None
+    disambiguation_hint: str | None = None
+    disambiguation_hint_en: str | None = None
     mod_diff: str | None = None
 
 
@@ -178,6 +181,9 @@ class SearchResponse(_Model):
     ordered_result_ids: list[str] | None = None
     query_conditions: dict[str, Any] = Field(default_factory=dict)
     result_scope: str = "搜索结果"
+    facets: dict[str, list[dict[str, Any]]] | None = None
+    facet_scope: Literal["strong_matches", "unavailable"] | None = None
+    _strong_entity_ids: frozenset[str] = PrivateAttr(default_factory=frozenset)
 
 
 class EntityResponse(_Model):
@@ -1451,11 +1457,16 @@ class SearchService:
                     unicodedata.normalize("NFKC", str(entity.get(key) or "")).casefold()
                     for key in ("name_zh", "name_en")
                 ]
-                tier = 3 if candidate.entity_id in exact_ids or query_key in names else (
-                    2 if query_key and any(query_key in name for name in names) else 1
-                )
                 if candidate.entity_id in acquisition_match_ids:
+                    tier = 5
+                elif query_key and query_key in names:
                     tier = 4
+                elif candidate.entity_id in exact_ids:
+                    tier = 3
+                elif query_key and any(query_key in name for name in names):
+                    tier = 2
+                else:
+                    tier = 1
                 # Keep the established order within each player-facing tier.
                 matches = description_counts.get(candidate.entity_id, 0)
                 coverage = description_coverage.get(candidate.entity_id, 0.0)
@@ -1511,7 +1522,7 @@ class SearchService:
             cursor=request.cursor,
             build_id=self.build_id,
             filter_hash_value=(
-                filter_hash({"request": filter_hash(request), "ranking": "p10-natural-conditions-v6"})
+                filter_hash({"request": filter_hash(request), "ranking": "p10-natural-conditions-v7"})
                 if self.player_results_enabled else filter_hash(request)
             ),
             key=player_sort_key if self.player_results_enabled else None,
@@ -1545,12 +1556,14 @@ class SearchService:
             if name == "__weak__":
                 weak_results = projected
             elif name == "__main__":
-                for entity_type, items in folded.by_type().items():
-                    results = [item for item in projected if item.entity_type == entity_type]
-                    if results:
-                        result_groups.append(ResultGroup(
-                            name=entity_type, total=len(items), results=results,
-                        ))
+                totals = folded.by_type()
+                page_by_type = defaultdict(list)
+                for item in projected:
+                    page_by_type[item.entity_type].append(item)
+                for entity_type, results in page_by_type.items():
+                    result_groups.append(ResultGroup(
+                        name=entity_type, total=len(totals[entity_type]), results=results,
+                    ))
             else:
                 result_groups.append(
                     ResultGroup(name=name, total=group_page.total, results=projected)
@@ -1625,6 +1638,11 @@ class SearchService:
             backend=backend,
             channel_latency_ms=channel_latency_ms,
             degraded_reason=degraded_reason,
+        )
+        response._strong_entity_ids = frozenset(
+            eid
+            for item in folded.groups
+            for eid in (item.entity_id, *item.variant_entity_ids)
         )
         if matching_configurations:
             for group in response.groups:
@@ -2218,6 +2236,10 @@ class SearchService:
                 _evidence_supports_entity(row, entity_id)
                 and item.text and description in item.text
             ):
+                if entity.get("entity_type") == "mechanic":
+                    description = player_mechanic_text(description)
+                    if not description:
+                        return None
                 summary = " ".join(description.split("\n\n", 1)[0].split())
                 return ResultPreview(
                     text=summary[:257] + "…" if len(summary) > 260 else summary,

@@ -124,9 +124,38 @@ def main():
         collisions = {"安娜": "安娜塔西亚", "玛莉": "玛莉卡", "蕾娜": "蕾娜菈"}
         def mentions_actor(body):
             return any(term in body.replace(collisions.get(term, "\0"), "") for term in actor_terms)
+        minion_title_re = re.compile(
+            r"(?:士兵|骑士|步兵|卫兵|小兵|民兵|精兵|佣兵|流刑).{0,6}(?:头盔|铠甲|臂甲|腿甲|腕套|护手|大盾|盾|剑|直剑|大剑|刺剑|矛|枪|戟|斧|骨灰)"
+        )
+        minion_body_re = re.compile(r"(?:侍奉|并肩作战|追随|效忠|属于).{0,16}(?:士兵|骑士|部下)(?:们)?(?:穿戴|持有|使用)")
+        core_title_re = re.compile(r"(?:追忆|大卢恩|火种|王斧|义手刀|圣剑|飞翼头盔|肖像|狮子铠)")
+
+        def excerpt_sort_key(pair):
+            key, body = pair
+            title = titles[key]
+            is_minion = (not core_title_re.search(title)) and (
+                bool(minion_title_re.search(title))
+                or (len(body) < 120 and bool(minion_body_re.search(body)))
+            )
+            has_term_in_title = any(term in title for term in actor_terms)
+            is_remembrance_or_rune = ("追忆" in title or "大卢恩" in title) and (
+                has_term_in_title or any(term in body for term in actor_terms)
+            )
+            if is_remembrance_or_rune:
+                tier = 0
+            elif not is_minion and (has_term_in_title or core_title_re.search(title)):
+                tier = 1
+            elif not is_minion and any(term in body.split("\n\n")[0] for term in actor_terms):
+                tier = 2
+            elif not is_minion:
+                tier = 3
+            else:
+                tier = 4
+            return (tier, -min(len(body), 260), key)
+
         matches = [(key, body) for key, body in lore.items()
                    if not titles[key].startswith("说明：") and mentions_actor(body)]
-        matches.sort(key=lambda pair: (not any(term in pair[1].split("\n\n")[0] for term in actor_terms), len(pair[1]), pair[0]))
+        matches.sort(key=excerpt_sort_key)
         excerpts, used_text = [], set()
         for key, body in matches:
             if body in used_text:

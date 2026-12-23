@@ -47,7 +47,12 @@ def main() -> int:
         }, ensure_ascii=False, indent=2))
         return 0
 
+    from build_p0_knowledge import CONFIG_PATH, OUTPUT, build_acquisitions, load_json
+
+    entities = [json.loads(line) for line in (OUTPUT / "entities.jsonl").read_bytes().splitlines() if line]
+    reviewed_routes, _ = build_acquisitions(entities, load_json(CONFIG_PATH))
     summary = build_tht_overlay_release(
+        reviewed_routes=reviewed_routes,
         audit_dir=args.audit_dir,
         baseline_dir=args.baseline_dir,
         output_dir=args.output,

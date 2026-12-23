@@ -269,7 +269,7 @@ def test_normalization_binds_npc_sources_and_affinity_identity_without_inventing
                 for item in group.results
             )
             detail=EntryDetailService(SearchService(repository)).get_detail("er:weapon:1000100")
-            assert detail.entry.entity_id=="er:weapon:1000100"
+            assert detail.entry.entity_id=="er:weapon:1000000"
             assert detail.weapon_affinities.canonical_entity_id=="er:weapon:1000000"
             assert [v.label for v in detail.weapon_affinities.variants]==["普通","龙人"]
             assert "不允许质变" in detail.weapon_affinities.note
@@ -278,11 +278,12 @@ def test_normalization_binds_npc_sources_and_affinity_identity_without_inventing
             variant_paths=next(s.data.records for s in detail.sections if s.kind=="acquisition")
             assert len(root_paths)==len(variant_paths)==1
             assert "10 卢恩" in root_paths[0].requirements[0]["summary_zh"]
-            assert "20 卢恩" in variant_paths[0].requirements[0]["summary_zh"]
+            assert "10 卢恩" in variant_paths[0].requirements[0]["summary_zh"]
             base_stats=next(s.data.stats for s in primary.sections if s.kind=="weapon")
             selected_stats=next(s.data.stats for s in detail.sections if s.kind=="weapon")
             assert len(base_stats)==len(selected_stats)==1
             assert base_stats[0].attack_power['physical']==15
+            assert selected_stats[0].affinity=="龙人"
             assert selected_stats[0].attack_power['physical']==30
             assert repository.article_member_ids('er:weapon:1000000')==('er:weapon:1000000',)
         finally:

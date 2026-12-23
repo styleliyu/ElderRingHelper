@@ -146,6 +146,20 @@ def _collect_vanilla_icon_ids(vanilla_param_dir: Path | None) -> set[int] | None
     return ids
 
 
+def extract_entity_icon_ids(
+    entities: list[tuple[str, str]],
+    param_dir: Path,
+) -> dict[str, int]:
+    """Return {entity_id: icon_id} for all entities whose param table resolves a positive iconId."""
+    tables = _load_icon_tables(param_dir)
+    result: dict[str, int] = {}
+    for eid, gid in entities:
+        _table, _col, icon_id = _entity_icon_id(gid, tables)
+        if icon_id is not None and icon_id > 0:
+            result[eid] = int(icon_id)
+    return result
+
+
 def audit_tht_icons(
     db: sqlite3.Connection,
     release_key: str,
@@ -240,10 +254,12 @@ def audit_tht_icons(
             "default_uses": ["local"],
             "display_authorized_for_public": False,
             "vanilla_atlas_borrowed": False,
+            "controlled_mapping_supported": True,
             "note": (
                 "The Hollow Throne ships 14 incremental DDS icons via Gideon without base 00_solo atlas. "
                 "Default Evidence uses=('local',) blocks display binding until explicit local-preview approval; "
-                "vanilla baseline icons are never borrowed into mod display assets."
+                "vanilla baseline icons are never copied into mod assets and may only be referenced via a "
+                "version-bound, identity- and iconId-verified image permission mapping manifest."
             ),
         },
     }

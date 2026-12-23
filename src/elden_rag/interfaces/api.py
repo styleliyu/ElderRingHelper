@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 import logging
@@ -60,6 +61,7 @@ from elden_rag.retrieval.conditions import NumericPredicate, FIELD_LABELS
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository, RepositoryVersionError
 from elden_rag.application.random_entry_service import RandomEntryRequest, RandomEntryResponse
+from elden_rag.application.acquisition_presentation import sanitize_public_text
 from elden_rag.application.catalog import CatalogFilters, CatalogQuery, CatalogService
 from elden_rag.domain.p0 import EntityType
 from elden_rag.domain.entry_feedback import EntryFeedback
@@ -114,6 +116,7 @@ class SearchBody(BaseModel):
     automatic_conditions: bool = True
     ignored_conditions: list[str] = Field(default_factory=list, max_length=30)
     retain_results: bool = False
+    include_facets: bool | None = None
 
     def to_domain(self) -> SearchRequest:
         effects = tuple(NumericPredicate('status_buildup.' + effect, 'gt', 0)
@@ -140,6 +143,46 @@ class SearchBody(BaseModel):
             retain_results=self.retain_results,
             manual_weapon_types=tuple(int(value) for value in self.catalog_filters.weapon_types if value.isdigit()),
         )
+
+
+class EntrySummaryRequest(BaseModel):
+    """Read-only batch lookup for lightweight entry cards and cross-link thumbnails."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entity_ids: list[str] = Field(min_length=1, max_length=100)
+
+    @field_validator("entity_ids")
+    @classmethod
+    def validate_entity_ids(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in value:
+            item = raw.strip()
+            if not item or len(item) > 256:
+                raise ValueError("each entity_id must be 1-256 non-whitespace characters")
+            cleaned.append(item)
+        return cleaned
+
+
+class EntrySummaryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entity_id: str
+    entity_type: str
+    subcategory: str | None = None
+    name_zh: str | None = None
+    name_en: str | None = None
+    image: Any | None = None
+
+
+class EntrySummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["entry-summary-v1"] = "entry-summary-v1"
+    dataset_id: str
+    build_id: str
+    items: list[EntrySummaryItem] = Field(default_factory=list)
+    missing_ids: list[str] = Field(default_factory=list)
 
 
 class IntegrationCapabilities(BaseModel):
@@ -317,6 +360,22 @@ class _CachedUiStaticFiles(StaticFiles):
         return response
 
 
+def _normalize_catalog_query(body: CatalogQuery, *, dataset_id: str) -> CatalogQuery:
+    if dataset_id == "eldenring" and body.mod_diff != "all":
+        return body.model_copy(update={"mod_diff": "all"})
+    return body
+
+
+def _normalize_search_body(body: SearchBody, *, dataset_id: str) -> tuple[SearchBody, dict[str, Any]]:
+    filters_dump = body.catalog_filters.model_dump(exclude_defaults=True)
+    if dataset_id == "eldenring" and "mod_diff" in filters_dump:
+        filters_dump.pop("mod_diff", None)
+        normalized_filters = CatalogFilters.model_validate(filters_dump)
+        normalized_body = body.model_copy(update={"catalog_filters": normalized_filters})
+        return normalized_body, filters_dump
+    return body, filters_dump
+
+
 def _error(
     *, code: str, message: str, status_code: int, build_id: str | None = None
 ) -> JSONResponse:
@@ -372,6 +431,8 @@ def create_app(
     ui_default_entry: bool | None = None,
     ui_dist: Path | str | None = None,
     entry_images_root: Path | str | None = None,
+    entry_image_mapping_path: Path | str | None = None,
+    source_image_stores: Mapping[str, EntryImageStore] | None = None,
     mcp_host: str = "127.0.0.1",
     answer_session_store: AnswerSessionStore | None = None,
     answer_provider_probe: Callable[[AnswerSessionConfig], None] | None = None,
@@ -585,12 +646,34 @@ def create_app(
 
     image_store = None
     image_root = entry_images_root or (os.environ.get("ELDEN_RAG_ENTRY_IMAGES_ROOT") if dataset_id == "eldenring" else None)
-    if image_root and service is not None:
+    if (image_root or entry_image_mapping_path) and service is not None:
+        api_prefix = "" if dataset_id == "eldenring" else f"/datasets/{dataset_id}"
         try:
-            image_store = EntryImageStore(image_root, rag_build_id=service.repository.build_id,
-                api_prefix="" if dataset_id == "eldenring" else f"/datasets/{dataset_id}")
+            image_store = EntryImageStore(
+                image_root,
+                rag_build_id=service.repository.build_id,
+                api_prefix=api_prefix,
+                dataset_id=dataset_id,
+                mapping_manifest_path=entry_image_mapping_path,
+                source_stores=source_image_stores,
+            )
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            logging.getLogger(__name__).warning("Entry images unavailable; continuing with text-only entries")
+            if image_root and (Path(image_root) / "manifest.json").is_file() and (entry_image_mapping_path or source_image_stores):
+                logging.getLogger(__name__).warning(
+                    "Entry image permission mapping failed verification for %s; falling back to native image pack only",
+                    dataset_id,
+                )
+                try:
+                    image_store = EntryImageStore(
+                        image_root,
+                        rag_build_id=service.repository.build_id,
+                        api_prefix=api_prefix,
+                        dataset_id=dataset_id,
+                    )
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    logging.getLogger(__name__).warning("Entry images unavailable; continuing with text-only entries")
+            else:
+                logging.getLogger(__name__).warning("Entry images unavailable; continuing with text-only entries")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -623,6 +706,7 @@ def create_app(
         service.serving_dataset_id = dataset_id
         service.api_prefix = "" if dataset_id == "eldenring" else f"/datasets/{dataset_id}"
     if detail_projection_service is not None:
+        detail_projection_service.serving_dataset_id = dataset_id
         detail_projection_service.api_prefix = "" if dataset_id == "eldenring" else f"/datasets/{dataset_id}"
     app.state.dataset_id = dataset_id
     app.state.dataset_apps = {}
@@ -967,8 +1051,17 @@ def create_app(
     def catalog(body: CatalogQuery) -> dict[str, Any]:
         if catalog_service is None:
             raise HTTPException(status_code=503, detail="词条目录暂不可用")
-        response = catalog_service.browse(body)
-        if dataset_id != "eldenring":
+        normalized_body = _normalize_catalog_query(body, dataset_id=dataset_id)
+        response = catalog_service.browse(normalized_body)
+        if dataset_id == "eldenring":
+            facets = dict(response.get("facets") or {})
+            facets.pop("mod_diff", None)
+            response = {
+                **response,
+                "facets": facets,
+                "items": [{k: v for k, v in item.items() if k != "mod_diff"} for item in response["items"]],
+            }
+        else:
             for item in response["items"]:
                 if item["id"] in catalog_service.equipment_hints:
                     item["equipment_hint"] = catalog_service.equipment_hints[item["id"]]
@@ -990,19 +1083,30 @@ def create_app(
 
     @app.post("/v1/search", response_model=SearchResponse, responses=error_responses)
     def search(body: SearchBody) -> SearchResponse:
+        normalized_body, active_catalog_filters = _normalize_search_body(body, dataset_id=dataset_id)
         try:
-            request = body.to_domain()
-            needs_catalogue = bool(body.catalog_filters.model_fields_set) or "ammo" in body.entity_types or body.require_all_terms
-            if needs_catalogue or (body.entity_types and catalog_service is not None):
+            request = normalized_body.to_domain()
+            needs_catalogue = bool(active_catalog_filters) or "ammo" in normalized_body.entity_types or normalized_body.require_all_terms
+            selected_catalog_query = CatalogQuery(
+                **{**normalized_body.catalog_filters.model_dump(), 'numeric_conditions': []},
+                types=normalized_body.entity_types,
+                scope=normalized_body.content_scope,
+                query=normalized_body.query,
+                require_all_terms=normalized_body.require_all_terms,
+            )
+            has_catalog_constraints = bool(
+                normalized_body.entity_types
+                or active_catalog_filters
+                or normalized_body.content_scope != "all"
+            )
+            if needs_catalogue or (normalized_body.entity_types and catalog_service is not None):
                 if catalog_service is None:
                     raise HTTPException(status_code=503, detail="范围筛选暂不可用")
-                selected = CatalogQuery(
-                    **{**body.catalog_filters.model_dump(), 'numeric_conditions': []},
-                    types=body.entity_types, scope=body.content_scope,
-                    query=body.query, require_all_terms=body.require_all_terms,
+                allowed_ids = catalog_service.eligible_entity_ids(selected_catalog_query)
+                native_types = tuple(
+                    "weapon" if t == "ammo" else ("npc" if t == "other_npc" else t)
+                    for t in selected_catalog_query.selected_types
                 )
-                allowed_ids = catalog_service.eligible_entity_ids(selected)
-                native_types = tuple("weapon" if t == "ammo" else t for t in selected.selected_types)
                 if native_types and service is not None and isinstance(service.repository, ReadOnlyRepository) and allowed_ids:
                     native_types = service.repository.entity_types_for_ids(allowed_ids)
                 request = replace(
@@ -1013,29 +1117,111 @@ def create_app(
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         response = require_facade().search(request)
-        if image_store is not None or catalog_service is not None:
-            def decorate(result):
-                updates = {}
-                article_id = catalog_service.article_links.get(result.entity_id) if catalog_service is not None else None
-                if catalog_service is not None:
-                    updates['name_en'] = catalog_service.article_names_en.get(article_id or result.entity_id)
-                if article_id:
-                    updates['article_entity_id'] = article_id
-                    updates['article_name'] = catalog_service.article_names[article_id]
-                if image_store is not None:
-                    updates["image"] = image_store.get(article_id or result.entity_id, build_id=response.build_id)
-                if dataset_id != "eldenring" and catalog_service is not None:
-                    updates["equipment_hint"] = catalog_service.equipment_hints.get(article_id or result.entity_id)
-                    mod_status = catalog_service.mod_diff_statuses.get(article_id or result.entity_id)
-                    if mod_status:
-                        updates["mod_diff"] = mod_status
-                return result.model_copy(update=updates)
-            response = response.model_copy(update={
-                "groups": [group.model_copy(update={"results": [decorate(result) for result in group.results]}) for group in response.groups],
-                "weak_results": [decorate(result) for result in response.weak_results],
-            })
-        if body.catalog_filters.model_fields_set:
-            response.request["catalog_filters"] = body.catalog_filters.model_dump(exclude_defaults=True)
+        strong_ids = getattr(response, "_strong_entity_ids", frozenset())
+        want_facets = (
+            normalized_body.include_facets
+            if normalized_body.include_facets is not None
+            else (normalized_body.cursor is None)
+        )
+        computed_facets: dict[str, list[dict[str, Any]]] | None = None
+        facet_scope: Literal["strong_matches", "unavailable"] | None = None
+        if want_facets:
+            if catalog_service is None:
+                facet_scope = "unavailable"
+            else:
+                try:
+                    facet_base_ids = strong_ids
+                    if has_catalog_constraints:
+                        relaxed_body = normalized_body.model_copy(
+                            update={
+                                "entity_types": [],
+                                "content_scope": "all",
+                                "catalog_filters": CatalogFilters(),
+                                "cursor": None,
+                                "retain_results": False,
+                                "include_facets": False,
+                            }
+                        )
+                        relaxed_req = relaxed_body.to_domain()
+                        if normalized_body.require_all_terms:
+                            relaxed_allowed = catalog_service.eligible_entity_ids(
+                                CatalogQuery(
+                                    query=normalized_body.query,
+                                    require_all_terms=True,
+                                    scope="all",
+                                )
+                            )
+                            relaxed_req = replace(relaxed_req, allowed_entity_ids=relaxed_allowed)
+                        relaxed_resp = require_facade().search(relaxed_req)
+                        facet_base_ids = getattr(relaxed_resp, "_strong_entity_ids", frozenset()) | strong_ids
+                    full_cat_query = CatalogQuery(
+                        **normalized_body.catalog_filters.model_dump(),
+                        types=normalized_body.entity_types,
+                        scope=normalized_body.content_scope,
+                        query=normalized_body.query,
+                        require_all_terms=normalized_body.require_all_terms,
+                    )
+                    computed_facets = catalog_service.facets_for_query(
+                        full_cat_query,
+                        base_entity_ids=facet_base_ids,
+                    )
+                    if dataset_id == "eldenring":
+                        computed_facets.pop("mod_diff", None)
+                    facet_scope = "strong_matches"
+                except Exception:
+                    logging.getLogger(__name__).warning("Dynamic search facets failed; marking unavailable", exc_info=True)
+                    computed_facets = None
+                    facet_scope = "unavailable"
+
+        def decorate(result):
+            updates: dict[str, Any] = {}
+            article_id = catalog_service.article_links.get(result.entity_id) if catalog_service is not None else None
+            resolved_id = article_id or result.entity_id
+            if catalog_service is not None:
+                updates['name_en'] = catalog_service.article_names_en.get(resolved_id)
+                clean_name = catalog_service.article_names.get(resolved_id)
+                if clean_name and result.entity_type in {"location", "mechanic"}:
+                    updates['display_name'] = clean_name
+                hint = catalog_service.article_disambiguation.get(resolved_id)
+                if hint:
+                    updates['disambiguation_hint'] = hint.get('zh')
+                    updates['disambiguation_hint_en'] = hint.get('en')
+            if article_id:
+                updates['article_entity_id'] = article_id
+                updates['article_name'] = catalog_service.article_names[article_id]
+            if image_store is not None:
+                updates["image"] = image_store.get(resolved_id, build_id=response.build_id)
+            if dataset_id != "eldenring" and catalog_service is not None:
+                updates["equipment_hint"] = catalog_service.equipment_hints.get(resolved_id)
+                mod_status = catalog_service.mod_diff_statuses.get(resolved_id)
+                if mod_status:
+                    updates["mod_diff"] = mod_status
+            elif dataset_id == "eldenring":
+                updates["mod_diff"] = None
+            if result.entity_type == "mechanic":
+                updates["evidence"] = [
+                    item.model_copy(update={"text": result.preview.text if result.preview
+                                            and item.evidence_id in result.preview.evidence_ids else None})
+                    if item.evidence_type == "chunk" else item
+                    for item in result.evidence
+                ]
+            if result.preview is not None:
+                clean_preview = sanitize_public_text(result.preview.text)
+                if clean_preview is None:
+                    updates["preview"] = None
+                elif clean_preview != result.preview.text:
+                    updates["preview"] = result.preview.model_copy(update={"text": clean_preview})
+            return result.model_copy(update=updates)
+        response = response.model_copy(update={
+            "groups": [group.model_copy(update={"results": [decorate(result) for result in group.results]}) for group in response.groups],
+            "weak_results": [decorate(result) for result in response.weak_results],
+            "facets": computed_facets,
+            "facet_scope": facet_scope,
+        })
+        if active_catalog_filters:
+            response.request["catalog_filters"] = active_catalog_filters
+        else:
+            response.request.pop("catalog_filters", None)
         return response
 
     @app.post(
@@ -1101,6 +1287,54 @@ def create_app(
         return require_facade().get_random_entry(RandomEntryRequest(
             entity_type=entity_type, scope=scope, exclude_entity_id=exclude_entity_id,
         ))
+
+    @app.post(
+        "/v1/entries/summary",
+        response_model=EntrySummaryResponse,
+        responses={422: error_responses[422], 503: error_responses[503]},
+    )
+    def entries_summary(body: EntrySummaryRequest) -> EntrySummaryResponse:
+        repo = None
+        if detail_projection_service is not None and callable(getattr(getattr(detail_projection_service, "repository", None), "get_entities_many", None)):
+            repo = detail_projection_service.repository
+        elif service is not None and callable(getattr(getattr(service, "repository", None), "get_entities_many", None)):
+            repo = service.repository
+        if repo is None:
+            raise HTTPException(status_code=503, detail="validated index is unavailable")
+        unique_ids = list(dict.fromkeys(body.entity_ids))
+        records = repo.get_entities_many(unique_ids)
+        active_bid = repo.build_id
+        rag_bid = service.repository.build_id if service is not None and getattr(service, "repository", None) is not None else active_bid
+        items: list[EntrySummaryItem] = []
+        missing: list[str] = []
+        for eid in unique_ids:
+            row = records.get(eid)
+            if row is None:
+                missing.append(eid)
+                continue
+            img = None
+            if image_store is not None:
+                article_id = catalog_service.article_links.get(eid) if catalog_service is not None else None
+                lookup_id = article_id or eid
+                img_model = image_store.get(lookup_id, build_id=active_bid) or image_store.get(lookup_id, build_id=rag_bid)
+                if img_model is not None:
+                    img = img_model.model_dump(mode="json")
+            items.append(
+                EntrySummaryItem(
+                    entity_id=str(row["entity_id"]),
+                    entity_type=str(row["entity_type"]),
+                    subcategory=row.get("subcategory"),
+                    name_zh=row.get("name_zh"),
+                    name_en=row.get("name_en"),
+                    image=img,
+                )
+            )
+        return EntrySummaryResponse(
+            dataset_id=dataset_id,
+            build_id=active_bid,
+            items=items,
+            missing_ids=missing,
+        )
 
     @app.get(
         "/v1/entities/{entity_id}",

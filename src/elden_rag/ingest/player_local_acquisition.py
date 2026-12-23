@@ -140,11 +140,9 @@ def collect_local_acquisitions(*, existing: list[dict], entities: list[dict], pa
             # The item parameter ID is retained; it is not an ItemLot row/flag.
             row = _record(key=f"p10-local-direct:{index}:{entity_id}", entity_id=entity_id,
                           kind="unknown", param_id=str(item), source_row=f"direct-items.jsonl:{index}",
-                          refs=[regulation_ref, source], prerequisites=[{
-                              "summary_zh": "原版事件直接给予物品或动作；触发条件、发放数量与完整前置条件尚未核验",
-                              "mapping_status": "unmapped"}])
+                          refs=[regulation_ref, source], prerequisites=None)
             row["source_tags"] = [f"event_command:{evidence['bank']}:{evidence['instruction_id']}",
-                                  f"event_map:{evidence['map_id']}"]
+                                  f"event_map:{evidence['map_id']}", "audit:direct_award_conditions_unverified"]
             output[row["acquisition_id"]] = row
             counts["added_direct_award"] += 1
     if "er:goods:251" in path_targets:
@@ -159,10 +157,8 @@ def collect_local_acquisitions(*, existing: list[dict], entities: list[dict], pa
                          "revision": "sha256:" + file_hash(goods_path)}
             row = _record(key="p10-local-replacement:250:251", entity_id="er:goods:251", kind="unknown",
                           param_id="250", source_row="EquipParamGoods:250:replaceItemId",
-                          refs=[goods_ref], source_entity="er:goods:250", prerequisites=[{
-                              "summary_zh": "由可使用的灵药圣杯瓶（道具250）消耗后替换为道具251；回复与其他使用条件尚未完整核验",
-                              "mapping_status": "unmapped"}])
-            row["source_tags"] = ["goods_replacement:250:251", "inventory_state:empty"]
+                          refs=[goods_ref], source_entity="er:goods:250", prerequisites=None)
+            row["source_tags"] = ["goods_replacement:250:251", "inventory_state:empty", "audit:replacement_conditions_unverified"]
             output[row["acquisition_id"]] = row
             counts["added_inventory_replacement"] += 1
     for (base, kind), evidence in sorted(anchors.items()):
@@ -177,10 +173,9 @@ def collect_local_acquisitions(*, existing: list[dict], entities: list[dict], pa
                     continue
                 row = _record(key=f"p10-local:{kind}:{base}:{lot_id}:{slot}:{entity_id}", entity_id=entity_id,
                               kind=kind, param_id=lot_id, source_row=evidence, refs=[regulation_ref, source],
-                              prerequisites=[{"summary_zh": "原版宝物、NPC或事件发放记录；出现条件与完整前置条件尚未核验",
-                                              "mapping_status": "unmapped"}])
+                              prerequisites=None)
                 row["source_flag_id"] = lot["getItemFlagId"] if int(lot["getItemFlagId"]) > 0 else None
-                row["source_tags"] = [f"map_award_root:{base}"]
+                row["source_tags"] = [f"map_award_root:{base}", "audit:local_award_conditions_unverified"]
                 output[row["acquisition_id"]] = row
                 present.add((kind, lot_id, entity_id))
                 counts["added_" + kind] += 1

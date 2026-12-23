@@ -41,7 +41,7 @@ def _snapshot(path: Path, *, enemy: list[dict], shop: list[dict]) -> None:
 def test_shop_zero_price_is_preserved_and_other_cost_types_are_not_labeled_runes():
     row = {"id": "10", "costType": "0", "value": "0"}
     assert shop_requirements(row)[0]["quantity"] == 0
-    assert "尚未核验" in shop_requirements(row)[0]["summary_zh"]
+    assert "尚未核验" not in shop_requirements(row)[0]["summary_zh"]
     assert shop_requirements({**row, "costType": "3"}) is None
 
 
@@ -163,8 +163,8 @@ def test_recipe_materials_preserve_quantities_without_promoting_unlock_hints(fla
     assert recipe_acquisitions((recipe,), entity_ids=set(), source_refs=[ref]) == []
     row = recipe_acquisitions((recipe,), entity_ids={"er:goods:1"}, source_refs=[ref])[0]
     assert row["requirements"][0]["quantity"] == 2
-    assert row["prerequisites"][0]["mapping_status"] == status
-    assert "尚未核验" in row["prerequisites"][0]["summary_zh"]
+    assert row["prerequisites"] is None
+    assert f"audit:recipe_unlock:{status}" in row["source_tags"]
     assert recipe.unlock_hint_en not in json.dumps(row)
 
 
@@ -198,7 +198,8 @@ def test_boss_awards_reject_changed_flags_and_never_execute_source_code(tmp_path
     assert records[0]["acquisition_type"] == "boss_reward"
     assert records[0]["source_entity"] is None
     assert records[0]["location"] is None
-    assert "尚未核验" in records[0]["prerequisites"][0]["summary_zh"]
+    assert records[0]["prerequisites"] is None
+    assert "audit:boss_reward_identity_unverified" in records[0]["source_tags"]
     assert issues[0]["reason"] == "local_reward_flag_mismatch"
     assert not marker.exists()
 
@@ -228,7 +229,7 @@ def test_measured_reference_uses_warp_identity_for_shared_names_and_is_not_a_rou
     locations, counts = measured_grace_locations(**_grace_fixture())
     assert "赐福2" in locations["10"] and "赐福1" not in locations["10"]
     assert "5 米" in locations["10"] and "直线位置参考" in locations["10"]
-    assert "尚未核验" in locations["10"]
+    assert "尚未核验" not in locations["10"]
     assert counts == {"measured_reference": 1}
 
 
@@ -301,8 +302,8 @@ def test_event_import_preserves_alternative_dialogue_paths_and_explicit_root_bou
     assert {r["entity_id"] for r in records} == {f"er:goods:{i}" for i in (1, 2, 3, 6, 8)}
     gift = next(r for r in records if r["entity_id"] == "er:goods:1")
     assert gift["acquisition_type"] == "quest_reward"
-    assert set(gift["source_tags"]) == {"dialogue_path:1:8:0", "dialogue_path:1:8:1"}
-    assert "各触发分支" in gift["prerequisites"][0]["summary_zh"]
+    assert set(gift["source_tags"]) == {"dialogue_path:1:8:0", "dialogue_path:1:8:1", "audit:dialogue_gift_branches_unverified"}
+    assert gift["prerequisites"] is None
     drop = next(r for r in records if r["entity_id"] == "er:goods:3")
     assert drop["acquisition_type"] == "enemy_drop" and drop["source_entity"] is None
     assert all(r["location"] is None and r["is_repeatable"] is None for r in records)
@@ -343,7 +344,7 @@ def test_npc_instance_reference_requires_the_same_map_and_verified_local_warp(pr
     if problem:
         assert result is None
     else:
-        assert "赐福2" in result and "5 米" in result and "尚未核验" in result
+        assert "赐福2" in result and "5 米" in result and "直线位置参考" in result and "尚未核验" not in result
 
 
 @pytest.mark.parametrize("map_id,allowed", [("m60_43_36_00", True), ("m61_43_36_00", False), ("m60_43_36_01", False)])

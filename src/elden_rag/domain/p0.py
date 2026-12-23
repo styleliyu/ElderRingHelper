@@ -27,6 +27,7 @@ EntityType = Literal[
     "item",
     "skill",
     "class",
+    "mechanic",
 ]
 DataContext = Literal["shared", "pve", "pvp"]
 

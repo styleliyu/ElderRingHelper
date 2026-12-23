@@ -115,7 +115,8 @@
             "location",
             "item",
             "skill",
-            "class"
+            "class",
+            "mechanic"
           ],
           "title": "Entity Type",
           "type": "string"

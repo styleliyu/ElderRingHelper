@@ -129,7 +129,8 @@ def test_direct_awards_keep_item_ids_separate_from_lots_and_quantity_flags(tmp_p
     direct = [r for r in records if r["acquisition_id"].startswith("p10-local-direct:")]
     assert {r["entity_id"] for r in direct} == {"er:goods:3", "er:goods:4"}
     assert all(r["source_flag_id"] is None and r["location"] is None for r in direct)
-    assert all(r["prerequisites"] and r["is_repeatable"] is None for r in direct)
+    assert all(r["prerequisites"] is None and r["is_repeatable"] is None for r in direct)
+    assert all("audit:direct_award_conditions_unverified" in r["source_tags"] for r in direct)
     rows[0]["argument_call_chain"] = [{**asset, "asset_sha256": "changed"}]
     (local / "direct-items.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     _rebind(local)
@@ -151,7 +152,8 @@ def test_empty_flask_uses_exact_inventory_replacement_and_retains_unknown_condit
     records, _ = collect_local_acquisitions(**args)
     empty = next(r for r in records if r["entity_id"] == "er:goods:251")
     assert empty["source_entity"] == "er:goods:250" and empty["location"] is None
-    assert empty["acquisition_type"] == "unknown" and empty["prerequisites"]
+    assert empty["acquisition_type"] == "unknown" and empty["prerequisites"] is None
+    assert "audit:replacement_conditions_unverified" in empty["source_tags"]
     assert empty["source_flag_id"] is None and empty["is_repeatable"] is None
     rows[1]["replaceItemId"] = 999
     _write_param(goods, rows)

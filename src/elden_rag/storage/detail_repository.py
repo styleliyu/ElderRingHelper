@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -113,6 +113,23 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             ).fetchone() is not None
             self._character_review_table_available = cached
         return cached
+
+    def overlay_npc_roles(self) -> Iterator[tuple[str, str, str | None, int]]:
+        """Only the verified, attached baseline may supply roles for matched NPCs."""
+        if not self._overlay_mode:
+            return
+        rows = self._connection.execute(
+            """SELECT e.entity_id, b.entity_type, b.identity_id, b.identity_primary
+               FROM entities e
+               JOIN main.ov_members m ON m.entity_id=e.entity_id
+               JOIN base.entities b ON b.build_id=? AND b.entity_id=COALESCE(m.base_entity_id,m.entity_id)
+               WHERE e.build_id=? AND m.mapping_status='matched' AND e.entity_type='npc'
+                 AND b.name_zh=e.name_zh AND e.name_zh<>''
+                 AND b.entity_type IN ('character','boss','creature')""",
+            (self._overlay_base_info["build_id"], self.build_id),
+        )
+        for eid, role, identity, primary in rows:
+            yield eid, role, identity, primary
 
     def character_directory_reviews(self) -> dict[str, dict[str, Any]]:
         """Build-bound classifications; local source locators never enter public responses."""

@@ -310,6 +310,8 @@ def clean_location_description(description: str) -> str:
 def build_acquisitions(
     entities: list[dict[str, Any]], config: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    from elden_rag.ingest.er_ap_cleaning import build_cleaned_er_ap_acquisitions
+
     locations = load_python_literal(ER_ARCHIPELAGO_TABLES / "data.py", "LOCATIONS")
     location_tags = load_python_literal(
         ER_ARCHIPELAGO_TABLES / "location_tags.py", "LOCATION_TAGS"
@@ -322,109 +324,23 @@ def build_acquisitions(
         "map": load_param(LOCAL_REGULATION_BND / "ItemLotParam_map.param.xml"),
         "enemy": load_param(LOCAL_REGULATION_BND / "ItemLotParam_enemy.param.xml"),
     }
-    lot_rows_by_flag = {
-        kind: {
-            row["getItemFlagId"]: row_id
-            for row_id, row in rows.items()
-            if row.get("getItemFlagId") not in {None, "", "0"}
-        }
-        for kind, rows in lot_rows.items()
-    }
     shop_rows = load_param(LOCAL_REGULATION_BND / "ShopLineupParam.param.xml")
-    entity_ids = {entity["entity_id"] for entity in entities}
-    records: list[dict[str, Any]] = []
-    audit = Counter()
-    method_counts = Counter()
-
-    for region, rows in locations.items():
-        for description, external_location_id, flag_id in rows:
-            audit["source_locations"] += 1
-            tags = location_tags.get(external_location_id, [])
-            flag_key = str(flag_id)
-            lot_kind = next(
-                (
-                    kind
-                    for kind in ("enemy", "map")
-                    if flag_key in check_lots.get(kind, {})
-                    or flag_key in lot_rows_by_flag[kind]
-                ),
-                None,
-            )
-            method = acquisition_type(tags, lot_kind)
-            candidates: set[tuple[str, str]] = set()
-            if method == "merchant":
-                for row_id in shop_row_ids.get(str(external_location_id), []):
-                    row = shop_rows.get(str(row_id), {})
-                    prefix = SHOP_PREFIXES.get(int(row.get("equipType", "-1")))
-                    if prefix and row.get("equipId"):
-                        candidates.add((f"er:{prefix}:{int(row['equipId'])}", str(row_id)))
-            elif method in {"pickup", "enemy_drop", "boss_reward"}:
-                if lot_kind is None:
-                    audit["no_local_param_join"] += 1
-                    continue
-                lot_ref = check_lots.get(lot_kind, {}).get(flag_key)
-                local_row_id = (
-                    str(lot_ref["lot"])
-                    if lot_ref
-                    else lot_rows_by_flag[lot_kind].get(flag_key)
-                )
-                row = lot_rows[lot_kind].get(str(local_row_id), {})
-                slots = lot_ref["slots"] if lot_ref else range(1, 9)
-                for slot in slots:
-                    suffix = f"{slot:02}"
-                    prefix = ITEM_LOT_PREFIXES.get(
-                        int(row.get(f"lotItemCategory{suffix}", "-1"))
-                    )
-                    item_id = row.get(f"lotItemId{suffix}")
-                    if prefix and item_id:
-                        candidates.add(
-                            (f"er:{prefix}:{int(item_id)}", str(local_row_id))
-                        )
-            else:
-                audit["no_local_param_join"] += 1
-
-            if not candidates:
-                audit["no_local_item_candidate"] += 1
-            for entity_id, local_row_id in sorted(candidates):
-                if entity_id not in entity_ids:
-                    audit["entity_not_in_local_corpus"] += 1
-                    continue
-                method_counts[method] += 1
-                records.append(
-                    {
-                        "schema_version": 1,
-                        "acquisition_id": (
-                            f"er-ap:{external_location_id}:{local_row_id}:{entity_id}"
-                        ),
-                        "entity_id": entity_id,
-                        "region": region,
-                        "location": clean_location_description(description),
-                        "acquisition_type": method,
-                        "source_entity": None,
-                        "requirements": None,
-                        "prerequisites": None,
-                        "earliest_stage": None,
-                        "is_repeatable": None,
-                        "source_record_id": str(external_location_id),
-                        "source_flag_id": str(flag_id),
-                        "local_param_row_id": local_row_id,
-                        "source_tags": tags,
-                        "verification_status": (
-                            "pending_region"
-                            if "region unconfirmed" in description
-                            else "verified_item_id_with_derived_region"
-                        ),
-                        "source_refs": [
-                            source_ref(config, "local_regulation"),
-                            source_ref(config, "er_archipelago_locations"),
-                        ],
-                    }
-                )
-    audit["linked"] = len(records)
-    return records, {
-        **dict(sorted(audit.items())),
-        "by_acquisition_type": dict(sorted(method_counts.items())),
-    }
+    records, audit_entries, summary = build_cleaned_er_ap_acquisitions(
+        entities=entities,
+        locations=locations,
+        location_tags=location_tags,
+        shop_row_ids=shop_row_ids,
+        check_lots=check_lots,
+        lot_rows=lot_rows,
+        shop_rows=shop_rows,
+        source_refs=[
+            source_ref(config, "local_regulation"),
+            source_ref(config, "er_archipelago_locations"),
+        ],
+    )
+    summary["linked"] = len(records)
+    summary["audit_entries_count"] = len(audit_entries)
+    return records, summary
 
 
 NPC_VARIANT_SUFFIX_RE = re.compile(r"\s*\([^)]*\)\s*$")

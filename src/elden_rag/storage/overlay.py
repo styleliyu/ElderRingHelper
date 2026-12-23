@@ -34,6 +34,8 @@ class OverlayBaselineError(RepositoryVersionError):
 
 
 OVERLAY_FORMAT_VERSION = 1
+OVERLAY_FORMAT_VERSION_V2 = 2
+SUPPORTED_OVERLAY_FORMAT_VERSIONS = frozenset({OVERLAY_FORMAT_VERSION, OVERLAY_FORMAT_VERSION_V2})
 
 FIELD_OP_SET = "set"
 FIELD_OP_CLEAR = "clear"
@@ -460,6 +462,64 @@ def overlay_linked_acquisitions_select_sql(build_id_expr: str, base_build_id_exp
         'verified_param_row' AS verification_status,
         COALESCE(sp.payload_json, '[]') AS source_refs_json
     FROM main.ov_acquisitions_linked AS ln
+    JOIN base.acquisitions AS ba
+      ON ba.build_id = {base_build_id_expr} AND ba.acquisition_id = ln.base_acquisition_id
+    LEFT JOIN main.ov_source_pool AS sp ON sp.ref_id = ln.source_ref_id
+    """
+
+
+def overlay_linked_acquisitions_v2_select_sql(build_id_expr: str, base_build_id_expr: str) -> str:
+    """Native SQLite v2 route inheritance with explicit per-field inherit/set/clear/uncovered masks."""
+    return f"""
+    SELECT
+        ln.acquisition_id AS acquisition_id,
+        {build_id_expr} AS build_id,
+        ln.entity_id AS entity_id,
+        CASE ln.region_mode
+            WHEN 'set' THEN ln.region_val
+            WHEN 'clear' THEN NULL
+            WHEN 'uncovered' THEN NULL
+            ELSE ba.region
+        END AS region,
+        CASE ln.location_mode
+            WHEN 'set' THEN ln.location_val
+            WHEN 'clear' THEN NULL
+            WHEN 'uncovered' THEN NULL
+            ELSE ba.location
+        END AS location,
+        COALESCE(ln.acquisition_type_override, ba.acquisition_type) AS acquisition_type,
+        CASE ln.source_entity_mode
+            WHEN 'set' THEN ln.source_entity_val
+            WHEN 'clear' THEN NULL
+            WHEN 'uncovered' THEN NULL
+            ELSE ba.source_entity_id
+        END AS source_entity_id,
+        CASE ln.requirements_mode
+            WHEN 'set' THEN ln.requirements_override_json
+            WHEN 'clear' THEN NULL
+            WHEN 'uncovered' THEN NULL
+            ELSE ba.requirements_json
+        END AS requirements_json,
+        CASE ln.prerequisites_mode
+            WHEN 'set' THEN ln.prerequisites_override_json
+            WHEN 'clear' THEN NULL
+            WHEN 'uncovered' THEN NULL
+            ELSE ba.prerequisites_json
+        END AS prerequisites_json,
+        CASE ln.earliest_stage_mode
+            WHEN 'set' THEN ln.earliest_stage_val
+            WHEN 'clear' THEN NULL
+            WHEN 'uncovered' THEN NULL
+            ELSE ba.earliest_stage
+        END AS earliest_stage,
+        COALESCE(ln.is_repeatable, ba.is_repeatable) AS is_repeatable,
+        ba.local_param_row_id AS local_param_row_id,
+        COALESCE(ln.source_flag_override, ba.source_flag_id) AS source_flag_id,
+        COALESCE(ln.source_record_id, ba.source_record_id) AS source_record_id,
+        COALESCE(ln.source_tags_json, ba.source_tags_json) AS source_tags_json,
+        COALESCE(ln.verification_status, ba.verification_status) AS verification_status,
+        COALESCE(sp.payload_json, ba.source_refs_json, '[]') AS source_refs_json
+    FROM main.ov_acquisitions_linked_v2 AS ln
     JOIN base.acquisitions AS ba
       ON ba.build_id = {base_build_id_expr} AND ba.acquisition_id = ln.base_acquisition_id
     LEFT JOIN main.ov_source_pool AS sp ON sp.ref_id = ln.source_ref_id
@@ -930,7 +990,15 @@ def attach_overlay_runtime_db(
         ).fetchone()
         is not None
     )
+    has_acq_linked_v2 = (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ov_acquisitions_linked_v2'"
+        ).fetchone()
+        is not None
+    )
     resolved["has_acq_linked"] = has_acq_linked
+    resolved["has_acq_linked_v2"] = has_acq_linked_v2
+    resolved["format_version"] = int(binding.get("format_version") or OVERLAY_FORMAT_VERSION)
 
     bid = _sql_literal(build_id)
     base_bid = _sql_literal(resolved["build_id"])
@@ -938,11 +1006,12 @@ def attach_overlay_runtime_db(
         f"{_default_expr_for_inherited(col, field_defaults)} AS {col}" for col in ENTITY_OVERLAY_FIELDS
     )
     patch_cols = ",\n        ".join(_field_patch_expr(col, field_defaults) for col in ENTITY_OVERLAY_FIELDS)
-    acq_linked_union = (
-        f"\n    UNION ALL\n    {overlay_linked_acquisitions_select_sql(bid, base_bid)}"
-        if has_acq_linked
-        else ""
-    )
+    acq_linked_parts: list[str] = []
+    if has_acq_linked:
+        acq_linked_parts.append(f"\n    UNION ALL\n    {overlay_linked_acquisitions_select_sql(bid, base_bid)}")
+    if has_acq_linked_v2:
+        acq_linked_parts.append(f"\n    UNION ALL\n    {overlay_linked_acquisitions_v2_select_sql(bid, base_bid)}")
+    acq_linked_union = "".join(acq_linked_parts)
 
     views_sql = f"""
     CREATE TEMP VIEW entities AS
@@ -1679,6 +1748,49 @@ CREATE TABLE ov_acquisitions_linked (
 CREATE INDEX idx_ov_acq_linked_ent ON ov_acquisitions_linked(entity_id);
 CREATE INDEX idx_ov_acq_linked_base ON ov_acquisitions_linked(base_acquisition_id);
 
+CREATE TABLE ov_acquisitions_linked_v2 (
+    acquisition_id TEXT PRIMARY KEY,
+    base_acquisition_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    link_kind TEXT NOT NULL CHECK (link_kind IN ('route_inherit_v2', 'route_partial_v2')),
+    slot_or_cost_type TEXT NOT NULL,
+    output_quantity INTEGER NOT NULL DEFAULT 1,
+    is_repeatable INTEGER,
+    region_mode TEXT NOT NULL DEFAULT 'inherit' CHECK (region_mode IN ('inherit', 'set', 'clear', 'uncovered')),
+    region_val TEXT,
+    location_mode TEXT NOT NULL DEFAULT 'inherit' CHECK (location_mode IN ('inherit', 'set', 'clear', 'uncovered')),
+    location_val TEXT,
+    acquisition_type_override TEXT,
+    source_entity_mode TEXT NOT NULL DEFAULT 'inherit' CHECK (source_entity_mode IN ('inherit', 'set', 'clear', 'uncovered')),
+    source_entity_val TEXT,
+    earliest_stage_mode TEXT NOT NULL DEFAULT 'inherit' CHECK (earliest_stage_mode IN ('inherit', 'set', 'clear', 'uncovered')),
+    earliest_stage_val TEXT,
+    requirements_mode TEXT NOT NULL DEFAULT 'inherit' CHECK (requirements_mode IN ('inherit', 'set', 'clear', 'uncovered')),
+    requirements_override_json TEXT,
+    prerequisites_mode TEXT NOT NULL DEFAULT 'inherit' CHECK (prerequisites_mode IN ('inherit', 'set', 'clear', 'uncovered')),
+    prerequisites_override_json TEXT,
+    source_flag_override TEXT,
+    source_record_id TEXT,
+    source_tags_json TEXT,
+    verification_status TEXT,
+    source_ref_id INTEGER REFERENCES ov_source_pool(ref_id),
+    dual_evidence_json TEXT NOT NULL DEFAULT '{}',
+    match_basis TEXT NOT NULL
+);
+CREATE INDEX idx_ov_acq_linked_v2_ent ON ov_acquisitions_linked_v2(entity_id);
+CREATE INDEX idx_ov_acq_linked_v2_base ON ov_acquisitions_linked_v2(base_acquisition_id);
+
+CREATE TABLE ov_acquisition_decisions (
+    route_key TEXT PRIMARY KEY,
+    entity_id TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('inherit', 'partial_override', 'local_only', 'removed', 'unresolved')),
+    base_acquisition_id TEXT,
+    mod_acquisition_id TEXT,
+    reason TEXT NOT NULL,
+    evidence_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX idx_ov_acq_decisions_ent ON ov_acquisition_decisions(entity_id);
+
 CREATE TABLE ov_chunks_inherited (
     base_chunk_id TEXT PRIMARY KEY,
     chunk_id TEXT NOT NULL UNIQUE,
@@ -1952,7 +2064,7 @@ CREATE TABLE ov_recipe_ingredients_local (
 CREATE TABLE entry_enrichments (
     entity_id TEXT NOT NULL,
     build_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('geography', 'biography', 'reviewed_dialogue', 'dialogue_archive', 'dataset_diff', 'starting_class')),
+    kind TEXT NOT NULL CHECK (kind IN ('geography', 'biography', 'reviewed_dialogue', 'dialogue_archive', 'dataset_diff', 'starting_class', 'mechanic')),
     section_json TEXT NOT NULL,
     visibility TEXT NOT NULL CHECK (visibility = 'local_only'),
     PRIMARY KEY (build_id, entity_id, kind)
@@ -2025,8 +2137,12 @@ def build_overlay_runtime_db(
     except ValueError:
         rel_base_db = str(base_db_resolved)
 
+    fmt_version = int(spec.get("overlay_format_version") or OVERLAY_FORMAT_VERSION)
+    if fmt_version not in SUPPORTED_OVERLAY_FORMAT_VERSIONS:
+        raise ValueError(f"unsupported overlay format version: {fmt_version}")
+
     overlay_base_meta: dict[str, Any] = {
-        "format_version": OVERLAY_FORMAT_VERSION,
+        "format_version": fmt_version,
         "release": base_release,
         "build_id": base_build_id,
         "database_path": rel_base_db,
@@ -2048,7 +2164,7 @@ def build_overlay_runtime_db(
         "release_version": release_version,
         "mode": mode,
         "overlay_mode": True,
-        "overlay_format_version": OVERLAY_FORMAT_VERSION,
+        "overlay_format_version": fmt_version,
         "rules_version": rules_version,
         "schema_version": schema_version,
         "overlay_base": overlay_base_meta,
@@ -2112,7 +2228,7 @@ def build_overlay_runtime_db(
         db.execute(
             "INSERT INTO ov_binding VALUES(?,?,?,?,?,?,?,?,?,?)",
             (
-                OVERLAY_FORMAT_VERSION,
+                fmt_version,
                 dataset_id,
                 release_version,
                 mode,
@@ -2263,20 +2379,68 @@ def build_overlay_runtime_db(
             db.execute("INSERT OR IGNORE INTO ov_acquisitions_removed VALUES(?)", (str(rem_id),))
         for ln in acq_deltas.get("linked") or ():
             ref_id, _ = _intern_source_refs(db, src_cache, ln.get("source_refs"), src_defaults)
+            lk = str(ln["link_kind"])
+            if lk in ("route_inherit_v2", "route_partial_v2"):
+                db.execute(
+                    "INSERT INTO ov_acquisitions_linked_v2 VALUES(" + ",".join("?" for _ in range(27)) + ")",
+                    (
+                        str(ln["acquisition_id"]),
+                        str(ln["base_acquisition_id"]),
+                        str(ln["entity_id"]),
+                        lk,
+                        str(ln.get("slot_or_cost_type") or "0"),
+                        int(ln.get("output_quantity", 1)),
+                        ln.get("is_repeatable"),
+                        str(ln.get("region_mode") or "inherit"),
+                        ln.get("region_val"),
+                        str(ln.get("location_mode") or "inherit"),
+                        ln.get("location_val"),
+                        ln.get("acquisition_type_override"),
+                        str(ln.get("source_entity_mode") or "inherit"),
+                        ln.get("source_entity_val"),
+                        str(ln.get("earliest_stage_mode") or "inherit"),
+                        ln.get("earliest_stage_val"),
+                        str(ln.get("requirements_mode") or "inherit"),
+                        ln.get("requirements_override_json"),
+                        str(ln.get("prerequisites_mode") or "inherit"),
+                        ln.get("prerequisites_override_json"),
+                        ln.get("source_flag_override"),
+                        ln.get("source_record_id"),
+                        ln.get("source_tags_json"),
+                        ln.get("verification_status"),
+                        ref_id,
+                        str(ln.get("dual_evidence_json") or "{}"),
+                        str(ln["match_basis"]),
+                    ),
+                )
+            else:
+                db.execute(
+                    "INSERT INTO ov_acquisitions_linked VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        str(ln["acquisition_id"]),
+                        str(ln["base_acquisition_id"]),
+                        str(ln["entity_id"]),
+                        lk,
+                        str(ln["slot_or_cost_type"]),
+                        int(ln.get("output_quantity", 1)),
+                        int(ln.get("is_repeatable", 0)),
+                        ln.get("source_flag_override"),
+                        ln.get("prerequisites_override_json"),
+                        ref_id,
+                        str(ln["match_basis"]),
+                    ),
+                )
+        for dec in acq_deltas.get("decisions") or ():
             db.execute(
-                "INSERT INTO ov_acquisitions_linked VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO ov_acquisition_decisions VALUES(?,?,?,?,?,?,?)",
                 (
-                    str(ln["acquisition_id"]),
-                    str(ln["base_acquisition_id"]),
-                    str(ln["entity_id"]),
-                    str(ln["link_kind"]),
-                    str(ln["slot_or_cost_type"]),
-                    int(ln.get("output_quantity", 1)),
-                    int(ln.get("is_repeatable", 0)),
-                    ln.get("source_flag_override"),
-                    ln.get("prerequisites_override_json"),
-                    ref_id,
-                    str(ln["match_basis"]),
+                    str(dec["route_key"]),
+                    str(dec["entity_id"]),
+                    str(dec["decision"]),
+                    dec.get("base_acquisition_id"),
+                    dec.get("mod_acquisition_id"),
+                    str(dec["reason"]),
+                    str(dec.get("evidence_json") or "{}"),
                 ),
             )
         for acq in acq_deltas.get("added") or ():
@@ -3712,3 +3876,253 @@ def open_standard_store_ro(path: Path) -> sqlite3.Connection:
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA query_only = ON")
     return db
+
+
+def create_overlay_runtime_db(
+    db_path: Path,
+    *,
+    build_id: str,
+    schema_version: int,
+    dataset_id: str,
+    release_version: str,
+    game_id: str,
+    mode: str,
+    base_release_id: str,
+    base_build_id: str,
+    base_db_path: Path,
+    base_db_sha256: str,
+    baseline_manifest_path: Path | None,
+    baseline_manifest_sha256: str,
+    format_version: int = OVERLAY_FORMAT_VERSION_V2,
+    rules_version: str = "overlay-v2",
+    members: Sequence[Mapping[str, Any]] = (),
+    local_entities: Sequence[Mapping[str, Any]] = (),
+    acquisitions_removed: Sequence[str] = (),
+    acquisitions_linked: Sequence[Mapping[str, Any]] = (),
+    acquisitions_local: Sequence[Mapping[str, Any]] = (),
+    acquisition_decisions: Sequence[Mapping[str, Any]] = (),
+) -> Path:
+    """Create a standalone runtime overlay SQLite DB (v1 or v2) with embedded manifest sidecar."""
+    if format_version not in SUPPORTED_OVERLAY_FORMAT_VERSIONS:
+        raise ValueError(f"unsupported overlay format version: {format_version}")
+    base_resolved = base_db_path.resolve()
+    base_release = {"game": game_id, "dataset": "eldenring", "release": base_release_id}
+    manifest_payload: dict[str, Any] = {
+        "dataset_id": dataset_id,
+        "release_version": release_version,
+        "mode": mode,
+        "overlay_mode": True,
+        "overlay_format_version": format_version,
+        "rules_version": rules_version,
+        "schema_version": schema_version,
+        "overlay_base": {
+            "format_version": format_version,
+            "release": base_release,
+            "build_id": base_build_id,
+            "database_path": str(base_resolved),
+            "database_sha256": base_db_sha256,
+            "rules_version": rules_version,
+            "mode": mode,
+            **(
+                {
+                    "baseline_manifest_path": str(baseline_manifest_path.resolve()),
+                    "baseline_manifest_sha256": baseline_manifest_sha256,
+                }
+                if baseline_manifest_path is not None
+                else {}
+            ),
+        },
+    }
+    serialized = canonical_json(manifest_payload)
+    manifest_sha = sha256_text(serialized)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    src_cache: dict[str, int] = {}
+    src_defaults: dict[str, Any] = {"dataset": dataset_id}
+
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.executescript(_OVERLAY_RUNTIME_DDL_COMMON)
+        if schema_version == 2:
+            db.executescript(_OVERLAY_RUNTIME_DDL_V2)
+        db.execute("INSERT INTO ov_source_defaults VALUES(?)", (canonical_json(src_defaults),))
+        db.execute(
+            "INSERT INTO build_manifest VALUES(?,?,?,?)",
+            (build_id, schema_version, manifest_sha, serialized),
+        )
+        db.execute(
+            "INSERT INTO ov_binding VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                format_version,
+                dataset_id,
+                release_version,
+                mode,
+                rules_version,
+                schema_version,
+                canonical_json(base_release),
+                base_build_id,
+                base_db_sha256,
+                baseline_manifest_sha256 if baseline_manifest_path is not None else None,
+            ),
+        )
+        for m in members:
+            ref_id, _ = _intern_source_refs(db, src_cache, m.get("source_refs"), src_defaults)
+            db.execute(
+                "INSERT INTO ov_members VALUES(?,?,?,?,?,?,?)",
+                (
+                    str(m["entity_id"]),
+                    m.get("base_entity_id"),
+                    str(m["storage_mode"]),
+                    str(m.get("diff_status") or "unknown"),
+                    str(m.get("mapping_status") or "unknown"),
+                    str(m.get("reuse_reason") or "test"),
+                    ref_id,
+                ),
+            )
+            if str(m["storage_mode"]) == "field_override":
+                db.execute(
+                    "INSERT OR IGNORE INTO ov_entity_patches VALUES(?,?,?)",
+                    (str(m["entity_id"]), "{}", "{}"),
+                )
+        for ent in local_entities:
+            db.execute(
+                "INSERT INTO ov_entity_local VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    str(ent["entity_id"]),
+                    ent.get("game_id"),
+                    str(ent["entity_type"]),
+                    str(ent.get("subcategory") or ""),
+                    ent.get("name_zh"),
+                    ent.get("name_en"),
+                    ent.get("name_zh_normalized"),
+                    ent.get("name_en_normalized"),
+                    ent.get("identity_id"),
+                    ent.get("form_id"),
+                    int(ent.get("identity_primary", 1)),
+                    ent.get("is_dlc"),
+                    ent.get("description"),
+                    str(ent.get("verification_status") or "verified"),
+                    "[]",
+                ),
+            )
+        for rem_id in acquisitions_removed:
+            db.execute("INSERT OR IGNORE INTO ov_acquisitions_removed VALUES(?)", (str(rem_id),))
+        for ln in acquisitions_linked:
+            ref_id, _ = _intern_source_refs(db, src_cache, ln.get("source_refs"), src_defaults)
+            lk = str(ln["link_kind"])
+            if lk in ("route_inherit_v2", "route_partial_v2"):
+                db.execute(
+                    "INSERT INTO ov_acquisitions_linked_v2 VALUES(" + ",".join("?" for _ in range(27)) + ")",
+                    (
+                        str(ln["acquisition_id"]),
+                        str(ln["base_acquisition_id"]),
+                        str(ln["entity_id"]),
+                        lk,
+                        str(ln.get("slot_or_cost_type") or "0"),
+                        int(ln.get("output_quantity", 1)),
+                        ln.get("is_repeatable"),
+                        str(ln.get("region_mode") or "inherit"),
+                        ln.get("region_val"),
+                        str(ln.get("location_mode") or "inherit"),
+                        ln.get("location_val"),
+                        ln.get("acquisition_type_override"),
+                        str(ln.get("source_entity_mode") or "inherit"),
+                        ln.get("source_entity_val"),
+                        str(ln.get("earliest_stage_mode") or "inherit"),
+                        ln.get("earliest_stage_val"),
+                        str(ln.get("requirements_mode") or "inherit"),
+                        ln.get("requirements_override_json"),
+                        str(ln.get("prerequisites_mode") or "inherit"),
+                        ln.get("prerequisites_override_json"),
+                        ln.get("source_flag_override"),
+                        ln.get("source_record_id"),
+                        ln.get("source_tags_json"),
+                        ln.get("verification_status"),
+                        ref_id,
+                        str(ln.get("dual_evidence_json") or "{}"),
+                        str(ln["match_basis"]),
+                    ),
+                )
+            else:
+                db.execute(
+                    "INSERT INTO ov_acquisitions_linked VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        str(ln["acquisition_id"]),
+                        str(ln["base_acquisition_id"]),
+                        str(ln["entity_id"]),
+                        lk,
+                        str(ln["slot_or_cost_type"]),
+                        int(ln.get("output_quantity", 1)),
+                        int(ln.get("is_repeatable", 0)),
+                        ln.get("source_flag_override"),
+                        ln.get("prerequisites_override_json"),
+                        ref_id,
+                        str(ln["match_basis"]),
+                    ),
+                )
+        for acq in acquisitions_local:
+            ref_id, _ = _intern_source_refs(db, src_cache, acq.get("source_refs"), src_defaults)
+            db.execute(
+                "INSERT INTO ov_acquisitions_local VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    str(acq["acquisition_id"]),
+                    str(acq["entity_id"]),
+                    acq.get("region"),
+                    acq.get("location"),
+                    str(acq["acquisition_type"]),
+                    acq.get("source_entity_id"),
+                    canonical_json(acq["requirements"]) if acq.get("requirements") is not None else None,
+                    canonical_json(acq["prerequisites"]) if acq.get("prerequisites") is not None else None,
+                    acq.get("earliest_stage"),
+                    acq.get("is_repeatable"),
+                    str(acq.get("local_param_row_id") or ""),
+                    acq.get("source_flag_id"),
+                    str(acq.get("source_record_id") or ""),
+                    canonical_json(acq.get("source_tags") or []),
+                    str(acq.get("verification_status") or "verified"),
+                    ref_id,
+                    "[]",
+                ),
+            )
+        for dec in acquisition_decisions:
+            db.execute(
+                "INSERT OR REPLACE INTO ov_acquisition_decisions VALUES(?,?,?,?,?,?,?)",
+                (
+                    str(dec["route_key"]),
+                    str(dec["entity_id"]),
+                    str(dec["decision"]),
+                    dec.get("base_acquisition_id"),
+                    dec.get("mod_acquisition_id"),
+                    str(dec["reason"]),
+                    str(dec.get("evidence_json") or "{}"),
+                ),
+            )
+    return db_path
+
+
+def open_overlay_runtime_connection(
+    db_path: Path,
+    *,
+    mount_context: OverlayMountContext | None = None,
+) -> tuple[sqlite3.Connection, dict[str, Any]]:
+    """Open an overlay runtime SQLite DB read-only, verify its binding, and install TEMP VIEWs."""
+    resolved = db_path.resolve()
+    uri = f"file:{quote(resolved.as_posix(), safe='/:%')}?mode=ro"
+    con = sqlite3.connect(uri, uri=True, check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    try:
+        bm = con.execute("SELECT build_id, schema_version, manifest_json FROM build_manifest LIMIT 1").fetchone()
+        if bm is None:
+            raise OverlayBaselineError("overlay database is missing build_manifest")
+        manifest = json.loads(str(bm["manifest_json"]))
+        meta = attach_overlay_runtime_db(
+            con,
+            manifest=manifest,
+            manifest_root=resolved.parent,
+            build_id=str(bm["build_id"]),
+            schema_version=int(bm["schema_version"]),
+            mount_context=mount_context,
+        )
+        con.execute("PRAGMA query_only = ON")
+        return con, meta
+    except Exception:
+        con.close()
+        raise

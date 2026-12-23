@@ -646,6 +646,45 @@ class ReadOnlyRepository:
                     result[eid] = redacted
         return {eid: result[eid] for eid in ids if eid in result}
 
+    def find_entities_by_name_substring(
+        self,
+        substring: str,
+        *,
+        entity_types: tuple[str, ...] = (),
+        limit: int = 20,
+    ) -> tuple[dict[str, Any], ...]:
+        """Find entities whose Chinese name contains a given substring."""
+        term = substring.strip()
+        if not term:
+            return ()
+        self._validate_limit(limit)
+        escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        clauses = ["build_id = ?", "name_zh LIKE ? ESCAPE '\\'"]
+        params: list[Any] = [self.build_id, pattern]
+        if entity_types:
+            placeholders = ",".join("?" for _ in entity_types)
+            clauses.append(f"entity_type IN ({placeholders})")
+            params.extend(entity_types)
+        if self.public_only:
+            clauses.append("publicly_releasable = 1")
+        params.append(limit)
+        rows = self._connection.execute(
+            f"""
+            SELECT *
+            FROM entities
+            WHERE {' AND '.join(clauses)}
+            ORDER BY length(name_zh), entity_id
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+        return tuple(
+            value
+            for row in rows
+            if (value := self._redact_entity(self._decode_row("entities", row))) is not None
+        )
+
     def get_entities_many(self, entity_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         """Resolve a bounded set of entities with one query per SQL batch."""
 
@@ -2040,6 +2079,61 @@ class ReadOnlyRepository:
         if projection is not None and projection.kind == 'rag':
             return projection.chunks(ids, limit=limit, public_only=self.public_only)
         grouped: dict[str, list[dict[str, Any]]] = {entity_id: [] for entity_id in ids}
+        if getattr(self, "_overlay_mode", False):
+            # Two-step indexed lookup avoids SQLite materializing the entire
+            # chunks UNION ALL overlay view when joining against chunk_entities.
+            pairs_by_entity: dict[str, list[str]] = {entity_id: [] for entity_id in ids}
+            needed_chunk_ids: list[str] = []
+            seen_chunk_ids: set[str] = set()
+            for batch in self._batches(ids):
+                placeholders = ",".join("?" for _ in batch)
+                pair_rows = self._connection.execute(
+                    f"""
+                    SELECT entity_id, chunk_id
+                    FROM chunk_entities
+                    WHERE build_id = ? AND entity_id IN ({placeholders})
+                    ORDER BY entity_id, chunk_id
+                    """,
+                    (self.build_id, *batch),
+                ).fetchall()
+                for row in pair_rows:
+                    eid = str(row["entity_id"])
+                    cid = str(row["chunk_id"])
+                    bucket = pairs_by_entity.get(eid)
+                    if bucket is None:
+                        continue
+                    # Over-fetch slightly only when public_only may filter some chunks.
+                    if not self.public_only and len(bucket) >= limit:
+                        continue
+                    bucket.append(cid)
+                    if cid not in seen_chunk_ids:
+                        seen_chunk_ids.add(cid)
+                        needed_chunk_ids.append(cid)
+            chunks_by_id: dict[str, dict[str, Any]] = {}
+            for chunk_batch in self._batches(needed_chunk_ids):
+                placeholders = ",".join("?" for _ in chunk_batch)
+                chunk_rows = self._connection.execute(
+                    f"""
+                    SELECT *
+                    FROM chunks
+                    WHERE build_id = ? AND chunk_id IN ({placeholders})
+                      AND (? = 0 OR publicly_releasable = 1)
+                    """,
+                    (self.build_id, *chunk_batch, int(self.public_only)),
+                ).fetchall()
+                for row in chunk_rows:
+                    decoded = self._decode_row("chunks", row)
+                    chunks_by_id[str(decoded["chunk_id"])] = decoded
+            for eid in ids:
+                out = grouped[eid]
+                for cid in pairs_by_entity[eid]:
+                    if len(out) >= limit:
+                        break
+                    chunk = chunks_by_id.get(cid)
+                    if chunk is not None:
+                        out.append(chunk)
+            return {entity_id: tuple(grouped[entity_id]) for entity_id in ids}
+
         for batch in self._batches(ids):
             placeholders = ",".join("?" for _ in batch)
             rows = self._connection.execute(
@@ -2082,12 +2176,20 @@ class ReadOnlyRepository:
         self, entity_ids: Iterable[str]
     ) -> dict[str, tuple[dict[str, Any], ...]]:
         if getattr(self, "_overlay_mode", False):
-            from elden_rag.storage.overlay import overlay_linked_acquisitions_select_sql
+            from elden_rag.storage.overlay import (
+                overlay_linked_acquisitions_select_sql,
+                overlay_linked_acquisitions_v2_select_sql,
+            )
 
             conn = self._ro_conn()
             ids = self._normalise_id_batch(entity_ids)
-            base_bid = str((self._overlay_base_info or {}).get("build_id") or "")
-            has_linked = getattr(self, "_overlay_has_acq_linked", False)
+            base_info = self._overlay_base_info or {}
+            base_bid = str(base_info.get("build_id") or "")
+            linked_queries = []
+            if self._overlay_has_acq_linked:
+                linked_queries.append(overlay_linked_acquisitions_select_sql("?", "?"))
+            if base_info.get("has_acq_linked_v2"):
+                linked_queries.append(overlay_linked_acquisitions_v2_select_sql("?", "?"))
             grouped: dict[str, list[dict[str, Any]]] = {eid: [] for eid in ids}
             for batch in self._batches(ids):
                 ph = ",".join("?" for _ in batch)
@@ -2125,14 +2227,12 @@ class ReadOnlyRepository:
                     """,
                     (self.build_id, *batch),
                 ).fetchall()
-                linked_rows = (
-                    conn.execute(
-                        f"{overlay_linked_acquisitions_select_sql('?', '?')} WHERE ln.entity_id IN ({ph})",
-                        (self.build_id, base_bid, *batch),
-                    ).fetchall()
-                    if has_linked
-                    else ()
-                )
+                linked_rows = [
+                    row for sql in linked_queries
+                    for row in conn.execute(
+                        f"{sql} WHERE ln.entity_id IN ({ph})", (self.build_id, base_bid, *batch)
+                    )
+                ]
                 for row in (*base_rows, *local_rows, *linked_rows):
                     val = self._decode_row("acquisitions", row)
                     eid = str(val.get("entity_id") or "")

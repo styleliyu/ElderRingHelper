@@ -16,10 +16,11 @@ from typing import Any
 from PIL import Image
 
 from elden_rag.domain.dataset import Release
+from elden_rag.ingest.image_mapping import build_cross_dataset_image_mapping
 from elden_rag.ingest.knowledge import release_id
 from elden_rag.ingest.tht_adapter import THT_RELEASE_VERSION
 from elden_rag.ingest.tht_audit import DATASET_ID
-from elden_rag.ingest.tht_icons import audit_tht_icons
+from elden_rag.ingest.tht_icons import audit_tht_icons, extract_entity_icon_ids
 
 
 def build_tht_image_pack(
@@ -32,6 +33,8 @@ def build_tht_image_pack(
     solo_dds_dir: Path,
     output_dir: Path,
     release_version: str = THT_RELEASE_VERSION,
+    vanilla_image_manifest: Path | None = None,
+    identity_audit_jsonl: Path | None = None,
 ) -> dict[str, Any]:
     rag_meta = json.loads(rag_manifest.read_text(encoding="utf-8"))
     rag_build_id = str(rag_meta["active_build_id"])
@@ -167,6 +170,45 @@ def build_tht_image_pack(
         encoding="utf-8",
     )
 
+    mapping_report: dict[str, Any] | None = None
+    if vanilla_image_manifest is not None and vanilla_image_manifest.is_file():
+        identity_relations: dict[str, tuple[str, str | None]] | None = None
+        if identity_audit_jsonl is not None and identity_audit_jsonl.is_file():
+            identity_relations = {}
+            for line in identity_audit_jsonl.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                if (rec.get("dataset"), rec.get("release"), rec.get("mode")) != (DATASET_ID, release_version, "standard"):
+                    raise ValueError("identity audit belongs to a different dataset, version or mode")
+                if rec.get("variant_key") == "primary" and rec.get("review_status") == "approved":
+                    identity_relations[str(rec["entity_id"])] = (str(rec["relation"]), rec.get("base_id"))
+        with closing(open_standard_store_ro(standard_store)) as db:
+            db.row_factory = sqlite3.Row
+            ent_rows = [
+                {"entity_id": str(r["id"]), "game_id": str(r["game_id"] or "")}
+                for r in db.execute("SELECT id, game_id FROM entities WHERE release=? ORDER BY id", (rel_key,))
+            ]
+        ent_pairs = [(e["entity_id"], e["game_id"]) for e in ent_rows]
+        t_icons = extract_entity_icon_ids(ent_pairs, standard_params)
+        s_icons = extract_entity_icon_ids(ent_pairs, vanilla_params)
+        mapping_manifest, mapping_report = build_cross_dataset_image_mapping(
+            target_dataset=DATASET_ID,
+            target_release=release_version,
+            target_rag_build_id=rag_build_id,
+            target_detail_build_ids=detail_build_ids,
+            source_manifest_path=vanilla_image_manifest,
+            target_entities=ent_rows,
+            identity_relations=identity_relations,
+            target_icon_ids=t_icons,
+            source_icon_ids=s_icons,
+            native_entity_ids=entries.keys(),
+        )
+        (output_dir / "image-mapping.json").write_text(
+            json.dumps(mapping_manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
     report = {
         "schema_version": 1,
         "dataset_id": DATASET_ID,
@@ -175,6 +217,7 @@ def build_tht_image_pack(
         "mod_native_icons_rendered": len(encoded),
         "bound_entities": len(entries),
         "vanilla_atlas_borrowed": False,
+        "controlled_mapping": mapping_report,
         "total_webp_bytes": sum(
             v["bytes"] for item in encoded for v in item["variants"].values()
         ),
@@ -209,6 +252,8 @@ def main() -> int:
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--release-version", type=str, default=THT_RELEASE_VERSION)
+    parser.add_argument("--vanilla-image-manifest", type=Path)
+    parser.add_argument("--identity-audit", type=Path)
     args = parser.parse_args()
 
     report = build_tht_image_pack(
@@ -220,6 +265,8 @@ def main() -> int:
         solo_dds_dir=args.solo_dds,
         output_dir=args.output,
         release_version=args.release_version,
+        vanilla_image_manifest=args.vanilla_image_manifest,
+        identity_audit_jsonl=args.identity_audit,
     )
     print(
         json.dumps(

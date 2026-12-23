@@ -46,7 +46,7 @@ erDiagram
 | Slot / Fact | 实体、field、form、affinity、level、context、unit、route 决定一个有效值。level 为非负整数，context 取 shared/pve/pvp | 重量为游戏重量单位，消耗按 FP 或精力点数，百分比与倍率显式区分。适配器先统一量纲。基础形态显式命名。只在同一配置内组合条件。known 允许 0 或 false，unknown 未知、uncollected 未收录、na 不适用、absent 明确不存在均无值 |
 | Route / Edge | 获取途径 ID 绑定目标、来源实体、动作、条件组、证据。关系键含有向两端、种类、形态、途径 | 购买、掉落、制作、职业初装、战技绑定分开。不同商店、掉落组、任务分支分别有 ID。先验证全部端点与触发条件，按路径求值。不能拼接多条路线 |
 | Evidence | owner、source、revision、locator、license、uses、reviewed | 来源定位到文件摘要、表/行、文本段、事件或作者说明版本。local 只用于本地，display 仅允许展示，redistribute 另核。未知权限默认阻止。审核布尔值由维护者据实际许可填写，程序不判断法律授权 |
-| Icon | 发布内 asset 独立于文件摘要。文件分 original、thumbnail、detail。记录 SHA-256、像素宽高、alpha、来源证据 | 仅接受已审、允许展示的绑定。实体与图标多对多，外观槽位区分性别和形态。摘要去重只共享字节，不共享归属或权限。失效时跳过图，禁止借其它库补图 |
+| Icon | 发布内 asset 独立于文件摘要。文件分 original、thumbnail、detail。记录 SHA-256、像素宽高、alpha、来源证据 | 仅接受已审、允许展示的绑定。实体与图标多对多，外观槽位区分性别和形态。摘要去重只共享字节，不共享归属或权限。失效时跳过图，禁止未经核验跨库借图；跨库复用原版图标须通过独立版本化许可映射清单声明，头部绑定目标库构建号与原版图包清单摘要、逐条记录来源条目/变体与核验依据，不连带暴露未核验 alternatives，校验失败整份拒绝 |
 
 ## 决策顺序
 

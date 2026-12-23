@@ -22,6 +22,13 @@ from elden_rag.application.serving_projection import prepare_catalog, prepare_se
 from elden_rag.domain.dataset import Release
 from elden_rag.domain.entry_detail import DatasetDiffSection, StartingClassSection
 from elden_rag.ingest.knowledge import release_id
+from elden_rag.ingest.mechanics import (
+    build_mechanic_search_text,
+    declaration_to_dataset_diff_section,
+    declaration_to_entity_and_enrichment,
+    load_mechanic_declarations,
+    load_tutorial_claims,
+)
 from elden_rag.ingest.tht_adapter import THT_LICENSE, THT_RELEASE_VERSION
 from elden_rag.ingest.tht_audit import DATASET_ID
 from elden_rag.storage import ReadOnlyRepository
@@ -440,6 +447,10 @@ def _load_standard_snapshot(
                 continue
             eid = str(row["entity"])
             if eid not in entity_map:
+                continue
+            # Reused IDs can still have unreachable vanilla map and shop rows.
+            if (method != "author_guide"
+                    and "reused_id_review" in review_entities.get(eid, {}).get("compared_dimensions", [])):
                 continue
             provider = str(row["provider"]) if row["provider"] and str(row["provider"]) in entity_map else None
             rid = str(row["id"])
@@ -877,7 +888,7 @@ def _populate_database(
             if parts:
                 lines.append("；".join(parts))
 
-        text = "\n".join(line for line in lines if line.strip())
+        text = (snapshot.get("mechanic_search_texts") or {}).get(eid) or "\n".join(line for line in lines if line.strip())
         doc_id = f"{dataset_id}:entry:{eid}"
         chunk_hash = _sha256_text(f"{eid}|{text}")
         chunk_id = f"chunk:{chunk_hash[:32]}"
@@ -1094,6 +1105,142 @@ def _prepare_fuzzy_index(rag_root: Path, fuzzy_config: Path) -> None:
     prepare_fuzzy(rag_root, fuzzy_config)
 
 
+def _project_tutorial_claims(
+    snapshot: dict[str, Any], path: Path, dataset_id: str, release: str,
+) -> str:
+    """Resolve reviewed claims against this snapshot only. Never guess ambiguous names."""
+    manifest_path = path.with_name("manifest.json")
+    manifest = json.loads(manifest_path.read_bytes())
+    if (manifest["dataset_id"], manifest["release"]) != (dataset_id, release):
+        return ""
+    digest = manifest["manual_source_digest"]
+    by_name: dict[str, list[str]] = defaultdict(list)
+    entities = snapshot["entity_map"]
+    for eid, entity in entities.items():
+        if entity.get("identity_primary") and entity.get("name_zh"):
+            by_name[entity["name_zh"]].append(eid)
+
+    for claim in load_tutorial_claims(path):
+        if (claim.dataset, claim.release, claim.mode, claim.review_status) != (
+            dataset_id, release, "standard", "approved",
+        ):
+            continue
+        if claim.source_digest != digest:
+            raise ValueError(f"stale manual source for {claim.claim_id}")
+        eid = claim.subject
+        if eid.startswith("EquipParamWeapon#"):
+            eid = "er:weapon:" + eid.removeprefix("EquipParamWeapon#")
+        if eid not in entities and len(by_name.get(eid, [])) == 1:
+            eid = by_name[eid][0]
+        if eid not in entities:
+            raise ValueError(f"unresolved tutorial subject for {claim.claim_id}")
+        ref = _normalize_runtime_source_ref({
+            "source_id": "tht:author_manual", "path": "local://the-hollow-throne/manual",
+            "revision": digest, "record_ids": [claim.claim_id, claim.page_or_table],
+        }, release)
+        entity = entities[eid]
+        entity["source_refs"].append(ref)
+        if claim.predicate == "diff_corroboration":
+            # Corroboration qualifies evidence, it does not by itself establish a gameplay delta.
+            continue
+        if claim.locale != "zh-CN":
+            raise ValueError(f"unsupported tutorial language for {claim.claim_id}")
+        summary = f"作者说明 · {claim.page_or_table}  {claim.value}"
+        entity["description"] = "\n".join(filter(None, [entity.get("description"), summary]))
+        if claim.predicate in {"acquisition_route", "acquisition_and_behavior"}:
+            snapshot["acquisitions"].append({
+                "acquisition_id": claim.claim_id, "entity_id": eid,
+                "acquisition_type": "author_guide", "source_entity_id": None,
+                "region": None, "location": None, "earliest_stage": None, "is_repeatable": None,
+                "requirements": [{"summary_zh": summary}], "prerequisites": None,
+                "local_param_row_id": "", "source_flag_id": None, "source_record_id": claim.claim_id,
+                "source_tags": ["author_guide"], "verification_status": "verified_source_record_identity",
+                "source_refs": [ref],
+            })
+    return _sha256_file(path)
+
+
+def _inject_mechanics_into_snapshot(
+    snapshot: dict[str, Any],
+    mechanics_declarations_path: Path | None,
+    release_version: str,
+    *,
+    dataset_id: str = DATASET_ID,
+) -> tuple[str, int]:
+    """Inject reviewed, published mechanic declarations into a projected runtime snapshot."""
+    mechanics_sha = ""
+    mechanics_count = 0
+    mechanic_search_texts: dict[str, str] = {}
+    if mechanics_declarations_path is not None and mechanics_declarations_path.is_file():
+        mechanics_sha = _sha256_file(mechanics_declarations_path)
+        claims_path = mechanics_declarations_path.with_name("tutorial-claims.jsonl")
+        if claims_path.is_file():
+            claims_sha = _project_tutorial_claims(snapshot, claims_path, dataset_id, release_version)
+            mechanics_sha = sha256((mechanics_sha + claims_sha).encode()).hexdigest()
+        for decl in load_mechanic_declarations(mechanics_declarations_path):
+            if (decl.dataset_id != dataset_id or decl.release != release_version
+                    or decl.status != "published" or decl.mode != "standard"):
+                continue
+            eid = decl.mechanic_id
+            if eid in snapshot["entity_map"]:
+                continue
+            ent_row, mech_section = declaration_to_entity_and_enrichment(decl)
+            norm_refs = _dedup_refs([
+                _normalize_runtime_source_ref(
+                    {
+                        "source_id": ref.source_id,
+                        "path": ref.locator,
+                        "revision": ref.revision,
+                        "record_ids": [ref.page_or_table] if ref.page_or_table else [],
+                        "table": decl.evidence_level,
+                    },
+                    release_version,
+                )
+                for ref in decl.source_refs
+            ])
+            projected_ent = {
+                "entity_id": eid,
+                "game_id": None,
+                "entity_type": "mechanic",
+                "subcategory": decl.subcategory,
+                "name_zh": decl.name_zh,
+                "name_en": decl.name_en,
+                "name_zh_normalized": _normalize_text(decl.name_zh),
+                "name_en_normalized": _normalize_text(decl.name_en),
+                "identity_id": None,
+                "form_id": None,
+                "identity_primary": 1,
+                "is_dlc": (1 if decl.is_dlc else 0) if decl.is_dlc is not None else None,
+                "description": decl.summary_zh,
+                "verification_status": ent_row["verification_status"],
+                "source_refs": norm_refs,
+            }
+            snapshot["entities"].append(projected_ent)
+            snapshot["entity_map"][eid] = projected_ent
+            for alias_val in decl.aliases:
+                snapshot["aliases_by_entity"][eid].append(("alias", alias_val))
+            snapshot["enrichments"].append(
+                {
+                    "entity_id": eid,
+                    "kind": "mechanic",
+                    "section_json": mech_section.model_dump_json(),
+                }
+            )
+            diff_section = declaration_to_dataset_diff_section(decl)
+            if diff_section is not None:
+                snapshot["enrichments"].append(
+                    {
+                        "entity_id": eid,
+                        "kind": "dataset_diff",
+                        "section_json": json.dumps(diff_section, ensure_ascii=False),
+                    }
+                )
+            mechanic_search_texts[eid] = build_mechanic_search_text(decl)
+            mechanics_count += 1
+    snapshot["mechanic_search_texts"] = mechanic_search_texts
+    return mechanics_sha, mechanics_count
+
+
 def project_tht_from_standard(
     *,
     standard_store_path: Path | None = None,
@@ -1104,6 +1251,7 @@ def project_tht_from_standard(
     prepare_serving: bool = True,
     build_vectors: bool = True,
     extra_build_salt: str = "",
+    mechanics_declarations_path: Path | None = None,
 ) -> dict[str, Any]:
     """Project verified standard store + Stage-3 review manifest into rag/detail (+ serving & vectors)."""
     review_manifest = json.loads(review_manifest_path.read_text(encoding="utf-8"))
@@ -1112,6 +1260,9 @@ def project_tht_from_standard(
         review_manifest,
         release_version,
         standard_db=standard_db,
+    )
+    mechanics_sha, mechanics_count = _inject_mechanics_into_snapshot(
+        snapshot, mechanics_declarations_path, release_version
     )
 
     review_sha = _sha256_file(review_manifest_path)
@@ -1131,6 +1282,7 @@ def project_tht_from_standard(
         "review_manifest_sha256": review_sha,
         "schema_sha256": _sha256_file(_SCHEMA_V1_PATH),
         "projector_sha256": _sha256_file(Path(__file__)),
+        "mechanics_declarations_sha256": mechanics_sha,
         "salt": extra_build_salt,
     }
     rag_serialized = _canonical_json(rag_payload)
@@ -1234,6 +1386,7 @@ def project_tht_from_standard(
             "recipe_ingredients": len(snapshot["recipe_ingredients"]),
             "drops": len(snapshot["drops"]),
             "enrichments": len(snapshot["enrichments"]),
+            "mechanics": mechanics_count,
         },
         "vectors": vector_info,
     }

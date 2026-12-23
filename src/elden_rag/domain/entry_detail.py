@@ -66,6 +66,7 @@ DetailKind: TypeAlias = Literal[
     "spirit_ash",
     "skill",
     "class",
+    "mechanic",
     "drops",
     "unknown",
 ]
@@ -91,6 +92,7 @@ DetailSectionKind: TypeAlias = Literal[
     "skill",
     "questline",
     "enemy",
+    "mechanic",
 ]
 
 
@@ -194,6 +196,8 @@ class EntryIdentity(DetailModel):
     detail_kind: DetailKind
     name_zh: str | None = None
     name_en: str | None = None
+    disambiguation_hint: str | None = None
+    disambiguation_hint_en: str | None = None
     aliases: tuple[str, ...] = ()
     identity_id: str | None = None
     form_id: str | None = None
@@ -459,6 +463,7 @@ class SkillRecordData(DetailModel):
     name_zh: str | None = None
     name_en: str | None = None
     description: str | None = None
+    description_en: str | None = None
     classification: Literal["dedicated", "shared", "unresolved"]
     binding_kind: Literal["built_in", "ash_compatible", "variant", "unresolved"] | None = None
     is_primary: bool = False
@@ -845,6 +850,47 @@ class StartingClassSection(DetailSectionBase):
     data: StartingClassData | None = None
 
 
+class MechanicRuleItem(DetailModel):
+    title: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    trigger: str | None = None
+    effect: str | None = None
+
+
+class MechanicThresholdRow(DetailModel):
+    label: str = Field(min_length=1)
+    range_display: str = Field(min_length=1)
+    value_display: str | None = None
+    note: str | None = None
+
+
+class MechanicRelatedEntity(DetailModel):
+    entity_id: str = Field(min_length=1)
+    name_zh: str | None = None
+    name_en: str | None = None
+    role: str | None = None
+
+
+class MechanicData(DetailModel):
+    dataset_id: DatasetId
+    mode: str | None = None
+    summary: str | None = None
+    applies_to: tuple[str, ...] = ()
+    rules: tuple[MechanicRuleItem, ...] = ()
+    thresholds: tuple[MechanicThresholdRow, ...] = ()
+    limitations: tuple[str, ...] = ()
+    vanilla_comparison: str | None = None
+    global_impacts: tuple[str, ...] = ()
+    related_entities: tuple[MechanicRelatedEntity, ...] = ()
+    evidence_level: Literal["game_param", "game_text", "author_manual", "pending"] = "game_param"
+    coverage_note: str | None = None
+
+
+class MechanicSection(DetailSectionBase):
+    kind: Literal["mechanic"] = "mechanic"
+    data: MechanicData | None = None
+
+
 class GeographySection(DetailSectionBase):
     kind: Literal["geography"] = "geography"
     data: GeographyData | None = None
@@ -963,6 +1009,7 @@ EntryDetailSection: TypeAlias = Annotated[
     | DialogueArchiveSection
     | DatasetDiffSection
     | StartingClassSection
+    | MechanicSection
     | AcquisitionSection
     | WeaponSection
     | ArmorSection
@@ -1122,6 +1169,11 @@ __all__ = [
     "LocationSection",
     "MaterialData",
     "MaterialSection",
+    "MechanicData",
+    "MechanicRelatedEntity",
+    "MechanicRuleItem",
+    "MechanicSection",
+    "MechanicThresholdRow",
     "OverviewData",
     "OverviewSection",
     "RelationshipSummaryData",

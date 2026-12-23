@@ -30,6 +30,9 @@ def test_all_pages_are_unique_complete_and_names_precede_body(service, query):
         response = service.search(SearchRequest(query, cursor=cursor, limit_per_group=2))
         by_id = {r.entity_id: r for g in response.groups for r in g.results}
         assert set(response.ordered_result_ids) == set(by_id)
+        assert [group.name for group in response.groups] == list(dict.fromkeys(
+            by_id[entity_id].entity_type for entity_id in response.ordered_result_ids
+        ))
         assert sum(response.group_totals.values()) == response.total
         for entity_id in response.ordered_result_ids:
             result = by_id[entity_id]

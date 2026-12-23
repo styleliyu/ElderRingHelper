@@ -10,6 +10,7 @@ from elden_rag.domain.entry_detail import (
     DatasetDiffSection,
     DialogueArchiveSection,
     GeographySection,
+    MechanicSection,
     ReviewedDialogueSection,
     StartingClassSection,
 )
@@ -35,6 +36,7 @@ def load_enrichments(path: Path, entities: set[str], *, stages: set[str] | None 
             "dialogue_archive": DialogueArchiveSection,
             "dataset_diff": DatasetDiffSection,
             "starting_class": StartingClassSection,
+            "mechanic": MechanicSection,
         }.get(kind)
         if entity_id not in entities or model is None or (entity_id, kind) in seen:
             raise ValueError("unknown entity, invalid kind or duplicate enrichment")

@@ -40,6 +40,7 @@ def build_release(
     build_vectors: bool = True,
     build_images: bool = True,
     extra_build_salt: str = "",
+    mechanics_declarations_path: Path | None = None,
 ) -> dict:
     require_ignored(output_dir / "publication.json", PROJECT_ROOT)
     if output_dir.exists():
@@ -154,6 +155,10 @@ def build_release(
         review["icon_audit_summary"] = icon_audit["summary"]
         review_path.write_text(json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+        default_mech_path = PROJECT_ROOT / "data/sources/tht-manual/declarations.jsonl"
+        mech_path = mechanics_declarations_path if mechanics_declarations_path is not None else (
+            default_mech_path if default_mech_path.is_file() else None
+        )
         # Project directly from the open canonical transaction so rag & detail SHA-256 can be bound atomically.
         proj = project_tht_from_standard(
             standard_db=db,
@@ -163,6 +168,7 @@ def build_release(
             prepare_serving=True,
             build_vectors=build_vectors,
             extra_build_salt=extra_build_salt,
+            mechanics_declarations_path=mech_path,
         )
 
         pub = mod_writer.bind(proj["rag"]["database_sha256"], proj["detail"]["database_sha256"])
@@ -228,6 +234,12 @@ def main() -> int:
     parser.add_argument("--no-vectors", action="store_true")
     parser.add_argument("--no-images", action="store_true")
     parser.add_argument("--salt", type=str, default="")
+    parser.add_argument(
+        "--mechanics-declarations",
+        type=Path,
+        default=None,
+        help="Optional JSONL path of reviewed mechanic declarations (defaults to data/sources/tht-manual/declarations.jsonl if present)",
+    )
     args = parser.parse_args()
 
     summary = build_release(
@@ -237,6 +249,7 @@ def main() -> int:
         build_vectors=not args.no_vectors,
         build_images=not args.no_images,
         extra_build_salt=args.salt,
+        mechanics_declarations_path=args.mechanics_declarations,
     )
     print(json.dumps({
         "status": summary["status"],

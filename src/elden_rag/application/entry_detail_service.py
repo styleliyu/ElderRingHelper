@@ -16,9 +16,22 @@ import unicodedata
 from typing import Any, ClassVar
 from urllib.parse import quote
 
+from elden_rag.application.acquisition_presentation import (
+    sanitize_acquisition_dict,
+    sanitize_acquisition_fields,
+    sanitize_public_text,
+)
+from elden_rag.application.mechanic_presentation import player_mechanic_text, project_mechanic
+from elden_rag.application.diff_presentation import project_public_dataset_diff_section
+from elden_rag.application.location_disambiguation import (
+    build_location_disambiguation,
+    clean_location_name,
+    load_repository_geography_map,
+)
 from elden_rag.domain.text_sources import native_text_prefix
 
 from elden_rag.domain.entry_detail import (
+    BiographyExcerpt,
     BiographySection,
     DatasetDiffSection,
     DialogueArchiveSection,
@@ -61,6 +74,7 @@ from elden_rag.domain.entry_detail import (
     LocationSection,
     MaterialData,
     MaterialSection,
+    MechanicSection,
     OverviewData,
     OverviewSection,
     QuestConditionData,
@@ -114,6 +128,7 @@ class EntryDetailService:
             "geography",
             "dataset_diff",
             "starting_class",
+            "mechanic",
             "overview",
             "acquisition",
             "weapon",
@@ -189,6 +204,39 @@ class EntryDetailService:
     _ACQUISITION_UNCONFIRMED = re.compile(
         r"\s*\(region unconfirmed\)\s*$", re.IGNORECASE
     )
+    _AFFINITY_ZH_LABELS: ClassVar[dict[str, str]] = {
+        "standard": "普通",
+        "heavy": "厚重",
+        "keen": "锋利",
+        "quality": "优质",
+        "fire": "火焰",
+        "flame_art": "焰术",
+        "lightning": "雷电",
+        "sacred": "神圣",
+        "magic": "魔力",
+        "cold": "寒冷",
+        "poison": "毒",
+        "blood": "血",
+        "occult": "神秘",
+    }
+    _AFFINITY_ZH_TO_EN_KEY: ClassVar[dict[str, str]] = {
+        zh: key for key, zh in _AFFINITY_ZH_LABELS.items()
+    }
+    _AFFINITY_ORDER: ClassVar[tuple[str, ...]] = (
+        "standard", "普通",
+        "heavy", "厚重",
+        "keen", "锋利",
+        "quality", "优质",
+        "fire", "火焰",
+        "flame_art", "焰术",
+        "lightning", "雷电",
+        "sacred", "神圣",
+        "magic", "魔力",
+        "cold", "寒冷",
+        "poison", "毒",
+        "blood", "血",
+        "occult", "神秘",
+    )
     _REGION_ZH: ClassVar[dict[str, str]] = {
         "Abyssal": "谷底森林",
         "Ainsel River": "安瑟尔河",
@@ -227,6 +275,23 @@ class EntryDetailService:
         self.search_service = search_service
         self._relation_graph_service = RelationGraphService(search_service)
         self._name_zh_cache: dict[tuple[str, tuple[str, ...]], str | None] = {}
+        self._location_disambiguation_cache: tuple[dict[str, str], dict[str, dict[str, str]]] | None = None
+
+    def _location_disambiguation(self) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        if self._location_disambiguation_cache is not None:
+            return self._location_disambiguation_cache
+        repository = getattr(self.search_service, "repository", None)
+        iter_entities = getattr(repository, "iter_entities", None)
+        if self.is_public_profile or not callable(iter_entities):
+            self._location_disambiguation_cache = ({}, {})
+            return self._location_disambiguation_cache
+        try:
+            entities = list(iter_entities())
+            geo_map = load_repository_geography_map(repository)
+            self._location_disambiguation_cache = build_location_disambiguation(entities, geo_map)
+        except Exception:
+            self._location_disambiguation_cache = ({}, {})
+        return self._location_disambiguation_cache
 
     @property
     def build_id(self) -> str | None:
@@ -244,11 +309,84 @@ class EntryDetailService:
         return text or "local-full"
 
     @property
+    def serving_dataset_id(self) -> str | None:
+        explicit = getattr(self.search_service, "serving_dataset_id", None)
+        if isinstance(explicit, str) and explicit.strip():
+            return explicit.strip()
+        prefix = str(getattr(self.search_service, "api_prefix", "") or "").strip()
+        if prefix.startswith("/datasets/"):
+            return prefix.removeprefix("/datasets/").strip("/") or None
+        return None
+
+    @property
     def is_public_profile(self) -> bool:
         repository = getattr(self.search_service, "repository", None)
         return bool(
             getattr(repository, "public_only", False)
         )
+
+    @classmethod
+    def _affinity_label_zh(cls, raw: str) -> str:
+        key = raw.removeprefix("affinity:").strip()
+        return cls._AFFINITY_ZH_LABELS.get(key, key)
+
+    @classmethod
+    def _affinities_match(cls, requested: str, candidate: str | None) -> bool:
+        if candidate is None:
+            return False
+        req = requested.removeprefix("affinity:").strip()
+        cand = candidate.removeprefix("affinity:").strip()
+        if req == cand:
+            return True
+        if cls._AFFINITY_ZH_LABELS.get(req) == cand or cls._AFFINITY_ZH_LABELS.get(cand) == req:
+            return True
+        req_en = cls._AFFINITY_ZH_TO_EN_KEY.get(req, req)
+        cand_en = cls._AFFINITY_ZH_TO_EN_KEY.get(cand, cand)
+        return req_en == cand_en
+
+    def _resolve_canonical_weapon_variant(
+        self,
+        request: EntryDetailRequest,
+        entity: Mapping[str, Any],
+    ) -> tuple[EntryDetailRequest, Mapping[str, Any]] | None:
+        """Resolve a non-primary Mod weapon affinity variant onto its canonical weapon."""
+        if self.is_public_profile:
+            return None
+        identity = str(entity.get("identity_id") or "")
+        parts = identity.split(":")
+        is_mod_weapon_variant = (
+            not entity.get("identity_primary")
+            and len(parts) >= 6
+            and parts[:3] == ["er", "identity", "entry"]
+            and parts[3] != "eldenring"
+            and parts[4] == "weapon"
+            and str(entity.get("form_id") or "").startswith("affinity:")
+        )
+        if not is_mod_weapon_variant:
+            return None
+        repository = getattr(self.search_service, "repository", None)
+        id_reader = getattr(repository, "identity_member_ids", None)
+        many_reader = getattr(repository, "get_entities_many", None)
+        if not callable(id_reader) or not callable(many_reader):
+            return None
+        members = many_reader(id_reader(str(entity["entity_id"])))
+        primary = next((row for row in members.values() if row.get("identity_primary")), None)
+        if primary is None or str(primary["entity_id"]) == str(entity["entity_id"]):
+            return None
+        variant_affinity = str(entity.get("form_id") or "").removeprefix("affinity:").strip()
+        canonical_id = str(primary["entity_id"])
+        next_req = request.model_copy(
+            update={
+                "entity_id": canonical_id,
+                **({"affinity": variant_affinity} if (request.affinity is None and variant_affinity) else {}),
+            }
+        )
+        canonical_legacy = self.search_service.get_entity(canonical_id)
+        canonical_resp = self._as_mapping(canonical_legacy)
+        canonical_ent = self._as_mapping(canonical_resp.get("entity")) if canonical_resp is not None else None
+        if canonical_resp is None or str(canonical_resp.get("status") or "") != "found" or canonical_ent is None:
+            return None
+        return next_req, canonical_resp
 
     def get_detail(
         self,
@@ -264,6 +402,11 @@ class EntryDetailService:
         entity = self._as_mapping(response.get("entity"))
         if str(response.get("status") or "") != "found" or entity is None:
             raise EntryDetailNotFound(normalized.entity_id)
+        resolved_variant = self._resolve_canonical_weapon_variant(normalized, entity)
+        if resolved_variant is not None:
+            normalized, response = resolved_variant
+            entity = self._as_mapping(response.get("entity"))  # type: ignore[assignment]
+            assert entity is not None
         return self._compose(normalized, response, entity)
 
     get_entry_detail = get_detail
@@ -336,6 +479,7 @@ class EntryDetailService:
             "spirit_ash",
             "skill",
             "class",
+            "mechanic",
         }:
             return normalized_type  # type: ignore[return-value]
         return "unknown"
@@ -394,20 +538,39 @@ class EntryDetailService:
         subcategory = self._text(entity.get("subcategory")) or "unknown"
         detail_kind = self.classify_entity(entity_type, subcategory)
         aliases = self._aliases(response, entity)
+        resolved_entity_id = self._safe_text(entity.get("entity_id")) or request.entity_id
+        raw_name_zh = self._safe_text(entity.get("name_zh"))
+        raw_name_en = self._safe_text(entity.get("name_en"))
+        disambiguation_hint: str | None = None
+        disambiguation_hint_en: str | None = None
+        if entity_type == "location":
+            loc_clean_names, loc_hints = self._location_disambiguation()
+            raw_name_zh = loc_clean_names.get(resolved_entity_id) or clean_location_name(raw_name_zh, raw_name_en)
+            hint_obj = loc_hints.get(resolved_entity_id)
+            if hint_obj:
+                disambiguation_hint = hint_obj.get("zh") or None
+                disambiguation_hint_en = hint_obj.get("en") or None
+        description = self._safe_text(entity.get("description"))
+        if entity_type == "mechanic":
+            description = player_mechanic_text(description)
+            raw_name_zh = player_mechanic_text(raw_name_zh)
+            aliases = tuple(name for alias in aliases if (name := player_mechanic_text(alias)))
         entry = EntryIdentity(
-            entity_id=self._safe_text(entity.get("entity_id")) or request.entity_id,
+            entity_id=resolved_entity_id,
             game_id=self._safe_text(entity.get("game_id")),
             entity_type=entity_type,
             subcategory=subcategory,
             detail_kind=detail_kind,
-            name_zh=self._safe_text(entity.get("name_zh")),
-            name_en=self._safe_text(entity.get("name_en")),
+            name_zh=raw_name_zh,
+            name_en=raw_name_en,
+            disambiguation_hint=disambiguation_hint,
+            disambiguation_hint_en=disambiguation_hint_en,
             aliases=aliases,
             identity_id=self._safe_text(entity.get("identity_id")),
             form_id=self._safe_text(entity.get("form_id")),
             identity_primary=self._bool_value(entity.get("identity_primary"), False),
             is_dlc=None if entity.get("is_dlc") is None else self._bool_value(entity.get("is_dlc"), False),
-            description=self._safe_text(entity.get("description")),
+            description=description,
             verification_status=self._safe_text(entity.get("verification_status")),
         )
 
@@ -416,9 +579,18 @@ class EntryDetailService:
         if reinforcement is not None and request.upgrade_level is None:
             request = request.model_copy(update={"upgrade_level": reinforcement.selected_level})
         if detail_kind in {"weapon", "ammo", "shield", "armor"}:
-            stats = self._equipment_stats(request.entity_id, stats)
+            stats = self._equipment_stats(request.entity_id, stats, entity)
         facts = self._rows(response.get("facts"))
         acquisitions = self._rows(response.get("acquisitions"))
+        if entry.description and entity_type in self._ITEM_LIKE_TYPES and detail_kind != "unknown":
+            guide_lines = {
+                condition.get("summary_zh")
+                for route in acquisitions if route.get("acquisition_type") == "author_guide"
+                for condition in self._rows(route.get("requirements"))
+            }
+            if guide_lines:
+                description = "\n".join(line for line in entry.description.splitlines() if line not in guide_lines)
+                entry = entry.model_copy(update={"description": description or None})
         relations = self._rows(response.get("relations"))
         evidence = self._rows(response.get("evidence"))
         entity_rows = [entity]
@@ -508,9 +680,31 @@ class EntryDetailService:
                     "dialogue_archive": DialogueArchiveSection,
                     "dataset_diff": DatasetDiffSection,
                     "starting_class": StartingClassSection,
+                    "mechanic": MechanicSection,
                 }.get(raw.get("kind"))
                 if model is not None:
+                    if raw.get("kind") == "dataset_diff":
+                        raw_data = self._as_mapping(raw.get("data"))
+                        if self.serving_dataset_id == "eldenring" or (
+                            raw_data is not None and raw_data.get("dataset_id") == "eldenring"
+                        ):
+                            continue
                     section = model.model_validate(raw)
+                    if isinstance(section, MechanicSection) and section.data is not None:
+                        section = section.model_copy(update={"data": project_mechanic(section.data)})
+                    if isinstance(section, BiographySection):
+                        section = self._curate_biography_section(section, entity, evidence)
+                    if isinstance(section, DatasetDiffSection):
+                        # Base game (eldenring) entries must never expose third-party Mod diffs.
+                        if self.serving_dataset_id == "eldenring" or (
+                            section.data is not None and section.data.dataset_id == "eldenring"
+                        ):
+                            continue
+                        repo_lookup = getattr(self.search_service.repository, "get_entity", None)
+                        section = project_public_dataset_diff_section(
+                            section,
+                            entity_lookup=repo_lookup if callable(repo_lookup) else None,
+                        )
                     sections_by_kind[section.kind] = section
                     default_kinds.insert(1, section.kind)
         archive = sections_by_kind.get("dialogue_archive")
@@ -615,7 +809,7 @@ class EntryDetailService:
         return WeaponAffinities(canonical_entity_id=ordered[0]["entity_id"],
             note=None if enabled else "基础武器当前不允许质变；以下仅供查看保留的质变配置，不代表游戏中可以获得或使用。",
             variants=tuple(WeaponAffinityVariant(entity_id=row["entity_id"],
-                label="普通" if row.get("identity_primary") else str(row["form_id"]).removeprefix("affinity:")) for row in ordered),
+                label="普通" if row.get("identity_primary") else self._affinity_label_zh(str(row["form_id"]))) for row in ordered),
             source_refs=self._sources_for_rows(ordered))
 
     def _remembrance_rewards(self, entity_id: str) -> tuple[RemembranceReward, ...]:
@@ -634,7 +828,7 @@ class EntryDetailService:
             rewards.append(RemembranceReward(entity_id=target['entity_id'],
                 name_zh=target.get('name_zh'), name_en=target.get('name_en'),
                 requirements=self._structured_value(row, 'requirements'), source_refs=self._sources_for_rows((row,)),
-                note='来自法魂自身的交换材料配置；实际商店开放和触发条件尚未核验。'
+                note='来自法魂交换材料配置。'
                 if 'convergence_parameter_configuration' in (row.get('source_tags') or ()) else None))
         return tuple(rewards)
 
@@ -812,6 +1006,22 @@ class EntryDetailService:
         records: list[SkillRecordData] = []
         candidate_records: list[SkillRecordData] = []
         source_rows: list[Mapping[str, Any]] = []
+        skill_ids = tuple(
+            dict.fromkeys(
+                sid
+                for skill in skill_rows
+                if (sid := self._safe_text(skill.get("skill_entity_id") or skill.get("entity_id")))
+            )
+        )
+        en_descriptions = self._english_descriptions_for_skills(
+            repository,
+            skill_ids,
+            {
+                sid: self._safe_text(skill.get("name_en"))
+                for skill in skill_rows
+                if (sid := self._safe_text(skill.get("skill_entity_id") or skill.get("entity_id")))
+            },
+        )
         for skill in skill_rows:
             skill_entity_id = self._safe_text(
                 skill.get("skill_entity_id") or skill.get("entity_id")
@@ -844,6 +1054,7 @@ class EntryDetailService:
                     name_zh=self._safe_text(skill.get("name_zh")),
                     name_en=self._safe_text(skill.get("name_en")),
                     description=self._safe_text(skill.get("description")),
+                    description_en=en_descriptions.get(skill_entity_id),
                     classification=(
                         self._safe_text(skill.get("subcategory")) if skill.get("subcategory") in {"dedicated", "shared", "unresolved"} else "unresolved"
                     ),
@@ -899,6 +1110,23 @@ class EntryDetailService:
         active_slot = None
         if entity_type in {"weapon", "shield"}:
             default_skill = records[0] if records else None
+            # Convergence stores built_in weapon skill bindings with compatibility_category
+            # "current_parameter_configuration" without populating is_replaceable. Verify
+            # against EquipParamWeapon infusion_enabled so infusable/ash-swappable weapons
+            # never falsely report "default skill cannot be replaced".
+            if (
+                default_skill is not None
+                and not default_skill.is_replaceable
+                and default_skill.compatibility_category == "current_parameter_configuration"
+                and hasattr(repository, "detail_records_for_entity")
+            ):
+                weapon_records = repository.detail_records_for_entity(entity_id)
+                if any(
+                    ((rec.get("computed") or {}).get("inputs") or {}).get("infusion_enabled") is True
+                    for rec in weapon_records
+                ):
+                    default_skill = default_skill.model_copy(update={"is_replaceable": True})
+                    records[0] = default_skill
             state = (
                 default_skill.resolution_status
                 if default_skill is not None
@@ -924,6 +1152,237 @@ class EntryDetailService:
             data=SkillData(records=tuple(records), active_slot=active_slot),
             source_refs=sources,
         )
+
+    _MINION_GEAR_TITLE_RE = re.compile(
+        r"(?:士兵|骑士|步兵|卫兵|小兵|民兵|精兵|佣兵|流刑).{0,6}(?:头盔|铠甲|臂甲|腿甲|腕套|护手|大盾|盾|剑|直剑|大剑|刺剑|矛|枪|戟|斧|骨灰)"
+        r"|(?:^士兵(?:头盔|铠甲|臂甲|腿甲|腕套)$)"
+    )
+    _MINION_GEAR_BODY_RE = re.compile(
+        r"(?:侍奉|并肩作战|追随|效忠|属于|军的).{0,24}(?:士兵|骑士|部下)(?:们)?(?:穿戴|持有|使用|的武器|的防具)",
+        re.DOTALL,
+    )
+    _CORE_LORE_TITLE_RE = re.compile(r"(?:追忆|大卢恩|火种|王斧|义手刀|圣剑|飞翼头盔|肖像|狮子铠)")
+    _PLUS_VARIANT_RE = re.compile(r"[＋+]\s*[０-９0-9]+\s*$")
+
+    @classmethod
+    def _strip_leading_english_title(cls, body: str, name_en: str | None) -> str:
+        trimmed = body.strip()
+        if "\n\n" not in trimmed:
+            return trimmed
+        first, rest = trimmed.split("\n\n", 1)
+        rest = rest.strip()
+        if not rest:
+            return trimmed
+        first_norm = first.strip().casefold()
+        if name_en and first_norm == name_en.strip().casefold():
+            return rest
+        return trimmed
+
+    def _english_descriptions_for_skills(
+        self,
+        repository: Any,
+        skill_ids: tuple[str, ...],
+        names_en: Mapping[str, str | None],
+    ) -> dict[str, str]:
+        """Batch-load English descriptions for skills from linked English evidence chunks."""
+        if not skill_ids or self.is_public_profile:
+            return {}
+        reader = getattr(repository, "chunks_for_entities", None)
+        if not callable(reader):
+            return {}
+        try:
+            grouped = reader(skill_ids, limit=6)
+        except Exception:
+            return {}
+        result: dict[str, str] = {}
+        for sid in skill_ids:
+            chunks = grouped.get(sid) or ()
+            best_text: str | None = None
+            best_rank: tuple[int, int] = (99, 0)
+            for chunk in chunks:
+                raw_text = self._safe_text(chunk.get("text"))
+                if not raw_text:
+                    continue
+                if re.search(r"[\u3400-\u9fff]", raw_text) or not re.search(r"[A-Za-z]", raw_text):
+                    continue
+                lang = str(chunk.get("language") or "").lower()
+                is_skill_text = 0 if "skill:" in raw_text.lower() or lang.startswith("en") else 1
+                cleaned = self._strip_leading_english_title(raw_text, names_en.get(sid))
+                rank = (is_skill_text, -len(cleaned))
+                if best_text is None or rank < best_rank:
+                    best_text = cleaned
+                    best_rank = rank
+            if best_text:
+                result[sid] = best_text
+        return result
+
+    @classmethod
+    def _is_minion_gear_excerpt(cls, title: str, body: str) -> bool:
+        if cls._CORE_LORE_TITLE_RE.search(title):
+            return False
+        if cls._MINION_GEAR_TITLE_RE.search(title):
+            return True
+        if cls._MINION_GEAR_BODY_RE.search(body[:120]):
+            return True
+        return False
+
+    @classmethod
+    def _biography_excerpt_score(
+        cls,
+        title: str,
+        body: str,
+        core_name: str,
+        epithet: str | None,
+    ) -> tuple[int, int, str]:
+        is_minion = cls._is_minion_gear_excerpt(title, body)
+        has_core_in_title = bool(core_name and core_name in title)
+        has_epithet_in_title = bool(epithet and len(epithet) >= 2 and epithet in title)
+        is_remembrance = "追忆" in title and (
+            has_core_in_title or has_epithet_in_title or (core_name and core_name in body)
+        )
+        is_great_rune = "大卢恩" in title and (
+            has_core_in_title or has_epithet_in_title or (core_name and core_name in body)
+        )
+        is_lost_rune = is_great_rune and "失去恩惠的力量" in body
+        if is_remembrance:
+            tier = 0
+        elif is_great_rune and not is_lost_rune:
+            tier = 1
+        elif not is_minion and (has_core_in_title or (cls._CORE_LORE_TITLE_RE.search(title) and core_name in body)):
+            tier = 2
+        elif is_lost_rune:
+            tier = 3
+        elif not is_minion and core_name and core_name in body and len(body) >= 45:
+            tier = 4
+        elif not is_minion:
+            tier = 5
+        else:
+            tier = 6
+        richness = -min(len(body), 300)
+        return (tier, richness, title)
+
+    def _curate_biography_section(
+        self,
+        section: BiographySection,
+        entity: Mapping[str, Any],
+        evidence_rows: list[dict[str, Any]],
+    ) -> BiographySection:
+        """Prefer character-specific core lore (Remembrances, Great Runes, signature gear)
+        over generic soldier/knight armor blurbs in biography excerpts."""
+        if section.data is None or not section.data.excerpts:
+            return section
+        name_zh = self._safe_text(entity.get("name_zh")) or ""
+        if not name_zh:
+            return section
+        epithet_match = re.search(r"“([^”]+)”", name_zh)
+        epithet = epithet_match.group(1).strip() if epithet_match else None
+        core_name = re.sub(r"“[^”]+”", "", name_zh).strip()
+        if len(core_name) < 2:
+            return section
+
+        existing = list(section.data.excerpts)
+        if not any(self._is_minion_gear_excerpt(ex.title, ex.text) for ex in existing):
+            return section
+
+        candidates: dict[str, BiographyExcerpt] = {}
+
+        def add_candidate(doc_id: str, title: str, body: str) -> None:
+            clean_title = title.strip()
+            clean_body = body.strip()
+            if not clean_title or not clean_body:
+                return
+            if self._PLUS_VARIANT_RE.search(clean_title):
+                return
+            if "制作笔记" in clean_title or clean_title.startswith("说明："):
+                return
+            if core_name not in clean_body and (not epithet or epithet not in clean_body):
+                return
+            # Strip short one-line flavor subtitle if description starts with subtitle + \n\n + body.
+            parts = [seg.strip() for seg in clean_body.split("\n\n") if seg.strip()]
+            if len(parts) >= 2 and len(parts[0]) <= 36 and not parts[0].endswith(("。", "！", "？")):
+                clean_body = "\n\n".join(parts[1:])
+            key = clean_body[:80]
+            if key not in candidates:
+                candidates[key] = BiographyExcerpt(
+                    document_id=doc_id,
+                    title=clean_title,
+                    text=clean_body,
+                )
+
+        for ex in existing:
+            candidates.setdefault(ex.text.strip()[:80], ex)
+
+        # 1. Inspect linked evidence chunks for richer lore excerpts.
+        for row in evidence_rows:
+            if row.get("evidence_type") not in {None, "chunk"}:
+                continue
+            if row.get("content_type") != "item_description":
+                continue
+            raw_text = self._safe_text(row.get("text"))
+            if not raw_text or not re.search(r"[\u3400-\u9fff]", raw_text):
+                continue
+            lines = [seg.strip() for seg in raw_text.split("\n\n") if seg.strip()]
+            if len(lines) < 2:
+                continue
+            item_title = lines[0]
+            item_body = "\n\n".join(lines[1:])
+            doc_id = self._safe_text(row.get("evidence_id") or row.get("chunk_id")) or f"evidence:{item_title}"
+            add_candidate(doc_id, item_title, item_body)
+
+        # 2. Query repository entities whose Chinese name references the character or epithet
+        #    (e.g. Remembrances, Great Runes, signature weapons/armor/incantations).
+        repository = getattr(self.search_service, "repository", None)
+        substring_finder = getattr(repository, "find_entities_by_name_substring", None)
+        exact_finder = getattr(repository, "find_entities_by_name", None)
+        lore_types = ("item", "weapon", "armor", "talisman", "sorcery", "incantation")
+        search_terms = [core_name]
+        if epithet and len(epithet) >= 2:
+            search_terms.append(epithet)
+        for term in search_terms:
+            found: Iterable[Any] = ()
+            if callable(substring_finder):
+                try:
+                    found = substring_finder(term, entity_types=lore_types, limit=25)
+                except Exception:
+                    found = ()
+            elif callable(exact_finder):
+                try:
+                    found = exact_finder(term, limit=15)
+                except Exception:
+                    found = ()
+            for item in found:
+                mapped = self._as_mapping(item)
+                if mapped is None:
+                    continue
+                itype = str(mapped.get("entity_type") or "")
+                if itype not in lore_types:
+                    continue
+                ititle = self._safe_text(mapped.get("name_zh")) or ""
+                idesc = self._safe_text(mapped.get("description")) or ""
+                ieid = self._safe_text(mapped.get("entity_id")) or f"entity:{ititle}"
+                if ititle and idesc:
+                    add_candidate(ieid, ititle, idesc)
+
+        ranked = sorted(
+            candidates.values(),
+            key=lambda ex: self._biography_excerpt_score(ex.title, ex.text, core_name, epithet),
+        )
+        # Deduplicate by title (e.g. restored vs dormant Great Rune) and prefer non-minion core lore.
+        non_minion: list[BiographyExcerpt] = []
+        seen_titles: set[str] = set()
+        for ex in ranked:
+            if self._is_minion_gear_excerpt(ex.title, ex.text):
+                continue
+            if ex.title in seen_titles:
+                continue
+            seen_titles.add(ex.title)
+            non_minion.append(ex)
+            if len(non_minion) >= 2:
+                break
+        chosen = tuple(non_minion) if non_minion else tuple(ranked[:2])
+        if not chosen:
+            return section
+        return section.model_copy(update={"data": section.data.model_copy(update={"excerpts": chosen})})
 
     def _drop_relation_section(
         self,
@@ -1135,34 +1594,97 @@ class EntryDetailService:
             reason="base parameter reference; combat conditions and immunity remain unverified")
 
     def _equipment_stats(
-        self, entity_id: str, legacy_stats: list[dict[str, Any]]
+        self,
+        entity_id: str,
+        legacy_stats: list[dict[str, Any]],
+        entity: Mapping[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         if self.is_public_profile:
             return legacy_stats
-        reader = getattr(self.search_service.repository, "detail_records_for_entity", None)
+        repository = getattr(self.search_service, "repository", None)
+        reader = getattr(repository, "detail_records_for_entity", None)
         if not callable(reader):
             return legacy_stats
-        result: list[dict[str, Any]] = []
-        has_projection = False
-        for record in reader(entity_id):
-            computed = record.get("computed") or {}
-            projection = computed.get("equipment")
-            if projection is None:
-                continue
-            if projection.get("schema_version") != EQUIPMENT_PROJECTION_VERSION:
-                raise ValueError("unsupported equipment projection version")
-            has_projection = True
-            for row in projection["rows"]:
-                value = dict(row)
-                value.update(
-                    game_version=record["game_version"],
-                    context=record["context"],
-                    projection_version=EQUIPMENT_PROJECTION_VERSION,
-                )
-                # Preserve the existing field meanings for old clients.
-                value["damage_types"] = value.get("attack_power")
-                value["scaling"] = value.get("scaling_coefficients")
-                result.append(value)
+
+        def _extract_rows(records: Iterable[Mapping[str, Any]], forced_affinity: str | None = None) -> tuple[list[dict[str, Any]], bool]:
+            extracted: list[dict[str, Any]] = []
+            found_projection = False
+            for record in records:
+                computed = record.get("computed") or {}
+                projection = computed.get("equipment")
+                if projection is None:
+                    continue
+                if projection.get("schema_version") != EQUIPMENT_PROJECTION_VERSION:
+                    raise ValueError("unsupported equipment projection version")
+                found_projection = True
+                for row in projection["rows"]:
+                    value = dict(row)
+                    value.update(
+                        game_version=record["game_version"],
+                        context=record["context"],
+                        projection_version=EQUIPMENT_PROJECTION_VERSION,
+                    )
+                    if forced_affinity is not None and value.get("affinity") is None:
+                        value["affinity"] = forced_affinity
+                    # Preserve the existing field meanings for old clients.
+                    value["damage_types"] = value.get("attack_power")
+                    value["scaling"] = value.get("scaling_coefficients")
+                    extracted.append(value)
+            return extracted, found_projection
+
+        result, has_projection = _extract_rows(reader(entity_id))
+
+        # Aggregate separate Mod affinity variant entities (e.g. Convergence's 22 custom affinities)
+        # onto the canonical weapon so all three datasets share identical in-place switching.
+        if entity is not None and has_projection:
+            identity = str(entity.get("identity_id") or "")
+            parts = identity.split(":")
+            is_mod_weapon = (
+                len(parts) >= 6
+                and parts[:3] == ["er", "identity", "entry"]
+                and parts[3] != "eldenring"
+                and parts[4] == "weapon"
+                and bool(entity.get("identity_primary"))
+            )
+            distinct_affs = {row.get("affinity") for row in result if row.get("affinity") is not None}
+            if is_mod_weapon and len(distinct_affs) <= 1:
+                id_reader = getattr(repository, "identity_member_ids", None)
+                many_entities = getattr(repository, "get_entities_many", None)
+                many_records = getattr(repository, "detail_records_for_entities", None)
+                if callable(id_reader) and callable(many_entities) and callable(many_records):
+                    member_ids = id_reader(entity_id)
+                    if len(member_ids) >= 2:
+                        members = many_entities(member_ids)
+                        ordered_members = sorted(
+                            members.values(),
+                            key=lambda row: (
+                                not row.get("identity_primary"),
+                                int(row["entity_id"].rsplit(":", 1)[1]) if row["entity_id"].rsplit(":", 1)[1].isdigit() else 0,
+                            ),
+                        )
+                        variant_members = [
+                            row for row in ordered_members
+                            if str(row["entity_id"]) != entity_id
+                            and str(row.get("form_id") or "").startswith("affinity:")
+                        ]
+                        if variant_members:
+                            records_by_member = many_records([str(row["entity_id"]) for row in variant_members])
+                            variant_rows: list[dict[str, Any]] = []
+                            for member in variant_members:
+                                m_id = str(member["entity_id"])
+                                m_aff = str(member.get("form_id") or "").removeprefix("affinity:").strip()
+                                if not m_aff:
+                                    continue
+                                extracted, m_has = _extract_rows(records_by_member.get(m_id, ()), forced_affinity=m_aff)
+                                if m_has:
+                                    variant_rows.extend(extracted)
+                            if variant_rows:
+                                # Tag primary weapon's unlabelled rows as "standard" so affinity selectors align cleanly
+                                for row in result:
+                                    if row.get("affinity") is None:
+                                        row["affinity"] = "standard"
+                                result.extend(variant_rows)
+
         return result if has_projection else legacy_stats
 
     def _acquisition_section(
@@ -1178,13 +1700,28 @@ class EntryDetailService:
                 source_refs=(),
                 reason="no acquisition record is available",
             )
-        sources = self._sources_for_rows(rows)
+        sanitized_records: list[AcquisitionRecord] = []
+        kept_rows: list[dict[str, Any]] = []
+        for row in rows:
+            record = self._acquisition(row)
+            cleaned = sanitize_acquisition_dict(record.model_dump(mode="python"))
+            if cleaned is None:
+                continue
+            sanitized_records.append(AcquisitionRecord.model_validate(cleaned))
+            kept_rows.append(row)
+        if not sanitized_records:
+            return AcquisitionSection(
+                availability="no_data",
+                context=self._context(request, None, ()),
+                data=None,
+                source_refs=(),
+                reason="no verified actionable acquisition record is available",
+            )
+        sources = self._sources_for_rows(kept_rows)
         return AcquisitionSection(
             availability="available",
-            context=self._context(request, rows[0], sources),
-            data=AcquisitionData(
-                records=tuple(self._acquisition(row) for row in rows)
-            ),
+            context=self._context(request, kept_rows[0], sources),
+            data=AcquisitionData(records=tuple(sanitized_records)),
             source_refs=sources,
         )
 
@@ -1840,6 +2377,9 @@ class EntryDetailService:
             "biography": BiographySection,
             "dialogue_archive": DialogueArchiveSection,
             "geography": GeographySection,
+            "dataset_diff": DatasetDiffSection,
+            "starting_class": StartingClassSection,
+            "mechanic": MechanicSection,
             "overview": OverviewSection,
             "acquisition": AcquisitionSection,
             "weapon": WeaponSection,
@@ -2049,7 +2589,15 @@ class EntryDetailService:
     def _available_affinities(
         cls, rows: Iterable[Mapping[str, Any]]
     ) -> tuple[str, ...]:
-        return tuple(sorted({value for row in rows if (value := cls._text(row.get("affinity"))) is not None}))
+        seen: list[str] = []
+        for row in rows:
+            value = cls._text(row.get("affinity"))
+            if value is not None and value not in seen:
+                seen.append(value)
+        rank = {name: idx for idx, name in enumerate(cls._AFFINITY_ORDER)}
+        indexed = list(enumerate(seen))
+        indexed.sort(key=lambda pair: (rank.get(pair[1], len(cls._AFFINITY_ORDER)), pair[0]))
+        return tuple(val for _, val in indexed)
 
     def _evidence_item(
         self,
@@ -2095,8 +2643,16 @@ class EntryDetailService:
                 )
                 for item in related
             )
-        language = self._evidence_language(text)
         evidence_type = self._safe_text(row.get("evidence_type")) or "unknown"
+        # Mechanic chunks concatenate rules and internal references for indexing.
+        mechanic_chunk = entry.entity_type == "mechanic" and evidence_type == "chunk"
+        if mechanic_chunk:
+            lines = (text or "").splitlines()
+            text = next(
+                (entry.description for line in lines if player_mechanic_text(line) == entry.description),
+                None,
+            )
+        language = self._evidence_language(text)
         evidence_kind = self._evidence_kind(evidence_type, text, owner, entry, row)
         owner_name = (owner.name_zh or owner.name_en) if owner is not None else None
         entry_name = entry.name_zh or entry.name_en or entry.entity_id
@@ -2111,6 +2667,11 @@ class EntryDetailService:
         elif language == "en":
             title += "（英文）"
         structured_fact = self._safe_mapping(row.get("structured_fact"))
+        if evidence_type == "acquisition" or (structured_fact and "acquisition_id" in structured_fact):
+            if text:
+                text = sanitize_public_text(text)
+            if structured_fact:
+                structured_fact = sanitize_acquisition_fields(structured_fact)
         upgrade_level = (structured_fact or {}).get("upgrade_level", row.get("upgrade_level"))
         series_tables = sorted({re.sub(r'_dlc0[12]$', '', part.removesuffix('.fmg'))
                                 for source in self._raw_source_mappings(row)
@@ -2130,7 +2691,7 @@ class EntryDetailService:
             language=language,
             evidence_kind=evidence_kind,
             related_entities=related,
-            source_summary=self._evidence_source_summary(
+            source_summary=None if mechanic_chunk else self._evidence_source_summary(
                 row,
                 evidence_type=evidence_type,
                 language=language,
@@ -2558,9 +3119,10 @@ class EntryDetailService:
                 value, "upgrade_level"
             ) != request.upgrade_level:
                 continue
-            if request.affinity is not None and self._text(
-                value.get("affinity")
-            ) != request.affinity:
+            if request.affinity is not None and not self._affinities_match(
+                request.affinity,
+                self._text(value.get("affinity")),
+            ):
                 continue
             selected.append(value)
         if request.context in {"pve", "pvp"}:

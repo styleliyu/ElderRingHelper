@@ -50,6 +50,7 @@ def test_import_rejects_orphans_duplicates_and_unsafe_source_urls(tmp_path):
 
 def test_repository_keeps_legacy_builds_and_public_profiles_empty():
     class Probe:
+        _table_exists = DetailReadOnlyRepository._table_exists
         public_only = False
         build_id = "test"
         _connection = sqlite3.connect(":memory:")

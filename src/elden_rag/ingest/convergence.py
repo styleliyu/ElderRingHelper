@@ -621,12 +621,17 @@ def normalize(raw_root: Path, output: Path) -> dict[str, Any]:
         target = f"er:skill:{skill_id}"
         if target not in by_id or skill_id not in tables["SwordArtsParam"].rows:
             continue
+        origin = tables["EquipParamWeapon"].rows.get(str(row.values.get("originEquipWep")), row)
+        replaceable = bool(
+            origin.values.get("gemMountType") == 2
+            and origin.values.get("disableGemAttr") == 0
+        )
         refs = tuple(SourceRef(source_id=f"convergence:{table}:{key}", kind="fact", path=f"local://convergence/{table}#{key}",
             revision="sha256:" + tables[table].sha256, captured_at="2026-10-25", game_version=f"convergence-{VERSION}",
             license="专有游戏与 Mod 参数", usage_restrictions="local-full") for table, key in (("EquipParamWeapon", row_id), ("SwordArtsParam", skill_id)))
         bindings.append(WeaponSkillBinding(schema_version=1, relation_id=f"convergence:skill:{row_id}:{skill_id}",
             weapon_entity_id=entity.entity_id, skill_entity_id=target, binding_kind="built_in", is_primary=True,
-            compatibility_category="current_parameter_configuration", source_refs=refs))
+            is_replaceable=replaceable, compatibility_category="current_parameter_configuration", source_refs=refs))
     write_jsonl(p0 / "weapon_skill_relations.jsonl", bindings)
     write_jsonl(p0 / "acquisitions.jsonl", acquisitions)
     for name in ("theme_tags", "character_relationships", "reviews"):

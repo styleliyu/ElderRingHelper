@@ -24,6 +24,7 @@ shared Vanilla 1.17.1 baseline extension:
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Collection, Mapping
 from contextlib import closing
 import json
 import os
@@ -44,9 +45,11 @@ from elden_rag.ingest.tht_adapter import THT_RELEASE_VERSION, import_tht_standar
 from elden_rag.ingest.tht_audit import DATASET_ID, file_sha256
 from elden_rag.ingest.tht_diff import DIFF_RULES_VERSION, compare_tht_against_vanilla
 from elden_rag.ingest.tht_icons import audit_tht_icons, bind_tht_icons
+from elden_rag.ingest.route_identity import attach_enemy_providers, attach_reviewed_places, same_route_origin
 from elden_rag.ingest.tht_projection import (
     _encode_vector_batch,
     _init_vector_worker,
+    _inject_mechanics_into_snapshot,
     _load_standard_snapshot,
     _normalize_text,
 )
@@ -60,6 +63,7 @@ from elden_rag.storage.overlay import (
     FIELD_OP_SET,
     FIELD_OP_UNCOLLECTED,
     OVERLAY_FORMAT_VERSION,
+    OVERLAY_FORMAT_VERSION_V2,
     OverlayBaselineError,
     build_overlay_runtime_db,
     build_overlay_standard_db,
@@ -72,7 +76,7 @@ from elden_rag.storage.serving_reads import prepare_overlay as prepare_overlay_r
 from elden_rag.storage.vector_store import P22NumpyVectorIndexBuilder, build_overlay_numpy_vector_index
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-OVERLAY_BUILDER_RULES_VERSION = f"overlay-plan-b-v3-verbatim-link|{DIFF_RULES_VERSION}"
+OVERLAY_BUILDER_RULES_VERSION = f"overlay-plan-b-v4-reviewed-routes|{DIFF_RULES_VERSION}"
 
 _ASCII_LOWER_TRANS = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
@@ -159,6 +163,163 @@ def _load_base_vector_text_hashes(
     diag["unique_exact_text_sha256"] = len(by_sha)
     diag["ws_norm_text_sha256_set"] = ws_norm_set
     return by_sha, diag
+
+
+def _route_key_for_acquisition(acq: Mapping[str, Any]) -> str:
+    """Build deterministic build-time route key: (source_table, record_or_group, slot, product, provider_ctx)."""
+    srec = str(acq.get("source_record_id") or "")
+    lpr = str(acq.get("local_param_row_id") or "")
+    eid = str(acq.get("entity_id") or "")
+    atype = str(acq.get("acquisition_type") or "")
+    provider = str(acq.get("source_entity_id") or acq.get("source_flag_id") or "-")
+    if ":" in srec:
+        parts = srec.split(":")
+        table = parts[0]
+        slot = parts[2] if len(parts) >= 3 else "0"
+    else:
+        table = atype
+        slot = "0"
+    return f"{table}:{lpr}:slot{slot}:{eid}:{provider}"
+
+
+def _plan_acquisition_v2(
+    macq: dict[str, Any],
+    base_acqs_for_ent: list[dict[str, Any]],
+    *,
+    mod_entity_ids: Collection[str],
+    entity_relation: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
+    """Plan v2 field-masked route inheritance or partial override with strict dependency rules."""
+    eid = str(macq["entity_id"])
+    aid = str(macq["acquisition_id"])
+    atype = str(macq["acquisition_type"])
+    lpr = str(macq.get("local_param_row_id") or "")
+    rkey = _route_key_for_acquisition(macq)
+
+    if entity_relation != "same_entity":
+        dec = {
+            "route_key": rkey,
+            "entity_id": eid,
+            "decision": "local_only",
+            "base_acquisition_id": None,
+            "mod_acquisition_id": aid,
+            "reason": f"entity_{entity_relation}_blocks_inheritance",
+            "evidence_json": canonical_json({"entity_relation": entity_relation}),
+        }
+        return None, dec, f"v2_blocked_by_{entity_relation}"
+
+    if not lpr:
+        dec = {
+            "route_key": rkey,
+            "entity_id": eid,
+            "decision": "local_only",
+            "base_acquisition_id": None,
+            "mod_acquisition_id": aid,
+            "reason": "no_local_param_row_id",
+            "evidence_json": "{}",
+        }
+        return None, dec, "v2_local_no_param_row"
+
+    fam = [base for base in base_acqs_for_ent if same_route_origin(macq, base)]
+    if not fam:
+        dec = {
+            "route_key": rkey,
+            "entity_id": eid,
+            "decision": "local_only",
+            "base_acquisition_id": None,
+            "mod_acquisition_id": aid,
+            "reason": f"no_matching_base_row:{atype}",
+            "evidence_json": "{}",
+        }
+        return None, dec, f"v2_local_no_base:{atype}"
+
+    if len(fam) > 1:
+        dec = {
+            "route_key": rkey,
+            "entity_id": eid,
+            "decision": "unresolved",
+            "base_acquisition_id": None,
+            "mod_acquisition_id": aid,
+            "reason": "ambiguous_multi_base_candidates",
+            "evidence_json": canonical_json({"candidate_ids": [c["acquisition_id"] for c in fam]}),
+        }
+        return None, dec, "v2_unresolved_ambiguous"
+    target = fam[0]
+
+    base_acq_id = str(target["acquisition_id"])
+    b_src_ent = target.get("source_entity_id")
+    m_src_ent = macq.get("source_entity_id")
+    if m_src_ent and m_src_ent in mod_entity_ids:
+        src_mode, src_val = "set", str(m_src_ent)
+    elif b_src_ent and b_src_ent in mod_entity_ids:
+        src_mode, src_val = "inherit", None
+    elif b_src_ent:
+        src_mode, src_val = "clear", None
+    else:
+        src_mode, src_val = "inherit", None
+
+    b_flag = target.get("source_flag_id")
+    m_flag = macq.get("source_flag_id")
+    flag_changed = (m_flag is not None and b_flag is not None and str(m_flag) != str(b_flag)) or (
+        m_flag is not None and b_flag is None
+    )
+
+    m_reqs = macq.get("requirements")
+    b_reqs = target.get("requirements")
+    req_changed = bool(m_reqs) and canonical_json(m_reqs) != canonical_json(b_reqs)
+    output_quantity = next((row["output_quantity"] for row in m_reqs or () if "output_quantity" in row), 1)
+
+    changed_any = flag_changed or req_changed or (src_mode != "inherit")
+    stage_mode = "clear" if flag_changed else "inherit"
+    pre_mode = "set" if flag_changed else "inherit"
+    pre_val = canonical_json(macq["prerequisites"]) if (flag_changed and macq.get("prerequisites") is not None) else None
+    req_mode = "set" if req_changed else "inherit"
+    req_val = canonical_json(m_reqs) if req_changed else None
+
+    link_kind = "route_partial_v2" if changed_any else "route_inherit_v2"
+    decision_kind = "partial_override" if changed_any else "inherit"
+    reason = "v2_partial_override" if changed_any else "v2_exact_inherit"
+    link_rec = {
+        "acquisition_id": aid,
+        "base_acquisition_id": base_acq_id,
+        "entity_id": eid,
+        "link_kind": link_kind,
+        "slot_or_cost_type": str(macq.get("source_record_id") or "0").rsplit(":", 1)[-1],
+        "output_quantity": output_quantity,
+        "is_repeatable": macq.get("is_repeatable"),
+        "region_mode": "inherit",
+        "region_val": None,
+        "location_mode": "inherit",
+        "location_val": None,
+        "acquisition_type_override": None if target.get("acquisition_type") == atype else atype,
+        "source_entity_mode": src_mode,
+        "source_entity_val": src_val,
+        "earliest_stage_mode": stage_mode,
+        "earliest_stage_val": None,
+        "requirements_mode": req_mode,
+        "requirements_override_json": req_val,
+        "prerequisites_mode": pre_mode,
+        "prerequisites_override_json": pre_val,
+        "source_flag_override": str(m_flag) if flag_changed and m_flag is not None else None,
+        "source_record_id": str(macq.get("source_record_id") or ""),
+        "source_tags_json": canonical_json(macq.get("source_tags") or []),
+        "verification_status": str(macq.get("verification_status") or "verified_param_row"),
+        "source_refs": macq.get("source_refs") or [],
+        "dual_evidence_json": canonical_json(
+            {"base_acq": base_acq_id, "mod_record": macq.get("source_record_id"), "flag_changed": flag_changed, "req_changed": req_changed}
+        ),
+        "match_basis": reason,
+    }
+    dec = {
+        "route_key": rkey,
+        "entity_id": eid,
+        "decision": decision_kind,
+        "base_acquisition_id": base_acq_id,
+        "mod_acquisition_id": aid,
+        "reason": reason,
+        "evidence_json": link_rec["dual_evidence_json"],
+    }
+    return link_rec, dec, reason
 
 
 def _plan_acquisition_link(
@@ -526,11 +687,14 @@ def _build_chunk_text(
     aliases_by_entity: dict[str, list[tuple[str, str]]],
     default_skill_name_by_weapon: dict[str, str],
     stats_by_ent: dict[str, dict[str, Any]],
+    mechanic_search_texts: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     eid = ent["entity_id"]
     zh = ent["name_zh"] or ""
     en = ent["name_en"] or ""
     title = zh or en or eid
+    if mechanic_search_texts and eid in mechanic_search_texts:
+        return title, mechanic_search_texts[eid]
     # Traditional Chinese script variants stay indexed in `aliases` (serving Exact,
     # Fuzzy, Structured & Catalog lookups) without perturbing canonical chunk text
     # so identical simplified+English entries share base chunks & embeddings losslessly.
@@ -1054,6 +1218,38 @@ def _encode_delta_vectors(delta_chunks: list[dict[str, Any]], settings: dict[str
     return matrix
 
 
+def _stage_manual_records(writer: Writer, snapshot: dict[str, Any]) -> None:
+    """Keep the offline standard store and runtime projections on the same evidence."""
+    for eid in snapshot["mechanic_search_texts"]:
+        entity = snapshot["entity_map"][eid]
+        writer.entity({**entity, "source_refs_json": canonical_json(entity["source_refs"])})
+        for role, alias in snapshot["aliases_by_entity"][eid]:
+            writer.db.execute(
+                "INSERT OR IGNORE INTO names VALUES(?,?,?,?,?,?)",
+                (writer.key, eid, role, "und", alias, _normalize_text(alias)),
+            )
+    for entity in snapshot["entities"]:
+        if any(ref["source_id"] == "tht:author_manual" for ref in entity["source_refs"]):
+            writer.db.execute(
+                "UPDATE entities SET description=?, proof=? WHERE release=? AND id=?",
+                (entity["description"], writer.evidence(entity["source_refs"]), writer.key, entity["entity_id"]),
+            )
+    for route in snapshot["acquisitions"]:
+        if route["acquisition_type"] != "author_guide":
+            continue
+        rid = route["acquisition_id"]
+        writer.db.execute(
+            "INSERT INTO routes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (writer.key, rid, route["entity_id"], "author_guide", None, None, None, None,
+             None, "", None, rid, canonical_json(route["source_tags"]), route["verification_status"],
+             writer.evidence(route["source_refs"])),
+        )
+        writer.db.execute(
+            "INSERT INTO conditions(release,route,kind,position,summary_zh,evidence_id) VALUES(?,?,?,?,?,?)",
+            (writer.key, rid, "requirements", 0, route["requirements"][0]["summary_zh"], rid),
+        )
+
+
 def build_tht_overlay_release(
     *,
     audit_dir: Path,
@@ -1063,6 +1259,9 @@ def build_tht_overlay_release(
     build_vectors: bool = True,
     build_images: bool = True,
     extra_build_salt: str = "",
+    overlay_format_version: int = OVERLAY_FORMAT_VERSION_V2,
+    mechanics_declarations_path: Path | None = None,
+    reviewed_routes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a Plan B sparse overlay release for The Hollow Throne standard mode."""
     require_ignored(output_dir / "publication.json", PROJECT_ROOT)
@@ -1212,7 +1411,15 @@ def build_tht_overlay_release(
             review_path.write_text(json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
             mod_snapshot = _load_standard_snapshot(None, review, release_version, standard_db=sdb)
-            print(f"[overlay-build] isolated staging & v2 diff finished in {perf_counter()-t0:.1f}s", flush=True)
+            default_mech_path = PROJECT_ROOT / "data/sources/tht-manual/declarations.jsonl"
+            resolved_mech_path = mechanics_declarations_path if mechanics_declarations_path is not None else (
+                default_mech_path if default_mech_path.is_file() else None
+            )
+            _mech_sha, _mech_count = _inject_mechanics_into_snapshot(
+                mod_snapshot, resolved_mech_path, release_version
+            )
+            _stage_manual_records(mod_writer, mod_snapshot)
+            print(f"[overlay-build] isolated staging & v2 diff finished in {perf_counter()-t0:.1f}s (mechanics={_mech_count})", flush=True)
 
             # 4. Compute exact field-level & row-level overlay plan against deployed Vanilla 1.17.1 baseline
             base_maps = _load_base_runtime_maps(base_det_path, bm["files"]["detail_base"]["build_id"])
@@ -1263,6 +1470,9 @@ def build_tht_overlay_release(
             }
 
             review_entities: dict[str, dict[str, Any]] = review["entities"]
+            attach_enemy_providers(mod_snapshot["acquisitions"], base_maps["acq_by_ent"], review_entities)
+            if reviewed_routes:
+                attach_reviewed_places(mod_snapshot["acquisitions"], reviewed_routes, review_entities)
             mod_ents_by_id = {e["entity_id"]: e for e in mod_snapshot["entities"]}
             aliases_by_entity = mod_snapshot["aliases_by_entity"]
             stats_by_ent = {st["entity_id"]: st for st in mod_snapshot["stats_rows"]}
@@ -1291,6 +1501,7 @@ def build_tht_overlay_release(
             acq_removed_ids: list[str] = []
             acq_linked: list[dict[str, Any]] = []
             acq_added: list[dict[str, Any]] = []
+            acq_decisions: list[dict[str, Any]] = []
             acq_link_stats: Counter[str] = Counter()
             inherited_chunks: list[dict[str, Any]] = []
             local_chunks: list[dict[str, Any]] = []
@@ -1330,7 +1541,7 @@ def build_tht_overlay_release(
                 base_ent = base_maps["entities"].get(orig_eid) if orig_eid else None
 
                 # Decide storage_mode strictly per DATASET-CONTRACT & Plan B rules
-                if m_status == "new" or d_status == "added":
+                if m_status in ("new", "replaced") or d_status in ("added", "replaced"):
                     smode = "local_full"
                     reason = "mod_added_or_reused_id_replacement"
                 elif d_status in ("partial", "unknown") or m_status != "matched":
@@ -1532,10 +1743,26 @@ def build_tht_overlay_release(
                     for (me, ctx, dk), dr in mod_dr_by_key.items():
                         if me == eid:
                             dr_overrides[eid].append(dr)
-                    # Local acquisitions (unverified/added entities stay strictly local)
+                    # Local acquisitions (unverified/added/replaced entities stay strictly local, never inherit)
+                    emitted_local_acq_ids: set[str] = set()
+                    local_decision = "local_only" if smode == "local_full" else "unresolved"
                     for macq in mod_acqs_by_ent.get(eid, ()):
+                        maid = str(macq["acquisition_id"])
+                        if maid in emitted_local_acq_ids:
+                            continue
+                        emitted_local_acq_ids.add(maid)
                         acq_added.append(macq)
                         acq_link_stats[f"local_entity_{smode}:{macq['acquisition_type']}"] += 1
+                        if overlay_format_version >= OVERLAY_FORMAT_VERSION_V2:
+                            acq_decisions.append({
+                                "route_key": _route_key_for_acquisition(macq),
+                                "entity_id": eid,
+                                "decision": local_decision,
+                                "base_acquisition_id": None,
+                                "mod_acquisition_id": maid,
+                                "reason": f"local_entity_{smode}",
+                                "evidence_json": json.dumps({"mapping_status": m_status, "diff_status": d_status}, ensure_ascii=False),
+                            })
                 else:
                     # inherited_full or field_override: store ONLY genuine deltas!
                     assert orig_eid is not None
@@ -1617,14 +1844,39 @@ def build_tht_overlay_release(
                         for b in base_ent_acqs
                     }
                     matched_b_acq_ids: set[str] = set()
+                    emitted_mod_acq_ids: set[str] = set()
+                    mod_ent_id_set = mod_ents_by_id.keys()
                     for macq in mod_acqs_by_ent.get(eid, ()):
+                        maid = str(macq["acquisition_id"])
+                        if maid in emitted_mod_acq_ids:
+                            continue
+                        emitted_mod_acq_ids.add(maid)
                         bk = (macq["acquisition_type"], macq["local_param_row_id"], macq["source_record_id"])
                         bacq = b_by_biz.get(bk)
                         if bacq is not None and _acq_value_sig(macq) == _acq_value_sig({**bacq, "entity_id": eid}):
                             matched_b_acq_ids.add(bacq["acquisition_id"])
                             acq_link_stats["inherited_verbatim"] += 1
+                            if overlay_format_version >= OVERLAY_FORMAT_VERSION_V2:
+                                acq_decisions.append({
+                                    "route_key": _route_key_for_acquisition(macq),
+                                    "entity_id": eid,
+                                    "decision": "inherit",
+                                    "base_acquisition_id": bacq["acquisition_id"],
+                                    "mod_acquisition_id": maid,
+                                    "reason": "inherited_verbatim",
+                                    "evidence_json": "{}",
+                                })
                             continue
-                        link_rec, link_reason = _plan_acquisition_link(macq, base_ent_acqs)
+                        if overlay_format_version >= OVERLAY_FORMAT_VERSION_V2:
+                            link_rec, dec, link_reason = _plan_acquisition_v2(
+                                macq,
+                                base_ent_acqs,
+                                mod_entity_ids=mod_ent_id_set,
+                                entity_relation="same_entity",
+                            )
+                            acq_decisions.append(dec)
+                        else:
+                            link_rec, link_reason = _plan_acquisition_link(macq, base_ent_acqs)
                         acq_link_stats[link_reason] += 1
                         if link_rec is not None:
                             acq_linked.append(link_rec)
@@ -1636,7 +1888,13 @@ def build_tht_overlay_release(
 
                 # 4c. Chunks & Vectors (primary entities only!)
                 if ent["identity_primary"] == 1:
-                    title, text = _build_chunk_text(ent, aliases_by_entity, default_skill_map, stats_by_ent)
+                    title, text = _build_chunk_text(
+                        ent,
+                        aliases_by_entity,
+                        default_skill_map,
+                        stats_by_ent,
+                        mod_snapshot.get("mechanic_search_texts"),
+                    )
                     doc_text = protocol.document_text({"title": title, "text": text})
                     doc_text_sha = sha256_text(doc_text)
                     doc_ws_norm_sha = sha256_text(" ".join(doc_text.split()))
@@ -1805,6 +2063,7 @@ def build_tht_overlay_release(
                 "dataset_id": DATASET_ID,
                 "release_version": release_version,
                 "mode": "standard",
+                "overlay_format_version": overlay_format_version,
                 "rules_version": OVERLAY_BUILDER_RULES_VERSION,
                 "base_release": base_rel.model_dump(),
                 "field_defaults": field_defaults,
@@ -1813,7 +2072,12 @@ def build_tht_overlay_release(
                 "local_entities": local_entities,
                 "alias_deltas": {"removed": alias_removed, "added": alias_added},
                 "stats_deltas": {"excluded": stats_excluded, "local": stats_local},
-                "acquisition_deltas": {"removed_ids": acq_removed_ids, "linked": acq_linked, "added": acq_added},
+                "acquisition_deltas": {
+                    "removed_ids": acq_removed_ids,
+                    "linked": acq_linked,
+                    "added": acq_added,
+                    "decisions": acq_decisions,
+                },
                 "wsr_deltas": {"removed": wsr_removed, "added": wsr_added},
                 "drop_deltas": {"removed": drop_removed, "added": drop_added},
                 "detail_record_excluded": dr_excluded,
@@ -1830,7 +2094,12 @@ def build_tht_overlay_release(
                 "enrichments": mod_snapshot["enrichments"],
             }
 
-            # 5. Build sparse runtime RAG (v1) and Detail (v2) databases!
+            # Changes in verified routes can leave the manual and source release unchanged.
+            build_salt = sha256_text(canonical_json({
+                "caller": extra_build_salt,
+                "manual": _mech_sha,
+                "routes": overlay_spec["acquisition_deltas"],
+            }))
             rag_pointer = build_overlay_runtime_db(
                 output_root=output_dir / "rag",
                 base_db_path=base_rag_path,
@@ -1840,7 +2109,7 @@ def build_tht_overlay_release(
                 spec=overlay_spec,
                 baseline_manifest_path=bm_path,
                 baseline_manifest_sha256=bm_sha,
-                extra_build_salt=extra_build_salt,
+                extra_build_salt=build_salt,
             )
             detail_pointer = build_overlay_runtime_db(
                 output_root=output_dir / "detail",
@@ -1852,7 +2121,7 @@ def build_tht_overlay_release(
                 baseline_manifest_path=bm_path,
                 baseline_manifest_sha256=bm_sha,
                 rag_manifest_path=output_dir / "rag/current-manifest.json",
-                extra_build_salt=extra_build_salt,
+                extra_build_salt=build_salt,
             )
             print(f"[overlay-build] sparse RAG & Detail DBs built in {perf_counter()-t0:.1f}s", flush=True)
 
@@ -2012,7 +2281,7 @@ def build_tht_overlay_release(
     # 10. Write verifiable overlay-manifest.json & build-summary.json
     overlay_manifest = {
         "schema_version": 1,
-        "overlay_format_version": OVERLAY_FORMAT_VERSION,
+        "overlay_format_version": overlay_format_version,
         "rules_version": OVERLAY_BUILDER_RULES_VERSION,
         "diff_rules_version": DIFF_RULES_VERSION,
         "game": "eldenring",
