@@ -10,7 +10,8 @@ export const ENTITY_TYPES = [
   ["sorcery", "魔法"],
   ["incantation", "祷告"],
   ["character", "人物"],
-  ["npc", "人物／生物（待分类）"],
+  ["other_npc", "其他 NPC"],
+  ["npc", "其他 NPC"],
   ["creature", "生物"],
   ["boss", "首领"],
   ["location", "地点"],
@@ -21,6 +22,7 @@ export const ENTITY_TYPES = [
   ["spirit_ash", "骨灰"],
   ["skill", "战技"],
   ["class", "职业"],
+  ["mechanic", "机制"],
 ] as const;
 
 export type ContentScope = "all" | "base" | "dlc";
@@ -163,7 +165,7 @@ export function searchHash(state: SearchState): string {
   return query ? `#/search?${query}` : "#/search";
 }
 
-export function toSearchRequest(state: SearchState): SearchRequest {
+export function toSearchRequest(state: SearchState, includeFacets?: boolean): SearchRequest {
   return {
     query: state.query.trim(),
     retain_results: true,
@@ -173,6 +175,7 @@ export function toSearchRequest(state: SearchState): SearchRequest {
     require_all_terms: state.requireAllTerms,
     filters: { ...state.filters },
     cursor: state.cursor ?? null,
+    ...(includeFacets !== undefined ? { include_facets: includeFacets } : {}),
     ...(state.automaticConditions === false ? { automatic_conditions: false } : {}),
     ...(state.ignoredConditions?.length ? { ignored_conditions: state.ignoredConditions } : {}),
     ...(state.catalogFilters ? { catalog_filters: state.catalogFilters } : {}),

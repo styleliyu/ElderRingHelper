@@ -1,26 +1,33 @@
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { EntryDetailResponse, EntryIdentity } from "../api/types";
+import type { EntryDetailResponse, EntryIdentity, WeaponDetailData } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { mountCraftingView } from "./crafting-view";
 import { mountEntryFeedback } from "./feedback";
 import { mountRelationView } from "./relation-view";
-import { hasItemDescription, hasDetailContent, renderDetailSection, renderSameNameConfigurations } from "./registry";
-import { entryHash } from "../router";
-import { entryPicture } from "../components/entry-image";
 import {
-  AFFINITY_ZH_TO_EN,
+  extractCompactEquipmentSummary,
+  hasItemDescription,
+  hasDetailContent,
+  renderDetailSection,
+  renderMechanicBody,
+  renderSameNameConfigurations,
+} from "./registry";
+import { entryHash } from "../router";
+import { isComparableType } from "../compare";
+import { entryPicture, hydrateEntryThumbnails } from "../components/entry-image";
+import {
   datasetDisplayLabel,
   displayEntryNames,
   ENTITY_TYPE_LABELS_EN,
   getLocale,
   isEn,
+  localizeAffinity,
   MOD_DIFF_BADGE_LABELS_EN,
   t,
 } from "../i18n";
 import { revealQuestStage, restoreQuestPosition, type QuestPosition } from "./quest-navigation";
 import {
   parseDetailState,
-  toDetailRequestQuery,
   type DetailPageState,
 } from "./state";
 
@@ -28,10 +35,10 @@ interface EntryDetailPageOptions {
   api: ApiClient;
   entityId: string;
   query: URLSearchParams;
-  navigate: (hash: string) => void;
+  navigate: (hash: string, options?: { replace?: boolean }) => void;
   currentUrl: () => string;
   saveEntry?: (id: string, label: string, entryType: string) => HTMLElement;
-  compareEntry?: (id: string, label: string) => HTMLElement;
+  compareEntry?: (id: string, label: string, entryType?: string) => HTMLElement;
   entryFeedbackEnabled?: boolean;
   returnSearchHash?: string;
   returnToSearch?: () => void;
@@ -59,7 +66,7 @@ const TYPE_LABELS: Record<string, string> = {
   sorcery: "魔法", incantation: "祷告", spell: "法术", character: "人物", creature: "生物",
   boss: "首领", material: "材料", consumable: "消耗品", item: "物品", location: "地点",
   ash_of_war: "战灰", spirit_ash: "骨灰",
-  skill: "战技", class: "职业",
+  skill: "战技", class: "职业", mechanic: "机制",
 };
 
 const MOD_DIFF_BADGE_LABELS: Record<string, string> = {
@@ -81,6 +88,9 @@ function crossDatasetEntryHref(pairedDatasetId: string, pairedEntityId: string):
 interface DetailWidgetRoots {
   relations?: HTMLElement;
   crafting?: HTMLElement;
+  sectionsNav: HTMLElement;
+  sectionsContainer: HTMLElement;
+  contentRoot: HTMLElement;
 }
 
 function aliasKey(value: string | null | undefined): string {
@@ -114,7 +124,9 @@ function renderResponse(
   const back = element("a", "text-link entry-back", t("← 返回检索", "← Back to Search"));
   back.href = "#/search";
   navBar.append(back);
-  const diffSection = response.sections.find((s) => s.kind === "dataset_diff");
+  const diffSection = datasetId === "eldenring"
+    ? undefined
+    : response.sections.find((s) => s.kind === "dataset_diff");
   const diffData = diffSection?.data as Record<string, unknown> | undefined;
   const pairedEntityId = typeof diffData?.paired_entity_id === "string" && diffData.paired_entity_id ? diffData.paired_entity_id : null;
   const pairedDatasetId = typeof diffData?.paired_dataset_id === "string" && diffData.paired_dataset_id ? diffData.paired_dataset_id : null;
@@ -156,13 +168,34 @@ function renderResponse(
     badges.append(element("span", `detail-tag detail-tag--mod-diff mod-diff-badge--${modDiffStatus}`, diffLabel));
   }
   const { primary: name, secondary: secondaryName } = displayEntryNames(entry.name_zh, entry.name_en);
+  const disambigHint = isEn()
+    ? (entry.disambiguation_hint_en ?? entry.disambiguation_hint ?? null)
+    : (entry.disambiguation_hint ?? null);
+  if (disambigHint) {
+    badges.append(element("span", "detail-tag detail-tag--location", disambigHint));
+  }
   hero.append(badges, element("h1", undefined, name));
   if (secondaryName) hero.append(element("p", "entry-name-en", secondaryName));
   const aliases = displayAliases(entry);
   if (aliases.length) hero.append(element("p", "entry-aliases", `${t("也称：", "Also known as: ")}${aliases.join(isEn() ? ", " : "、")}`));
+  const compactEquipment = response.sections
+    .filter((section) => section.kind === "equipment")
+    .map((section) => extractCompactEquipmentSummary(section, entry))
+    .find((summary) => summary !== null) ?? null;
+  if (compactEquipment?.length) {
+    const strip = element("dl", "entry-scalar-strip");
+    for (const item of compactEquipment) {
+      const pair = element("div", "entry-scalar-strip__item");
+      pair.append(element("dt", undefined, item.label), element("dd", undefined, item.value));
+      strip.append(pair);
+    }
+    hero.append(strip);
+  }
   const entryActions = element("div", "entry-actions");
   if (actions.saveEntry) entryActions.append(actions.saveEntry(entry.entity_id, name, entry.detail_kind));
-  if (actions.compareEntry && entry.detail_kind === "weapon") entryActions.append(actions.compareEntry(entry.entity_id, name));
+  if (actions.compareEntry && isComparableType(entry.detail_kind)) {
+    entryActions.append(actions.compareEntry(entry.entity_id, name, entry.detail_kind));
+  }
   if (entryActions.childElementCount) hero.append(entryActions);
 
   const picture = entryPicture(response.image, name);
@@ -192,17 +225,28 @@ function renderResponse(
   if (response.same_name_configurations && response.same_name_configurations.length > 1) {
     sections.append(renderSameNameConfigurations(response.same_name_configurations, entry.entity_id));
   }
-  const widgets: DetailWidgetRoots = {};
+  const widgets: Pick<DetailWidgetRoots, "relations" | "crafting"> = {};
   const priority: Record<string, number> = isCharacter
     ? { biography: 0, questline: 1, dialogue_archive: 2, geography: 3, dataset_diff: 4, evidence: 10 }
-    : { starting_class: 0, overview: 0, weapon: 1, armor: 1, equipment: 1, spell: 1, acquisition: 2, geography: 3, dataset_diff: 4, evidence: 10 };
+    : { mechanic: 0, starting_class: 0, overview: 0, weapon: 1, armor: 1, equipment: 1, spell: 1, acquisition: 2, geography: 3, dataset_diff: 4, evidence: 10 };
+const ITEM_ACQUISITION_KINDS = new Set([
+  "weapon", "ammo", "shield", "armor", "talisman", "sorcery", "incantation", "spell",
+  "material", "consumable", "item", "ash_of_war", "spirit_ash",
+]);
+
   const orderedSections = [...response.sections].sort((a, b) => (priority[a.kind] ?? 5) - (priority[b.kind] ?? 5));
   const deferredEvidence: HTMLElement[] = [];
   for (const section of orderedSections) {
-    if (!hasDetailContent(section, entry, response.sections)) continue;
+    if (datasetId === "eldenring" && section.kind === "dataset_diff") continue;
+    if (section.kind === "equipment" && compactEquipment) continue;
+    const keepUnconfirmedAcquisition =
+      section.kind === "acquisition"
+      && ITEM_ACQUISITION_KINDS.has(entry.detail_kind)
+      && ["no_data", "available", "partial"].includes(section.availability);
+    if (!hasDetailContent(section, entry, response.sections, datasetId) && !keepUnconfirmedAcquisition) continue;
     if (section.kind === "relationship_summary") continue;
     if (section.kind === "overview" && !hasItemDescription(section, entry, response.sections)) continue;
-    const rendered = renderDetailSection(section, entry, response.sections);
+    const rendered = renderDetailSection(section, entry, response.sections, datasetId);
     if (section.kind === "geography" && rendered.childElementCount === 1) continue;
     if (isCharacter && section.kind === "evidence") deferredEvidence.push(rendered);
     else sections.append(rendered);
@@ -233,28 +277,64 @@ function renderResponse(
   sectionsNav.setAttribute("aria-label", t("词条章节", "Entry sections"));
   const jumpLabels: Record<string, string> = isEn()
     ? {
-      starting_class: "Class Guide", overview: "Description", equipment: "Equipment", weapon: "Weapon Stats",
+      starting_class: "Class Guide", mechanic: "Mechanics", overview: "Description", equipment: "Equipment", weapon: "Weapon Stats",
       armor: "Armor Stats", spell: "Spell Stats", skill: "Skill", enemy: "Enemy Stats", drops: "Drops",
       acquisition: "Acquisition", geography: "Locations", dataset_diff: "Mod Diff", biography: "Biography",
       questline: "Questline", dialogue_archive: "Dialogue", evidence: "Sources",
     }
     : {
-      starting_class: "职业属性与导引", overview: "说明", equipment: "装备效果", weapon: "武器数值", armor: "防具数值", spell: "法术需求",
+      starting_class: "职业属性与导引", mechanic: "机制规则", overview: "说明", equipment: "装备效果", weapon: "武器数值", armor: "防具数值", spell: "法术需求",
       skill: "战技", enemy: "敌人数值", drops: "掉落", acquisition: "获取", geography: "地点",
       dataset_diff: "差异对照", biography: "人物资料", questline: "支线", dialogue_archive: "人物对白", evidence: "来源",
     };
+  // Equip every non-<details> detail section with a lightweight collapse/expand header toggle.
   for (const section of sections.children) {
     if (!(section instanceof HTMLElement)) continue;
+    if (section instanceof HTMLDetailsElement) continue;
+    if (!section.classList.contains("detail-section") || !section.dataset.sectionKind) continue;
+    const heading = section.querySelector<HTMLElement>(":scope > h2");
+    if (!heading) continue;
+    const header = element("div", "detail-section__header");
+    heading.replaceWith(header);
+    header.append(heading);
+    const controls = element("div", "detail-section__controls");
+    const toggle = element("button", "section-collapse-toggle");
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", "true");
+    toggle.setAttribute("aria-label", isEn() ? `Collapse ${heading.textContent ?? "section"}` : `收起${heading.textContent ?? "板块"}`);
+    toggle.textContent = t("收起", "Collapse");
+    toggle.addEventListener("click", () => {
+      const collapsed = section.classList.toggle("detail-section--collapsed");
+      toggle.setAttribute("aria-expanded", String(!collapsed));
+      toggle.textContent = collapsed ? t("展开", "Expand") : t("收起", "Collapse");
+      toggle.setAttribute(
+        "aria-label",
+        collapsed
+          ? (isEn() ? `Expand ${heading.textContent ?? "section"}` : `展开${heading.textContent ?? "板块"}`)
+          : (isEn() ? `Collapse ${heading.textContent ?? "section"}` : `收起${heading.textContent ?? "板块"}`),
+      );
+    });
+    controls.append(toggle);
+    header.append(controls);
+  }
+
+  for (const section of sections.children) {
+    if (!(section instanceof HTMLElement)) continue;
+    // Never pre-insert "制作关系" into the TOC before crafting availability is confirmed;
+    // mountCraftingView dynamically appends the anchor only when recipes actually exist.
     const label = jumpLabels[section.dataset.sectionKind ?? ""]
-      ?? (section.querySelector('[data-widget="relations"]') ? t("人物关系", "Relationships") : section.dataset.widget === "crafting" ? t("制作关系", "Crafting") : undefined);
+      ?? (section.querySelector('[data-widget="relations"]') ? t("人物关系", "Relationships") : undefined);
     if (!label) continue;
     const jump = element("button", "button button--quiet", label);
     jump.type = "button";
     jump.onclick = () => {
       if (section instanceof HTMLDetailsElement) section.open = true;
+      else if (section.classList.contains("detail-section--collapsed")) {
+        section.querySelector<HTMLButtonElement>(":scope > .detail-section__header .section-collapse-toggle")?.click();
+      }
       section.tabIndex = -1;
       section.focus({ preventScroll: true });
-      section.scrollIntoView({ block: "start" });
+      section.scrollIntoView?.({ block: "start" });
     };
     sectionsNav.append(jump);
   }
@@ -262,7 +342,12 @@ function renderResponse(
   if (sectionsNav.childElementCount > 1) content.append(sectionsNav);
   content.append(sections);
   container.replaceChildren(content);
-  return widgets;
+  return {
+    ...widgets,
+    sectionsNav,
+    sectionsContainer: sections,
+    contentRoot: content,
+  };
 }
 
 function errorCopy(error: unknown): { title: string; message: string } {
@@ -283,11 +368,16 @@ function errorCopy(error: unknown): { title: string; message: string } {
 }
 
 export function mountEntryDetailPage(container: HTMLElement, options: EntryDetailPageOptions): () => void {
-  const state = parseDetailState(new URLSearchParams());
+  const normalizedQuery = new URLSearchParams(options.query);
+  if (!normalizedQuery.has("upgrade") && normalizedQuery.has("upgrade_level")) {
+    normalizedQuery.set("upgrade", normalizedQuery.get("upgrade_level") ?? "");
+  }
+  const state = parseDetailState(normalizedQuery);
   const pageQuery = new URLSearchParams(options.query);
-  for (const key of ["version", "context", "upgrade", "affinity"]) pageQuery.delete(key);
+  for (const key of ["version", "context", "upgrade", "upgrade_level", "affinity"]) pageQuery.delete(key);
   let disposed = false;
   let requestController: AbortController | null = null;
+  let statRefreshController: AbortController | null = null;
   let disposeWidgets: (() => void) | null = null;
   let requestSequence = 0;
   let renderedResponse: EntryDetailResponse | null = null;
@@ -367,9 +457,12 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       message: t("正在读取资料。", "Fetching entry data…"),
     }));
     try {
+      const initialQuery = new URLSearchParams();
+      if (next.upgradeLevel !== null) initialQuery.set("upgrade_level", String(next.upgradeLevel));
+      if (next.affinity) initialQuery.set("affinity", next.affinity);
       const response = await options.api.entryDetail<EntryDetailResponse>(
         options.entityId,
-        toDetailRequestQuery(next),
+        initialQuery,
         controller.signal,
       );
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
@@ -382,18 +475,203 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         const first = records[0] as { canonical_target?: unknown } | undefined;
         if (typeof first?.canonical_target === "string" && first.canonical_target.startsWith("er:weapon:")) {
           const [entityId, anchor] = first.canonical_target.split("#", 2);
-          options.navigate(`${entryHash(entityId ?? first.canonical_target)}${anchor ? `?anchor=${encodeURIComponent(anchor)}` : ""}`);
+          options.navigate(
+            `${entryHash(entityId ?? first.canonical_target)}${anchor ? `?anchor=${encodeURIComponent(anchor)}` : ""}`,
+            { replace: true },
+          );
           return;
         }
       }
+      const canonicalId = response.entry.entity_id;
+      const weaponSec = response.sections.find((item) => item.kind === "weapon");
+      const weaponData = weaponSec?.data as WeaponDetailData | undefined;
+      const activeStat = weaponData?.stats?.[0];
+      const activeAffinity = activeStat?.affinity ?? state.affinity ?? "";
+      const activeUpgrade = activeStat?.upgrade_level ?? state.upgradeLevel ?? 0;
+
+      // Smoothly normalize URL in place when a legacy variant URL resolved onto its canonical weapon.
+      if (canonicalId !== options.entityId && typeof window !== "undefined") {
+        const normalized = new URLSearchParams(pageQuery);
+        if (activeAffinity && activeAffinity !== "standard") normalized.set("affinity", activeAffinity);
+        if (activeUpgrade > 0) normalized.set("upgrade", String(activeUpgrade));
+        const suffix = normalized.toString();
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${window.location.pathname}${window.location.search}${entryHash(canonicalId)}${suffix ? `?${suffix}` : ""}`,
+        );
+      }
+
       const widgetRoots = renderResponse(container, response, options.api.datasetId, options);
-      if (response.weapon_affinities) {
+      const subLinkTargets: { entityId: string; host: HTMLElement; label: string }[] = [];
+      for (const link of container.querySelectorAll<HTMLAnchorElement>('.detail-sections a[href^="#/entry/"]')) {
+        if (link.classList.contains("questline-link") || link.closest(".questline-stage")) continue;
+        const match = link.getAttribute("href")?.match(/^#\/entry\/([^?#]+)/);
+        if (!match) continue;
+        const targetId = decodeURIComponent(match[1]!);
+        if (targetId === response.entry.entity_id) continue;
+        subLinkTargets.push({ entityId: targetId, host: link, label: link.textContent?.trim() ?? targetId });
+      }
+      hydrateEntryThumbnails(subLinkTargets, options.api, controller.signal);
+
+      // Helper to embed a compact toolbar right-aligned inside a detail-section's header row,
+      // keeping the collapse toggle aligned at the far right when present.
+      const ensureSectionControls = (sectionEl: HTMLElement): HTMLElement => {
+        let header = sectionEl.querySelector<HTMLElement>(":scope > .detail-section__header");
+        if (!header) {
+          header = element("div", "detail-section__header");
+          const heading = sectionEl.querySelector(":scope > h2");
+          if (heading) {
+            heading.replaceWith(header);
+            header.append(heading);
+          } else {
+            sectionEl.prepend(header);
+          }
+        }
+        let controls = header.querySelector<HTMLElement>(":scope > .detail-section__controls");
+        if (!controls) {
+          controls = element("div", "detail-section__controls");
+          header.append(controls);
+        }
+        return controls;
+      };
+      const appendToolbarToSection = (sectionEl: HTMLElement, toolbar: HTMLElement): HTMLElement => {
+        const controls = ensureSectionControls(sectionEl);
+        const collapseBtn = controls.querySelector<HTMLElement>(":scope > .section-collapse-toggle");
+        if (collapseBtn) controls.insertBefore(toolbar, collapseBtn);
+        else controls.append(toolbar);
+        return sectionEl.querySelector<HTMLElement>(":scope > .detail-section__header")!;
+      };
+
+      const replaceUrlStatParams = (aff: string, upg: number | null, targetEntityId = canonicalId): void => {
+        if (typeof window === "undefined") return;
+        const nextParams = new URLSearchParams(pageQuery);
+        if (aff && aff !== "standard") nextParams.set("affinity", aff);
+        if (upg !== null && upg > 0) nextParams.set("upgrade", String(upg));
+        const suffix = nextParams.toString();
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${window.location.pathname}${window.location.search}${entryHash(targetEntityId)}${suffix ? `?${suffix}` : ""}`,
+        );
+      };
+
+      // Unified in-place Weapon Affinity & Upgrade Level toolbar (Plan A) across all 3 datasets.
+      const weaponSectionEl = container.querySelector<HTMLElement>('[data-section-kind="weapon"]');
+      const availableAffinities = weaponData?.available_affinities ?? [];
+      const availableUpgrades = weaponData?.available_upgrade_levels ?? [];
+      const supportsInPlaceAffinity = availableAffinities.length > 1;
+      const supportsInPlaceUpgrade = availableUpgrades.length > 1;
+      const legacyVariantOnly = !supportsInPlaceAffinity && Boolean(response.weapon_affinities && response.weapon_affinities.variants.length > 1);
+
+      if (weaponSectionEl && (supportsInPlaceAffinity || supportsInPlaceUpgrade || legacyVariantOnly)) {
+        const toolbar = element("div", "stat-toolbar");
+        let affinitySelect: HTMLSelectElement | null = null;
+        let upgradeSelect: HTMLSelectElement | null = null;
+
+        const refreshWeaponStatsInPlace = async (): Promise<void> => {
+          statRefreshController?.abort();
+          const refreshCtrl = new AbortController();
+          statRefreshController = refreshCtrl;
+          const nextAffinity = affinitySelect?.value ?? activeAffinity;
+          const nextUpgrade = upgradeSelect ? Number(upgradeSelect.value) : null;
+          const reqQuery = new URLSearchParams({ include: "weapon" });
+          if (nextAffinity) reqQuery.set("affinity", nextAffinity);
+          if (nextUpgrade !== null && Number.isFinite(nextUpgrade)) reqQuery.set("upgrade_level", String(nextUpgrade));
+          weaponSectionEl.setAttribute("aria-busy", "true");
+          weaponSectionEl.classList.add("is-updating");
+          try {
+            const updated = await options.api.entryDetail<EntryDetailResponse>(canonicalId, reqQuery, refreshCtrl.signal);
+            if (disposed || refreshCtrl.signal.aborted) return;
+            const nextWeaponSection = updated.sections.find((item) => item.kind === "weapon");
+            if (nextWeaponSection) {
+              const oldBody = weaponSectionEl.querySelector(":scope > .mechanic-list, :scope > p.muted:not(.stat-toolbar-note)");
+              const nextBody = renderMechanicBody(nextWeaponSection);
+              if (oldBody) oldBody.replaceWith(nextBody);
+              else weaponSectionEl.append(nextBody);
+            }
+            replaceUrlStatParams(nextAffinity, nextUpgrade);
+          } catch {
+            if (!refreshCtrl.signal.aborted) {
+              // Keep existing stats visible on transient network error
+            }
+          } finally {
+            if (!refreshCtrl.signal.aborted) {
+              weaponSectionEl.setAttribute("aria-busy", "false");
+              weaponSectionEl.classList.remove("is-updating");
+            }
+          }
+        };
+
+        if (supportsInPlaceAffinity) {
+          const field = element("label", "stat-toolbar__field weapon-affinity-selector");
+          field.append(element("span", "stat-toolbar__label", t("质变", "Affinity")));
+          affinitySelect = element("select");
+          affinitySelect.setAttribute("aria-label", t("武器质变", "Weapon Affinity"));
+          for (const affKey of availableAffinities) {
+            const option = element("option", undefined, localizeAffinity(affKey));
+            option.value = affKey;
+            option.selected = affKey === (activeAffinity || availableAffinities[0]);
+            affinitySelect.append(option);
+          }
+          affinitySelect.addEventListener("change", () => { void refreshWeaponStatsInPlace(); });
+          field.append(affinitySelect);
+          toolbar.append(field);
+        } else if (legacyVariantOnly && response.weapon_affinities) {
+          const field = element("label", "stat-toolbar__field weapon-affinity-selector");
+          field.append(element("span", "stat-toolbar__label", t("质变", "Affinity")));
+          const select = element("select");
+          select.setAttribute("aria-label", t("武器质变", "Weapon Affinity"));
+          for (const variant of response.weapon_affinities.variants) {
+            const option = element("option", undefined, localizeAffinity(variant.label));
+            option.value = variant.entity_id;
+            option.selected = variant.entity_id === response.entry.entity_id;
+            select.append(option);
+          }
+          select.addEventListener("change", () => {
+            const target = new URLSearchParams(pageQuery);
+            target.delete("affinity");
+            target.delete("anchor");
+            const suffix = target.toString();
+            options.navigate(`${entryHash(select.value)}${suffix ? `?${suffix}` : ""}`);
+          });
+          field.append(select);
+          toolbar.append(field);
+        }
+
+        if (supportsInPlaceUpgrade) {
+          const field = element("label", "stat-toolbar__field weapon-upgrade-selector");
+          field.append(element("span", "stat-toolbar__label", t("强化", "Upgrade")));
+          upgradeSelect = element("select");
+          upgradeSelect.setAttribute("aria-label", t("强化等级", "Upgrade Level"));
+          for (const lvl of availableUpgrades) {
+            const option = element("option", undefined, `+${lvl}`);
+            option.value = String(lvl);
+            option.selected = lvl === activeUpgrade;
+            upgradeSelect.append(option);
+          }
+          upgradeSelect.addEventListener("change", () => { void refreshWeaponStatsInPlace(); });
+          field.append(upgradeSelect);
+          toolbar.append(field);
+        }
+
+        if (toolbar.childElementCount) {
+          const header = appendToolbarToSection(weaponSectionEl, toolbar);
+          if (response.weapon_affinities?.note) {
+            header.after(element("p", "muted stat-toolbar-note", response.weapon_affinities.note));
+          }
+        } else if (response.weapon_affinities?.note) {
+          ensureSectionControls(weaponSectionEl).parentElement?.after(
+            element("p", "muted stat-toolbar-note", response.weapon_affinities.note),
+          );
+        }
+      } else if (legacyVariantOnly && response.weapon_affinities) {
+        // Fallback when a weapon has affinities metadata without a rendered weapon section
         const field = element("label", "field reinforcement-selector weapon-affinity-selector");
         field.append(element("span", "field__label", t("武器质变", "Weapon Affinity")));
         const select = element("select");
         for (const variant of response.weapon_affinities.variants) {
-          const labelText = isEn() ? (AFFINITY_ZH_TO_EN[variant.label] ?? variant.label) : variant.label;
-          const option = element("option", undefined, labelText);
+          const option = element("option", undefined, localizeAffinity(variant.label));
           option.value = variant.entity_id;
           option.selected = variant.entity_id === response.entry.entity_id;
           select.append(option);
@@ -409,19 +687,67 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         if (response.weapon_affinities.note) field.append(element("p", "muted", response.weapon_affinities.note));
         container.querySelector(".detail-sections")?.prepend(field);
       }
-      if (response.reinforcement) {
-        const field = element("label", "field reinforcement-selector");
-        field.append(element("span", "field__label", t("骨灰强化等级", "Spirit Ash Upgrade")));
+
+      // Spirit Ash reinforcement selector: embed inside Equipment card header with in-place refresh when possible.
+      if (response.reinforcement && response.reinforcement.variants.length > 1) {
+        const equipSectionEl = container.querySelector<HTMLElement>('[data-section-kind="equipment"]');
+        const field = element("label", equipSectionEl ? "stat-toolbar__field reinforcement-selector" : "field reinforcement-selector");
+        field.append(element("span", equipSectionEl ? "stat-toolbar__label" : "field__label", equipSectionEl ? t("强化", "Upgrade") : t("骨灰强化等级", "Spirit Ash Upgrade")));
         const select = element("select");
+        select.setAttribute("aria-label", t("骨灰强化等级", "Spirit Ash Upgrade"));
         for (const variant of response.reinforcement.variants) {
           const option = element("option", undefined, `+${variant.upgrade_level}`);
           option.value = variant.entity_id;
           option.selected = variant.entity_id === response.entry.entity_id;
           select.append(option);
         }
-        select.addEventListener("change", () => options.navigate(entryHash(select.value)));
-        field.append(select);
-        container.querySelector(".detail-sections")?.prepend(field);
+        if (equipSectionEl) {
+          const toolbar = element("div", "stat-toolbar");
+          toolbar.append(field);
+          appendToolbarToSection(equipSectionEl, toolbar);
+          select.addEventListener("change", async () => {
+            const targetId = select.value;
+            statRefreshController?.abort();
+            const refreshCtrl = new AbortController();
+            statRefreshController = refreshCtrl;
+            equipSectionEl.setAttribute("aria-busy", "true");
+            equipSectionEl.classList.add("is-updating");
+            try {
+              const updated = await options.api.entryDetail<EntryDetailResponse>(
+                targetId,
+                new URLSearchParams({ include: "equipment" }),
+                refreshCtrl.signal,
+              );
+              if (disposed || refreshCtrl.signal.aborted) return;
+              const nextEquip = updated.sections.find((item) => item.kind === "equipment");
+              if (nextEquip) {
+                const oldBody = equipSectionEl.querySelector(":scope > .mechanic-list, :scope > p.muted");
+                const nextBody = renderMechanicBody(nextEquip);
+                if (oldBody) oldBody.replaceWith(nextBody);
+                else equipSectionEl.append(nextBody);
+              }
+              if (typeof window !== "undefined") {
+                window.history.replaceState(
+                  window.history.state,
+                  "",
+                  `${window.location.pathname}${window.location.search}${entryHash(targetId)}`,
+                );
+              }
+            } catch {
+              if (!refreshCtrl.signal.aborted) options.navigate(entryHash(targetId));
+            } finally {
+              if (!refreshCtrl.signal.aborted) {
+                equipSectionEl.setAttribute("aria-busy", "false");
+                equipSectionEl.classList.remove("is-updating");
+              }
+            }
+          });
+        } else {
+          select.addEventListener("change", () => options.navigate(entryHash(select.value)));
+          field.append(select);
+          container.querySelector(".detail-sections")?.prepend(field);
+        }
+        if (equipSectionEl) field.append(select);
       }
       renderedResponse = response;
       if (options.returnToQuest) {
@@ -485,7 +811,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       widgetDisposers.push(mountEntryFeedback(
         feedbackRoot,
         options.api,
-        options.entityId,
+        canonicalId,
         response.build_id,
         [...container.querySelectorAll<HTMLElement>('[data-section-kind="acquisition"], [data-section-kind="geography"], [data-section-kind="weapon"], [data-section-kind="armor"]')],
         options.entryFeedbackEnabled,
@@ -493,18 +819,34 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       if (widgetRoots.relations) {
         widgetDisposers.push(mountRelationView(widgetRoots.relations, {
           api: options.api,
-          entityId: options.entityId,
+          entityId: canonicalId,
           query: pageQuery,
           updateQuery,
         }));
       }
       if (widgetRoots.crafting) {
+        let craftingAnchorAdded = false;
         widgetDisposers.push(mountCraftingView(widgetRoots.crafting, {
           api: options.api,
-          entityId: options.entityId,
+          entityId: canonicalId,
           query: pageQuery,
           gameVersion: next.gameVersion,
           updateQuery,
+          onSectionAvailable: (sectionEl) => {
+            if (craftingAnchorAdded) return;
+            craftingAnchorAdded = true;
+            const jump = element("button", "button button--quiet", t("制作关系", "Crafting"));
+            jump.type = "button";
+            jump.onclick = () => {
+              sectionEl.tabIndex = -1;
+              sectionEl.focus({ preventScroll: true });
+              sectionEl.scrollIntoView?.({ block: "start" });
+            };
+            widgetRoots.sectionsNav.append(jump);
+            if (!widgetRoots.sectionsNav.isConnected && widgetRoots.sectionsNav.childElementCount > 1) {
+              widgetRoots.contentRoot.insertBefore(widgetRoots.sectionsNav, widgetRoots.sectionsContainer);
+            }
+          },
         }));
       }
       disposeWidgets = () => {
@@ -514,7 +856,13 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
       container.setAttribute("aria-busy", "false");
       const copy = errorCopy(error);
-      const panel = createStatePanel({ kind: "error", title: copy.title, message: copy.message });
+      const isNotFound = error instanceof ApiClientError && (error.status === 404 || error.code === "not_found");
+      const panel = createStatePanel({
+        kind: "error",
+        title: copy.title,
+        message: copy.message,
+        ...(isNotFound ? { action: { label: t("返回检索", "Back to Search"), href: options.returnSearchHash ?? "#/search" } } : {}),
+      });
       const retry = element("button", "button button--secondary", t("重试", "Retry"));
       retry.type = "button";
       retry.addEventListener("click", () => void run(next));
@@ -522,6 +870,24 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       container.replaceChildren(panel);
     }
   };
+
+  const backToTop = element("button", "back-to-top", t("↑ 返回顶部", "↑ Top"));
+  backToTop.type = "button";
+  backToTop.hidden = true;
+  backToTop.setAttribute("aria-label", t("返回页面顶部", "Back to top"));
+  backToTop.addEventListener("click", () => {
+    window.scrollTo?.({
+      top: 0,
+      behavior: document.documentElement.dataset.reducedMotion === "true" ? "auto" : "smooth",
+    });
+  });
+  const syncBackToTop = (): void => {
+    if (disposed) return;
+    backToTop.hidden = (window.scrollY ?? 0) <= 480;
+  };
+  document.body?.append(backToTop);
+  window.addEventListener("scroll", syncBackToTop, { passive: true });
+  syncBackToTop();
 
   void run(state);
   return () => {
@@ -531,7 +897,10 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
     container.removeEventListener("toggle", saveQuestPosition, true);
     container.removeEventListener("focusin", saveQuestPosition);
     window.removeEventListener("scroll", scrollPosition);
+    window.removeEventListener("scroll", syncBackToTop);
+    backToTop.remove();
     requestController?.abort();
+    statRefreshController?.abort();
     disposeWidgets?.();
   };
 }

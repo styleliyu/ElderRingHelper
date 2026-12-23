@@ -183,10 +183,10 @@ describe("v0.2.4 starting class detail and dataset diff UI", () => {
     expect(jump.textContent).toBe("查看原版对应词条 ↗");
     expect(jump.getAttribute("href")).toContain("#/entry/er%3Aweapon%3A3180000");
     expect(container.querySelector(".detail-tag--mod-diff")?.textContent).toBe("Mod 改动");
-    const diffDisclosure = container.querySelector<HTMLDetailsElement>("details[data-section-kind='dataset_diff']")!;
-    expect(diffDisclosure.open).toBe(false);
-    expect(diffDisclosure.querySelector("summary")?.textContent).toBe("与原版差异对照 · 1 项改动");
-    expect(diffDisclosure.textContent).toContain("+21");
+    const diffSection = container.querySelector<HTMLElement>("section[data-section-kind='dataset_diff']")!;
+    expect(diffSection).not.toBeNull();
+    expect(diffSection.querySelector("h2")?.textContent).toBe("与原版差异对照 · 1 项改动");
+    expect(diffSection.textContent).toContain("+21");
     dispose();
   });
 });

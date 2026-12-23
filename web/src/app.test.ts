@@ -193,7 +193,7 @@ describe("application shell", () => {
     const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
 
     expect(root.querySelector("nav")?.getAttribute("aria-label")).toBe("主导航");
-    expect([...root.querySelectorAll(".site-nav a:not([hidden])")].map((link) => link.textContent)).toEqual(["搜索", "收藏", "问答"]);
+    expect([...root.querySelectorAll(".site-nav a:not([hidden])")].map((link) => link.textContent)).toEqual(["搜索", "收藏", "问答", "对比"]);
     expect(root.querySelector(".random-exploration button")?.textContent).toBe("随机词条");
     expect(root.querySelector(".settings-orb")).not.toBeNull();
     expect(root.querySelectorAll("[data-state]")).toHaveLength(5);
@@ -250,7 +250,7 @@ describe("application shell", () => {
     const dispose = createApp(root, { api });
     await vi.waitFor(() => {
       const labels = [...root.querySelectorAll(".site-nav a:not([hidden])")].map((node) => node.textContent);
-      expect(labels).toEqual(["搜索", "收藏"]);
+      expect(labels).toEqual(["搜索", "收藏", "对比"]);
     });
     expect(window.location.hash).toBe("#/search");
     root.querySelector<HTMLButtonElement>(".settings-orb")!.click();

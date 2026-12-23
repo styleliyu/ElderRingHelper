@@ -14,8 +14,18 @@ import { BrowserPreferences } from "./settings/preferences";
 import { mountFloatingSettings } from "./settings/floating";
 import { mountFeedbackPage } from "./feedback/page";
 import { renderSavedPage, SavedLibrary, savedToggle } from "./saved";
-import { compareHash, mountComparison, type ComparisonEntry } from "./compare";
-import { datasetDisplayLabel, detectInitialLocale, getLocale, setLocale, t, type Locale } from "./i18n";
+import {
+  compareGroupForType,
+  compareGroupLabel,
+  compareHash,
+  compareSlotsHash,
+  isComparableType,
+  mountComparison,
+  parseCompareSlots,
+  type CompareSlot,
+  type ComparisonEntry,
+} from "./compare";
+import { datasetDisplayLabel, detectInitialLocale, getLocale, isEn, setLocale, t, type Locale } from "./i18n";
 
 interface AppDependencies {
   api?: ApiClient;
@@ -47,7 +57,7 @@ function routeTitle(route: Route): string {
     case "feedback":
       return t("反馈与建议", "Feedback");
     case "saved": return t("我的收藏", "Saved");
-    case "compare": return t("武器对比", "Weapon Comparison");
+    case "compare": return t("词条对比", "Entry Comparison");
   }
 }
 
@@ -141,11 +151,12 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   let disposed = false;
   let disposePage: (() => void) | null = null;
   let disposeRandom: (() => void) | null = null;
+  let disposeHeaderMenu: (() => void) | null = null;
   const localHost = isLoopbackHost(location.hostname);
   let uiAnsweringEnabled = localHost;
   const preferences = new BrowserPreferences();
   const library = new SavedLibrary();
-  const selections = new Map<string, ComparisonEntry[]>();
+  let compareSelections: ComparisonEntry[] = [];
   const settingsListeners = new Set<(state: AnsweringSettingsResponse) => void>();
   const settingsHost = element("div", "settings-host");
   const diagnosticsCache = new Map<string, Promise<DiagnosticsResponse>>();
@@ -214,6 +225,11 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     renderedKey = `${location.search}|${hash}|${navigationId}`;
     if (hash.startsWith("#/search")) lastSearchHash = hash;
   };
+  const replace = (hash: string): void => {
+    history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
+    renderedKey = `${getLocale()}|${uiAnsweringEnabled ? "qa" : "noqa"}|${location.search}|${hash}|${history.state?.p10Navigation ?? ""}`;
+    if (hash.startsWith("#/search")) lastSearchHash = hash;
+  };
 
   const render = (): void => {
     const searchParams = new URLSearchParams(location.search);
@@ -222,6 +238,12 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       setLocale(urlLang, false);
       settings.dispose(); settingsHost.replaceChildren();
       settings = makeSettings();
+    }
+    const rawDataset = searchParams.get("dataset");
+    if (rawDataset === "vanilla" || rawDataset === "base") {
+      searchParams.delete("dataset");
+      const normalizedSuffix = searchParams.size ? `?${searchParams.toString()}` : "";
+      history.replaceState(history.state, "", `${location.pathname}${normalizedSuffix}${location.hash}`);
     }
     const dataset = searchParams.get("dataset") ?? "eldenring";
     if (typeof api.setDataset === "function" && api.datasetId !== dataset) {
@@ -251,8 +273,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     settings.close(false);
     disposePage?.();
     disposeRandom?.();
+    disposeHeaderMenu?.();
     disposeRandom = null;
     disposePage = null;
+    disposeHeaderMenu = null;
     const resolution = resolveRoute(location.hash);
     if (!uiAnsweringEnabled && resolution.route.kind === "integrations") {
       history.replaceState(null, "", `${location.pathname}${location.search}#/search`);
@@ -292,30 +316,50 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       ...(uiAnsweringEnabled ? [navLink("#/integrations", t("问答", "Q&A"), route.kind === "integrations")] : []),
     );
     const comparison = navLink("#/compare", t("对比", "Compare"), route.kind === "compare");
+    let menuCompareLink: HTMLAnchorElement | null = null;
     const refreshComparison = (): void => {
-      const selected = selections.get(dataset) ?? [];
-      comparison.hidden = !selected.length && route.kind !== "compare";
-      comparison.href = compareHash(selected);
-      comparison.textContent = selected.length ? `${t("对比", "Compare")} ${selected.length}/2` : t("对比", "Compare");
+      const href = compareHash(compareSelections, dataset);
+      comparison.hidden = false;
+      comparison.href = href;
+      comparison.textContent = compareSelections.length
+        ? `${t("对比", "Compare")} ${compareSelections.length}/2`
+        : t("对比", "Compare");
+      if (menuCompareLink) menuCompareLink.href = href;
     };
     refreshComparison();
     nav.append(comparison);
-    const compareEntry = (id: string, label: string): HTMLElement => {
+    const compareEntry = (id: string, label: string, entryType?: string): HTMLElement => {
       const control = element("span", "save-control");
       const button = element("button", "button button--quiet compare-toggle", t("对比", "Compare"));
       button.type = "button";
       button.setAttribute("aria-label", `${t("对比：", "Compare: ")}${label}`);
       const status = element("small"); status.setAttribute("role", "status");
+      const isSelected = (): boolean =>
+        compareSelections.some((item) => item.id === id && (item.dataset ?? dataset) === dataset);
       const refresh = (): void => {
-        const selected = Boolean(selections.get(dataset)?.some(item => item.id === id));
+        const selected = isSelected();
         button.textContent = selected ? t("已选", "Selected") : t("对比", "Compare");
         button.setAttribute("aria-pressed", String(selected));
       };
       button.onclick = () => {
-        const items = selections.get(dataset) ?? [];
-        if (items.some(item => item.id === id)) selections.set(dataset, items.filter(item => item.id !== id));
-        else if (items.length < 2) selections.set(dataset, [...items, { id, label }]);
-        else { status.textContent = t("已选两件，请先取消一件", "2 weapons selected; remove one first"); return; }
+        if (isSelected()) {
+          compareSelections = compareSelections.filter((item) => !(item.id === id && (item.dataset ?? dataset) === dataset));
+        } else {
+          const existingGroup = compareSelections[0]?.type ? compareGroupForType(compareSelections[0].type) : null;
+          const nextGroup = entryType ? compareGroupForType(entryType) : null;
+          if (existingGroup && nextGroup && existingGroup !== nextGroup) {
+            status.textContent = isEn()
+              ? `Incompatible with selected ${compareGroupLabel(existingGroup)}; clear first`
+              : `与已选「${compareGroupLabel(existingGroup)}」类型不同，请先取消`;
+            return;
+          }
+          if (compareSelections.length < 2) {
+            compareSelections = [...compareSelections, { id, label, dataset, type: entryType }];
+          } else {
+            status.textContent = t("已选两项，请先取消一项", "2 entries selected; remove one first");
+            return;
+          }
+        }
         status.textContent = "";
         refreshComparison();
         shell.querySelectorAll(".compare-toggle").forEach(item => item.dispatchEvent(new Event("comparechange")));
@@ -339,12 +383,60 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     langToggle.setAttribute("aria-label", getLocale() === "en" ? "Switch language to Chinese" : "切换语言为 English");
     langToggle.onclick = () => switchLocale(getLocale() === "en" ? "zh" : "en");
     const menu = element("details", "header-menu");
+    const menuSummary = element("summary", "auxiliary-button", t("更多", "More"));
     const tools = element("nav", "auxiliary-tools");
     tools.setAttribute("aria-label", t("辅助功能", "Tools"));
-    menu.append(element("summary", "auxiliary-button", t("更多", "More")), tools);
+    menu.append(menuSummary, tools);
     const exploration = element("div", "random-exploration");
-    const feedback = element("a", "auxiliary-button", t("反馈", "Feedback")); feedback.href = "#/feedback";
-    tools.append(exploration, feedback, settingsHost, service);
+    const menuCompare = element("a", "auxiliary-button", t("词条对比", "Compare Entries"));
+    menuCompare.href = compareHash(compareSelections, dataset);
+    menuCompareLink = menuCompare;
+    const feedback = element("a", "auxiliary-button", t("反馈", "Feedback"));
+    feedback.href = "#/feedback";
+    const aboutDisclosure = element("details", "auxiliary-about");
+    aboutDisclosure.append(element("summary", "auxiliary-button auxiliary-about__summary", t("关于与数据说明", "About & Data Notes")));
+    const aboutBody = element("div", "auxiliary-about__body");
+    const activeChoice = datasetChoices.find((c) => c.id === dataset);
+    const currentDsLabel = datasetDisplayLabel(dataset, activeChoice?.label, activeChoice?.label_en);
+    aboutBody.append(
+      element("p", undefined, isEn() ? `Active dataset: ${currentDsLabel}` : `当前资料库：${currentDsLabel}`),
+      element(
+        "p",
+        "muted",
+        t(
+          "数据源自本地解包的游戏参数、官方文本与实证整理；仅展示可验证记录，不杜撰数值。",
+          "Built from verified local game params, official text, and curated notes; missing values are never fabricated.",
+        ),
+      ),
+    );
+    aboutDisclosure.append(aboutBody);
+    tools.append(exploration, menuCompare, feedback, settingsHost, aboutDisclosure, service);
+
+    const closeHeaderMenu = (restoreFocus = false): void => {
+      if (!menu.open) return;
+      menu.open = false;
+      if (restoreFocus) menuSummary.focus({ preventScroll: true });
+    };
+    const onMenuDocClick = (event: MouseEvent): void => {
+      if (!menu.open) return;
+      if (event.target instanceof Node && menu.contains(event.target)) return;
+      closeHeaderMenu(false);
+    };
+    const onMenuDocKeydown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape" && menu.open) {
+        event.preventDefault();
+        closeHeaderMenu(true);
+      }
+    };
+    menuCompare.addEventListener("click", () => closeHeaderMenu(false));
+    feedback.addEventListener("click", () => closeHeaderMenu(false));
+    document.addEventListener("click", onMenuDocClick);
+    document.addEventListener("keydown", onMenuDocKeydown);
+    disposeHeaderMenu = () => {
+      document.removeEventListener("click", onMenuDocClick);
+      document.removeEventListener("keydown", onMenuDocKeydown);
+    };
+
     const controls = element("div", "header-controls");
     const datasetControl = element("div", "dataset-control");
     datasetControl.append(datasetHost);
@@ -353,15 +445,6 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       : dataset === "convergence"
         ? { name: "Convergence Team", url: "https://www.convergencemod.com/" }
         : null;
-    if (creator) {
-      const credit = element("a", "mod-credit", t("作者 ", "By ") + creator.name + " ↗");
-      credit.href = creator.url;
-      credit.target = "_blank";
-      credit.rel = "noopener noreferrer";
-      credit.title = t("Mod 原作者", "Mod creator") + " · " + creator.name;
-      credit.setAttribute("aria-label", credit.title);
-      datasetControl.append(credit);
-    }
     controls.append(datasetControl, langToggle, menu);
     header.append(brand, nav, controls);
     updateDatasetSelector(datasetHost);
@@ -371,7 +454,20 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     main.tabIndex = -1;
     if (route.kind !== "entry") {
       const titleClass = route.kind === "search" ? "page-title page-title--search" : "page-title";
-      main.append(element("h1", titleClass, routeTitle(route)));
+      if (route.kind === "search" && creator) {
+        const headingRow = element("div", "page-heading-row");
+        headingRow.append(element("h1", titleClass, routeTitle(route)));
+        const credit = element("a", "mod-credit mod-credit--banner", t("Mod 作者：", "Mod by ") + creator.name + " ↗");
+        credit.href = creator.url;
+        credit.target = "_blank";
+        credit.rel = "noopener noreferrer";
+        credit.title = t("Mod 原作者", "Mod creator") + " · " + creator.name;
+        credit.setAttribute("aria-label", credit.title);
+        headingRow.append(credit);
+        main.append(headingRow);
+      } else {
+        main.append(element("h1", titleClass, routeTitle(route)));
+      }
     }
     disposeRandom = mountRandomEntry(exploration, api, route.kind === "entry" ? route.entityId : undefined, (id) => {
       history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
@@ -406,13 +502,14 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         api,
         query: route.query,
         navigate: push,
+        replaceNavigate: replace,
         currentUrl: () => location.href,
         cache: searchCache,
         library,
         resultActions: (id, label, type) => {
           const actions = element("div", "record-actions");
           actions.append(saveEntry(id, label, type));
-          if (type === "weapon") actions.append(compareEntry(id, label));
+          if (isComparableType(type)) actions.append(compareEntry(id, label, type));
           return actions;
         },
         readPosition: () => history.state?.p10Search ?? null,
@@ -444,8 +541,14 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         api,
         entityId: route.entityId,
         query: route.query,
-        navigate: (hash) => {
+        navigate: (hash, navOptions) => {
           const next = resolveRoute(hash).route;
+          if (navOptions?.replace) {
+            history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
+            renderedKey = "";
+            render();
+            return;
+          }
           if (next.kind === "entry" && next.entityId !== route.entityId) {
             history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}${hash}`);
             render();
@@ -487,9 +590,35 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         ? new URL(`${location.pathname}${location.search}${search}`, location.href).href : undefined;
       disposePage = mountFeedbackPage(content, api, reference);
     } else if (route.kind === "saved") {
-      renderSavedPage(content, library, dataset, compareEntry);
+      disposePage = renderSavedPage(content, library, dataset, compareEntry, api, {
+        onSwitchDataset: switchDataset,
+        datasets: datasetChoices,
+      });
     } else if (route.kind === "compare") {
-      disposePage = mountComparison(content, api, route.query.getAll("id"));
+      const parsedSlots = parseCompareSlots(route.query, dataset);
+      const effectiveSlots: [CompareSlot | null, CompareSlot | null] =
+        parsedSlots[0] || parsedSlots[1]
+          ? parsedSlots
+          : [
+            compareSelections[0]
+              ? { dataset: compareSelections[0].dataset ?? dataset, id: compareSelections[0].id, label: compareSelections[0].label, type: compareSelections[0].type }
+              : null,
+            compareSelections[1]
+              ? { dataset: compareSelections[1].dataset ?? dataset, id: compareSelections[1].id, label: compareSelections[1].label, type: compareSelections[1].type }
+              : null,
+          ];
+      disposePage = mountComparison(content, api, {
+        slots: effectiveSlots,
+        defaultDataset: dataset,
+        datasets: datasetChoices,
+        onSlotsChange: (nextSlots) => {
+          compareSelections = nextSlots
+            .filter((s): s is CompareSlot => Boolean(s))
+            .map((s) => ({ id: s.id, label: s.label ?? s.id, dataset: s.dataset, type: s.type }));
+          refreshComparison();
+          replace(compareSlotsHash(nextSlots));
+        },
+      });
     } else if (route.kind === "integrations" && uiAnsweringEnabled) {
       disposePage = mountIntegrationsPage(content, {
         api,
@@ -507,6 +636,14 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
 
     const footer = element("footer", "site-footer");
     footer.setAttribute("aria-label", t("站点页脚", "Site footer"));
+    if (creator) {
+      const footerCredit = element("a", "mod-credit site-footer__credit", `${datasetDisplayLabel(dataset)} · ${t("作者 ", "By ")}${creator.name} ↗`);
+      footerCredit.href = creator.url;
+      footerCredit.target = "_blank";
+      footerCredit.rel = "noopener noreferrer";
+      footerCredit.title = t("Mod 原作者", "Mod creator") + " · " + creator.name;
+      footer.append(footerCredit, element("span", "site-footer__sep", " · "));
+    }
     const beianLink = element("a", "site-footer__beian", "皖ICP备2026039197号-2");
     beianLink.href = "https://beian.miit.gov.cn/";
     beianLink.target = "_blank";
@@ -537,14 +674,19 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     if (value === "eldenring") query.delete("dataset"); else query.set("dataset", value);
     const suffix = query.size ? `?${query}` : "";
     const origin = route.kind === "entry" ? history.state?.p10EntryDataset ?? api.datasetId ?? "eldenring" : undefined;
-    let hash = route.kind === "compare" ? compareHash(selections.get(value) ?? []) : location.hash;
+    let hash = location.hash;
     if (route.kind === "search") {
       const params = new URLSearchParams(route.query);
+      params.delete("offset");
+      params.delete("cursor");
       if (value === "eldenring") {
         params.delete("mod_diff");
-      } else if (!params.get("q")?.trim() && !params.has("mod_diff")) {
-        // Switching into a Mod browse view defaults to Added & Modified so base-game duplicates stay out of the way.
-        params.set("mod_diff", "changed");
+      } else {
+        params.delete("scope");
+        if (!params.get("q")?.trim() && !params.has("mod_diff")) {
+          // Switching into a Mod browse view defaults to Added & Modified so base-game duplicates stay out of the way.
+          params.set("mod_diff", "changed");
+        }
       }
       const nextQuery = params.toString();
       hash = nextQuery ? `#/search?${nextQuery}` : "#/search";
@@ -603,6 +745,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     preferences.dispose();
     settingsListeners.clear();
     disposeRandom?.();
+    disposeHeaderMenu?.();
     disposePage?.();
     window.removeEventListener("hashchange", render);
     window.removeEventListener("popstate", render);

@@ -77,10 +77,16 @@ export function datasetDisplayLabel(datasetId: string, fallbackZh?: string, fall
     if (datasetId === "the-hollow-throne") return "The Hollow Throne Mod";
     return datasetId;
   }
+  if (datasetId === "eldenring") {
+    return fallbackZh && /[\u3400-\u9fff]/u.test(fallbackZh) ? fallbackZh : "游戏原版";
+  }
+  if (datasetId === "convergence") {
+    return fallbackZh && /[\u3400-\u9fff]/u.test(fallbackZh) ? fallbackZh : "法魂 Mod";
+  }
+  if (datasetId === "the-hollow-throne") {
+    return fallbackZh && /[\u3400-\u9fff]/u.test(fallbackZh) ? fallbackZh : "重回巅峰 Mod";
+  }
   if (fallbackZh) return fallbackZh;
-  if (datasetId === "eldenring") return "游戏原版";
-  if (datasetId === "convergence") return "法魂 Mod";
-  if (datasetId === "the-hollow-throne") return "重回巅峰 Mod";
   return datasetId;
 }
 
@@ -97,10 +103,12 @@ export const CATEGORY_LABELS_EN: Record<string, string> = {
   creatures: "Creatures & Bosses",
   locations: "Locations",
   items: "Items",
+  mechanics: "Mechanics",
 };
 
 export const ENTITY_TYPE_LABELS_EN: Record<string, string> = {
-  npc: "NPC / Creature",
+  other_npc: "Other NPC",
+  npc: "Other NPC",
   weapon: "Weapon",
   ammo: "Ammo",
   shield: "Shield",
@@ -120,6 +128,7 @@ export const ENTITY_TYPE_LABELS_EN: Record<string, string> = {
   spirit_ash: "Spirit Ash",
   skill: "Skill",
   class: "Class",
+  mechanic: "Mechanic",
 };
 
 export const WEAPON_TYPE_LABELS_EN: Record<string, string> = {
@@ -142,6 +151,7 @@ export const WEAPON_TYPE_LABELS_EN: Record<string, string> = {
   28: "Great Spear",
   29: "Halberd",
   31: "Reaper",
+  33: "Unarmed",
   35: "Fist",
   37: "Claw",
   39: "Whip",
@@ -152,6 +162,7 @@ export const WEAPON_TYPE_LABELS_EN: Record<string, string> = {
   55: "Crossbow",
   56: "Ballista",
   57: "Glintstone Staff",
+  59: "Dual Catalyst",
   61: "Sacred Seal",
   65: "Small Shield",
   67: "Medium Shield",
@@ -215,7 +226,62 @@ export const AFFINITY_LABELS_EN: Record<string, string> = {
   poison: "Poison",
   blood: "Blood",
   occult: "Occult",
+  // Convergence extended affinities (zh key -> English)
+  "普通": "Standard",
+  "厚重": "Heavy",
+  "锋利": "Keen",
+  "优质": "Quality",
+  "火焰": "Fire",
+  "焰术": "Flame Art",
+  "雷电": "Lightning",
+  "神圣": "Sacred",
+  "魔力": "Magic",
+  "寒冷": "Cold",
+  "毒": "Poison",
+  "血": "Blood",
+  "神秘": "Occult",
+  "辉石": "Glint",
+  "龙人": "Dragonkin",
+  "重力": "Gravity",
+  "黄金": "Golden",
+  "龙装": "Draconic",
+  "野兽": "Bestial",
+  "黑夜": "Night",
+  "熔岩": "Lava",
+  "癫狂": "Frenzy",
+  "死亡": "Death",
+  "狩猎神祇": "Godslayer",
+  "冰霜": "Frost",
+  "异端": "Aberrant",
+  "血焰": "Bloodflame",
+  "腐败": "Rotten",
+  "风暴": "Storm",
+  "密契": "Mystic",
 };
+
+export const AFFINITY_LABELS_ZH: Record<string, string> = {
+  standard: "普通",
+  heavy: "厚重",
+  keen: "锋利",
+  quality: "优质",
+  fire: "火焰",
+  flame_art: "焰术",
+  lightning: "雷电",
+  sacred: "神圣",
+  magic: "魔力",
+  cold: "寒冷",
+  poison: "毒",
+  blood: "血",
+  occult: "神秘",
+};
+
+export function localizeAffinity(raw: string): string {
+  const key = raw.replace(/^affinity:/, "").trim();
+  if (activeLocale === "en") {
+    return AFFINITY_LABELS_EN[key] ?? AFFINITY_ZH_TO_EN[key] ?? key;
+  }
+  return AFFINITY_LABELS_ZH[key] ?? key;
+}
 
 export const FACET_LABELS_EN: Record<string, string> = {
   head: "Head",
@@ -236,6 +302,7 @@ export const FACET_LABELS_EN: Record<string, string> = {
   enemy_drop: "Enemy Drop",
   merchant: "Merchant",
   pickup: "Pickup",
+  author_guide: "Author’s Guide",
   map_lot: "World Pickup",
   quest_reward: "Quest Reward",
   remembrance_exchange: "Remembrance",
@@ -338,6 +405,7 @@ export const RELATION_LABELS_EN: Record<string, string> = {
 
 export const ACQUISITION_LABELS_EN: Record<string, string> = {
   pickup: "Pickup",
+  author_guide: "Author’s Guide",
   map_lot: "World Pickup",
   chest: "Chest",
   merchant: "Merchant",
@@ -540,6 +608,23 @@ export const AFFINITY_ZH_TO_EN: Record<string, string> = {
   "毒": "Poison",
   "血": "Blood",
   "神秘": "Occult",
+  "辉石": "Glint",
+  "龙人": "Dragonkin",
+  "重力": "Gravity",
+  "黄金": "Golden",
+  "龙装": "Draconic",
+  "野兽": "Bestial",
+  "黑夜": "Night",
+  "熔岩": "Lava",
+  "癫狂": "Frenzy",
+  "死亡": "Death",
+  "狩猎神祇": "Godslayer",
+  "冰霜": "Frost",
+  "异端": "Aberrant",
+  "血焰": "Bloodflame",
+  "腐败": "Rotten",
+  "风暴": "Storm",
+  "密契": "Mystic",
 };
 
 export const IMAGE_VARIANT_ZH_TO_EN: Record<string, string> = {

@@ -45,9 +45,14 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
   let previousOverflow = "";
   let disposeTab: (() => void) | null = null;
   let activateTab: ((tab: SettingsTab) => void) | null = null;
+  let onDocumentKeydown: ((event: KeyboardEvent) => void) | null = null;
 
   function close(restoreFocus = true): void {
     if (!overlay) return;
+    if (onDocumentKeydown) {
+      document.removeEventListener("keydown", onDocumentKeydown, true);
+      onDocumentKeydown = null;
+    }
     disposeTab?.();
     disposeTab = null;
     overlay.remove();
@@ -158,6 +163,13 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     });
+    onDocumentKeydown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape" && overlay) {
+        event.preventDefault();
+        close();
+      }
+    };
+    document.addEventListener("keydown", onDocumentKeydown, true);
     if (showApiTab) panel.append(header, tabs, content);
     else panel.append(header, content);
     overlay.append(panel);

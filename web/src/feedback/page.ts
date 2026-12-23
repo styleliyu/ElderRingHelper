@@ -18,7 +18,7 @@ export function mountFeedbackPage(root: HTMLElement, api: ApiClient, searchLink?
     const dsLabel = datasetDisplayLabel(api.datasetId);
     context.textContent = isEn()
       ? `Active dataset: ${dsLabel}. Include an entry link if reporting a specific entry.`
-      : `当前游戏内容：${dsLabel}。如涉及具体词条，可附上词条链接。`;
+      : `当前资料库：${dsLabel}。如涉及具体词条，可附上词条链接。`;
     root.append(context);
     disposeForm = mountFeedbackForm(root, {
       site: true,

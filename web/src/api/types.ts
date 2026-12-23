@@ -8,6 +8,23 @@ export interface EntryImage {
   alternatives?: EntryImageVariant[];
 }
 
+export interface EntrySummaryItem {
+  entity_id: string;
+  entity_type: string;
+  subcategory?: string | null;
+  name_zh?: string | null;
+  name_en?: string | null;
+  image?: EntryImage | null;
+}
+
+export interface EntrySummaryResponse {
+  schema_version: "entry-summary-v1";
+  dataset_id: string;
+  build_id: string;
+  items: EntrySummaryItem[];
+  missing_ids: string[];
+}
+
 export interface ApiEnvelope {
   schema_version: string;
   build_id: string | null;
@@ -141,6 +158,7 @@ export interface SearchRequest {
   automatic_conditions?: boolean;
   ignored_conditions?: string[];
   retain_results?: boolean;
+  include_facets?: boolean;
   catalog_filters?: {
     numeric_conditions?: NumericCondition[];
     subcategories?: string[];
@@ -198,6 +216,8 @@ export interface SameNameConfiguration {
 
 export interface SearchResult {
   same_name_hint?: string | null;
+  disambiguation_hint?: string | null;
+  disambiguation_hint_en?: string | null;
   matching_configurations?: { context?: string; affinity?: string; upgrade_level?: number;
     entity_name?: string; branches?: number[]; values?: Record<string, unknown> }[];
   name_en?: string | null;
@@ -248,6 +268,8 @@ export interface SearchResponse {
   backend?: string | null;
   channel_latency_ms?: Record<string, number>;
   degraded_reason?: string | null;
+  facets?: Record<string, { value: string; count: number; label?: string }[]> | null;
+  facet_scope?: "strong_matches" | "unavailable" | null;
 }
 
 export type DetailAvailability =
@@ -289,6 +311,8 @@ export interface EntryIdentity {
   detail_kind: string;
   name_zh?: string | null;
   name_en?: string | null;
+  disambiguation_hint?: string | null;
+  disambiguation_hint_en?: string | null;
   aliases: string[];
   is_dlc: boolean | null;
   description?: string | null;
@@ -375,6 +399,7 @@ export interface SkillRecord {
   name_zh?: string | null;
   name_en?: string | null;
   description?: string | null;
+  description_en?: string | null;
   classification: "dedicated" | "shared" | "unresolved";
   binding_kind?: "built_in" | "ash_compatible" | "variant" | "unresolved" | null;
   is_primary: boolean;
@@ -402,6 +427,11 @@ export interface WeaponSkillSlot {
   is_replaceable: boolean;
   compatibility_category?: string | null;
   compatible_candidates: SkillRecord[];
+}
+
+export interface SkillData {
+  records?: SkillRecord[];
+  active_slot?: WeaponSkillSlot | null;
 }
 
 export interface DropRelationData {

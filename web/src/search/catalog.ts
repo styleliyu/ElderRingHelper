@@ -1,6 +1,7 @@
 import { entryHash } from "../router";
 import type { EntryImage, EquipmentHint } from "../api/types";
 import { entryThumbnail } from "../components/entry-image";
+import { createStatePanel } from "../components/state-panel";
 import {
   displayEntryNames,
   FACET_LABELS_EN,
@@ -16,15 +17,17 @@ import { ENTITY_TYPES, CATALOG_FILTER_KEYS, type SearchState } from "./state";
 interface Option { value: string; count: number; label?:string }
 export interface CatalogResponse {
   total: number; offset: number; limit: number;
-  items: { id: string; name: string; name_en?: string | null; type: string; types?:string[]; dlc: number | null; image?: EntryImage | null; equipment_hint?: EquipmentHint | null; mod_diff?: string | null }[];
+  type_unfiltered_total?: number | null;
+  mod_diff_applicable?: boolean;
+  items: { id: string; name: string; name_en?: string | null; type: string; types?:string[]; dlc: number | null; image?: EntryImage | null; equipment_hint?: EquipmentHint | null; disambiguation_hint?: string | null; disambiguation_hint_en?: string | null; mod_diff?: string | null }[];
   facets: Record<string, Option[]>;
   numeric_fields?: Record<string, string[]>;
   category_labels?: Record<string, string>;
 }
 const WEAPONS: Record<string, string> = {
   1:"短剑",3:"直剑",5:"大剑",7:"特大剑",9:"曲剑",11:"大曲剑",13:"刀",14:"双头剑",15:"刺剑",16:"重刺剑",
-  17:"斧",19:"大斧",21:"锤",23:"大锤",24:"连枷",25:"矛",28:"大矛",29:"戟",31:"镰刀",35:"拳头",37:"钩爪",
-  39:"软鞭",41:"特大武器",50:"小弓",51:"长弓",53:"大弓",55:"弩",56:"弩炮",57:"法杖",61:"圣印记",65:"小盾",67:"中盾",69:"大盾",81:"箭",83:"大箭",85:"弩箭",86:"弩炮箭",87:"火把",90:"突刺盾",
+  17:"斧",19:"大斧",21:"锤",23:"大锤",24:"连枷",25:"矛",28:"大矛",29:"戟",31:"镰刀",33:"徒手",35:"拳头",37:"钩爪",
+  39:"软鞭",41:"特大武器",50:"小弓",51:"长弓",53:"大弓",55:"弩",56:"弩炮",57:"法杖",59:"双施法触媒",61:"圣印记",65:"小盾",67:"中盾",69:"大盾",81:"箭",83:"大箭",85:"弩箭",86:"弩炮箭",87:"火把",90:"突刺盾",
   88:"格斗术",89:"调香瓶",91:"投掷剑",92:"反手剑",93:"轻大剑",94:"大刀",95:"兽爪",
 };
 export function weaponTypeLabel(value: number | null | undefined): string | undefined {
@@ -46,9 +49,9 @@ export function equipmentHintLabel(hint: EquipmentHint | null | undefined): stri
 }
 const LABELS: Record<string,string> = {
   head: "头部", body: "身体", arms: "手部", legs: "腿部",
-  ...Object.fromEntries(ENTITY_TYPES), ammo:"箭与弩箭", skill:"战技", bleed:"出血", frost:"冻伤", poison:"中毒", scarlet_rot:"猩红腐败",
+  ...Object.fromEntries(ENTITY_TYPES), other_npc: "其他 NPC", npc: "其他 NPC", ammo:"箭与弩箭", skill:"战技", bleed:"出血", frost:"冻伤", poison:"中毒", scarlet_rot:"猩红腐败",
   sleep:"睡眠", madness:"发狂", death_blight:"死亡", boss_reward:"首领奖励", chest:"宝箱", crafting:"制作", enemy_drop:"敌人掉落",
-  merchant:"购买", pickup:"拾取", map_lot:"地图拾取", quest_reward:"支线奖励", remembrance_exchange:"追忆兑换",
+  author_guide:"作者说明", merchant:"购买", pickup:"拾取", map_lot:"地图拾取", quest_reward:"支线奖励", remembrance_exchange:"追忆兑换",
   dragon_communion_exchange:"龙飨兑换", ash_duplication:"战灰复制", unknown:"其他获取方式",
   Liurnia:"湖之利耶尼亚",Caelid:"盖利德",Limgrave:"宁姆格福",Altus:"亚坛高原",Weeping:"啜泣半岛",
   "Scadu Altus":"幽影亚坛","Roundtable Hold":"圆桌厅堂","Mt. Gelmir":"格密尔火山",Leyndell:"王城罗德尔",
@@ -100,13 +103,14 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
     if (key === "weapon_types") available.sort((a, b) => Number(a.value) - Number(b.value));
     const group = node("details");
     if (key === "weapon_types" || key === "effects") group.dataset.facetTypes = "weapon,shield,ammo";
-    if (key === "factions") group.dataset.facetTypes = "character,creature,boss";
+    if (key === "factions") group.dataset.facetTypes = "character,creature,boss,other_npc";
     if (key === "armor_slots") group.dataset.facetTypes = "armor";
     if (key === "place_regions") group.dataset.facetTypes = "location";
     group.open = selected.length > 0;
     group.append(node("summary", title));
     const choices = node("div");
     choices.className = "catalog-options";
+    const rows: { labelEl: HTMLLabelElement; inputEl: HTMLInputElement; searchText: string }[] = [];
     for (const option of available) {
       const label = node("label");
       const check = node("input");
@@ -125,8 +129,71 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
         : option.label ?? (key === "weapon_types" ? WEAPONS[option.value] : LABELS[option.value]) ?? option.value;
       label.append(check, node("span", `${check.dataset.label} (${option.count})`));
       choices.append(label);
+      rows.push({
+        labelEl: label,
+        inputEl: check,
+        searchText: `${check.dataset.label ?? ""} ${option.value}`.toLowerCase(),
+      });
     }
-    group.append(choices);
+    const FACET_FILTER_THRESHOLD = 10;
+    const FACET_COLLAPSE_LIMIT = 12;
+    if (rows.length > FACET_FILTER_THRESHOLD) {
+      const filterInput = node("input");
+      filterInput.type = "search";
+      filterInput.className = "facet-search-input";
+      filterInput.placeholder = isEn() ? `Filter ${title}…` : `筛选${title}…`;
+      filterInput.setAttribute("aria-label", isEn() ? `Filter ${title}` : `筛选${title}`);
+      let expandedAll = selected.length > 0 && rows.slice(FACET_COLLAPSE_LIMIT).some((r) => r.inputEl.checked);
+      const toggleBtn = rows.length > FACET_COLLAPSE_LIMIT ? node("button") : null;
+      if (toggleBtn) {
+        toggleBtn.type = "button";
+        toggleBtn.className = "facet-expand-toggle";
+      }
+      const syncVisibility = (): void => {
+        const needle = filterInput.value.trim().toLowerCase();
+        let visibleIdx = 0;
+        let hiddenByCollapse = 0;
+        for (const r of rows) {
+          const matchesQuery = !needle || r.searchText.includes(needle) || r.inputEl.checked;
+          if (!matchesQuery) {
+            r.labelEl.hidden = true;
+            continue;
+          }
+          if (!needle && !expandedAll && visibleIdx >= FACET_COLLAPSE_LIMIT && !r.inputEl.checked) {
+            r.labelEl.hidden = true;
+            hiddenByCollapse += 1;
+          } else {
+            r.labelEl.hidden = false;
+          }
+          visibleIdx += 1;
+        }
+        if (toggleBtn) {
+          if (needle) {
+            toggleBtn.hidden = true;
+          } else if (expandedAll) {
+            toggleBtn.hidden = false;
+            toggleBtn.textContent = t("收起部分选项", "Show fewer");
+          } else if (hiddenByCollapse > 0) {
+            toggleBtn.hidden = false;
+            toggleBtn.textContent = isEn() ? `Show all (${rows.length})` : `展开全部（${rows.length}）`;
+          } else {
+            toggleBtn.hidden = true;
+          }
+        }
+      };
+      filterInput.addEventListener("input", syncVisibility);
+      if (toggleBtn) {
+        toggleBtn.addEventListener("click", () => {
+          expandedAll = !expandedAll;
+          syncVisibility();
+        });
+      }
+      group.append(filterInput, choices);
+      if (toggleBtn) group.append(toggleBtn);
+      syncVisibility();
+    } else {
+      group.append(choices);
+    }
     host.append(group);
   }
   const subcategories = (data.facets.subcategories ?? []).filter(option => option.value.startsWith("items."));
@@ -217,7 +284,12 @@ export const MOD_DIFF_LABELS: Record<string, string> = {
   partial: "部分对照",
 };
 
-export function renderCatalogItem(item: CatalogResponse["items"][number], context?: HTMLElement, actions?: ResultActions): HTMLLIElement {
+export function renderCatalogItem(
+  item: CatalogResponse["items"][number],
+  context?: HTMLElement,
+  actions?: ResultActions,
+  datasetId?: string,
+): HTMLLIElement {
   const li = node("li");
   const { primary, secondary } = displayEntryNames(item.name, item.name_en);
   const link = node("a", primary);
@@ -238,7 +310,7 @@ export function renderCatalogItem(item: CatalogResponse["items"][number], contex
   }
   const badgeWrap = node("div");
   badgeWrap.className = "catalog-result-badges";
-  if (item.mod_diff && MOD_DIFF_LABELS[item.mod_diff]) {
+  if (datasetId !== "eldenring" && item.mod_diff && MOD_DIFF_LABELS[item.mod_diff]) {
     const diffText = isEn() ? (MOD_DIFF_BADGE_LABELS_EN[item.mod_diff] ?? MOD_DIFF_LABELS[item.mod_diff]) : MOD_DIFF_LABELS[item.mod_diff];
     const diffBadge = node("span", diffText);
     diffBadge.className = `mod-diff-badge mod-diff-badge--${item.mod_diff}`;
@@ -252,7 +324,10 @@ export function renderCatalogItem(item: CatalogResponse["items"][number], contex
   badgeWrap.append(typeBadge);
   topRow.append(names, badgeWrap);
   text.append(topRow);
-  const hint = equipmentHintLabel(item.equipment_hint);
+  const disambig = isEn()
+    ? (item.disambiguation_hint_en ?? item.disambiguation_hint ?? "")
+    : (item.disambiguation_hint ?? "");
+  const hint = [disambig, equipmentHintLabel(item.equipment_hint)].filter(Boolean).join(" · ");
   if (hint) {
     const hintNode = node("span", hint);
     hintNode.className = "catalog-result-hint";
@@ -269,13 +344,68 @@ export function renderCatalogItem(item: CatalogResponse["items"][number], contex
   return li;
 }
 
-export function renderCatalogResults(host: HTMLElement, data: CatalogResponse, page: (offset: number) => void, actions?: ResultActions): void {
+export interface CatalogEmptyOptions {
+  category?: string;
+  hasActiveFilters?: boolean;
+  onClearFilters?: () => void;
+}
+
+export function renderCatalogResults(
+  host: HTMLElement,
+  data: CatalogResponse,
+  page: (offset: number) => void,
+  actions?: ResultActions,
+  datasetId?: string,
+  emptyOptions?: CatalogEmptyOptions,
+): void {
   host.replaceChildren(node("h2", isEn() ? `${data.total} entries` : `共 ${data.total} 个词条`));
   const list = node("ul");
   list.className = "catalog-results";
-  for (const item of data.items) list.append(renderCatalogItem(item, undefined, actions));
+  for (const item of data.items) list.append(renderCatalogItem(item, undefined, actions, datasetId));
   host.append(list);
-  if (!data.items.length) host.append(node("p", t("没有符合条件的词条。", "No matching entries.")));
+  if (!data.items.length) {
+    const isContentGap =
+      data.type_unfiltered_total === 0
+      || (data.type_unfiltered_total == null && !emptyOptions?.hasActiveFilters && emptyOptions?.category === "mechanics");
+    if (isContentGap) {
+      const isMechanics = emptyOptions?.category === "mechanics";
+      const gapPanel = createStatePanel({
+        kind: "empty",
+        title: isMechanics
+          ? t("本资料库暂未收录机制", "No Mechanics Documented Yet")
+          : t("本资料库暂未收录该分类词条", "No Entries in This Category"),
+        message: isMechanics
+          ? t("当前资料库暂未整理或导入经过核实的机制词条。", "No verified mechanic entries are available in this dataset yet.")
+          : t("当前分类下暂无已收录词条，可重置筛选查看当前资料库全部词条。", "There are no entries recorded in this category yet. Reset filters to browse all entries."),
+      });
+      if (emptyOptions?.onClearFilters) {
+        const browseAll = node("button", t("浏览全部词条", "Browse all entries"));
+        browseAll.type = "button";
+        browseAll.className = "button button--secondary";
+        browseAll.dataset.action = "browse-all-entries";
+        browseAll.onclick = () => emptyOptions.onClearFilters!();
+        gapPanel.append(browseAll);
+      }
+      host.append(gapPanel);
+    } else {
+      const panel = createStatePanel({
+        kind: "empty",
+        title: t("没有符合条件的词条", "No Matching Entries"),
+        message: emptyOptions?.hasActiveFilters
+          ? t("当前筛选条件交集下暂无结果，可减少条件或清除筛选后查看全部。", "No entries match the active filters. Relax or clear filters to browse all entries.")
+          : t("没有符合条件的词条。", "No matching entries."),
+      });
+      if (emptyOptions?.hasActiveFilters && emptyOptions.onClearFilters) {
+        const clearBtn = node("button", t("清除筛选", "Clear filters"));
+        clearBtn.type = "button";
+        clearBtn.className = "button button--secondary";
+        clearBtn.dataset.action = "clear-empty-filters";
+        clearBtn.onclick = () => emptyOptions.onClearFilters!();
+        panel.append(clearBtn);
+      }
+      host.append(panel);
+    }
+  }
   const pagination = node("nav");
   pagination.className = "catalog-pagination";
   pagination.setAttribute("aria-label", t("词条分页", "Pagination"));

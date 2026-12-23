@@ -139,7 +139,7 @@ describe("entry detail page", () => {
     const { container, dispose } = mount({ entryDetail } as unknown as ApiClient, undefined,
       new URLSearchParams("version=old&context=pve&upgrade=10&affinity=keen"));
     await rendered(container);
-    expect((entryDetail.mock.calls[0]?.[1] as URLSearchParams).toString()).toBe("");
+    expect((entryDetail.mock.calls[0]?.[1] as URLSearchParams).toString()).toBe("upgrade_level=10&affinity=keen");
     expect(container.querySelector(".detail-controls")).toBeNull();
     for (const label of ["资料条件", "玩法环境", "更新资料", "清除条件", "复制当前链接"]) {
       expect(container.textContent).not.toContain(label);

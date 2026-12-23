@@ -8,6 +8,8 @@ import type {
   AnswerResponse,
   ApiErrorPayload,
   DiagnosticsResponse,
+  EntrySummaryItem,
+  EntrySummaryResponse,
   HealthResponse,
   SearchRequest,
   SiteFeedbackBody,
@@ -64,6 +66,20 @@ export class ApiClient {
   }
 
   get datasetId(): string { return this.selectedDataset; }
+
+  forDataset(datasetId: string): ApiClient {
+    if (!/^[a-z][a-z0-9-]{0,47}$/.test(datasetId)) {
+      throw new ApiClientError(t("数据集标识无效。", "Invalid dataset identifier."), "invalid-response");
+    }
+    if (datasetId === this.selectedDataset) return this;
+    return new ApiClient({
+      datasetId,
+      baseUrl: this.baseUrl,
+      mode: this.mode,
+      fetcher: this.fetcher,
+      timeoutMs: this.timeoutMs,
+    });
+  }
 
   setDataset(value: string): void {
     if (!/^[a-z][a-z0-9-]{0,47}$/.test(value)) throw new ApiClientError(t("数据集标识无效。", "Invalid dataset identifier."), "invalid-response");
@@ -174,6 +190,31 @@ export class ApiClient {
 
   crafting<T>(entityId: string, query = new URLSearchParams(), signal?: AbortSignal): Promise<T> {
     return this.getEntryResource<T>(entityId, "crafting", query, signal);
+  }
+
+  async entrySummaries(entityIds: readonly string[], signal?: AbortSignal): Promise<Map<string, EntrySummaryItem>> {
+    const unique = [...new Set(entityIds.map((id) => id.trim()).filter(Boolean))];
+    const map = new Map<string, EntrySummaryItem>();
+    if (!unique.length || this.mode === "fixture") return map;
+    const chunks: string[][] = [];
+    for (let i = 0; i < unique.length; i += 100) {
+      chunks.push(unique.slice(i, i + 100));
+    }
+    const responses = await Promise.all(
+      chunks.map((batch) =>
+        this.request<EntrySummaryResponse>("/v1/entries/summary", {
+          method: "POST",
+          body: JSON.stringify({ entity_ids: batch }),
+          signal,
+        }),
+      ),
+    );
+    for (const res of responses) {
+      for (const item of res.items ?? []) {
+        map.set(item.entity_id, item);
+      }
+    }
+    return map;
   }
 
   private getEntryResource<T>(

@@ -134,7 +134,7 @@ describe("unified browsing and search", () => {
     expect(form.querySelectorAll('[name=category]:checked')).toHaveLength(1);
     expect(view.root.querySelector(".selected-filters")!.textContent).not.toContain("出血");
     await vi.waitFor(() => expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ factions: ["ranni"] }));
-    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ types: ["character"], factions: ["ranni"] });
+    expect(view.api.catalog.mock.calls.at(-1)![0]).toMatchObject({ types: ["character", "other_npc"], factions: ["ranni"] });
     expect(view.api.catalog.mock.calls.at(-1)![0]).not.toHaveProperty("effects");
     form.reset();
     expect(form.querySelector<HTMLInputElement>('[name=category][value=characters]')!.checked).toBe(false);

@@ -1,5 +1,6 @@
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { RelationGraphEdge, RelationGraphNode, RelationGraphResponse } from "../api/types";
+import { hydrateEntryThumbnails } from "../components/entry-image";
 import { createStatePanel } from "../components/state-panel";
 import { isEn, localizedName, RELATION_LABELS_EN, t } from "../i18n";
 import {
@@ -183,12 +184,18 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     } else {
       const nodeList = element("nav", "relation-node-list");
       nodeList.setAttribute("aria-label", t("相关人物", "Related characters"));
+      const thumbTargets: { entityId: string; host: HTMLElement; label: string }[] = [];
       for (const node of response.nodes) {
-        if (!node.is_center) nodeList.append(endpointLink(node));
+        if (!node.is_center) {
+          const link = endpointLink(node);
+          nodeList.append(link);
+          thumbTargets.push({ entityId: node.entity_id, host: link, label: link.textContent ?? "" });
+        }
       }
       const edgeList = element("div", "relation-card-list");
       for (const edge of response.edges) edgeList.append(renderEdgeCard(edge, nodes));
       listPanel.append(nodeList, edgeList);
+      hydrateEntryThumbnails(thumbTargets, options.api, controller?.signal);
     }
 
     const graphPanel = element("div", "relation-graph-view");

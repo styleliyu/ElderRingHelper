@@ -315,19 +315,27 @@ describe("equipment numeric projection", () => {
     expect(renderDetailSection(section({ records: [empty] }, "skill"), entry).textContent).toContain("无战技");
   });
   it("separates armor defence, percentages, resistance and poise", () => {
-    const node = renderDetailSection(section({ stats: [{
+    const allZeroNode = renderDetailSection(section({ stats: [{
       projection_version: "p10-equipment-v1", game_version: "1.17.1", weight: 0,
       defense: { physical: 0 }, damage_negation: { physical: 12.5, magic: 0, holy: null },
       resistances: { poison: 0, scarlet_rot: 12 }, poise: 23,
     }] }, "armor"), entry);
-    expect(node.textContent).not.toContain("版本 1.17.1");
-    expect(node.textContent).toContain("防御力");
-    expect(node.textContent).toContain("12.5%");
-    expect(node.textContent).toContain("0%");
-    expect(node.textContent).toContain("圣暂无数据");
-    expect(node.textContent).toContain("强韧度23");
-    expect(node.textContent).not.toContain("不适用武器强化与质变");
-    expect(node.textContent).not.toContain("能力补正");
+    expect(allZeroNode.textContent).not.toContain("版本 1.17.1");
+    expect(allZeroNode.textContent).not.toContain("防御力");
+    expect(allZeroNode.textContent).toContain("12.5%");
+    expect(allZeroNode.textContent).toContain("0%");
+    expect(allZeroNode.textContent).toContain("圣暂无数据");
+    expect(allZeroNode.textContent).toContain("强韧度23");
+    expect(allZeroNode.textContent).not.toContain("不适用武器强化与质变");
+    expect(allZeroNode.textContent).not.toContain("能力补正");
+
+    const nonZeroNode = renderDetailSection(section({ stats: [{
+      projection_version: "p10-equipment-v1", game_version: "1.17.1", weight: 10,
+      defense: { physical: 18, magic: 0 }, damage_negation: { physical: 12.5 },
+      resistances: { poison: 10 }, poise: 23,
+    }] }, "armor"), entry);
+    expect(nonZeroNode.textContent).toContain("防御力");
+    expect(nonZeroNode.textContent).toContain("18");
   });
 
   it("renders the selected weapon variant, intrinsic values and zero buildup", () => {

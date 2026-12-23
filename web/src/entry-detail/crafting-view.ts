@@ -1,5 +1,6 @@
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { CraftingDirection, CraftingLink, CraftingResponse } from "../api/types";
+import { hydrateEntryThumbnails } from "../components/entry-image";
 import { createStatePanel } from "../components/state-panel";
 import { isEn, localizedName, t } from "../i18n";
 
@@ -9,6 +10,7 @@ interface CraftingViewOptions {
   query: URLSearchParams;
   gameVersion: string;
   updateQuery: (updates: Record<string, string | null>) => void;
+  onSectionAvailable?: (section: HTMLElement) => void;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -193,6 +195,17 @@ export function mountCraftingView(container: HTMLElement, options: CraftingViewO
     }
     shell.append(heading, note, content, pagination);
     container.replaceChildren(shell);
+    options.onSectionAvailable?.(shell);
+    const targets: { entityId: string; host: HTMLElement; label: string }[] = [];
+    for (const card of shell.querySelectorAll<HTMLElement>(".crafting-card")) {
+      const link = card.querySelector<HTMLAnchorElement>(".crafting-card__heading a.result-link");
+      const titleHost = card.querySelector<HTMLElement>(".crafting-card__heading h3");
+      const match = link?.getAttribute("href")?.match(/^#\/entry\/([^?#]+)/);
+      if (match && titleHost) {
+        targets.push({ entityId: decodeURIComponent(match[1]!), host: titleHost, label: link!.textContent ?? "" });
+      }
+    }
+    hydrateEntryThumbnails(targets, options.api, controller?.signal);
   };
 
   const run = async (): Promise<void> => {

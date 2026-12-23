@@ -56,7 +56,7 @@ function appendMessage(
   const row = element("article", `chat-message chat-message--${role}`);
   row.dataset.role = role;
   if (options.pending) row.dataset.pending = "true";
-  const label = element("span", "chat-message__role", role === "user" ? t("你", "You") : "Elden RAG");
+  const label = element("span", "chat-message__role", role === "user" ? t("你", "You") : t("交界地助手", "Elden RAG"));
   const body = element("div", "chat-message__body");
   body.append(element("p", undefined, text));
   row.append(label, body);
@@ -141,12 +141,12 @@ function renderChat(
 ): () => void {
   const diagnostics = answeringDiagnostics(response);
   let ready = diagnostics.status === "ready";
-  const shell = element("div", "chat-page");
+  const shell = element("div", ready ? "chat-page" : "chat-page chat-page--unconfigured");
 
   const heading = element("section", "chat-heading");
   const title = element("div");
   title.append(
-    element("p", "eyebrow", "EVIDENCE-FIRST CHAT"),
+    element("p", "eyebrow", t("证据优先问答", "EVIDENCE-FIRST CHAT")),
     element("h2", undefined, t("询问交界地", "Ask the Lands Between")),
     element("p", "muted", t("每个问题都会先检索本地知识库，再由已配置的模型依据证据组织回答。", "Every question searches the local knowledge base first, then synthesizes an evidence-backed answer.")),
   );
@@ -164,7 +164,7 @@ function renderChat(
   thread.setAttribute("aria-live", "polite");
   const welcome = ready
     ? t("你好。你可以问我武器、人物、地点、获取方式或机制问题，我会附上本地资料依据。", "Hello! Ask about weapons, characters, locations, acquisition, or mechanics with cited local evidence.")
-    : t("聊天界面已经准备好。前往设置页启用 DeepSeek 后，就可以在这里直接提问。", "Chat is ready. Enable DeepSeek in Settings to start asking questions.");
+    : t("聊天界面已经准备好。打开侧边设置中的“API 与模型”填写 DeepSeek 密钥后，即可在这里直接提问。", "Chat is ready. Open \"API & Models\" in Settings to configure DeepSeek and start asking questions.");
   appendMessage(thread, "assistant", welcome);
 
   const form = element("form", "chat-composer");
@@ -197,6 +197,7 @@ function renderChat(
 
   const updateReady = (next: AnsweringSettingsResponse): void => {
     ready = next.configured;
+    shell.classList.toggle("chat-page--unconfigured", !ready);
     status.textContent = ready ? t("模型已就绪", "Model Ready") : t("等待 API 配置", "Awaiting API Setup");
     status.dataset.available = String(ready);
     textarea.disabled = !ready || controllers.size > 0;

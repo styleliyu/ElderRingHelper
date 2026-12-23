@@ -1,5 +1,8 @@
+import type { ApiClient } from "./api/client";
+import { isComparableType } from "./compare";
+import { hydrateEntryThumbnails } from "./components/entry-image";
 import { entryHash } from "./router";
-import { ENTITY_TYPE_LABELS_EN, isEn, t } from "./i18n";
+import { datasetDisplayLabel, ENTITY_TYPE_LABELS_EN, isEn, t } from "./i18n";
 import { ENTITY_TYPES, parseSearchState, searchHash } from "./search/state";
 
 export type SavedItem = { kind: "entry" | "search"; id: string; label: string; entryType?: string };
@@ -62,6 +65,61 @@ export class SavedLibrary {
       return false;
     }
   }
+
+  countsByDataset(): Map<string, number> {
+    const byDataset = new Map<string, Set<string>>();
+    const register = (datasetId: string, fullKey: string): void => {
+      let bucket = byDataset.get(datasetId);
+      if (!bucket) {
+        bucket = new Set<string>();
+        byDataset.set(datasetId, bucket);
+      }
+      bucket.add(fullKey);
+    };
+    const parseDatasetAndKind = (key: string): { datasetId: string; kind: string; id: string } | null => {
+      if (!key.startsWith(PREFIX)) return null;
+      const rest = key.slice(PREFIX.length);
+      const firstColon = rest.indexOf(":");
+      if (firstColon <= 0) return null;
+      const encodedDs = rest.slice(0, firstColon);
+      const afterDs = rest.slice(firstColon + 1);
+      const secondColon = afterDs.indexOf(":");
+      if (secondColon <= 0) return null;
+      const kind = afterDs.slice(0, secondColon);
+      if (kind !== "entry" && kind !== "search") return null;
+      const id = afterDs.slice(secondColon + 1);
+      if (!id) return null;
+      try {
+        return { datasetId: decodeURIComponent(encodedDs), kind, id };
+      } catch {
+        return { datasetId: encodedDs, kind, id };
+      }
+    };
+    try {
+      const storage = window.localStorage;
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (!key) continue;
+        const parsed = parseDatasetAndKind(key);
+        if (!parsed) continue;
+        const stored = storage.getItem(key);
+        if (!stored) continue;
+        if (parsed.kind === "search" && parsed.id !== "#/search" && !parsed.id.startsWith("#/search?")) continue;
+        register(parsed.datasetId, key);
+      }
+    } catch { /* ignore blocked storage */ }
+    for (const [key, item] of this.temporary) {
+      const parsed = parseDatasetAndKind(key);
+      if (!parsed) continue;
+      if (item) register(parsed.datasetId, key);
+      else byDataset.get(parsed.datasetId)?.delete(key);
+    }
+    const result = new Map<string, number>();
+    for (const [ds, keys] of byDataset) {
+      if (keys.size > 0) result.set(ds, keys.size);
+    }
+    return result;
+  }
 }
 
 export function savedSearch(query: URLSearchParams): SavedItem {
@@ -114,11 +172,81 @@ const ENTRY_TYPE_LABELS: Record<string, string> = {
   ammo: "箭与弩箭", skill: "战技", npc: "人物与生物", spell: "法术",
 };
 
-export function renderSavedPage(host: HTMLElement, library: SavedLibrary, dataset: string,
-  compareEntry?: (id: string, label: string) => HTMLElement): void {
+export interface SavedPageOptions {
+  onSwitchDataset?: (datasetId: string) => void;
+  datasets?: { id: string; label?: string; label_en?: string }[];
+}
+
+export function renderSavedPage(
+  host: HTMLElement,
+  library: SavedLibrary,
+  dataset: string,
+  compareEntry?: (id: string, label: string, entryType?: string) => HTMLElement,
+  api?: Pick<ApiClient, "entrySummaries">,
+  options?: SavedPageOptions,
+): () => void {
   host.replaceChildren();
+  const controller = new AbortController();
+  const thumbTargets: { entityId: string; host: HTMLElement; label: string }[] = [];
+
+  const lookupLabel = (dsId: string): string => {
+    const found = options?.datasets?.find((d) => d.id === dsId);
+    return datasetDisplayLabel(dsId, found?.label, found?.label_en);
+  };
+
+  // Context banner: show active dataset and surface saved counts in other datasets.
+  const banner = document.createElement("div");
+  banner.className = "saved-context-banner";
+  const currentNotice = document.createElement("p");
+  currentNotice.className = "saved-context-banner__current";
+  const currentLabel = lookupLabel(dataset);
+  currentNotice.textContent = isEn()
+    ? `Showing saved items for: ${currentLabel}`
+    : `当前显示：${currentLabel} 的收藏`;
+  banner.append(currentNotice);
+
+  const counts = library.countsByDataset();
+  const otherDatasets = [...counts.entries()].filter(([dsId, count]) => dsId !== dataset && count > 0);
+  if (otherDatasets.length > 0) {
+    const othersWrap = document.createElement("div");
+    othersWrap.className = "saved-context-banner__others";
+    for (const [otherId, count] of otherDatasets) {
+      const otherLabel = lookupLabel(otherId);
+      const itemWrap = document.createElement("span");
+      itemWrap.className = "saved-other-dataset";
+      const summaryText = isEn()
+        ? `${count} saved in ${otherLabel}`
+        : `${otherLabel}中还有 ${count} 条收藏`;
+      itemWrap.append(document.createTextNode(`${summaryText} · `));
+      if (options?.onSwitchDataset) {
+        const switchBtn = document.createElement("button");
+        switchBtn.type = "button";
+        switchBtn.className = "text-link saved-switch-dataset";
+        switchBtn.dataset.targetDataset = otherId;
+        switchBtn.textContent = t("切换查看", "Switch");
+        switchBtn.onclick = () => options.onSwitchDataset!(otherId);
+        itemWrap.append(switchBtn);
+      } else {
+        const switchLink = document.createElement("a");
+        switchLink.className = "text-link saved-switch-dataset";
+        switchLink.dataset.targetDataset = otherId;
+        const params = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
+        if (otherId === "eldenring") params.delete("dataset");
+        else params.set("dataset", otherId);
+        const search = params.size ? `?${params.toString()}` : "";
+        switchLink.href = `${typeof window !== "undefined" ? window.location.pathname : ""}${search}#/saved`;
+        switchLink.textContent = t("切换查看", "Switch");
+        itemWrap.append(switchLink);
+      }
+      othersWrap.append(itemWrap);
+    }
+    banner.append(othersWrap);
+  }
+  host.append(banner);
+
   const grid = document.createElement("div");
   grid.className = "saved-grid";
+  const allCurrentItems = library.list(dataset);
   for (const [kind, heading, empty] of [
     ["entry", t("词条", "Entries"), t("还没有收藏的词条", "No saved entries yet")],
     ["search", t("已保存的筛选", "Saved Filters"), t("还没有保存的筛选", "No saved filters yet")],
@@ -131,7 +259,15 @@ export function renderSavedPage(host: HTMLElement, library: SavedLibrary, datase
     const status = document.createElement("p");
     status.className = "muted";
     status.setAttribute("role", "status");
-    for (const item of library.list(dataset).filter(item => item.kind === kind)) {
+    const createEmptyCta = (): HTMLAnchorElement => {
+      const link = document.createElement("a");
+      link.className = "button button--secondary saved-empty-cta";
+      link.href = "#/search";
+      link.textContent = t("去浏览与检索词条", "Browse & Search Entries");
+      return link;
+    };
+
+    for (const item of allCurrentItems.filter(item => item.kind === kind)) {
       const row = document.createElement("li");
       const info = document.createElement("div");
       info.className = "saved-item__info";
@@ -140,6 +276,9 @@ export function renderSavedPage(host: HTMLElement, library: SavedLibrary, datase
       link.href = kind === "entry" ? entryHash(item.id) : item.id;
       link.textContent = item.label;
       info.append(link);
+      if (kind === "entry") {
+        thumbTargets.push({ entityId: item.id, host: info, label: item.label });
+      }
       if (kind === "entry" && item.entryType) {
         const badge = document.createElement("span");
         badge.className = "detail-tag";
@@ -157,19 +296,28 @@ export function renderSavedPage(host: HTMLElement, library: SavedLibrary, datase
         const next = (row.nextElementSibling ?? row.previousElementSibling)?.querySelector("button");
         const persisted = library.set(dataset, item, false);
         row.remove();
-        status.textContent = [list.childElementCount ? "" : empty, persisted ? "" : t("更改仅在本次使用中生效", "Saved for this session only")].filter(Boolean).join(isEn() ? ". " : "。 ");
+        const isEmptyNow = list.childElementCount === 0;
+        status.textContent = [isEmptyNow ? empty : "", persisted ? "" : t("更改仅在本次使用中生效", "Saved for this session only")].filter(Boolean).join(isEn() ? ". " : "。 ");
+        if (isEmptyNow && !section.querySelector(".saved-empty-cta")) {
+          section.append(createEmptyCta());
+        }
         if (next) next.focus(); else { title.tabIndex = -1; title.focus(); }
       };
       const actions = document.createElement("div");
       actions.className = "record-actions";
-      if (kind === "entry" && item.entryType === "weapon" && compareEntry) actions.append(compareEntry(item.id, item.label));
+      if (kind === "entry" && isComparableType(item.entryType) && compareEntry) actions.append(compareEntry(item.id, item.label, item.entryType));
       actions.append(remove);
       row.append(info, actions);
       list.append(row);
     }
-    if (!list.childElementCount) status.textContent = empty;
     section.append(title, list, status);
+    if (!list.childElementCount) {
+      status.textContent = empty;
+      section.append(createEmptyCta());
+    }
     grid.append(section);
   }
   host.append(grid);
+  hydrateEntryThumbnails(thumbTargets, api, controller.signal);
+  return () => controller.abort();
 }

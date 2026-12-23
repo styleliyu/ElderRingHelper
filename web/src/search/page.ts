@@ -18,6 +18,7 @@ interface SearchPageOptions {
   api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog" | "datasetId">>;
   query: URLSearchParams;
   navigate: (hash: string) => void;
+  replaceNavigate?: (hash: string) => void;
   currentUrl: () => string;
   copyText?: (value: string) => Promise<void>;
   cache?: SearchCache;
@@ -37,7 +38,7 @@ function articleId(result: SearchResult): string {
   return result.article_entity_id || result.entity_id;
 }
 
-function renderSearchResult(result: SearchResult, actions?: ResultActions): HTMLLIElement {
+function renderSearchResult(result: SearchResult, actions?: ResultActions, datasetId?: string): HTMLLIElement {
   const context = element("div");
   if (result.same_name_hint) context.append(element("p", "result-same-name-hint", `${t("同名词条说明：", "Same-name note: ")}${result.same_name_hint}`));
   if (result.article_name && result.article_name !== result.display_name) {
@@ -94,8 +95,10 @@ function renderSearchResult(result: SearchResult, actions?: ResultActions): HTML
     dlc: null,
     image: result.image,
     equipment_hint: result.equipment_hint,
+    disambiguation_hint: result.disambiguation_hint,
+    disambiguation_hint_en: result.disambiguation_hint_en,
     mod_diff: result.mod_diff,
-  }, context.childElementCount ? context : undefined, actions);
+  }, context.childElementCount ? context : undefined, actions, datasetId);
   row.dataset.groupId = result.group_id;
   row.dataset.articleId = articleId(result);
   return row;
@@ -114,6 +117,7 @@ function renderResponse(
   nextPage: (cursor: string) => void,
   actions?: ResultActions,
   searchedQuery = "",
+  datasetId?: string,
 ): void {
   target.replaceChildren();
   target.setAttribute("aria-busy", "false");
@@ -137,7 +141,8 @@ function renderResponse(
   const headingTitle = element("div", "results-header__title");
   headingTitle.append(element("h2", undefined, t("搜索结果", "Search Results")));
   if (main.length) {
-    headingTitle.append(element("span", "count-badge", `${main.length}${response.next_cursor ? "+" : ""}`));
+    const displayedTotal = typeof response.total === "number" && response.total > 0 ? response.total : main.length;
+    headingTitle.append(element("span", "count-badge", String(displayedTotal)));
   }
   headingBar.append(headingTitle);
   target.append(headingBar);
@@ -173,7 +178,7 @@ function renderResponse(
   } else {
     const groups = element("div", "result-groups");
     const list = element("ul", "catalog-results");
-    for (const result of main) list.append(renderSearchResult(result, actions));
+    for (const result of main) list.append(renderSearchResult(result, actions, datasetId));
     groups.append(list);
     target.append(groups);
   }
@@ -184,7 +189,7 @@ function renderResponse(
     heading.append(element("h2", undefined, corrections ? t("你是否想找", "Did you mean") : t("可能相关", "Related")));
     weak.append(heading);
     const grid = element("ul", "catalog-results");
-    for (const result of references) grid.append(renderSearchResult(result, actions));
+    for (const result of references) grid.append(renderSearchResult(result, actions, datasetId));
     weak.append(grid);
     target.append(weak);
   }
@@ -219,8 +224,14 @@ function mergeResponses(before: SearchResponse, after: SearchResponse): SearchRe
     articles.add(id);
     weak.push(result);
   }
-  return { ...after, groups, ordered_result_ids: [...new Set([...(before.ordered_result_ids ?? []), ...(after.ordered_result_ids ?? [])])],
-    weak_results: weak };
+  return {
+    ...after,
+    groups,
+    ordered_result_ids: [...new Set([...(before.ordered_result_ids ?? []), ...(after.ordered_result_ids ?? [])])],
+    weak_results: weak,
+    facets: after.facets ?? before.facets,
+    facet_scope: after.facet_scope ?? before.facet_scope,
+  };
 }
 
 function errorState(error: unknown): { title: string; message: string } {
@@ -285,19 +296,30 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       scope.closest("label")?.remove();
     }
   }
-  let facetData: CatalogResponse | undefined;
+  let catalogMeta: Pick<CatalogResponse, "numeric_fields" | "category_labels"> = {};
+  let metaLoaded = false;
   let facetSignature = "";
   let facetsPending = false;
+  let lastDynamicFacets: CatalogResponse["facets"] | null = null;
   const facetController = new AbortController();
   const updateFacets = (data: CatalogResponse): void => {
-    facetData = data;
-    const signature = JSON.stringify([data.facets, data.numeric_fields, data.category_labels]);
-    if (signature === facetSignature) return;
+    if (data.numeric_fields) catalogMeta.numeric_fields = data.numeric_fields;
+    if (data.category_labels) catalogMeta.category_labels = data.category_labels;
+    if (data.numeric_fields || data.category_labels) metaLoaded = true;
+    lastDynamicFacets = data.facets;
+    const merged: CatalogResponse = {
+      ...data,
+      numeric_fields: data.numeric_fields ?? catalogMeta.numeric_fields,
+      category_labels: data.category_labels ?? catalogMeta.category_labels,
+    };
+    const signature = JSON.stringify([merged.facets, merged.numeric_fields, merged.category_labels, merged.mod_diff_applicable]);
+    if (signature === facetSignature && !form.dataset.modDiffAutoAdjusted) return;
     facetSignature = signature;
     const before = JSON.stringify(toCatalogRequest(stateFromForm(form)));
-    form.dispatchEvent(new CustomEvent("facetdata", { detail: data }));
-    if (before !== JSON.stringify(toCatalogRequest(stateFromForm(form)))) {
-      form.dispatchEvent(new CustomEvent("filterschange", { detail: { debounce: false } }));
+    form.dispatchEvent(new CustomEvent("facetdata", { detail: merged }));
+    const autoAdjusted = Boolean(form.dataset.modDiffAutoAdjusted);
+    if (before !== JSON.stringify(toCatalogRequest(stateFromForm(form))) || autoAdjusted) {
+      form.dispatchEvent(new CustomEvent("filterschange", { detail: { debounce: false, replace: autoAdjusted } }));
     }
   };
   const results = element("section", "search-results");
@@ -384,13 +406,29 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     });
   };
   assignFocusIds();
-  const loadFacets = (): void => {
-    if (facetData || facetsPending || !options.api.catalog) return;
+  const isStaleResponse = (sequence: number, controller: AbortController): boolean =>
+    disposed
+    || controller.signal.aborted
+    || sequence !== requestSequence
+    || (options.api.datasetId ?? "eldenring") !== dataset;
+
+  const loadFacets = (metaOnly = false): void => {
+    if (facetsPending || !options.api.catalog) return;
+    if (metaOnly && metaLoaded) return;
     facetsPending = true;
     void options.api.catalog<CatalogResponse>(toCatalogRequest({ ...state, offset: 0 }), facetController.signal)
-      .then((data) => { if (!disposed) { updateFacets(data); assignFocusIds(); } })
+      .then((data) => {
+        if (!disposed && (options.api.datasetId ?? "eldenring") === dataset) {
+          if (metaOnly && lastDynamicFacets) {
+            updateFacets({ ...data, facets: lastDynamicFacets });
+          } else {
+            updateFacets(data);
+          }
+          assignFocusIds();
+        }
+      })
       .catch(() => {
-        if (disposed) return;
+        if (disposed || metaOnly) return;
         form.querySelector(".catalog-facets")?.append(element(
           "p",
           "muted",
@@ -402,11 +440,30 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   workspace.addEventListener("focusin", savePosition);
   workspace.addEventListener("click", savePosition, { capture: true });
 
-  const navigate = (nextState: SearchState): void => {
+  const navigate = (nextState: SearchState, replace = false): void => {
     savePosition();
     state = nextState;
     savedFilter?.dispatchEvent(new Event("refreshsaved"));
-    options.navigate(searchHash(nextState));
+    if (replace && options.replaceNavigate) options.replaceNavigate(searchHash(nextState));
+    else options.navigate(searchHash(nextState));
+  };
+
+  const hasExtraActiveFilters = (s: SearchState): boolean => {
+    if (s.contentScope !== "all") return true;
+    const cf = s.catalogFilters;
+    if (!cf) return false;
+    return Boolean(
+      (cf.mod_diff && cf.mod_diff !== "all")
+      || cf.weapon_types?.length
+      || cf.effects?.length
+      || cf.regions?.length
+      || cf.acquisition_types?.length
+      || cf.factions?.length
+      || cf.subcategories?.length
+      || cf.armor_slots?.length
+      || cf.place_regions?.length
+      || cf.numeric_conditions?.length,
+    );
   };
 
   const run = async (nextState: SearchState, refresh = false, restore = false, append = false): Promise<void> => {
@@ -440,14 +497,20 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           return;
         }
         const response = await options.api.catalog<CatalogResponse>(toCatalogRequest(nextState), controller.signal);
-        if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+        if (isStaleResponse(sequence, controller)) return;
         updateFacets(response);
-        if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+        if (isStaleResponse(sequence, controller)) return;
         renderCatalogResults(results, response, (offset) => {
           const pageState = { ...nextState, offset };
           navigate(pageState);
           void run(pageState);
-        }, actions);
+        }, actions, dataset, {
+          category: form.dataset.category,
+          hasActiveFilters: hasExtraActiveFilters(nextState),
+          onClearFilters: () => {
+            form.dispatchEvent(new Event("reset", { cancelable: true }));
+          },
+        });
         results.setAttribute("aria-busy", "false");
         assignFocusIds();
         if (restore && restored?.hash === searchHash(nextState)) {
@@ -456,16 +519,18 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         }
         return;
       }
+      const includeFacets = !append && !nextState.cursor;
+      const searchRequest = toSearchRequest(nextState, includeFacets);
       let response = options.cache && options.api.diagnostics
-        ? await options.cache.search(options.api as Pick<ApiClient, "search" | "diagnostics">, toSearchRequest(nextState), controller.signal, refresh)
-        : await options.api.search<SearchResponse>(toSearchRequest(nextState), controller.signal);
-      if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+        ? await options.cache.search(options.api as Pick<ApiClient, "search" | "diagnostics">, searchRequest, controller.signal, refresh)
+        : await options.api.search<SearchResponse>(searchRequest, controller.signal);
+      if (isStaleResponse(sequence, controller)) return;
       const baseState = { ...nextState, cursor: undefined };
       const viewKey = `${options.api.datasetId ?? "eldenring"}|${searchHash(baseState)}`;
       const nextPage = (cursor: string): void => { void run({ ...baseState, cursor }, false, false, true); };
       if (append && displayed) {
         const merged = mergeResponses(displayed, response);
-        const fragment = element("div"); renderResponse(fragment, merged, nextPage, actions, nextState.query);
+        const fragment = element("div"); renderResponse(fragment, merged, nextPage, actions, nextState.query, dataset);
         results.querySelector(".pagination")?.remove(); results.querySelector(".result-end")?.remove();
         results.querySelector(".search-append-error")?.remove();
         const nextCount = fragment.querySelector(".results-header .count-badge");
@@ -496,7 +561,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         firstCursor = response.next_cursor ?? null;
         if (restore && !refresh) response = options.cache?.readView(viewKey, response) ?? response;
         displayed = response;
-        renderResponse(results, response, nextPage, actions, nextState.query);
+        renderResponse(results, response, nextPage, actions, nextState.query, dataset);
         if (!response.groups.length) {
           const next = element("div", "search-empty-actions");
           const adjust = element("button", "button button--quiet", t("调整筛选", "Adjust filters")); adjust.type = "button";
@@ -589,8 +654,28 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         if (restored.focus) document.getElementById(restored.focus)?.focus({ preventScroll: true });
         window.scrollTo({ top: restored.scrollY, behavior: "instant" });
       }
-      // A direct search link can show results before fetching the filter menu options.
-      loadFacets();
+      // Apply dynamic search facets when provided, or degrade explicitly when unavailable.
+      if (displayed.facet_scope === "strong_matches" && displayed.facets) {
+        updateFacets({
+          total: displayed.total,
+          offset: 0,
+          limit: 30,
+          items: [],
+          facets: displayed.facets,
+          numeric_fields: catalogMeta.numeric_fields,
+          category_labels: catalogMeta.category_labels,
+        });
+        assignFocusIds();
+        if (!metaLoaded) loadFacets(true);
+      } else if (displayed.facet_scope === "unavailable") {
+        const noticeEl = form.querySelector<HTMLElement>(".filter-notice");
+        if (noticeEl) {
+          noticeEl.hidden = false;
+          noticeEl.textContent = t("当前搜索筛选计数暂不可用，已选条件仍生效。", "Facet counts are temporarily unavailable; active filters still apply.");
+        }
+      } else if (!append && !lastDynamicFacets) {
+        loadFacets(false);
+      }
     } catch (error) {
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
       results.setAttribute("aria-busy", "false");
@@ -630,15 +715,16 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
 
   form.addEventListener("filterschange", (event) => {
     clearTimeout(numericTimer);
+    const detail = (event as CustomEvent<{ debounce: boolean; replace?: boolean }>).detail;
     const apply = (): void => {
       if (disposed) return;
       const draft = stateFromForm(form);
       // Filtering applies to submitted words, preserving an unfinished draft.
       const next = { ...draft, query: state.query, automaticConditions: state.automaticConditions, ignoredConditions: state.ignoredConditions };
-      navigate(next);
+      navigate(next, Boolean(detail?.replace));
       void run(next);
     };
-    if ((event as CustomEvent<{ debounce: boolean }>).detail.debounce) {
+    if (detail?.debounce) {
       requestController?.abort(); ++requestSequence;
       results.setAttribute("aria-busy", "false");
       if (form.dataset.numericComplete !== "false") numericTimer = setTimeout(apply, 400);

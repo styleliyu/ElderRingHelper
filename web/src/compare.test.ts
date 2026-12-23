@@ -17,7 +17,7 @@ it("shows a difference only when both weapon projections have comparable conditi
   const dispose = mountComparison(host, { entryDetail: detail } as unknown as ApiClient, ["左", "右"]);
   await vi.waitFor(() => expect(host.querySelector("table")).not.toBeNull());
   const values = () => [...host.querySelectorAll("tbody tr")].map(row => [...row.querySelectorAll("td")].map(cell => cell.textContent));
-  expect(values()).toEqual([["3", "5", "2"], ["0", "暂无数据", "暂无数据"]]);
+  expect(values()).toEqual([["3", "5", "+2"], ["0", "暂无数据", "暂无数据"]]);
   const context = host.querySelector("select")!;
   context.value = "pvp";
   context.dispatchEvent(new Event("change", { bubbles: true }));
