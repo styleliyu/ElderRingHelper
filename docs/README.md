@@ -1,6 +1,6 @@
 # ElderRingHelper 文档与交接
 
-从[三库交接](HANDOFF.md)开始。当前版本见[v0.3.1 发布清单](releases/v0.3.1/EXECUTION.md)、[数据与身份](releases/v0.3.1/OVERLAY.md)和[性能复验](releases/v0.3.1/PERFORMANCE-REVIEW.md)。[历史检索指标](METRICS.md)保留早期评测口径。
+从[三库交接](HANDOFF.md)开始。当前图鉴见[维护与验收](guides/CATALOG.md)。初次三库发布见[v0.3.1 发布清单](releases/v0.3.1/EXECUTION.md)、[数据与身份](releases/v0.3.1/OVERLAY.md)和[性能复验](releases/v0.3.1/PERFORMANCE-REVIEW.md)。[历史检索指标](METRICS.md)保留早期评测口径。
 
 [当前状态](project/CURRENT-STATE.md)记录最近一次已核验的交付。[版本路线](ROADMAP.md)描述后续计划，两者分开维护。
 

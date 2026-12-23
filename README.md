@@ -4,11 +4,11 @@
 
 **《艾尔登法环》中英双语资料检索与只读 MCP 服务，支持原版（含黄金树幽影 DLC）、法魂与重回巅峰标准模式。**
 
-[v0.3.1 三库已上线](docs/releases/v0.3.1/EXECUTION.md)。原版 3,951 条，法魂 5,754 条，重回巅峰标准模式 4,479 条。
+[三库图鉴已更新](docs/guides/CATALOG.md)。原版 3,961 条，法魂 5,772 条，重回巅峰标准模式 4,332 条。
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![MCP Ready](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-6E40C9)](docs/guides/MCP.md)
-[![Datasets](https://img.shields.io/badge/Datasets-原版%2BDLC%20(3%2C951)%20%7C%20法魂%20Mod%20(5%2C754)%20%7C%20重回巅峰%20(4%2C479)-C8A45D)](https://rag.still-fantasy.com/ui/)
+[![Datasets](https://img.shields.io/badge/Datasets-原版%2BDLC%20(3%2C961)%20%7C%20法魂%20Mod%20(5%2C772)%20%7C%20重回巅峰%20(4%2C332)-C8A45D)](https://rag.still-fantasy.com/ui/)
 
 **简体中文** · [English](README.en.md)
 
@@ -26,7 +26,7 @@
 
 ## ✨ 核心特色
 
-- **原版 + 法魂 Mod 双资料库与数值对照**：可浏览原版 + 黄金树幽影 DLC（3,951 条，含 12 初始职业与褪色者包）及法魂 Mod（5,754 条，含 27 职业与 907 条单件获取指南），支持一键切换鎏金／翡翠绿双主题，直接查看 **3,704 条 Mod 新增与参数改动**。
+- **三库图鉴与对照**。可切换原版、法魂和重回巅峰标准模式，查阅机制、装备属性与获取方式，按强化等级和质变比较同类装备。
 - **不用记全名，按描述与条件找候选**：支持中英文关键词、口语效果描述、分类范围与数值条件组合筛选；支持同名装备区分、武器强化数值对比、本地收藏与随机词条探索。
 - **中英双语界面**：网站顶栏支持一键切换中文／English，英文模式下自动优先展示英文词条名，方便海内外玩家查阅。
 - **支持作为大模型只读外挂库（MCP）**：原生提供只读 MCP 服务（`stdio` / Streamable HTTP），可直接挂给 Claude Desktop、Cursor 等 AI 客户端查数值、获取线索、配方与 Mod 差异。模型回答仍需核对词条来源。

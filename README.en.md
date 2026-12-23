@@ -4,11 +4,11 @@
 
 **Bilingual search and a read-only MCP server for Elden Ring, Shadow of the Erdtree, The Convergence and The Hollow Throne (standard mode).**
 
-[v0.3.1 is live](docs/releases/v0.3.1/EXECUTION.md) with 3,951 base game entries, 5,754 Convergence entries and 4,479 entries for The Hollow Throne in standard mode.
+[The updated catalog is live](docs/guides/CATALOG.md) with 3,961 base game entries, 5,772 Convergence entries and 4,332 entries for The Hollow Throne in standard mode.
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![MCP Ready](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-6E40C9)](docs/guides/MCP.md)
-[![Datasets](https://img.shields.io/badge/Datasets-Base%2BDLC%20(3%2C951)%20%7C%20Convergence%20(5%2C754)%20%7C%20The%20Hollow%20Throne%20(4%2C479)-C8A45D)](https://rag.still-fantasy.com/ui/?lang=en)
+[![Datasets](https://img.shields.io/badge/Datasets-Base%2BDLC%20(3%2C961)%20%7C%20Convergence%20(5%2C772)%20%7C%20The%20Hollow%20Throne%20(4%2C332)-C8A45D)](https://rag.still-fantasy.com/ui/?lang=en)
 
 [简体中文](README.md) · **English**
 
@@ -26,7 +26,7 @@
 
 ## ✨ Highlights
 
-- **Base Game + Convergence Mod with Exact Parameter Diffs**: Covers **Base + Shadow of the Erdtree (3,951 entries)** and **The Convergence Mod (5,754 entries, 27 starting classes, 907 item guides)** with instant dual-theme switching (Gilded Gold / Emerald Green) and **3,704 tracked Mod additions & stat changes**.
+- **Three catalogs and equipment comparison**. Browse mechanics, item stats and acquisition routes in the base game, Convergence and The Hollow Throne standard mode. Compare equipment by upgrade level and affinity.
 - **Search by Effect, Stats, or Description**: Find weapons, talismans, spells, and items without memorizing exact names. Includes homonym disambiguation, side-by-side weapon upgrade comparison, starting-class guides, bookmarks, and random discovery.
 - **Bilingual UI (English & Chinese)**: One-click `EN` / `中文` toggle in the header (or direct `?lang=en` link) with English entry names prioritized in English mode.
 - **Drop-In Read-Only MCP Server for LLMs**: Connect Claude Desktop, Cursor, or any MCP client via `stdio` or Streamable HTTP (`/mcp`) to look up stats, acquisition clues, crafting chains, and mod differences. Check generated answers against the linked entries.
