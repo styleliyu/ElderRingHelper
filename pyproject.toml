@@ -55,3 +55,8 @@ packages = ["src/elden_rag"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-config --strict-markers"
+markers = [
+    "frozen_input: requires archived P1 or P9 inputs",
+    "private_current: validates current private three-dataset release artifacts",
+    "synthetic_contract: hermetic synthetic fixture coverage for current runtime contracts",
+]

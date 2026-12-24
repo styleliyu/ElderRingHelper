@@ -1,0 +1,126 @@
+{
+  "version": 2,
+  "p1": "evals/p2/manifest.json#source_snapshot",
+  "p9": "p9-questlines-p3-t3-check",
+  "tiers": {
+    "hermetic_unit_and_contract": {
+      "command": "uv run pytest -m \"not frozen_input\" -q",
+      "requires_private_resources": false,
+      "description": "Offline unit, contract, and synthetic fixture regression suite (plus hermetic CI list in .github/workflows/deploy.yml)."
+    },
+    "private_current_three_datasets": {
+      "command": "uv run python scripts/check_serving_tree.py <tree> --report <json> && uv run python scripts/audit_player_catalog_repair.py --base-url <url> --output <json> --strict",
+      "requires_private_resources": true,
+      "description": "Current three-dataset (eldenring, convergence, the-hollow-throne) release integrity, projection loading, and strict catalog audit."
+    },
+    "historical_frozen": {
+      "command": "uv run pytest -m frozen_input -q",
+      "requires_private_resources": true,
+      "description": "Frozen P1/P9 verification nodes kept intact; missing archives are summarized as BLOCKED while preserving pytest non-zero exit."
+    },
+    "production_readonly_smoke": {
+      "command": "uv run python scripts/smoke_catalog_release.py <base_url> [--registry <registry.json>]",
+      "requires_private_resources": false,
+      "description": "Read-only public API / dataset mount / build-id / catalog-total smoke check (with optional private registry and image-alias hash validation)."
+    }
+  },
+  "inputs": {
+    "p1-4529453fc01e697b": {
+      "path": "artifacts/rag/p1-4529453fc01e697b",
+      "manifest_ref": "evals/p2/manifest.json#source_snapshot",
+      "required_hashes": {
+        "p1_build_manifest_sha256": "321ebb24791299573cf52a057c0f9fbba11a8337997188f2a34ce76078d5d4a1",
+        "p1_database_sha256": "b7917ab5b1ef467dbdc6b567ac57f4b487ec31d25315d4eeb8dcb743c3440672",
+        "p1_chunks_sha256": "498d4953b998fdeeeea8e5aececaa7f02c0911f4db9c17076eebf6098004f3cc",
+        "p1_code_sha256": "aaf7bb8c6f89df8ea5297c0dd106db89f13dbccec262c6265a6fb8f59f9d96fb",
+        "p1_baseline_report_sha256": "ceecf0339f16207bc8611af90d1a51385881574cbee7fef848f297fbd67e8060",
+        "p1_evaluation_report_sha256": "b65374b3edb881da10baeb497eea8dcd640cb0b496541c4b5486ca89ce4b66bc"
+      },
+      "build_entry": "uv run elden-rag build (historical P1-T5 snapshot + P2.2/P2.3 frozen reports)",
+      "allowed_platforms": ["windows", "linux"],
+      "requires_private_resources": true,
+      "availability": "missing_unrecoverable_locally",
+      "recovery_check": "Checked artifacts/rag/, artifacts/rag/_history/, and artifacts/rag/_compressed-data-2026-11-12/p10.zip on 2026-12-24; no copy of p1-4529453fc01e697b exists locally and data/p0 has evolved past the 2026-09-13 P1 snapshot. Not substituted with newer builds.",
+      "failure_behavior": "Retain original pytest failure/error exit code and report blocked count in terminal summary."
+    },
+    "p9-questlines-p3-t3-check": {
+      "path": "artifacts/rag/p9-questlines-p3-t3-check",
+      "manifest_ref": "docs/archive/changes/p9-character-questlines/EXECUTION.md#P3-T3",
+      "required_hashes": {
+        "build_fingerprint": "sha256:42fdf844ac586bdd89e382a9ac5c1b2ce286324c39209af0da3d932d9b8db1a7",
+        "p3_t2_input_fingerprint": "sha256:b8266b3d627d3be907ef96298559852715b8005f7b4ec1f4a476f6064696b915",
+        "er_quest_tracker_revision": "a9d8542e5ae1625c29469ffe1bd789bb0209b446",
+        "questpath_lang_revision": "8d48f8d8c7f7d392ed186848e65ee5e7165ee266"
+      },
+      "build_entry": "uv run python scripts/build_quest_skeletons.py --mode full && uv run python scripts/merge_quest_script_evidence.py",
+      "allowed_platforms": ["windows", "linux"],
+      "requires_private_resources": true,
+      "availability": "missing_fingerprint_mismatch_on_rebuild",
+      "recovery_check": "Rebuilt on 2026-12-24 in isolated directory using historical commit b342745 code/config; counts match (41/404/404/0), but input fingerprint (3187807b...) and build_fingerprint (fb91796e...) differ from frozen 42fdf844... because local data/p0 evolved. Rejected for placement into frozen test path.",
+      "failure_behavior": "Retain original pytest failure/error exit code and report blocked count in terminal summary."
+    }
+  },
+  "nodes": [
+    "tests/rag/application/test_quest_search.py::test_master_gate_blocks_populated_projection_even_after_attach",
+    "tests/rag/application/test_quest_search.py::test_projection_is_bounded_and_path_free",
+    "tests/rag/application/test_quest_search.py::test_quest_projection_can_attach_to_the_legacy_search_build",
+    "tests/rag/application/test_quest_search.py::test_quest_search_preserves_exact_priority_and_reason_labels",
+    "tests/rag/application/test_quest_search.py::test_quest_search_switch_and_public_boundary",
+    "tests/rag/application/test_quest_search.py::test_search_service_open_discovers_the_optional_detail_projection",
+    "tests/rag/application/test_random_entry.py::test_api_status_binding_and_route_precedence",
+    "tests/rag/application/test_random_entry.py::test_complete_catalogue_and_read_only",
+    "tests/rag/application/test_random_entry.py::test_filters_exclusion_and_public[all]",
+    "tests/rag/application/test_random_entry.py::test_filters_exclusion_and_public[base]",
+    "tests/rag/application/test_random_entry.py::test_filters_exclusion_and_public[dlc]",
+    "tests/rag/application/test_random_entry.py::test_missing_configured_detail_never_falls_back_to_search",
+    "tests/rag/application/test_random_entry.py::test_public_api_only_selects_accessible_ids",
+    "tests/rag/evaluation/test_final_audit.py::test_final_audit_aggregates_frozen_reports_and_release_boundary",
+    "tests/rag/evaluation/test_p23_feasibility.py::test_p23_full_dev_gate_requires_every_cold_sample",
+    "tests/rag/evaluation/test_p23_feasibility.py::test_p23_plan_binds_frozen_inputs_and_fixed_candidate",
+    "tests/rag/evaluation/test_p23_feasibility.py::test_p23_smoke_gate_fails_closed_on_one_contract_failure",
+    "tests/rag/evaluation/test_p24_protocol.py::test_p24_hybrid_request_reads_each_hydrated_evidence_batch_once",
+    "tests/rag/evaluation/test_p24_protocol.py::test_p24_performance_report_is_fail_closed_without_real_samples",
+    "tests/rag/evaluation/test_p24_protocol.py::test_p24_plan_manifest_and_fixed_config_are_bound",
+    "tests/rag/evaluation/test_p24_protocol.py::test_p24_stage_timing_is_opt_in_and_has_bounded_integrity",
+    "tests/rag/evaluation/test_p24_protocol.py::test_p24_timing_and_process_gates_fail_closed",
+    "tests/rag/evaluation/test_p25_protocol.py::test_p25_dev_can_be_protocol_checked_with_an_injected_fixed_runner",
+    "tests/rag/evaluation/test_p25_protocol.py::test_p25_performance_gates_require_exact_independent_sample_counts",
+    "tests/rag/evaluation/test_p25_protocol.py::test_p25_performance_without_samples_fails_closed",
+    "tests/rag/evaluation/test_p25_protocol.py::test_p25_plan_manifest_and_public_dev_are_frozen_without_acceptance",
+    "tests/rag/evaluation/test_p2_1_protocol.py::test_p21_references_only_existing_entities_and_typed_support",
+    "tests/rag/interfaces/test_entry_detail_interfaces.py::test_local_full_app_binds_search_v1_and_detail_v2_without_mixing_builds",
+    "tests/rag/interfaces/test_entry_detail_interfaces.py::test_new_rest_and_mcp_endpoints_keep_unknown_invalid_and_cursor_errors_stable",
+    "tests/rag/interfaces/test_entry_detail_interfaces.py::test_new_rest_and_mcp_projections_are_business_json_equivalent",
+    "tests/rag/interfaces/test_entry_detail_interfaces.py::test_openapi_keeps_entry_paths_and_excludes_character_graph",
+    "tests/rag/interfaces/test_entry_detail_interfaces.py::test_public_profile_returns_restricted_crafting_instead_of_empty_data",
+    "tests/rag/interfaces/test_entry_feedback.py::test_full_app_current_detail_build_public_profile_and_fact_readonly[False]",
+    "tests/rag/interfaces/test_entry_feedback.py::test_full_app_current_detail_build_public_profile_and_fact_readonly[True]",
+    "tests/rag/retrieval/test_p21_admission.py::test_cached_alias_metadata_and_point_evidence_reads_keep_ownership[False]",
+    "tests/rag/retrieval/test_p21_admission.py::test_cached_alias_metadata_and_point_evidence_reads_keep_ownership[True]",
+    "tests/rag/retrieval/test_p21_admission.py::test_descriptive_search_keeps_typo_index_lazy",
+    "tests/rag/retrieval/test_p21_admission.py::test_enabled_hybrid_does_not_call_vector_for_exact_identity",
+    "tests/rag/retrieval/test_p21_admission.py::test_misspelled_names_are_suggestions_and_do_not_become_answer_evidence",
+    "tests/rag/retrieval/test_p21_admission.py::test_relation_paraphrase_returns_confirmed_relation_evidence",
+    "tests/rag/retrieval/test_p22_admission.py::test_natural_language_theme_filter_is_a_hard_structured_anchor",
+    "tests/rag/retrieval/test_p22_admission.py::test_relationship_form_anchor_keeps_confirmed_other_endpoint",
+    "tests/rag/retrieval/test_p22_admission.py::test_theme_filter_survives_a_coverage_pass_without_repeated_cue",
+    "tests/rag/retrieval/test_p25_repair.py::test_p25_admission_marks_structured_and_reliable_multi_keyword_hits_hard",
+    "tests/rag/retrieval/test_p25_repair.py::test_p25_location_respects_explicit_scope_and_preserves_inferred_recall[False]",
+    "tests/rag/retrieval/test_p25_repair.py::test_p25_location_respects_explicit_scope_and_preserves_inferred_recall[True]",
+    "tests/rag/retrieval/test_p25_repair.py::test_p25_multi_keyword_association_route_uses_metadata_index",
+    "tests/rag/retrieval/test_p25_repair.py::test_p25_relation_endpoint_supplement_adds_confirmed_evidence_to_both_endpoints",
+    "tests/rag/retrieval/test_p25_repair.py::test_p25_relation_supplement_survives_structured_channel_budget",
+    "tests/rag/storage/test_crafting_repository.py::test_crafting_build_is_complete_deterministic_and_bidirectional",
+    "tests/rag/storage/test_detail_sqlite.py::test_schema_v2_activation_rejects_tampered_quality_report",
+    "tests/rag/storage/test_detail_sqlite.py::test_schema_v2_build_is_reproducible_read_only_and_rejects_v1",
+    "tests/rag/storage/test_detail_sqlite.py::test_schema_v2_current_manifest_points_to_the_published_build",
+    "tests/rag/storage/test_detail_sqlite.py::test_schema_v2_exposes_canonical_structured_facts_without_raw_rows",
+    "tests/rag/storage/test_detail_sqlite.py::test_schema_v2_failed_quality_gate_does_not_switch_current",
+    "tests/rag/storage/test_detail_sqlite.py::test_schema_v2_quality_report_and_migration_audit_cover_frozen_counts",
+    "tests/rag/storage/test_detail_sqlite.py::test_schema_v2_rebuild_hashes_match_and_running_repository_stays_pinned",
+    "tests/rag/storage/test_quest_detail.py::test_p3_quest_projection_is_stored_and_read_in_order",
+    "tests/rag/storage/test_sqlite_builder.py::test_failed_input_does_not_replace_current_manifest",
+    "tests/rag/storage/test_sqlite_builder.py::test_full_build_has_expected_tables_counts_and_read_only_runtime",
+    "tests/rag/storage/test_sqlite_builder.py::test_repository_rejects_a_mixed_database_and_manifest"
+  ]
+}

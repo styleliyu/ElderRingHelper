@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from elden_rag.evaluation.catalog_release import available_versions, catalog_total
 import subprocess
 import sys
 from time import perf_counter
@@ -26,7 +27,7 @@ def _check(ok: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def run_worker(out: Path, tht_release: Path) -> None:
+def run_worker(out: Path, tht_release: Path, *, catalog_version: str = "player-v3") -> None:
     out.mkdir(parents=True, exist_ok=False)
     reg_path = make_three_dataset_registry(out, tht_release, include_images=True)
     entries = read(reg_path)["datasets"]
@@ -80,7 +81,7 @@ def run_worker(out: Path, tht_release: Path) -> None:
 
             tht_prefix = prefixes[DATASET_ID]
             cat = client.post(tht_prefix + "catalog", json={}).json()
-            _check(cat["total"] == 4479, f"unexpected tht catalog total: {cat['total']}")
+            _check(cat["total"] == catalog_total(catalog_version), f"unexpected tht catalog total: {cat['total']}")
             det = client.get(tht_prefix + "entries/er:weapon:3120000/detail")
             det.raise_for_status()
             _check(det.json()["entry"]["entity_id"] == "er:weapon:3120000", "wrong tht detail")
@@ -154,9 +155,10 @@ def main() -> int:
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--worker-timeout", type=int, default=300)
     parser.add_argument("--worker", action="store_true")
+    parser.add_argument("--catalog-version", choices=available_versions(), default="player-v3")
     args = parser.parse_args()
     if args.worker:
-        run_worker(args.out, args.release)
+        run_worker(args.out, args.release, catalog_version=args.catalog_version)
         return 0
     if args.rounds < 1 or args.worker_timeout < 1:
         parser.error("rounds and worker timeout must be positive")
@@ -164,7 +166,7 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=False)
     for i in range(args.rounds):
         subprocess.run(
-            [sys.executable, __file__, str(args.out / f"run-{i}"), "--worker", "--release", str(args.release)],
+            [sys.executable, __file__, str(args.out / f"run-{i}"), "--worker", "--release", str(args.release), "--catalog-version", args.catalog_version],
             check=True, timeout=args.worker_timeout,
         )
     result = summarize(args.out, args.rounds)

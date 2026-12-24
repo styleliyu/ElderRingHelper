@@ -41,6 +41,19 @@ jobs:
       - name: Run hermetic backend tests
         run: |
           uv run pytest -q \
+            tests/rag/evaluation/test_catalog_release.py \
+            tests/rag/evaluation/test_synthetic_current_contracts.py \
+            tests/rag/storage/test_overlay_architecture.py \
+            tests/rag/storage/test_overlay_performance_sharing.py \
+            tests/rag/application/test_mechanic_presentation.py \
+            tests/rag/application/test_batch_d_repair.py \
+            tests/rag/application/test_ux_repair_v3_phase1.py \
+            tests/rag/application/test_ux_repair_v3_phase2.py \
+            tests/rag/interfaces/test_batch_c_repair.py \
+            tests/rag/ingest/test_batch_b_repair.py \
+            tests/rag/test_entry_images.py::test_batched_image_inventory_still_rejects_links_outside_release \
+            tests/rag/evaluation/test_trial_records.py::test_symlink_escape_rejected \
+            tests/rag/storage/test_feedback_repository.py::test_public_permissions_rejected \
             tests/rag/test_cli.py \
             tests/rag/test_config.py \
             tests/rag/test_entry_images.py::test_spell_goods_identity_never_uses_same_numbered_magic_icon \

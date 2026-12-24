@@ -5,6 +5,7 @@ import argparse
 from contextlib import closing
 import json
 from pathlib import Path
+from elden_rag.evaluation.catalog_release import available_versions, catalog_total
 import sqlite3
 import tempfile
 from typing import Any
@@ -239,7 +240,7 @@ def _spot_check_against_raw_standard(
     return {"checked_count": len(checked), "all_exact_match": True, "samples": checked}
 
 
-def run_verification(release_dir: Path, audit_dir: Path, output_path: Path) -> dict[str, Any]:
+def run_verification(release_dir: Path, audit_dir: Path, output_path: Path, *, catalog_version: str = "player-v3") -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as tmp:
         work_dir = Path(tmp)
         reg_path = make_three_dataset_registry(work_dir, release_dir, include_images=True)
@@ -277,7 +278,7 @@ def run_verification(release_dir: Path, audit_dir: Path, output_path: Path) -> d
                     r = client.post(prefix + "catalog", json=payload)
                     r.raise_for_status()
                     tiers[tier] = r.json()["total"]
-                assert tiers["all"] == 4479, f"unexpected primary catalog count: {tiers['all']}"
+                assert tiers["all"] == catalog_total(catalog_version), f"unexpected primary catalog count: {tiers['all']}"
                 assert tiers["added"] > 0 and tiers["modified"] > 0 and tiers["unchanged"] > 0
                 assert tiers["changed"] == tiers["added"] + tiers["modified"]
 
@@ -497,9 +498,10 @@ def main() -> int:
     parser.add_argument("--release-dir", type=Path, default=RELEASE)
     parser.add_argument("--audit-dir", type=Path, default=Path("artifacts/rag/v031-tht/audit"))
     parser.add_argument("--output", type=Path, default=Path("artifacts/rag/v031-release/integration-report.json"))
+    parser.add_argument("--catalog-version", choices=available_versions(), default="player-v3")
     args = parser.parse_args()
 
-    report = run_verification(args.release_dir, args.audit_dir, args.output)
+    report = run_verification(args.release_dir, args.audit_dir, args.output, catalog_version=args.catalog_version)
     print(json.dumps({
         "status": report["status"],
         "datasets_mounted": report["datasets_mounted"],

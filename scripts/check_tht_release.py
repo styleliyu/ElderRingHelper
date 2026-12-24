@@ -5,6 +5,7 @@ from argparse import ArgumentParser
 from contextlib import closing
 import json
 from pathlib import Path
+from elden_rag.evaluation.catalog_release import available_versions, catalog_total
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -19,7 +20,7 @@ from elden_rag.interfaces.api import create_app
 from verify_tht_integration import RELEASE, make_three_dataset_registry
 
 
-def inspect_state(reg_path: Path, tht_release: Path, eval_suite: dict[str, Any]) -> dict[str, Any]:
+def inspect_state(reg_path: Path, tht_release: Path, eval_suite: dict[str, Any], *, catalog_version: str = "player-v3") -> dict[str, Any]:
     with closing(service("eldenring")) as main_svc:
         app = create_app(
             main_svc,
@@ -59,7 +60,7 @@ def inspect_state(reg_path: Path, tht_release: Path, eval_suite: dict[str, Any])
             _check(len(choices) == 3 and choices[-1]["release"] == expected_pub["identity"], "wrong mounted THT release")
             build_id = read(tht_release / "rag/current-manifest.json")["active_build_id"]
             cat_all = client.post(prefix + "catalog", json={}).json()["total"]
-            _check(cat_all == 4479, f"unexpected catalog total: {cat_all}")
+            _check(cat_all == catalog_total(catalog_version), f"unexpected catalog total: {cat_all}")
 
             # Run independent THT evaluation suite
             pos_pass = 0
@@ -114,11 +115,12 @@ def main() -> int:
     parser.add_argument("output", type=Path)
     parser.add_argument("--release", type=Path, default=RELEASE)
     parser.add_argument("--eval", type=Path, default=Path("evals/v0.3.1/tht-standard.json"))
+    parser.add_argument("--catalog-version", choices=available_versions(), default="player-v3")
     args = parser.parse_args()
     verify_inputs()
     args.output.mkdir(parents=True, exist_ok=False)
     registry = make_three_dataset_registry(args.output, args.release)
-    report = inspect_state(registry, args.release, read(args.eval))
+    report = inspect_state(registry, args.release, read(args.eval), catalog_version=args.catalog_version)
     write(args.output / "results.json", report)
     for key, count in (("eval_positive", 26), ("eval_negative", 4)):
         _check(report[key]["passed"] == report[key]["total"] == count, str(report[key]))

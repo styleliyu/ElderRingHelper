@@ -1,0 +1,55 @@
+{
+  "player-v3": {
+    "eldenring": {
+      "total": 3961,
+      "rag": [
+        "p1-80ac0be352c3f26d",
+        "7c8702fc31ce26b7ad0b0df771f58bd55481c025252825e8e1d0ecdf7b5cdcef"
+      ],
+      "detail": [
+        "p5-91002f0837fc2f6b",
+        "565a37a8d3f5652fe75db5d3ce3826444e0a6d1be7308c515d9202c34c2185f8"
+      ]
+    },
+    "convergence": {
+      "total": 5772,
+      "rag": [
+        "p1-eb5f9b1ffde927fb",
+        "fd0d3d1351dcbbad8d49ba3a793e4adc900f2f7baaa4b0b32f20a11b8f7a005f"
+      ],
+      "detail": [
+        "p5-161bfad16bf0c556",
+        "c6d7110d39007675df85111b947a5c4abd8b23da9044681a2990ca33292d7ed1"
+      ],
+      "aliases_sha256": "bb625b01ae1deae85a4417e2cfb76bfd23c2cd4881ab6e4167fd84984e0af9d5"
+    },
+    "the-hollow-throne": {
+      "total": 4332,
+      "rag": [
+        "p1-40f97c46b35297d9",
+        "17add905c53f68092a94ab38e9deeca237d3e4fbf769f3f5d934db3b3c62c63a"
+      ],
+      "detail": [
+        "p5-646d24370a2933fa",
+        "cf752f420c369da77ececab38072f3da517bb481ce5e7ef340e5011ee72c507c"
+      ],
+      "aliases_sha256": "ba2820ab2dda72829b6920196b52a2e8d9e9c9cd339da989b9e0787c270ced0d"
+    },
+    "baseline": {
+      "total": null,
+      "rag": [
+        "p1-c56124491f827abd",
+        "2460cfbcd5ce6a5b3908b46a16736d0eec36c55bdf5eb00215e9f62afde4f60c"
+      ],
+      "detail": [
+        "p5-6c254ba9d28df529",
+        "9a2050fff610448f77933431dd7f2a7971c82c40bf3852a96b7d1f8a38f73d4c"
+      ]
+    }
+  },
+  "v031": {
+    "the-hollow-throne": {
+      "total": 4479
+    }
+  }
+}

@@ -217,6 +217,10 @@ def _audit_detail_payload(
     sections = payload.get("sections") or []
 
     findings: list[dict[str, Any]] = []
+    if not entry or not sections:
+        findings.append({"section": "entry", "reason": "empty_content", "sample": entity_id})
+    if entry.get("entity_id") != entity_id:
+        findings.append({"section": "entry", "reason": "wrong_identity", "sample": entity_id})
     linked_ids: set[str] = set()
     unknown_diff_fields: list[str] = []
     unknown_diff_labels: list[str] = []
@@ -672,10 +676,12 @@ def _audit_dataset(
             "fetched_unique": len(seen_ids),
             "missing_count": (expected_total - len(seen_ids)) if expected_total is not None else None,
             "duplicate_count": len(duplicate_ids),
-            "duplicate_ids": duplicate_ids[:20],
+            "ids": sorted(seen_ids),
+            "duplicate_ids": duplicate_ids,
             "failed_pages": failed_pages,
         },
         "detail_scan": {
+            "ids": sorted(audited_ids),
             "primary_count": len(primary_ids),
             "extra_linked_scanned": len(extra_links),
             "total_unique_scanned": len(audited_ids),
@@ -700,12 +706,19 @@ def _audit_dataset(
 
 
 def main() -> int:
+    from elden_rag.evaluation.catalog_release import available_versions, violations
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:18946")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--max-linked-extra", type=int, default=2000)
+    parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--max-skipped", type=int, default=0)
+    parser.add_argument("--catalog-version", choices=available_versions(), default="player-v3")
     args = parser.parse_args()
+    if args.max_skipped < 0 or args.max_linked_extra < 0:
+        parser.error("limits must be non-negative")
 
     pool = _HttpPool(args.base_url)
     st, ds_payload = pool.get_json("/v1/datasets")
@@ -714,7 +727,13 @@ def main() -> int:
 
     datasets = ds_payload.get("datasets") or []
     report: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
+        "rules": "player-v3.1",
+        "catalog_version": args.catalog_version,
+        "dataset_count": len(datasets),
+        "ssr_languages": ["zh", "en"],
+        "max_linked_extra": args.max_linked_extra,
+        "max_skipped": args.max_skipped,
         "base_url": args.base_url,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "datasets": {},
@@ -738,10 +757,13 @@ def main() -> int:
             flush=True,
         )
 
+    report["violations"] = violations(
+        report, args.max_skipped, catalog_version=args.catalog_version
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"[audit] saved report to {args.output.as_posix()}", flush=True)
-    return 0
+    return 1 if args.strict and report["violations"] else 0
 
 
 if __name__ == "__main__":
