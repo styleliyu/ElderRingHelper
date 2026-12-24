@@ -2274,10 +2274,9 @@ def build_overlay_numpy_vector_index(
         ).encode("utf-8")
         sidecar_path.write_bytes(sidecar_bytes)
 
-        try:
-            rel_base_manifest = base_manifest_file.relative_to(out_dir).as_posix()
-        except ValueError:
-            rel_base_manifest = str(base_manifest_file)
+        from elden_rag.storage.overlay import relative_base_path
+
+        rel_base_manifest = relative_base_path(base_manifest_file, out_dir)
 
         manifest = {
             "schema_version": 1,

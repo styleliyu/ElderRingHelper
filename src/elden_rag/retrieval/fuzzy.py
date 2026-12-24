@@ -548,10 +548,9 @@ def prepare_overlay_fuzzy_index(
 
     base_meta = json.loads(base_bin_path.with_suffix(".json").read_text(encoding="utf-8"))
     base_binding = {k: base_meta[k] for k in ("format", "build_id", "database_sha256", "config_sha256", "records")}
-    try:
-        rel_base_bin = base_bin_path.resolve().relative_to(out_dir).as_posix()
-    except ValueError:
-        rel_base_bin = str(base_bin_path.resolve())
+    from elden_rag.storage.overlay import relative_base_path
+
+    rel_base_bin = relative_base_path(base_bin_path, out_dir)
 
     meta_path = out_dir / "fuzzy-overlay.json"
     meta = {

@@ -626,7 +626,8 @@ def test_row_level_equipment_patch_and_compact_source_refs_and_row_serving_reads
     base_det_path, base_det_sha = _create_base_runtime_db(
         base_det_root / "base-det-1/knowledge.sqlite3", "base-det-1", schema_version=2
     )
-    # Add a weapon with 3 equipment rows (standard+0, standard+1, heavy+0) to base detail DB
+    # Add a weapon with 4 equipment rows (standard+0, standard+1, heavy+0, cold+0) to base detail DB.
+    # Overriding standard+1 while inheriting cold+0 (a later ordinal) must keep standard+1 BEFORE cold+0!
     base_computed = {
         "formula_version": "eldenring-v1",
         "inputs": {"context": "shared", "infusion_enabled": True},
@@ -641,6 +642,9 @@ def test_row_level_equipment_patch_and_compact_source_refs_and_row_serving_reads
                  "source_refs": [{"dataset": "eldenring", "source_id": "er:base"}]},
                 {"affinity": "heavy", "upgrade_level": 0, "weight": 3.5, "attack_power": {"physical": 102.0},
                  "requirements": {"strength": 10}, "fp_cost": None, "stamina_cost": None, "status_buildup": {},
+                 "source_refs": [{"dataset": "eldenring", "source_id": "er:base"}]},
+                {"affinity": "cold", "upgrade_level": 0, "weight": 3.5, "attack_power": {"physical": 98.0},
+                 "requirements": {"strength": 10}, "fp_cost": None, "stamina_cost": None, "status_buildup": {"frost": 55.0},
                  "source_refs": [{"dataset": "eldenring", "source_id": "er:base"}]},
             ],
             "custom_variants": [{"affinity": "standard", "gem_id": 0, "source_refs": [{"dataset": "eldenring"}]}],
@@ -659,12 +663,14 @@ def test_row_level_equipment_patch_and_compact_source_refs_and_row_serving_reads
              json.dumps(base_computed, ensure_ascii=False), "[]", "[]", "local_only", "a" * 64, "k1"),
         )
     base_det_sha = sha256_file(base_det_path)
+    with closing(sqlite3.connect(base_det_path)) as db:
+        base_msha = db.execute("SELECT manifest_sha256 FROM build_manifest").fetchone()[0]
     base_manifest = {
         "active_build_id": "base-det-1",
         "schema_version": 2,
         "database_sha256": base_det_sha,
         "database_path": "base-det-1/knowledge.sqlite3",
-        "manifest_sha256": sqlite3.connect(base_det_path).execute("SELECT manifest_sha256 FROM build_manifest").fetchone()[0],
+        "manifest_sha256": base_msha,
     }
     (base_det_root / "current-manifest.json").write_text(json.dumps(base_manifest), encoding="utf-8")
 
@@ -722,7 +728,7 @@ def test_row_level_equipment_patch_and_compact_source_refs_and_row_serving_reads
                      "requirements": {"strength": 15}, "fp_cost": None, "stamina_cost": None, "status_buildup": {}},
                 ],
                 "row_removed": [["heavy", 0]],
-                "inherited_row_count": 1,
+                "inherited_row_count": 2,
                 "overridden_row_count": 1,
                 "removed_row_count": 1,
                 "effects": [],
@@ -750,7 +756,7 @@ def test_row_level_equipment_patch_and_compact_source_refs_and_row_serving_reads
         assert drs[0]["computed"]["equipment"]["schema_version"] == "p10-equipment-v1"
         rows = drs[0]["computed"]["equipment"]["rows"]
         by_key = {(r["affinity"], r["upgrade_level"]): r for r in rows}
-        assert set(by_key.keys()) == {("standard", 0), ("standard", 1)}
+        assert set(by_key.keys()) == {("standard", 0), ("standard", 1), ("cold", 0)}
         assert by_key[("standard", 0)]["attack_power"]["physical"] == 110.0
         assert by_key[("standard", 1)]["attack_power"]["physical"] == 150.0
         # All rows & custom_variants carry Mod dataset ownership, NEVER vanilla 'eldenring'!
@@ -762,11 +768,16 @@ def test_row_level_equipment_patch_and_compact_source_refs_and_row_serving_reads
         srv_path = prepare_overlay_reads(mod_repo, base_serving_path=base_srv_det, detail=True)
 
     with closing(sqlite3.connect(srv_path)) as sdb:
+        binding = json.loads(sdb.execute("SELECT payload FROM metadata").fetchone()[0])["overlay_base"]
+        assert not Path(binding["path"]).is_absolute()
+        assert (srv_path.parent / binding["path"]).resolve() == base_srv_det.resolve()
         assert sdb.execute("SELECT COUNT(*) FROM ov_equipment_local").fetchone()[0] == 1
         assert sdb.execute("SELECT COUNT(*) FROM ov_equipment_row_excluded").fetchone()[0] == 2  # standard+1 & heavy+0
 
     with DetailReadOnlyRepository.open_current(mod_det_root) as mod_repo:
         assert mod_repo._serving_reads is not None and mod_repo._serving_reads.overlay is True
+        assert mod_repo._serving_reads_status is not None and mod_repo._serving_reads_status["loaded"] is True
+        assert mod_repo._serving_reads_status["fallback_reason"] is None
         matched, _ = mod_repo._serving_reads.equipment(
             branches=[[NumericPredicate(field="weight", operator="eq", value=3.5)]],
             manual=[],
@@ -774,7 +785,40 @@ def test_row_level_equipment_patch_and_compact_source_refs_and_row_serving_reads
             contexts=frozenset({"shared"}),
         )
         levels = [(r["affinity"], r["upgrade_level"]) for r in matched["er:weapon:2000000"]]
-        assert levels == [("standard", 0), ("standard", 1)]
+        assert levels == [("standard", 0), ("standard", 1), ("cold", 0)]
+
+    # 4) Relocating the entire sibling directory tree must preserve relative overlay_base resolution!
+    import shutil
+    reloc_root = tmp_path / "relocated_tree"
+    reloc_root.mkdir()
+    shutil.move(str(tmp_path / "base"), str(reloc_root / "base"))
+    shutil.move(str(tmp_path / "mod"), str(reloc_root / "mod"))
+    moved_mod_root = reloc_root / "mod/detail"
+    with DetailReadOnlyRepository.open_current(moved_mod_root) as moved_repo:
+        assert moved_repo._serving_reads is not None and moved_repo._serving_reads.overlay is True
+        assert moved_repo._serving_reads_status["loaded"] is True
+        matched_moved, _ = moved_repo._serving_reads.equipment(
+            branches=[[NumericPredicate(field="weight", operator="eq", value=3.5)]],
+            manual=[],
+            entity_ids=frozenset({"er:weapon:2000000"}),
+            contexts=frozenset({"shared"}),
+        )
+        assert [(r["affinity"], r["upgrade_level"]) for r in matched_moved["er:weapon:2000000"]] == [
+            ("standard", 0),
+            ("standard", 1),
+            ("cold", 0),
+        ]
+
+    # 5) Tampering rules or baseline file triggers explicit fallback_reason instead of silent mismatch
+    moved_srv = moved_mod_root / srv_path.relative_to(mod_det_root)
+    with closing(sqlite3.connect(moved_srv)) as sdb, sdb:
+        meta = json.loads(sdb.execute("SELECT payload FROM metadata").fetchone()[0])
+        meta["rules"] = "0" * 64
+        sdb.execute("UPDATE metadata SET payload = ?", (json.dumps(meta),))
+    with DetailReadOnlyRepository.open_current(moved_mod_root) as bad_rules_repo:
+        assert bad_rules_repo._serving_reads is None
+        assert bad_rules_repo._serving_reads_status["loaded"] is False
+        assert bad_rules_repo._serving_reads_status["fallback_reason"] == "rules_mismatch"
 
 
 def test_overlay_concurrent_threads_no_deadlock(tmp_path: Path) -> None:

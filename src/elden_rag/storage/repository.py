@@ -132,6 +132,8 @@ class ReadOnlyRepository:
         self._conn_lock = threading.Lock()
         self._extra_connections: list[sqlite3.Connection] = []
         self._closed = False
+        self._serving_reads = None
+        self._serving_reads_status: dict[str, Any] | None = None
         uri = f"file:{quote(self.database_path.as_posix(), safe='/:%') }?mode=ro"
         self._db_uri = uri
         try:
@@ -167,7 +169,9 @@ class ReadOnlyRepository:
             self._connection.execute("PRAGMA foreign_keys = ON")
             self._validate_database()
             from elden_rag.storage.serving_reads import ServingReads
-            self._serving_reads = ServingReads.open(self, mount_context=active_mount_ctx)
+            self._serving_reads, self._serving_reads_status = ServingReads.open_with_status(
+                self, mount_context=active_mount_ctx
+            )
         except RepositoryVersionError:
             self.close()
             raise

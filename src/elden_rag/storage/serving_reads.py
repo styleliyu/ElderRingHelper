@@ -1,6 +1,7 @@
 """Rebuildable, source-bound read projections prepared outside serving requests."""
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import json
 import logging
@@ -148,7 +149,7 @@ def prepare_overlay(
     base_resolved = base_serving_path.resolve()
     base_sha = sha256_file(base_resolved)
     try:
-        rel_base = base_resolved.relative_to(target.parent).as_posix()
+        rel_base = Path(os.path.relpath(base_resolved, target.parent)).as_posix()
     except ValueError:
         rel_base = str(base_resolved)
 
@@ -165,7 +166,7 @@ def prepare_overlay(
             base_uri = 'file:' + quote(base_resolved.as_posix(), safe='/:%') + '?mode=ro'
             base_rows_by_ent: dict[str, dict[tuple[str, Any, Any], tuple[int, dict[str, Any], tuple[Any, ...]]]] = {}
             base_ordinals_by_ent: dict[str, list[tuple[str, int]]] = {}
-            with sqlite3.connect(base_uri, uri=True) as bdb:
+            with closing(sqlite3.connect(base_uri, uri=True)) as bdb:
                 num_cols = ','.join(_COLUMNS.values())
                 for brow in bdb.execute(f'SELECT entity_id, context, ordinal, payload, {num_cols} FROM equipment'):
                     eid_b, ctx_b, ord_b, p_blob = str(brow[0]), str(brow[1]), int(brow[2]), brow[3]
@@ -216,9 +217,17 @@ def prepare_overlay(
                         local_ordinal += 1
                     continue
 
-                matched_base_ords: set[tuple[str, int]] = set()
-                reused_any = False
-                local_any = False
+                # Check whether every reused/overridden row preserves strict per-context
+                # monotonic order against base ordinals; otherwise emit entity locally
+                # so ORDER BY (context, ordinal) always matches detail_records exactly.
+                per_ctx_max_base: dict[str, int] = {}
+                for ctx_b, ord_b in base_ordinals_by_ent.get(eid_m, ()):
+                    if ctx_b not in per_ctx_max_base or ord_b > per_ctx_max_base[ctx_b]:
+                        per_ctx_max_base[ctx_b] = ord_b
+
+                planned: list[tuple[str, int, bool, dict[str, Any], tuple[Any, ...]]] = []
+                last_ord_by_ctx: dict[str, int] = {}
+                order_preserved = True
                 for ctx_m, value in mod_entries:
                     numbers = []
                     for field in _FIELDS:
@@ -230,21 +239,52 @@ def prepare_overlay(
                                'weight', 'requirements', 'fp_cost', 'stamina_cost', 'status_buildup')}
                     nums_tuple = tuple(numbers)
                     b_hit = base_map.get((ctx_m, payload.get('affinity'), payload.get('upgrade_level')))
-                    if b_hit is not None and b_hit[1] == payload and b_hit[2] == nums_tuple:
-                        matched_base_ords.add((ctx_m, b_hit[0]))
-                        reused_any = True
+                    prev_ord = last_ord_by_ctx.get(ctx_m, -1)
+                    if b_hit is not None:
+                        assigned_ord = b_hit[0]
+                        if assigned_ord <= prev_ord:
+                            order_preserved = False
+                            break
+                        reused_row = (b_hit[1] == payload and b_hit[2] == nums_tuple)
+                        planned.append((ctx_m, assigned_ord, reused_row, payload, nums_tuple))
+                        last_ord_by_ctx[ctx_m] = assigned_ord
                     else:
-                        local_any = True
+                        assigned_ord = max(prev_ord, per_ctx_max_base.get(ctx_m, -1), local_ordinal - 1) + 1
+                        local_ordinal = max(local_ordinal, assigned_ord + 1)
+                        planned.append((ctx_m, assigned_ord, False, payload, nums_tuple))
+                        last_ord_by_ctx[ctx_m] = assigned_ord
+
+                if not order_preserved or not any(item[2] for item in planned):
+                    local_only_entities.add(eid_m)
+                    for ctx_m, value in mod_entries:
+                        numbers = []
+                        for field in _FIELDS:
+                            number = value
+                            for key in field.split('.'):
+                                number = number.get(key) if isinstance(number, dict) else None
+                            numbers.append(number if type(number) in (int, float) and math.isfinite(number) else None)
+                        payload = {key: value.get(key) for key in ('affinity', 'upgrade_level',
+                                   'weight', 'requirements', 'fp_cost', 'stamina_cost', 'status_buildup')}
                         db.execute('INSERT INTO ov_equipment_local VALUES(' + ','.join('?' for _ in range(4 + len(numbers))) + ')',
                                    (eid_m, ctx_m, local_ordinal, _pack(payload), *numbers))
                         local_ordinal += 1
+                    continue
 
-                if reused_any:
-                    base_reused_entities.add(eid_m)
-                    for ctx_b, ord_b in base_ordinals_by_ent.get(eid_m, ()):
-                        if (ctx_b, ord_b) not in matched_base_ords:
-                            excluded_ordinals.append((eid_m, ctx_b, ord_b))
-                if local_any or not reused_any:
+                matched_base_ords: set[tuple[str, int]] = set()
+                local_any = False
+                for ctx_m, assigned_ord, reused_row, payload, nums_tuple in planned:
+                    if reused_row:
+                        matched_base_ords.add((ctx_m, assigned_ord))
+                    else:
+                        local_any = True
+                        db.execute('INSERT INTO ov_equipment_local VALUES(' + ','.join('?' for _ in range(4 + len(nums_tuple))) + ')',
+                                   (eid_m, ctx_m, assigned_ord, _pack(payload), *nums_tuple))
+
+                base_reused_entities.add(eid_m)
+                for ctx_b, ord_b in base_ordinals_by_ent.get(eid_m, ()):
+                    if (ctx_b, ord_b) not in matched_base_ords:
+                        excluded_ordinals.append((eid_m, ctx_b, ord_b))
+                if local_any:
                     local_only_entities.add(eid_m)
 
             db.executemany('INSERT OR IGNORE INTO ov_base_equipment_entities VALUES(?)', [(e,) for e in sorted(base_reused_entities)])
@@ -399,10 +439,30 @@ class ServingReads:
                 pass
 
     @classmethod
-    def open(cls, repository: Any, *, mount_context: Any | None = None) -> ServingReads | None:
+    def open_with_status(
+        cls, repository: Any, *, mount_context: Any | None = None
+    ) -> tuple[ServingReads | None, dict[str, Any]]:
         path = repository.database_path.with_name('serving-reads.sqlite3')
-        if not path.is_file():
-            return None
+        expected_base = _binding(repository)
+        status: dict[str, Any] = {
+            'exists': path.is_file(),
+            'expected_rules': expected_base['rules'],
+            'actual_rules': None,
+            'expected_build_id': expected_base['build_id'],
+            'actual_build_id': None,
+            'expected_database_sha256': expected_base['database_sha256'],
+            'actual_database_sha256': None,
+            'kind': None,
+            'overlay': False,
+            'overlay_base_path': None,
+            'overlay_base_expected_sha256': None,
+            'overlay_base_actual_sha256': None,
+            'loaded': False,
+            'fallback_reason': None,
+        }
+        if not status['exists']:
+            status['fallback_reason'] = 'file_missing'
+            return None, status
         db = None
         try:
             uri = 'file:' + quote(path.as_posix(), safe='/:%') + '?mode=ro'
@@ -410,33 +470,48 @@ class ServingReads:
             db.row_factory = sqlite3.Row
             metadata = json.loads(db.execute('SELECT payload FROM metadata').fetchone()[0])
             if not isinstance(metadata, dict):
+                status['fallback_reason'] = 'invalid_metadata'
                 raise ValueError('invalid serving read projection metadata')
             is_overlay = bool(metadata.get('overlay'))
-            expected = _binding(repository)
-            if is_overlay:
-                expected = {**expected, 'version': 2}
+            status['overlay'] = is_overlay
+            status['kind'] = metadata.get('kind')
+            status['actual_rules'] = metadata.get('rules')
+            status['actual_build_id'] = metadata.get('build_id')
+            status['actual_database_sha256'] = metadata.get('database_sha256')
+            expected = {**expected_base, 'version': 2} if is_overlay else expected_base
             actual = {key: metadata.get(key) for key in expected}
             if actual != expected and not any(actual == {**expected, 'rules': rules} for rules in _COMPATIBLE_V1_RULES):
                 db.close()
+                db = None
+                non_rules_match = {k: v for k, v in actual.items() if k != 'rules'} == {
+                    k: v for k, v in expected.items() if k != 'rules'
+                }
+                status['fallback_reason'] = 'rules_mismatch' if non_rules_match else 'binding_mismatch'
                 logging.getLogger(__name__).info('Serving read projection binding changed; using source repository')
-                return None
+                return None, status
             kind = metadata['kind']
             if is_overlay:
                 from elden_rag.storage.overlay import resolve_base_path, sha256_file
                 ov_base = metadata.get('overlay_base') or {}
                 raw_bp = ov_base.get('path')
                 exp_sha = ov_base.get('sha256')
+                status['overlay_base_path'] = raw_bp if isinstance(raw_bp, str) else None
+                status['overlay_base_expected_sha256'] = exp_sha if isinstance(exp_sha, str) else None
                 if not isinstance(raw_bp, str) or not isinstance(exp_sha, str):
+                    status['fallback_reason'] = 'overlay_base_incomplete'
                     raise ValueError('incomplete overlay serving_reads base binding')
                 bp = resolve_base_path(raw_bp, path.parent)
                 if not bp.is_file():
+                    status['fallback_reason'] = 'overlay_base_missing'
                     raise ValueError('overlay serving_reads base file missing')
                 actual_bp_sha = (
                     mount_context.verified_file_sha256(bp)
                     if mount_context is not None
                     else sha256_file(bp)
                 )
+                status['overlay_base_actual_sha256'] = actual_bp_sha
                 if actual_bp_sha != exp_sha:
+                    status['fallback_reason'] = 'overlay_base_sha256_mismatch'
                     raise ValueError('overlay serving_reads base file sha256 mismatch')
                 base_uri = 'file:' + quote(bp.as_posix(), safe='/:%') + '?mode=ro'
                 db.execute('ATTACH DATABASE ? AS base', (base_uri,))
@@ -483,21 +558,26 @@ class ServingReads:
                     except sqlite3.OperationalError:
                         logging.getLogger(__name__).debug('SQLite memory mapping unavailable')
                 db.execute('PRAGMA query_only=ON')
-                return cls(
-                    db,
-                    kind,
-                    overlay=True,
-                    build_id=repository.build_id,
-                    has_inherited_chunks=has_inherited_chunks,
-                    uri=uri,
-                    base_uri=base_uri,
-                    views_sql=views_sql,
+                status['loaded'] = True
+                return (
+                    cls(
+                        db,
+                        kind,
+                        overlay=True,
+                        build_id=repository.build_id,
+                        has_inherited_chunks=has_inherited_chunks,
+                        uri=uri,
+                        base_uri=base_uri,
+                        views_sql=views_sql,
+                    ),
+                    status,
                 )
 
             db.execute('PRAGMA query_only=ON')
             required = {'equipment','equipment_entities'} if kind=='detail' else {'chunks','chunk_payloads','evidence_selection','fts_links'} if kind=='rag' else set()
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
             if not required or not required <= tables:
+                status['fallback_reason'] = 'incomplete_tables'
                 raise ValueError('incomplete serving read projection')
             if kind == 'rag':
                 # SQLite falls back to ordinary reads for unmapped pages.
@@ -505,12 +585,20 @@ class ServingReads:
                     db.execute('PRAGMA mmap_size=134217728').fetchone()
                 except sqlite3.OperationalError:
                     logging.getLogger(__name__).debug('SQLite memory mapping unavailable')
-            return cls(db,kind)
+            status['loaded'] = True
+            return cls(db, kind), status
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
             if db is not None:
                 db.close()
+            if status['fallback_reason'] is None:
+                status['fallback_reason'] = 'open_error'
             logging.getLogger(__name__).warning('Serving read projection is unavailable; using source repository')
-            return None
+            return None, status
+
+    @classmethod
+    def open(cls, repository: Any, *, mount_context: Any | None = None) -> ServingReads | None:
+        projection, _ = cls.open_with_status(repository, mount_context=mount_context)
+        return projection
 
     def _overlay_unpack_inherited(self, base_payload: bytes, row: sqlite3.Row) -> dict[str, Any]:
         value = json.loads(zlib.decompress(base_payload))
@@ -835,9 +923,10 @@ class ServingReads:
         condition = base + (' AND ('+' OR '.join(c[0] for c in alternatives)+')' if alternatives else '')
         args = [*base_args,*(x for _,values in alternatives for x in values),json.dumps(sorted(entity_ids)),json.dumps(sorted(contexts))]
         scope = condition+' AND entity_id IN (SELECT value FROM json_each(?)) AND context IN (SELECT value FROM json_each(?))'
-        equipment_ids = frozenset(r[0] for r in self.db.execute('SELECT entity_id FROM equipment_entities'))
+        conn = self._conn()
+        equipment_ids = frozenset(r[0] for r in conn.execute('SELECT entity_id FROM equipment_entities'))
         if not include_configurations:
-            return {r[0]:() for r in self.db.execute('SELECT DISTINCT entity_id FROM equipment WHERE '+scope+' ORDER BY entity_id',args)},equipment_ids
+            return {r[0]:() for r in conn.execute('SELECT DISTINCT entity_id FROM equipment WHERE '+scope+' ORDER BY entity_id',args)},equipment_ids
         matches = {}
         # Select at most the existing eight rows per entity before loading BLOBs.
         sql = ('WITH eligible AS (SELECT entity_id,context,ordinal,ROW_NUMBER() OVER '
@@ -845,7 +934,7 @@ class ServingReads:
                'SELECT e.entity_id,e.context,e.payload FROM eligible x JOIN equipment e ON '
                'e.entity_id=x.entity_id AND e.context=x.context AND e.ordinal=x.ordinal '
                'WHERE x.n<=8 ORDER BY e.entity_id,e.context,e.ordinal')
-        for row in self.db.execute(sql,args):
+        for row in conn.execute(sql,args):
             value = json.loads(zlib.decompress(row[2]))
             hits = [i for i,branch in enumerate(branches) if all(p.matches(value) for p in branch)]
             matches.setdefault(row[0],[]).append({'context':row[1],'affinity':value['affinity'],

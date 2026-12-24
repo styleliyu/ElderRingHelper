@@ -756,6 +756,16 @@ def _sql_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def relative_base_path(target_path: Path, anchor_dir: Path) -> str:
+    """Serialize a sibling/parent base path as POSIX relative path when on the same drive."""
+    resolved_target = target_path.resolve()
+    resolved_anchor = anchor_dir.resolve()
+    try:
+        return Path(os.path.relpath(resolved_target, resolved_anchor)).as_posix()
+    except ValueError:
+        return str(resolved_target)
+
+
 def resolve_base_path(raw_path: str, manifest_root: Path) -> Path:
     """Map an explicitly selected Windows artifact tree for offline container checks."""
     source = os.environ.get("ELDEN_RAG_BENCHMARK_WINDOWS_ARTIFACTS")
@@ -2132,10 +2142,7 @@ def build_overlay_runtime_db(
         }
 
     # Compute deterministic build_id from semantic payload
-    try:
-        rel_base_db = base_db_resolved.relative_to(output_root).as_posix()
-    except ValueError:
-        rel_base_db = str(base_db_resolved)
+    rel_base_db = relative_base_path(base_db_resolved, output_root)
 
     fmt_version = int(spec.get("overlay_format_version") or OVERLAY_FORMAT_VERSION)
     if fmt_version not in SUPPORTED_OVERLAY_FORMAT_VERSIONS:
@@ -2151,11 +2158,7 @@ def build_overlay_runtime_db(
         "mode": mode,
     }
     if baseline_manifest_path is not None and baseline_manifest_sha256 is not None:
-        bm_resolved = baseline_manifest_path.resolve()
-        try:
-            rel_bm = bm_resolved.relative_to(output_root).as_posix()
-        except ValueError:
-            rel_bm = str(bm_resolved)
+        rel_bm = relative_base_path(baseline_manifest_path, output_root)
         overlay_base_meta["baseline_manifest_path"] = rel_bm
         overlay_base_meta["baseline_manifest_sha256"] = baseline_manifest_sha256
 
@@ -3247,10 +3250,7 @@ def build_overlay_standard_db(
         raise FileExistsError(f"overlay standard store already exists: {output_path}")
     base_resolved = base_standard_path.resolve()
     base_sha = sha256_file(base_resolved)
-    try:
-        rel_base = base_resolved.relative_to(output_path.parent).as_posix()
-    except ValueError:
-        rel_base = str(base_resolved)
+    rel_base = relative_base_path(base_resolved, output_path.parent)
 
     staging_db.row_factory = sqlite3.Row
     with closing(sqlite3.connect(output_path)) as db, db:
