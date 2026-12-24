@@ -15,6 +15,17 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import quote
 
+from elden_rag.storage.relation_reads import (
+    build_remembrance_reward_index,
+    chunks_for_entity_fast,
+    creatures_for_drop_fast,
+    drops_for_creature_fast,
+    entities_for_chunk_fast,
+    same_named_entity_ids_fast,
+    skills_for_weapon_fast,
+    weapons_for_skill_fast,
+)
+
 
 class RepositoryVersionError(RuntimeError):
     """Raised when a database and its selected manifest do not agree."""
@@ -352,10 +363,28 @@ class ReadOnlyRepository:
         value = self._one("entities", "entity_id = ?", (entity_id,))
         return self._redact_entity(value)
 
-    def remembrance_rewards(self, entity_id: str) -> tuple[dict[str, Any], ...]:
+    def remembrance_rewards(
+        self, entity_id: str, *, use_legacy_sql: bool = False
+    ) -> tuple[dict[str, Any], ...]:
         """Reverse only explicit exchange-material references in this dataset."""
         if self.public_only:
             return ()
+        if use_legacy_sql:
+            return self._remembrance_rewards_legacy(entity_id)
+        index = getattr(self, "_remembrance_reward_index", None)
+        if index is None:
+            lock = getattr(self, "_remembrance_reward_lock", None)
+            if lock is None:
+                lock = threading.Lock()
+                self._remembrance_reward_lock = lock
+            with lock:
+                index = getattr(self, "_remembrance_reward_index", None)
+                if index is None:
+                    index = build_remembrance_reward_index(self)
+                    self._remembrance_reward_index = index
+        return index.get(str(entity_id), ())
+
+    def _remembrance_rewards_legacy(self, entity_id: str) -> tuple[dict[str, Any], ...]:
         rows = self._connection.execute(
             "SELECT DISTINCT a.* FROM acquisitions a, json_each(a.requirements_json) r "
             "WHERE a.build_id=? AND a.acquisition_type='remembrance_exchange' "
@@ -1478,9 +1507,13 @@ class ReadOnlyRepository:
             )
             yield value
 
-    def skills_for_weapon(self, entity_id: str) -> tuple[dict[str, Any], ...]:
+    def skills_for_weapon(
+        self, entity_id: str, *, use_legacy_sql: bool = False
+    ) -> tuple[dict[str, Any], ...]:
         """Return canonical skills bound to one weapon or shield."""
 
+        if not use_legacy_sql:
+            return skills_for_weapon_fast(self, entity_id)
         if not self._table_exists("weapon_skill_relations"):
             return ()
         modern = self._column_exists("weapon_skill_relations", "slot_role")
@@ -1504,9 +1537,13 @@ class ReadOnlyRepository:
         ).fetchall()
         return tuple(self._decode_skill_relation_row(row) for row in rows)
 
-    def weapons_for_skill(self, entity_id: str) -> tuple[dict[str, Any], ...]:
+    def weapons_for_skill(
+        self, entity_id: str, *, use_legacy_sql: bool = False
+    ) -> tuple[dict[str, Any], ...]:
         """Return canonical weapon identities bound to one skill."""
 
+        if not use_legacy_sql:
+            return weapons_for_skill_fast(self, entity_id)
         if not self._table_exists("weapon_skill_relations"):
             return ()
         active_filter = (
@@ -1554,11 +1591,13 @@ class ReadOnlyRepository:
         return tuple(self._decode_row("skill_reference_values", row) for row in rows)
 
     def drops_for_creature(
-        self, creature_entity_id: str, *, limit: int = 100
+        self, creature_entity_id: str, *, limit: int = 100, use_legacy_sql: bool = False
     ) -> tuple[dict[str, Any], ...]:
         """Return item identities linked to one creature; probabilities are absent."""
 
         self._validate_limit(limit)
+        if not use_legacy_sql:
+            return drops_for_creature_fast(self, creature_entity_id, limit=limit)
         if not self._table_exists("creature_drop_relations"):
             return ()
         rows = self._connection.execute(
@@ -1578,11 +1617,13 @@ class ReadOnlyRepository:
         return tuple(self._decode_drop_relation_row(row) for row in rows)
 
     def creatures_for_drop(
-        self, item_entity_id: str, *, limit: int = 100
+        self, item_entity_id: str, *, limit: int = 100, use_legacy_sql: bool = False
     ) -> tuple[dict[str, Any], ...]:
         """Return creature identities linked to one item; probabilities are absent."""
 
         self._validate_limit(limit)
+        if not use_legacy_sql:
+            return creatures_for_drop_fast(self, item_entity_id, limit=limit)
         if not self._table_exists("creature_drop_relations"):
             return ()
         rows = self._connection.execute(
@@ -2000,8 +2041,12 @@ class ReadOnlyRepository:
             parameters.append(int(content_scope == "dlc"))
         return ("AND " + " AND ".join(clauses) if clauses else "", tuple(parameters))
 
-    def chunks_for_entity(self, entity_id: str, *, limit: int = 100) -> tuple[dict[str, Any], ...]:
+    def chunks_for_entity(
+        self, entity_id: str, *, limit: int = 100, use_legacy_sql: bool = False
+    ) -> tuple[dict[str, Any], ...]:
         self._validate_limit(limit)
+        if not use_legacy_sql:
+            return chunks_for_entity_fast(self, entity_id, limit=limit)
         rows = self._connection.execute(
             """
             SELECT c.*
@@ -2041,11 +2086,13 @@ class ReadOnlyRepository:
         return tuple(self._decode_row("chunks", row) for row in rows)
 
     def entities_for_chunk(
-        self, chunk_id: str, *, limit: int = 12
+        self, chunk_id: str, *, limit: int = 12, use_legacy_sql: bool = False
     ) -> tuple[dict[str, Any], ...]:
         """Return stable entity identities linked to one evidence chunk."""
 
         self._validate_limit(limit)
+        if not use_legacy_sql:
+            return entities_for_chunk_fast(self, chunk_id, limit=limit)
         rows = self._connection.execute(
             """
             SELECT e.*
@@ -2548,7 +2595,11 @@ class ReadOnlyRepository:
             raise ValueError("batch ID count must not exceed 10000")
         return result
 
-    def same_named_entity_ids(self, entity_id: str) -> tuple[str, ...]:
+    def same_named_entity_ids(
+        self, entity_id: str, *, use_legacy_sql: bool = False
+    ) -> tuple[str, ...]:
+        if not use_legacy_sql:
+            return same_named_entity_ids_fast(self, entity_id)
         entity = self.get_entity(entity_id)
         if self.public_only or not entity or entity.get("entity_type") not in {"weapon", "shield"}:
             return ()
