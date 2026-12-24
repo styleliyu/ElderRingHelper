@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 import json
+import logging
 import re
 import unicodedata
 from typing import Any, ClassVar
@@ -29,6 +30,8 @@ from elden_rag.application.location_disambiguation import (
     load_repository_geography_map,
 )
 from elden_rag.domain.text_sources import native_text_prefix
+
+logger = logging.getLogger(__name__)
 
 from elden_rag.domain.entry_detail import (
     BiographyExcerpt,
@@ -289,8 +292,17 @@ class EntryDetailService:
             entities = list(iter_entities())
             geo_map = load_repository_geography_map(repository)
             self._location_disambiguation_cache = build_location_disambiguation(entities, geo_map)
-        except Exception:
-            self._location_disambiguation_cache = ({}, {})
+        except Exception as exc:
+            # Never poison the process-wide cache on transient read failures;
+            # emit structured, text-free diagnostics and allow subsequent recovery.
+            logger.warning(
+                "entry_detail stage=location_disambiguation failed "
+                "dataset=%s build=%s error_type=%s",
+                self.serving_dataset_id or "default",
+                self.build_id or "unknown",
+                type(exc).__name__,
+            )
+            return ({}, {})
         return self._location_disambiguation_cache
 
     @property

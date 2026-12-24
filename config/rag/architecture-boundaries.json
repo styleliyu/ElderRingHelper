@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "description": "Package-level dependency boundaries for src/elden_rag/. Domain must remain I/O-free with zero cross-layer imports. Existing reverse/cross-layer imports are explicitly registered below with their rationale and removal conditions; new unregistered cross-layer imports fail CI.",
+  "layers": [
+    "domain",
+    "ingest",
+    "storage",
+    "retrieval",
+    "application",
+    "answering",
+    "evaluation",
+    "interfaces"
+  ],
+  "allowed_dependencies": {
+    "domain": [],
+    "ingest": ["domain"],
+    "storage": ["domain"],
+    "retrieval": ["domain"],
+    "application": ["domain", "storage", "retrieval"],
+    "answering": ["domain", "storage", "retrieval", "application"],
+    "evaluation": ["domain", "ingest", "storage", "retrieval", "application", "answering", "interfaces"],
+    "interfaces": ["domain", "storage", "retrieval", "application", "answering", "evaluation"]
+  },
+  "registered_legacy_exceptions": {
+    "application->answering": {
+      "rationale": "AnswerRuntime coordinates session-scoped answer providers and services.",
+      "removal_condition": "Extract runtime provider wiring into answering/ or interfaces/ composition root.",
+      "edges": [
+        "application/answer_runtime.py -> elden_rag.answering",
+        "application/answer_runtime.py -> elden_rag.answering.answer_service",
+        "application/answer_runtime.py -> elden_rag.answering.providers.base"
+      ]
+    },
+    "ingest->application": {
+      "rationale": "Offline dataset builders invoke serving projection builders during release packaging.",
+      "removal_condition": "Move offline release orchestration to a dedicated build pipeline module above ingest/storage/application.",
+      "edges": [
+        "ingest/overlay_builder.py -> elden_rag.application.catalog",
+        "ingest/tht_projection.py -> elden_rag.application.serving_projection",
+        "ingest/vanilla_baseline.py -> elden_rag.application.serving_projection"
+      ]
+    },
+    "ingest->evaluation": {
+      "rationale": "Offline baseline/overlay builders reuse path/digest helpers from evaluation.baseline.inputs and player_coverage.",
+      "removal_condition": "Extract pure path/digest helpers into domain or shared build utilities.",
+      "edges": [
+        "ingest/overlay_builder.py -> elden_rag.evaluation.baseline.inputs",
+        "ingest/overlay_builder.py -> elden_rag.evaluation.player_coverage",
+        "ingest/tht_projection.py -> elden_rag.evaluation.baseline.inputs",
+        "ingest/vanilla_baseline.py -> elden_rag.evaluation.baseline.inputs"
+      ]
+    },
+    "ingest->retrieval": {
+      "rationale": "Overlay/projection builders pre-build embedding vectors, fuzzy indexes, and structured search caches.",
+      "removal_condition": "Move derived-index build orchestration out of ingest into a top-level build coordinator.",
+      "edges": [
+        "ingest/overlay_builder.py -> elden_rag.retrieval.embedding",
+        "ingest/overlay_builder.py -> elden_rag.retrieval.fuzzy",
+        "ingest/overlay_builder.py -> elden_rag.retrieval.structured",
+        "ingest/tht_projection.py -> elden_rag.retrieval.embedding"
+      ]
+    },
+    "ingest->storage": {
+      "rationale": "Dataset importers and overlay builders directly construct SQLite/overlay/vector artifacts.",
+      "removal_condition": "Invert build orchestration so builders accept storage writers via a pipeline coordinator.",
+      "edges": [
+        "ingest/convergence.py -> elden_rag.storage",
+        "ingest/convergence.py -> elden_rag.storage.detail_builder",
+        "ingest/convergence.py -> elden_rag.storage.sqlite_builder",
+        "ingest/overlay_builder.py -> elden_rag.storage",
+        "ingest/overlay_builder.py -> elden_rag.storage.overlay",
+        "ingest/overlay_builder.py -> elden_rag.storage.serving_reads",
+        "ingest/overlay_builder.py -> elden_rag.storage.vector_store",
+        "ingest/tht_projection.py -> elden_rag.storage",
+        "ingest/tht_projection.py -> elden_rag.storage.vector_store",
+        "ingest/vanilla_baseline.py -> elden_rag.storage",
+        "ingest/vanilla_baseline.py -> elden_rag.storage.overlay",
+        "ingest/vanilla_baseline.py -> elden_rag.storage.serving_reads"
+      ]
+    },
+    "retrieval->evaluation": {
+      "rationale": "Legacy retrieval benchmark helper imports evaluation metric functions.",
+      "removal_condition": "Move retrieval/benchmark.py into evaluation/ once callers are migrated.",
+      "edges": [
+        "retrieval/benchmark.py -> elden_rag.evaluation.metrics"
+      ]
+    },
+    "retrieval->storage": {
+      "rationale": "Retrievers read directly from ReadOnlyRepository, VectorStore, and overlay metadata.",
+      "removal_condition": "Define small read-only repository Protocols in domain/ or retrieval/ and inject implementations from application/.",
+      "edges": [
+        "retrieval/benchmark.py -> elden_rag.storage.repository",
+        "retrieval/bm25.py -> elden_rag.storage.fts_builder",
+        "retrieval/bm25.py -> elden_rag.storage.repository",
+        "retrieval/exact.py -> elden_rag.storage.repository",
+        "retrieval/fuzzy.py -> elden_rag.storage.overlay",
+        "retrieval/fuzzy.py -> elden_rag.storage.repository",
+        "retrieval/fuzzy_benchmark.py -> elden_rag.storage.repository",
+        "retrieval/structured.py -> elden_rag.storage.overlay",
+        "retrieval/structured.py -> elden_rag.storage.repository",
+        "retrieval/vector.py -> elden_rag.storage.vector_store"
+      ]
+    },
+    "storage->evaluation": {
+      "rationale": "Legacy FTS benchmark module inside storage imports evaluation metrics.",
+      "removal_condition": "Move storage/fts_benchmark.py into evaluation/ once CLI wiring is updated.",
+      "edges": [
+        "storage/fts_benchmark.py -> elden_rag.evaluation.metrics"
+      ]
+    },
+    "storage->ingest": {
+      "rationale": "SQLite and detail builders invoke ingest extractors directly during single-pass builds.",
+      "removal_condition": "Pass normalized ingest records into storage builders from a build orchestrator.",
+      "edges": [
+        "storage/detail_builder.py -> elden_rag.ingest.character_reviews",
+        "storage/detail_builder.py -> elden_rag.ingest.detail_mechanics",
+        "storage/detail_builder.py -> elden_rag.ingest.enemies",
+        "storage/detail_builder.py -> elden_rag.ingest.entry_enrichment",
+        "storage/detail_builder.py -> elden_rag.ingest.original_dialogue",
+        "storage/detail_builder.py -> elden_rag.ingest.quest_detail",
+        "storage/detail_builder.py -> elden_rag.ingest.recipes",
+        "storage/detail_builder.py -> elden_rag.ingest.structured_data",
+        "storage/sqlite_builder.py -> elden_rag.ingest",
+        "storage/sqlite_builder.py -> elden_rag.ingest.entity_linking",
+        "storage/sqlite_builder.py -> elden_rag.ingest.relation_candidates"
+      ]
+    },
+    "storage->retrieval": {
+      "rationale": "SQLite/FTS/serving-reads/vector builders share tokenization, numeric field labels, and embedding protocols.",
+      "removal_condition": "Move pure tokenization/field-label/protocol types into domain/ so storage and retrieval both depend downward on domain.",
+      "edges": [
+        "storage/detail_builder.py -> elden_rag.retrieval.tokenization",
+        "storage/detail_repository.py -> elden_rag.retrieval.conditions",
+        "storage/fts_benchmark.py -> elden_rag.retrieval.tokenization",
+        "storage/fts_builder.py -> elden_rag.retrieval.tokenization",
+        "storage/serving_reads.py -> elden_rag.retrieval.conditions",
+        "storage/serving_reads.py -> elden_rag.retrieval.evidence_hydrator",
+        "storage/serving_reads.py -> elden_rag.retrieval.tokenization",
+        "storage/sqlite_builder.py -> elden_rag.retrieval.tokenization",
+        "storage/vector_store.py -> elden_rag.retrieval.base",
+        "storage/vector_store.py -> elden_rag.retrieval.embedding"
+      ]
+    }
+  }
+}

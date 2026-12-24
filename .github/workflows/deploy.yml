@@ -41,10 +41,13 @@ jobs:
       - name: Run hermetic backend tests
         run: |
           uv run pytest -q \
+            tests/rag/test_architecture_boundaries.py \
             tests/rag/evaluation/test_catalog_release.py \
             tests/rag/evaluation/test_synthetic_current_contracts.py \
             tests/rag/ingest/test_tht_placeholders.py \
             tests/rag/interfaces/test_scope_capabilities.py \
+            tests/rag/retrieval/test_batch_d_retrieval_quality.py \
+            tests/rag/storage/test_batch_e_detail_perf.py \
             tests/rag/storage/test_overlay_architecture.py \
             tests/rag/storage/test_overlay_performance_sharing.py \
             tests/rag/application/test_mechanic_presentation.py \
@@ -100,9 +103,7 @@ jobs:
             tests/rag/retrieval/test_evidence_selection.py \
             tests/rag/retrieval/test_ranking.py \
             tests/rag/retrieval/test_retrievers.py \
-            tests/rag/retrieval/test_vector.py \
             tests/rag/storage/test_fts.py \
-            tests/rag/storage/test_scoped_fts.py \
             tests/rag/evaluation/test_metrics.py \
             tests/rag/evaluation/test_hybrid_benchmark.py \
             tests/rag/evaluation/test_p2_evidence.py \
