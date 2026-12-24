@@ -1,67 +1,62 @@
 # 系统架构与数据流
 
-更新于 2026-12-20。当前能力与缺口见[当前状态](../project/CURRENT-STATE.md)。原版／法魂共用网站外壳，各自加载独立资料与服务；已有原版和法魂的部分字段对照。多目标关系保存在离线标准库，旧页面仍展示单个对应。人物关系维持已有范围。
+更新于 2026-12-24。当前交付态与待办见[当前状态](../project/CURRENT-STATE.md)与[项目待办](../project/BACKLOG.md)。原版、法魂与重回巅峰标准模式共用 Web 与服务框架，各自绑定独立的检索、详情、目录、图片与反馈资源；重回巅峰通过共享只读原版基线与差异表实现增量叠加。
 
 ## 离线构建
 
-v0.3.0 新增[离线标准库](../plans/STANDARD-STORE.md)。旧双库按已锁定详情投影反向迁入。合成第三库从标准记录导出新投影。标准 SQLite、支线整理稿与核对结果留在本地，服务继续只使用运行投影。
+原始游戏文本、参数、机制声明与审核过的补充来源，经 `scripts/` 与 `ingest/` 标准化、占位过滤（`ingest/tht_placeholders.py`）、跨库差异比对、实体关联与校验后，构建以下运行期只读产物：
 
-原始游戏文本、参数和审核过的补充来源，经 `scripts/` 与 `ingest/` 标准化、实体关联、证据保留和校验后，构建运行期投影。
-
-- 检索 SQLite：实体、别名、结构化事实与 FTS5 文本索引。
-- 详情 SQLite：类型化机械数据、获取、地图、人物、支线、配方与关系；独立 schema v2，不原位覆盖检索库。
-- 可选向量 sidecar：按匹配构建与模型生成；和原文证据关联，不作为另一套独立事实源。
-- 启动投影：目录 `catalog.sqlite3` 与结构化检索 `structured-search.json` 按所选数据库、build、读取范围及代码规则绑定，准备方法见[运行手册](../guides/WEB.md#运行前准备目录与结构化检索索引)。有效时启动直接读取，缺失或无效时仍在启动阶段重建。
-- current manifest 指向已验证构建；继续开发或发布前必须检查索引、详情和模型资源的绑定。
+- **离线标准库（[STANDARD-STORE](../plans/STANDARD-STORE.md)）**：规范化实体、配置、机制、路线与跨库对应关系，留存本地供审计与导出。
+- **检索 SQLite（schema v1）**：实体、别名、结构化事实、获取与 FTS5 文本索引；重回巅峰以叠加视图（`storage/overlay.py`）共享原版基线。
+- **详情 SQLite（schema v2）**：类型化机械数值、获取、地图、人物、支线、配方、游戏机制与跨库参数差异投影。
+- **预计算派生索引**：
+  - `catalog.sqlite3`（完整目录分页与筛选）与 `structured-search.json`（结构化加速）；
+  - `fuzzy-index.bin/json`（名称纠错）；
+  - `serving-reads.sqlite3`（证据批量预读与装备数值条件过滤投影，采用 POSIX 便携相对基线路径）；
+  - 可选 `numpy_mmap` 向量 sidecar（共享 ONNX 编码器，按库隔离向量与查询缓存）。
+- **版本门禁**：三库目录总数、构建号与图片绑定由 [config/rag/catalog-release.json](../../config/rag/catalog-release.json) 驱动，并通过 `scripts/check_serving_tree.py --verify-relocation` 与 `scripts/smoke_catalog_release.py` 验收。
 
 ## 在线请求
 
 ```mermaid
 flowchart TD
-    U[Web / REST / CLI / MCP] --> I[interfaces 协议适配]
+    U[Web / REST / CLI / MCP] --> I[interfaces 协议适配与多库路由]
     I --> A[application 应用服务]
     A --> S[SearchService 查询规划与检索编排]
-    S --> F[手动范围与可靠自动条件]
-    F --> R[范围内精确 / 结构化 / BM25 / 可选向量]
-    R --> P[融合 / 去重 / 有限结果分批 / 证据投影]
+    S --> F[数据驱动 content_scope 与自动条件解析]
+    F --> R[精确 / 结构化 / BM25 / 可选向量]
+    R --> P[融合 / 拒识准入 / 去重折叠 / 证据投影]
     A --> C[CatalogService 范围解析 / 完整目录分页]
     C -->|带详细筛选的 HTTP 检索：允许实体集合| S
-    A --> D[词条详情 / 制作 / 关系邻域]
-    DB[(检索与详情只读投影)] --> R
+    A --> D[EntryDetailService 词条详情 / 机制 / 跨库 Diff / 关系]
+    DB[(只读投影与 relation_reads 高速批查)] --> R
     DB --> C
     DB --> D
     P --> E[Evidence Bundle 与预算]
-    E --> G[Provider 生成]
-    G --> V[引用审计 / 结构化降级]
+    E --> G[Provider 生成（公网默认关闭）]
 ```
 
-`KnowledgeFacade` 为主要 REST / CLI / MCP 用例统一请求和业务错误语义。完整目录等加法接口也有直接应用服务入口；并非所有请求都必须经过同一个搜索函数。HTTP 多数据集由 `interfaces/datasets.py` 显式注册独立应用及资源，网页通过数据集选择调用对应接口；这不表示所有 CLI/MCP 入口都已有相同切换控件。
+- **搜索与拒识**：`QueryPlanner` 区分字面名称、无锚点专名所有格、字面地名、口语效果描述、结构化数值条件与混合查询；不存在的名称与地名仅在存在可信拼写纠错时返回 `weak_results`，不将弱噪声放入正式结果。支持离线可选 `trace_sink` 阶段诊断（`retrieval/trace.py`），线上零额外开销且不留存用户输入。
+- **范围能力声明**：`domain/scope.py` 根据目录覆盖率生成 `content_scope` 能力并挂载至 `/v1/datasets` 与 `/v1/diagnostics`；各查询接口统一返回 `requested_scope`、`effective_scope`、`scope_adjusted` 及调整原因，并支持 `strict_scope=true` 返回 HTTP 422。
+- **详情高速读取**：`storage/relation_reads.py` 对武器战技、怪物掉落、文本块、追忆反查与同名装备采用索引引导两步批查与只读内存反查缓存，避免 SQLite 叠加视图全表物化，同时保留原 SQL 作为显式后备校验路径。
 
-首页只有一个表单：空关键词走完整目录分页；非空关键词带同一套范围进入检索。HTTP 层复用 `CatalogService` 的目录谓词先求出完整允许实体集合，再传入查询规划及各召回通道；范围不受目录当前页影响。CLI/MCP 原有类型与本体范围继续由共享服务执行，不能把 Web 的目录专用字段误写成所有协议已新增的参数。
+## 模块边界与门禁
 
-描述与可靠数值／排除条件共同执行，自动条件不改写手动范围；同一分支在同一配置及数值上下文核对。网页选择保留有限排序结果后按游标追加，结果与查询、条件、数据集及资料版本绑定，有容量和有效期上限。普通 CLI/MCP 分页仍按各自接口使用；目录与搜索复用词条行，详情保持独立于查询。
+- `domain`：无 I/O 纯领域模型与契约（**零跨层依赖，由 CI 强制门禁守护**）。
+- `ingest`：来源解析、占位清理、差异构建与标准库写入。
+- `storage`：SQLite / 叠加库 / 预计算读取投影 / 向量存储与高速只读关系查询。
+- `retrieval`：查询规划、分词、精确/纠错/结构化/BM25/向量召回、融合折叠与离线诊断。
+- `application`：搜索、目录、详情、随机词条、机制与差异展示编排及 `KnowledgeFacade`。
+- `answering`：证据包与生成问答审计（公网默认关闭）。
+- `interfaces`：FastAPI REST、多数据集挂载（`datasets.py`）、CLI 与只读 MCP。
+- `evaluation`：离线评测、合成契约与发布清单校验。
 
-- 搜索回答“哪些内容与输入相关”，受候选召回和排序约束。
-- 目录回答“当前数据集有哪些符合条件的条目”，使用独立 SQLite 投影，不受检索 Top-K 冒充全量。
-- 详情按稳定实体 ID 组合已存资料，不重新执行语义搜索。
-- 问答消费检索证据；Provider 不直接写回事实库。引用结构校验不代替语义支持评测和人工审核。
+跨层依赖边界登记在 [config/rag/architecture-boundaries.json](../../config/rag/architecture-boundaries.json)，由 `tests/rag/test_architecture_boundaries.py` 在本地与 CI 自动拦截任何未登记的新增反向依赖。
 
-当前 `local-full.toml` 开启 Hybrid，实际能否加载与资源及参数有关；不能将早期实验 `enabled=false` 写成当前系统必然只有 P1。Provider 启动配置仍默认关闭，已有临时会话入口。
-
-显式范围在有上限的候选预算前生效，最终投影仍复核；planner 推断的地点类型保留向量后置过滤保护。共享证据按关联结果实体筛选。单个数据集内的 FTS 使用该库统计与虚表匹配，没有按物品类别再建物理分库。
-
-## 模块边界
-
-`domain` 定义契约；`ingest` 处理来源；`storage` 构建和读取投影；`retrieval` 实现查询与召回；`application` 编排业务；`answering` 组织生成与审计；`interfaces` 适配协议；`evaluation` 进行离线评测与发布边界验证。
-
-前端 `web/src/` 按搜索/目录、词条详情、问答/设置和玩家进度划分。独立人物图与专用 API 已撤出 main，保留在 `codex/character-graph`；人物资料、词条关系组件和分类审核构建继续保留。
+前端 `web/src/` 按搜索/目录、词条详情、对比、收藏、反馈与设置划分；独立人物关系图保留在分支 `codex/character-graph`。
 
 ## 数据与写入边界
 
-- 产品仅支持 local-full，输入和索引路径显式提供；合成资产留在 tests/fixtures，不作为缺数据时的运行回退。public_only 资料边界和远程模型权限独立保留。
-- 反馈通过独立入口写私有 SQLite，审核不会自动改写知识库。
-- 玩家手动进度存浏览器，不回写游戏或事实库。
-- 原版与法魂分别绑定检索库、详情库、向量、图片和反馈目录；模型一致且通过绑定校验时可以复用编码器，资料及查询缓存仍分开。身份和来源不得跨集混用；跨集对应映射与差异对照尚未实现。
-- 本地数据、模型、密钥和生成报告不发布到仓库；发布和数据库切换需另行授权。
-
-历史架构、实验结果、行为对照和恢复位置见[历史档案](../archive/README.md)及对应专题。
+- 产品仅支持 `local-full`，输入、索引与图片路径均显式提供；`tests/fixtures/` 合成资产仅作测试，永不作为运行回退。
+- 反馈写入隔离的私有 SQLite；玩家收藏与进度仅存浏览器本地，不回写事实库。
+- 展示原版与重回巅峰叠加共享基线可能指向不同构建号，清理旧构建前须同时核对当前、回滚与叠加基线引用。

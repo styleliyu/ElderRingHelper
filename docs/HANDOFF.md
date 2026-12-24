@@ -1,9 +1,11 @@
-# ElderRingHelper 交接
+# ElderRingHelper 项目交接
 
-当前应用提交为 `1b86e56`。三库图鉴维护、构建标识、图片缺口和验收见[图鉴手册](guides/CATALOG.md)，线上验证与回退版本见[当前状态](project/CURRENT-STATE.md)。
+- **线上生产现行运行态**：应用提交 `1b86e56`（`player-v3`，三库目录 `3,961 / 5,772 / 4,332`，机制 `10 / 18 / 13`）。生产服务器与原本地发布目录均未变动。
+- **本地 `main` 最新已完成（待授权推送与生产切换）**：已完成 [v0.3.2 质量治理、检索与详情性能优化](releases/v0.3.2/EXECUTION.md)（批次 A–E + 架构收尾 + 目录与文档整理），隔离验证目录为本地忽略路径 `artifacts/rag/audit-7632ef3/release-E/`（`player-v4`，三库目录 `3,961 / 5,772 / 4,301`，8/8 `serving-reads.sqlite3` 实测装载与搬迁全绿）。
 
-1. 从[项目总指导](PROJECT.md)了解目录和服务分工。新增数据遵循[数据集契约](plans/DATASET-CONTRACT.md)，机制规划的未完成项见[原始规划](releases/v0.3.2/PLAN.md)。
-2. 本次使用独立私有发布和三库注册表。保留重回巅峰引用的原版历史基线、两份图片映射、图包与生产反馈目录。按[部署手册](deployment-linux.md)检查挂载和备份。
-3. 普通 main 推送会触发部署。代码与私有数据协同切换后，同步记录使用 `[skip ci]`，避免二次切换。应用容器和公网静态资源须分别验证。
+## 接手步骤
 
-[旧版三库发布记录](releases/v0.3.1/EXECUTION.md)保留初始接入和历史性能数据。其固定目录数量不再适用于当前三库。
+1. 从[项目总指导](PROJECT.md)和[系统架构](architecture/OVERVIEW.md)确认模块分工与跨层边界门禁（`config/rag/architecture-boundaries.json`）。
+2. 三库发布门槛与图片/构建号以 [config/rag/catalog-release.json](../config/rag/catalog-release.json) 与[图鉴手册](guides/CATALOG.md)为准；脚本清单见 [scripts/README.md](../scripts/README.md)。
+3. 下一轮开发优先级已调整：**优先推进 `v0.4.0 多模态库（图标与视觉检索）`**，详见[版本路线](ROADMAP.md)与[多模态库设计草案](plans/MULTIMODAL-DRAFT.md)；原审计批次 F 暂缓并登记于[项目待办](project/BACKLOG.md)。
+4. 普通 `main` 推送会触发 GitHub Actions 自动部署。待正式将 `player-v4` 切换上线时，须同步部署代码与配套 8 份 `serving-reads.sqlite3`（保留重回巅峰引用的原版历史基线、两份图片映射、图包与生产反馈目录），并按[部署手册](deployment-linux.md)分别核验容器与公网静态资源；纯文档同步提交使用 `[skip ci]`。

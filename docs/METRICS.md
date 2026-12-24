@@ -1,6 +1,6 @@
 # ElderRingHelper 检索指标
 
-当前三库见 [v0.3.1 发布清单](releases/v0.3.1/EXECUTION.md) 和[性能复验](releases/v0.3.1/PERFORMANCE-REVIEW.md)。以下为历史报告。
+当前三库治理验收见 [v0.3.2 交付记录](releases/v0.3.2/EXECUTION.md)；初次三库发布见 [v0.3.1 发布清单](archive/releases/v0.3.1/EXECUTION.md) 和[性能复验](archive/releases/v0.3.1/PERFORMANCE-REVIEW.md)。以下为早期双库历史报告。
 
 ## v0.2.11
 

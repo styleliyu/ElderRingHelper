@@ -1,0 +1,47 @@
+# `scripts/` 工具脚本目录说明
+
+本目录包含数据构建、三库验收、评测基准与部署恢复脚本。**请勿按修改时间批量删除脚本**；已结束早期阶段（P0 / P1 / P2.4 / P2.5 / P10 / v0.2.4–v0.2.5）且不再被当前代码、测试或 CI 引用的历史一次性脚本已统一归类至 `scripts/legacy/`。
+
+## 一、三库发布门禁与日常验收
+
+| 脚本 | 用途 |
+|---|---|
+| `check_serving_tree.py` | 独立子进程核验 8 份 `serving-reads.sqlite3`、7 类运行产物绑定与整体目录搬迁（`--verify-relocation`） |
+| `smoke_catalog_release.py` | 只读端到端三库冒烟（目录数、`content_scope` 能力与 422 严格模式、详情与 WebP 图片 200） |
+| `benchmark_serving_pair.py` | 双进程交替 HTTP A/B 性能与业务 JSON 逐字段等价校验 |
+| `audit_player_catalog_repair.py` | 玩家侧目录严格审计（schema v2，`--strict`、`--max-skipped`、空内容与错绑定校验） |
+| `check_tht_release.py` / `verify_tht_integration.py` / `verify_tht_special_checks.py` | 重回巅峰（THT）三库发布门槛、集成与专项校验（由 `config/rag/catalog-release.json` 驱动） |
+| `benchmark_tht_datasets.py` | 三库独立进程启动、首查、稳态与小并发基准 |
+| `audit_tht_input.py` / `audit_tht_overlay.py` | 重回巅峰原始输入与叠加表完整性审计 |
+
+## 二、数据构建、索引与图片准备
+
+| 脚本 | 用途 |
+|---|---|
+| `build_p0_knowledge.py` / `build_phase1_dataset.py` / `build_convergence_dataset.py` | 原版与法魂知识库构建入口 |
+| `import_tht_standard.py` / `build_tht_overlay.py` / `review_tht_diff.py` | 重回巅峰标准库导入、叠加层构建与差异复核 |
+| `build_player_repair_v2_candidates.py` / `rebind_detail_candidate.py` | 玩家图鉴修复候选构建与详情重绑 |
+| `build_serving_vectors.py` / `export_p23_onnx_embedding.py` | 精简共享编码器向量与 ONNX 模型导出 |
+| `prepare_serving_catalog.py` / `prepare_fuzzy_index.py` | 预建目录与纠错索引 |
+| `prepare_catalog_images.py` / `prepare_entry_images.py` / `prepare_tht_images.py` / `dedup_entry_images.py` / `extract_convergence_native_images.py` | 三库图包提取、绑定清单与硬链接去重 |
+| `audit_dataset_schema.py` / `audit_detail_compatibility.py` / `check_dataset_migration.py` / `verify_standard.py` / `describe_standard_store.py` | 离线标准库 Schema 与迁移兼容性检查 |
+
+## 三、部署、回滚与运维
+
+| 脚本 | 用途 |
+|---|---|
+| `deploy_source.py` / `deployment_state.py` / `prepare_source_release.py` | 线上源码层发布、容器运行态快照与恢复点保存 |
+| `verify_deployment_rollback.py` / `verify_linux_capacity.sh` | 隔离 Docker 回滚演练与 Linux 内存/容量检查 |
+| `backup_feedback.py` / `quest_release.py` / `workspace_fingerprint.py` | 私有反馈备份、支线激活与工作区指纹 |
+
+## 四、检索评测与回归工具
+
+| 脚本 | 用途 |
+|---|---|
+| `holdout_0210.py` / `regress_catalog.py` / `release_metrics.py` | 历史锁定评测、目录回归与指标汇总 |
+| `compare_search_responses.py` / `search_p0_knowledge.py` / `search_source_dataset.py` | 业务 JSON 等价对照与本地命令行查询 |
+
+## 五、历史归档与解包器源码
+
+- `scripts/legacy/`：已结束的 P0 / P1 / P2.4 / P2.5 / P10 / v0.2.4–v0.2.5 阶段一次性导入与验收脚本（保留 Git 历史可追溯）。
+- `scripts/*_extractor/`：用于本地游戏资源解包的 C# 工具工程源码（仅线下使用，其 `bin/`、`obj/` 编译产物不纳入 Git）。
