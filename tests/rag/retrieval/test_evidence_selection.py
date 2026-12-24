@@ -73,7 +73,8 @@ def test_a_shared_action_or_partial_noun_is_not_enough_for_a_longer_description(
     rows = {"owned": {"evidence_type": "chunk", "entity_ids": ["goods"], "text": "能召唤灵魂的骨灰。"}}
     assert not description_has_subject_support(_planner().plan("能召唤钟表机器的骨灰"), candidate, rows)
     rows["owned"]["text"] = "降低体重的棉花。"
-    assert not description_has_subject_support(_planner().plan("星辰棉花糖的祷告"), candidate, rows)
+    assert _planner().plan("星辰棉花糖的祷告").intent is QueryIntent.EXACT_ENTITY
+    assert not description_has_subject_support(_planner().plan("带着星辰棉花糖的祷告"), candidate, rows)
     rows["owned"]["text"] = "隐身魔法。"
     assert description_has_subject_support(_planner().plan("会隐身的魔法"), candidate, rows)
 

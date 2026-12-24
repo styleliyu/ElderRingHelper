@@ -41,34 +41,73 @@ from elden_rag.retrieval.query import (
 _CLEANUP_TERMS = ("类", "专用", "造成", "提升", "会", "能", "可")
 _DESCRIPTION_GENERIC = (
     "法术", "装备", "道具", "物品", "材料", "碎片", "饰品", "招式", "首领", "生物",
-    "名字", "名称", "属于", "是什么", "叫什么", "哪一种", "是哪种", "哪种", "哪把", "什么",
-    "的", "是", "能", "会", "可以", "了", "这种", "一个", "一种", "那种", "不存在", "存在",
-    "有关", "相关", "回到", "丢掉", "身上", "远处", "身边", "让我", "用来", "之后", "之前",
-    "从", "在", "给", "与", "既", "又", "时", "后", "用", "重新",
+    "名字", "名称", "属于", "是什么", "叫什么", "叫啥", "哪一种", "是哪种", "哪种",
+    "哪把", "哪个", "哪块", "哪颗", "哪枚", "哪件", "哪套", "哪面", "哪张", "什么",
+    "应该", "想要", "要带", "想", "挂", "的", "是", "能", "会", "可以", "了", "这种", "一个", "一种",
+    "那种", "不存在", "存在", "有关", "相关", "回到", "丢掉", "身上", "远处", "身边",
+    "让我", "用来", "之后", "之前", "从", "在", "给", "与", "既", "又", "时", "后", "用", "重新",
 )
 _SUBJECT_TOKENIZER = LexicalCandidate("description-subject-v1", "description subject", "bigram")
 _DESCRIPTION_TARGET_TYPES = {
-    "护符": ("talisman",), "大盾": ("shield",), "盾牌": ("shield",),
+    "护符": ("talisman",), "秘宝": ("talisman",), "大盾": ("shield",), "盾牌": ("shield",),
     "骨灰": ("spirit_ash",), "祷告": ("incantation",), "魔法": ("sorcery",),
     "露滴": ("item", "consumable"), "料理": ("consumable",),
     "战灰": ("ash_of_war",), "战技": ("skill",),
     "傀儡": ("spirit_ash",), "灵魂": ("spirit_ash",), "追忆": ("item", "consumable"),
     "职业": ("class",),
 }
+_CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_DESCRIPTION_CLAUSE_CUES = re.compile(
+    r"(?:发光|发亮|发出|发射|附魔|提升|提高|增强|强化|增加|减少|减轻|降低|延长|缩短|恢复|回复|治愈|解除|消除|抵抗|免疫|防止|避免|造成|施加|触发|消耗|分担|分摊|召唤|变成|拟态|返回|传送|掉落|获取|使用|装备|穿戴|举盾|格挡|挡住|翻滚|后跃|跳跃|攻击|打击|投掷|扔出|抛出|吃下|喝下|打倒|击败|命中|受伤|蓄力|连击|增伤|减伤|回血|回蓝|扣血|掉血|出血|流血|冻伤|中毒|腐败|催眠|睡眠|发狂|癫火|死诞|咒死|失衡|强韧|负重|射程|威力|伤害|速度|上限|周围|附近|所有|一定|暂时|持续|缓慢|完全|不能|不会|无法|没有|不要|可以|能够|应该|想要|红色|蓝色|绿色|紫色|金色|银色|白色|黑色|黄色|灰色|青色|破旧|裂开|沾着|带着|隐身|隐形|教授|寻找|修习|收藏|寄宿|有关|相关|适合|靠近|面朝|跨越|调配|二段跳|记忆空格)"
+    r"|[能会可让使把给用带挂在为从向被由靠每更很最不无哪什谁怎吗呢\d]"
+)
+_QUESTION_CLASSIFIER_CUES = re.compile(
+    r"哪(?:一)?(?:个|块|颗|枚|把|件|套|面|张|本|根|条|只|位|支|副|双|座|处)"
+    r"|应该(?:带|挂|用|装|选|拿|配)"
+    r"|想(?:提高|提升|增强|增加|强化|减少|减轻|降低|恢复|回复|让|找|要|知道|查)"
+)
+
+
+def _parse_cn_number(text: str) -> int | None:
+    if text.isdigit():
+        return int(text)
+    if not text:
+        return None
+    if "百" in text:
+        left, _, rest = text.partition("百")
+        hundreds = _CN_DIGITS.get(left, 1) if left else 1
+        tail = _parse_cn_number(rest.lstrip("零〇")) if rest.lstrip("零〇") else 0
+        return None if tail is None else hundreds * 100 + tail
+    if "十" in text:
+        left, _, right = text.partition("十")
+        tens = _CN_DIGITS.get(left) if left else 1
+        ones = _CN_DIGITS.get(right) if right else 0
+        if tens is None or ones is None:
+            return None
+        return tens * 10 + ones
+    if len(text) == 1 and text in _CN_DIGITS:
+        return _CN_DIGITS[text]
+    return None
 
 
 def _description_numbers(query: str) -> str:
-    def replace(match: re.Match[str]) -> str:
+    def replace_percent(match: re.Match[str]) -> str:
+        raw = match.group(1)
+        if re.fullmatch(r"\d+(?:\.\d+)?", raw):
+            return f"{raw}%"
+        parsed = _parse_cn_number(raw)
+        return f"{parsed}%" if parsed is not None else match.group(0)
+
+    def replace_unit(match: re.Match[str]) -> str:
         value, unit = match.groups()
-        digits = "零一二三四五六七八九"
-        if "十" in value:
-            left, right = value.split("十")
-            number = (digits.index(left) if left else 1) * 10 + (digits.index(right) if right else 0)
-        else:
-            number = digits.index(value)
+        number = _parse_cn_number(value)
+        if number is None:
+            return match.group(0)
         factor = 60 if unit == "分钟" else 10 if unit == "成" else 1
         return f"{number * factor}{'%' if unit in {'成', '个百分点'} else '秒' if unit == '分钟' else unit}"
-    query = re.sub(r"([一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(个百分点|分钟|成|秒|点)", replace, query)
+
+    query = re.sub(r"百分之(\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百]+)", replace_percent, query)
+    query = re.sub(r"([一二两三四五六七八九]?十[一二两三四五六七八九]?|[一二两三四五六七八九])(个百分点|分钟|成|秒|点)", replace_unit, query)
     return re.sub(r"(?<!\d)(\d+(?:\.\d+)?)分钟", lambda m: f"{float(m[1])*60:g}秒", query)
 _FILTER_FIELDS = (
     "theme",
@@ -469,7 +508,7 @@ class QueryPlanner:
         if descriptive:
             retrieval_query = normalize_user_query(description_query(original))
             retrieval_query = _description_numbers(retrieval_query)
-            target = re.search(r"(护符|大盾|盾牌|骨灰|祷告|魔法|露滴|料理|战灰|战技|傀儡|灵魂|追忆)(?:是什么|是哪(?:一)?(?:种|件|个|把|面|颗|张|套|本|枚)|叫什么|叫啥)?[?？]?$", normalized)
+            target = re.search(r"(护符|秘宝|大盾|盾牌|骨灰|祷告|魔法|露滴|料理|战灰|战技|傀儡|灵魂|追忆)(?:是什么|是哪(?:一)?(?:种|件|个|把|面|颗|张|套|本|枚)|叫什么|叫啥)?[?？]?$", normalized)
             if not target:
                 target = re.search(r"的[^的 ]{0,8}(战灰|傀儡)(?: |$)", normalized)
             if target and not explicit_types:
@@ -631,22 +670,20 @@ class QueryPlanner:
         ):
             return True
         # A CJK relative clause has descriptive syntax; it is not evidence of
-        # a result type. Keep mixed-script identifiers on the literal route.
-        # Compact possessive proper-noun item names with no descriptive/action/
-        # attribute cues (for example, "雪鸮远征军的战盔") stay on the literal
-        # exact/fuzzy name route rather than falling into broad prose search.
-        possessive_item_name = bool(
-            not mentions
-            and re.fullmatch(
-                r"[\u3400-\u9fff]{2,6}的(?:[\u3400-\u9fff]{0,3}(?:战盔|头盔|兜帽|风帽|面具|铠甲|轻甲|重甲|臂甲|腿甲|长袍|大剑|巨剑|直剑|曲剑|长枪|战戟|大斧|战锤|连枷|匕首|长弓|法杖|圣印记|大盾|圆盾|盾牌|护符|戒指|指环|骨灰|露滴))",
-                query,
-            )
-            and not re.search(
-                r"[能会可让使用打吃喝穿戴拿举放扔抛射砍杀死活摔落掉跳回加减升降提增防免抗解治疗召变传带装给从在有无没不很更最大小长短重轻快慢多少红蓝黑白金银绿紫黄灰发亮光暗火雷冰毒血睡狂圣魔肉药瓶石草花叶果根骨皮毛羽角牙爪尾眼心]",
-                query.split("的", 1)[0],
-            )
+        # a result type. Keep mixed-script identifiers and unanchored bare
+        # possessive noun phrases (such as "雪鸮远征军的战盔" or
+        # "风铃雪原的蒸汽机票") on the literal exact/fuzzy name route rather
+        # than falling into broad prose search.
+        has_de_phrase = bool(re.search(r"[\u3400-\u9fff]{2,}的[\u3400-\u9fff]+", query))
+        unanchored_possessive_noun = bool(
+            has_de_phrase
+            and not mentions
+            and re.fullmatch(r"[\u3400-\u9fff]{2,8}的[\u3400-\u9fff]{1,8}", query)
+            and not _DESCRIPTION_CLAUSE_CUES.search(query)
+            and not requested_effects(description_text(query))
+            and not requested_attack_boost(query)
         )
-        relative_clause = bool(re.search(r"[\u3400-\u9fff]{2,}的[\u3400-\u9fff]+", query)) and not possessive_item_name
+        relative_clause = has_de_phrase and not unanchored_possessive_noun
         if decision.intent is QueryIntent.STRUCTURED_FILTER:
             if re.search(r'(?:有哪些|有什么|列出|所有).*(?:类型|类别|分类)', query):
                 return False
@@ -678,9 +715,18 @@ class QueryPlanner:
             return not any(target.endswith(normalize_user_query(term)) for term in properties)
         # Interrogatives, personal/reflexive pronouns and sentence terminators
         # also establish clause syntax without recognizing a particular name.
-        effect_clause = bool(re.search(r'(?:能|能够|可以|会)(?:消除|造成|恢复|制造|发出|增加|减少|减轻|提高|降低|避免|防止|召唤|变成|返回)', query))
-        clause = relative_clause or effect_clause or bool(re.search(r"什么|怎样|为何|自己|我们|你们|他们|她们|不要|[。！？]|[吗呢][?？]?$", query)) or bool(
-            re.search(r"(?:不是|并非).+而是", query)
+        effect_clause = bool(
+            re.search(
+                r"(?:能|能够|可以|会|想)(?:消除|造成|恢复|回复|制造|发出|增加|提升|提高|增强|强化|增伤|减伤|延长|缩短|减少|减轻|降低|避免|防止|免疫|抵挡|格挡|分担|分摊|召唤|变成|返回)",
+                query,
+            )
+        )
+        clause = (
+            relative_clause
+            or effect_clause
+            or bool(_QUESTION_CLASSIFIER_CUES.search(query))
+            or bool(re.search(r"什么|怎样|为何|自己|我们|你们|他们|她们|不要|[。！？]|[吗呢][?？]?$", query))
+            or bool(re.search(r"(?:不是|并非).+而是", query))
         )
         if not clause or re.search(r"[a-z]", query):
             return False

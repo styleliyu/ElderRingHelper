@@ -59,6 +59,7 @@ from elden_rag.retrieval.base import allowed_stat_contexts
 from elden_rag.retrieval.conditions import NumericPredicate, conditions_conflict, only_condition_target
 from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator, evidence_contract_for_plan
 from elden_rag.retrieval.hybrid import HybridConfig, HybridEngine, vector_route_allowed
+from elden_rag.retrieval.trace import build_stage_trace
 from elden_rag.retrieval.vector import VectorRetriever
 from elden_rag.retrieval.embedding import (
     EmbeddingCandidate,
@@ -669,6 +670,7 @@ class SearchService:
         request: SearchRequest,
         *,
         evidence_contract: EvidenceContract | None = None,
+        trace_sink: list[dict[str, Any]] | None = None,
     ) -> SearchResponse:
         if request.cursor and request.retain_results and self.player_results_enabled and evidence_contract is None:
             return self._resume_search(request)
@@ -874,7 +876,16 @@ class SearchService:
                 )
                 for step in passes
             ]
+        literal_location_lookup = (
+            plan.intent.value == "location"
+            and not plan.diagnostics.get("descriptive_context")
+            and not plan.filters.values()
+            and not plan.diagnostics.get("explicit_entity_types")
+            and not plan.entity_anchor_ids
+        )
         channels = () if numeric_only else plan.channels
+        if literal_location_lookup:
+            channels = ("exact", "bm25")
         if relation_candidates:
             channels = ()
         elif plan.intent.value == "multi_keyword" and not numeric_only and not plan.diagnostics.get('descriptive_context'):
@@ -940,7 +951,7 @@ class SearchService:
                             "anchor_kind": "entity",
                             "anchor_reason": "explicit entity mention in long query",
                         }
-                if channel == "exact" and plan.intent.value not in {"exact_entity", "ambiguous"} and _accepts_keyword(
+                if channel == "exact" and plan.intent.value not in {"exact_entity", "ambiguous"} and not literal_location_lookup and _accepts_keyword(
                     self.retrievers[channel].retrieve, "allow_fuzzy",
                 ):
                     # Typo matching belongs to name lookup. Structured and
@@ -986,7 +997,7 @@ class SearchService:
                     plan,
                     channel=channel,
                 )
-                if channel == "bm25" and plan.intent.value == "exact_entity":
+                if channel == "bm25" and (plan.intent.value == "exact_entity" or literal_location_lookup):
                     # A few matching n-grams do not identify an unknown name.
                     # Preserve them in the existing weak partition, including
                     # when Vector is disabled and P1 fusion handles the result.
@@ -1170,8 +1181,11 @@ class SearchService:
                     "hard_anchor_competitive",
                     "hard_anchor_rrf",
                 }
-                vector_allowed = not numeric_only and vector_route_allowed(plan, self.hybrid_engine.config) and (
-                    p22_admission or not bool(raw["exact"])
+                vector_allowed = (
+                    not numeric_only
+                    and not literal_location_lookup
+                    and vector_route_allowed(plan, self.hybrid_engine.config)
+                    and (p22_admission or not bool(raw["exact"]))
                 )
                 if vector_allowed:
                     started = time.perf_counter()
@@ -1407,7 +1421,10 @@ class SearchService:
                 weak_candidates = tuple({c.entity_id: c for c in (*weak_candidates, *instructions)}.values())
                 conditions['notices'] = [*conditions.get('notices', ()),
                     '相关使用说明列在较弱相关结果中，不作为具备该用途的道具。']
-        name_suggestions_only = plan.intent.value in {"exact_entity", "ambiguous", "entity_detail"} and not plan.diagnostics.get('descriptive_context')
+        name_suggestions_only = (
+            plan.intent.value in {"exact_entity", "ambiguous", "entity_detail"}
+            or literal_location_lookup
+        ) and not plan.diagnostics.get('descriptive_context')
         suppressed_weak_count = 0
         if name_suggestions_only:
             corrections = tuple(candidate for candidate in main_candidates if is_fuzzy_name_match(candidate))
@@ -1668,6 +1685,23 @@ class SearchService:
         # measured projection stage includes model validation/construction.
         timing.end("response_projection", projection_started)
         self._attach_timing(response.query_plan, timing)
+        if trace_sink is not None:
+            trace_sink.append(
+                build_stage_trace(
+                    plan=plan,
+                    raw_by_channel=raw,
+                    name_suggestions_only=name_suggestions_only,
+                    excluded_reasons={
+                        "unsupported_description": len(unsupported_descriptions),
+                        "suppressed_weak_name": suppressed_weak_count,
+                        "hydration_rejected": len(hydration.rejected) if hydration is not None else 0,
+                    },
+                    main_candidates=main_candidates,
+                    weak_candidates=weak_candidates,
+                    stage_timings_ms=response.query_plan.get("diagnostics", {}).get("stage_timings_ms"),
+                    has_numeric_conditions=bool(numeric_only or branches),
+                )
+            )
         return response
 
     def _results_version(self) -> str:

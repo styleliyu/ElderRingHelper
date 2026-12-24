@@ -272,12 +272,17 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
         if any(re.search(r'对(?:于)?防御(?:的)?敌人|当敌人防御.{0,12}增加.{0,8}精力|attacks? against (?:enemies|blockers)', text) for text in intros):
             return False
     # Literal overlap cannot be mandatory for a paraphrase: the semantic
-    # channel may find owned prose using completely different words.
+    # channel may find owned prose using completely different words, provided
+    # the semantic similarity clears the noise floor when score metadata exists.
     channels = getattr(candidate, 'diagnostics', {}).get('channel_diagnostics', {})
     vectors = channels.get('vector', ()) if isinstance(channels, Mapping) else ()
     if isinstance(vectors, Mapping):
         vectors = (vectors,)
-    semantic_leader = any(0 < int(record.get('vector_rank', 10000)) <= 5 for record in vectors)
+    semantic_leader = any(
+        0 < int(record.get('vector_rank', 10000)) <= 5
+        and (record.get('vector_score') is None or float(record['vector_score']) >= 0.56)
+        for record in vectors
+    )
     subject_characters = {c for term in terms for c in term if '\u3400' <= c <= '\u9fff'} - set('让从远处来到身边前后之时但自一这种某个可以能会是的有关于并且与及不没无对用上中下把所被成和地得了着过')
     shared_characters = {c for c in subject_characters if any(c in text for text in supported_texts)}
     relation_supported = bool(explicit_effects) or description_relation_matches(plan, candidate, rows, entity=entity) > 0
@@ -356,6 +361,8 @@ def description_relation_matches(plan: Any, candidate: Any, rows: Mapping[str, M
          r'(?:收到|响应|回应|接受)[\s\S]{0,40}(?:请求|求救|召唤)[\s\S]{0,24}(?:回应|接受)|respond.{0,30}(?:summon|request)'),
         (r'(?:打倒|击败)敌人.{0,16}卢恩.{0,8}(?:变多|增加)|(?:增加|提高).{0,16}(?:打倒|击败)敌人.{0,12}卢恩',
          r'(?:增加|提高)[\s\S]{0,16}(?:打倒|击败)敌人[\s\S]{0,12}卢恩|(?:increase|boost).{0,40}runes.{0,40}(?:defeat|enem)'),
+        (r'(?:提升|提高|增强|强化|增伤)[^，,。；;\n]{0,12}(?:伤害|威力|攻击力)',
+         r'(?:提升|提高|增强|强化)[^，,。；;\n]{0,12}(?:威力|伤害|攻击力)|(?:raises?|boosts?|enhances?).{0,24}(?:potency|damage|attack)'),
     )
     if re.search(r'武器.{0,8}(?:附|缠绕)|附魔', query) and re.search(r'火|焰', query):
         texts = tuple(text for text in texts if re.search(r'火|焰', text))
