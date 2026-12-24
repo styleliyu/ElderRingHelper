@@ -1,5 +1,5 @@
 import { createApiClient, type ApiClient } from "./api/client";
-import type { AnsweringSettingsResponse, DiagnosticsResponse, HealthResponse } from "./api/types";
+import type { AnsweringSettingsResponse, DatasetChoice, DiagnosticsResponse, HealthResponse } from "./api/types";
 import { createStatePanel, type ViewState } from "./components/state-panel";
 import { viewStateFixtures } from "./fixtures/view-states";
 import { mountEntryDetailPage } from "./entry-detail/page";
@@ -506,6 +506,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         currentUrl: () => location.href,
         cache: searchCache,
         library,
+        scopeCapability: datasetChoices.find((choice) => choice.id === dataset)?.capabilities?.content_scope ?? null,
         resultActions: (id, label, type) => {
           const actions = element("div", "record-actions");
           actions.append(saveEntry(id, label, type));
@@ -679,14 +680,17 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       const params = new URLSearchParams(route.query);
       params.delete("offset");
       params.delete("cursor");
+      const targetChoice = datasetChoices.find((choice) => choice.id === value);
+      const targetScopeCap = targetChoice?.capabilities?.content_scope;
+      const targetSupportsScope = targetScopeCap ? targetScopeCap.supported : value === "eldenring";
+      if (!targetSupportsScope) {
+        params.delete("scope");
+      }
       if (value === "eldenring") {
         params.delete("mod_diff");
-      } else {
-        params.delete("scope");
-        if (!params.get("q")?.trim() && !params.has("mod_diff")) {
-          // Switching into a Mod browse view defaults to Added & Modified so base-game duplicates stay out of the way.
-          params.set("mod_diff", "changed");
-        }
+      } else if (!params.get("q")?.trim() && !params.has("mod_diff")) {
+        // Switching into a Mod browse view defaults to Added & Modified so base-game duplicates stay out of the way.
+        params.set("mod_diff", "changed");
       }
       const nextQuery = params.toString();
       hash = nextQuery ? `#/search?${nextQuery}` : "#/search";
@@ -695,7 +699,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     render();
   }
 
-  let datasetChoices: { id: string; label: string; label_en?: string; available: boolean }[] = [];
+  let datasetChoices: DatasetChoice[] = [];
   function updateDatasetSelector(host: HTMLElement): void {
     host.replaceChildren();
     const current = api.datasetId ?? "eldenring";

@@ -183,6 +183,11 @@ class SearchResponse(_Model):
     result_scope: str = "搜索结果"
     facets: dict[str, list[dict[str, Any]]] | None = None
     facet_scope: Literal["strong_matches", "unavailable"] | None = None
+    requested_scope: Literal["all", "base", "dlc"] | None = None
+    effective_scope: Literal["all", "base", "dlc"] | None = None
+    scope_adjusted: bool = False
+    scope_adjusted_reason: str | None = None
+    scope_capability: dict[str, Any] | None = None
     _strong_entity_ids: frozenset[str] = PrivateAttr(default_factory=frozenset)
 
 

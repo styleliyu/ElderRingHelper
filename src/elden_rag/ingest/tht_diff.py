@@ -40,7 +40,7 @@ from elden_rag.ingest.tht_adapter import (
 from elden_rag.ingest.tht_audit import DATASET_ID
 
 
-DIFF_RULES_VERSION = "tht-diff-v3-repair-2026-12-22"
+DIFF_RULES_VERSION = "tht-diff-v4-placeholders-2026-12-24"
 
 _AUDIT_ONLY_COLS_BY_TABLE: dict[str, frozenset[str]] = {
     "SpEffectParam": frozenset({
@@ -97,9 +97,11 @@ for _base_id, (_old_name, _new_name) in _REPLACED_SPIRIT_ASH_BASES.items():
             f"复用原版骨灰「{_old_name}」(+{_lvl}) ID {_base_id + _lvl} 彻底替换为「{_new_name}」"
         )
 
-# Explicitly reviewed placeholder slot repurposed as a brand-new item
+# Explicitly reviewed placeholder slots repurposed/restored as active items in THT
 REVIEWED_PLACEHOLDER_TO_NEW: dict[str, str] = {
     "er:goods:98": "原版 Goods#98 为 [ERROR] 占位行，重回巅峰启用为新增物品“无上卢恩”（无上神威连战奖励）",
+    "er:goods:8156": "原版 Goods#8156 为 [ERROR] 废案占位行，重回巅峰修复咖列废案支线时补写说明、修改参数并新增地图拾取（鸟爪上的暗语信）",
+    "er:goods:8181": "原版 Goods#8181 为 [ERROR] 废案占位行，重回巅峰修复咖列废案支线时补写说明、修改参数并新增地图拾取（王城地底来信）",
 }
 
 # Explicitly reviewed split relationships (target mod entity -> original vanilla entity)

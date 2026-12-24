@@ -942,6 +942,9 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
 }
 .search-notice p { margin: 0; color: var(--color-muted); }
 .search-notice--degraded { border-left-color: var(--color-restricted); }
+.scope-adjustment-banner {
+  grid-column: 1 / -1;
+}
 .automatic-condition-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.2rem; }
 
 .search-empty-actions {
@@ -1940,6 +1943,19 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
   text-decoration: none;
 }
 .saved-item__link:hover { text-decoration: underline; }
+.saved-item--unavailable .saved-item__link {
+  color: var(--color-muted);
+  text-decoration: line-through;
+}
+.saved-item__status {
+  border-color: var(--color-restricted);
+  color: var(--color-restricted);
+}
+.saved-item__note {
+  flex-basis: 100%;
+  margin: 0.15rem 0 0;
+  font-size: 0.82rem;
+}
 
 .compare-workbench {
   display: grid;

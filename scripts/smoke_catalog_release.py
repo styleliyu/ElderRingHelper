@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from elden_rag.evaluation.catalog_release import (
@@ -52,6 +53,19 @@ def smoke(
             raise ValueError(f"{name}: API binding mismatch")
         if search.get("degraded_reason"):
             raise ValueError(f"{name}: degraded search ({search['degraded_reason']})")
+        scope_cap = (row.get("capabilities") or {}).get("content_scope")
+        if not isinstance(scope_cap, dict) or "supported" not in scope_cap:
+            raise ValueError(f"{name}: missing content_scope capability in /v1/datasets")
+        if not scope_cap["supported"]:
+            fb_cat = request_json(prefix + "/v1/catalog", {"scope": "dlc", "limit": 1})
+            if fb_cat.get("effective_scope") != "all" or not fb_cat.get("scope_adjusted"):
+                raise ValueError(f"{name}: unscoped dataset did not report scope fallback")
+            try:
+                request_json(prefix + "/v1/catalog", {"scope": "dlc", "strict_scope": True, "limit": 1})
+                raise ValueError(f"{name}: strict_scope=True unexpectedly succeeded on unsupported scope")
+            except HTTPError as err:
+                if err.code != 422:
+                    raise ValueError(f"{name}: strict_scope=True expected HTTP 422, got {err.code}") from None
         detail = request_json(prefix + "/v1/entries/er:weapon:9060000/detail")
         if detail.get("entry", {}).get("entity_id") != "er:weapon:9060000":
             raise ValueError(f"{name}: detail identity mismatch")

@@ -12,6 +12,19 @@ from fastapi import FastAPI
 from elden_rag.domain.dataset import Publication
 
 
+def _dataset_capabilities(app: FastAPI) -> dict[str, Any]:
+    search = getattr(app.state, "search_service", None)
+    scope_cap = getattr(app.state, "scope_capability", None)
+    caps: dict[str, Any] = {
+        "hybrid": bool(search is not None and getattr(search, "vector_retriever", None) is not None),
+        "catalog": getattr(app.state, "catalog_service", None) is not None,
+        "detail": bool(getattr(app.state, "detail_enabled", False) or getattr(app.state, "detail_projection_service", None) is not None),
+    }
+    if scope_cap is not None and hasattr(scope_cap, "to_dict"):
+        caps["content_scope"] = scope_cap.to_dict()
+    return caps
+
+
 def _publication(app: FastAPI, key: str, publication: Publication) -> dict[str, Any]:
     search = app.state.search_service
     detail = app.state.detail_projection_service
@@ -22,8 +35,7 @@ def _publication(app: FastAPI, key: str, publication: Publication) -> dict[str, 
     return dict(label_en=publication.label_en, release=publication.identity.model_dump(),
                 scope=publication.scope, languages=publication.languages,
                 baseline=publication.baseline.model_dump() if publication.baseline else None,
-                capabilities=dict(hybrid=search.vector_retriever is not None,
-                                  catalog=app.state.catalog_service is not None, detail=True))
+                capabilities={**_dataset_capabilities(app), "detail": True})
 
 
 def _check_roots(app: FastAPI, config: dict[str, Any], parent: Path) -> None:
@@ -76,7 +88,13 @@ def install_datasets(app: FastAPI, path: Path | str | None) -> None:
 
     app.state.dataset_apps = {}
     app.state.dataset_mount_errors = {}
-    choices: list[dict[str, Any]] = [{"id": "eldenring", "label": "游戏原版", "api_prefix": "", "available": app.state.search_service is not None}]
+    choices: list[dict[str, Any]] = [{
+        "id": "eldenring",
+        "label": "游戏原版",
+        "api_prefix": "",
+        "available": app.state.search_service is not None,
+        "capabilities": _dataset_capabilities(app),
+    }]
     if path is not None:
         config_path = Path(path).resolve()
         config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -216,8 +234,15 @@ def install_datasets(app: FastAPI, path: Path | str | None) -> None:
                     app.state.dataset_apps[key] = child
                     prefix = f"/datasets/{key}"
                     app.mount(prefix, child, name=f"dataset-{key}")
-                    choices.append({"id": key, "label": entry["label"], "version": entry.get("version"),
-                                    "api_prefix": prefix, "available": True, **metadata})
+                    choices.append({
+                        "id": key,
+                        "label": entry["label"],
+                        "version": entry.get("version"),
+                        "api_prefix": prefix,
+                        "available": True,
+                        "capabilities": _dataset_capabilities(child),
+                        **metadata,
+                    })
         except Exception:
             for child in app.state.dataset_apps.values():
                 child.state.search_service.close()

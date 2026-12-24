@@ -7,6 +7,7 @@ import type {
   AnswerRequest,
   AnswerResponse,
   ApiErrorPayload,
+  DatasetChoice,
   DiagnosticsResponse,
   EntrySummaryItem,
   EntrySummaryResponse,
@@ -89,7 +90,7 @@ export class ApiClient {
     this.selectedDataset = value;
   }
 
-  datasets(signal?: AbortSignal): Promise<{ default: string; datasets: { id: string; label: string; label_en?: string; available: boolean }[] }> {
+  datasets(signal?: AbortSignal): Promise<{ default: string; datasets: DatasetChoice[] }> {
     return this.request("/v1/datasets", { signal }, this.timeoutMs, true);
   }
 
@@ -192,10 +193,14 @@ export class ApiClient {
     return this.getEntryResource<T>(entityId, "crafting", query, signal);
   }
 
-  async entrySummaries(entityIds: readonly string[], signal?: AbortSignal): Promise<Map<string, EntrySummaryItem>> {
+  async entrySummariesWithMissing(
+    entityIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<{ items: Map<string, EntrySummaryItem>; missingIds: string[] }> {
     const unique = [...new Set(entityIds.map((id) => id.trim()).filter(Boolean))];
     const map = new Map<string, EntrySummaryItem>();
-    if (!unique.length || this.mode === "fixture") return map;
+    const missingIds: string[] = [];
+    if (!unique.length || this.mode === "fixture") return { items: map, missingIds };
     const chunks: string[][] = [];
     for (let i = 0; i < unique.length; i += 100) {
       chunks.push(unique.slice(i, i + 100));
@@ -213,8 +218,16 @@ export class ApiClient {
       for (const item of res.items ?? []) {
         map.set(item.entity_id, item);
       }
+      for (const missing of res.missing_ids ?? []) {
+        if (!missingIds.includes(missing)) missingIds.push(missing);
+      }
     }
-    return map;
+    return { items: map, missingIds };
+  }
+
+  async entrySummaries(entityIds: readonly string[], signal?: AbortSignal): Promise<Map<string, EntrySummaryItem>> {
+    const { items } = await this.entrySummariesWithMissing(entityIds, signal);
+    return items;
   }
 
   private getEntryResource<T>(

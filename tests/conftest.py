@@ -72,7 +72,7 @@ def pytest_terminal_summary(terminalreporter):
         value
         for group in ("failed", "error")
         for rep in terminalreporter.stats.get(group, [])
-        for key, value in rep.user_properties
+        for key, value in getattr(rep, "user_properties", ())
         if key == "blocked"
     )
     if blocked:

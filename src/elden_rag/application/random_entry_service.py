@@ -23,6 +23,10 @@ class RandomEntryResponse(BaseModel):
     status: Literal["found", "empty"]
     entity_id: str | None
     build_id: str
+    requested_scope: Literal["all", "base", "dlc"] | None = None
+    effective_scope: Literal["all", "base", "dlc"] | None = None
+    scope_adjusted: bool = False
+    scope_adjusted_reason: str | None = None
 
 
 class RandomEntryService:

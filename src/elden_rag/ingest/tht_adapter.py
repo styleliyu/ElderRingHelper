@@ -24,6 +24,12 @@ from elden_rag.ingest.knowledge import Writer, encode
 from elden_rag.ingest.standard_equipment import GROUPS
 from elden_rag.ingest.starting_classes import VANILLA_CLASS_IDS, _extract_starting_gear, _extract_stats
 from elden_rag.ingest.tht_audit import DATASET_ID, MOD_VERSION, file_sha256
+from elden_rag.ingest.tht_placeholders import (
+    classify_placeholder_disposition,
+    is_placeholder_text,
+    resolve_fmg_layer,
+    verify_reviewed_mislabeled_evidence,
+)
 
 
 THT_RELEASE_VERSION = "tht-1.17.1-2026.09.28/regulation-11711000"
@@ -78,7 +84,6 @@ WEAPON_SKILL_COMPATIBILITY: dict[int, tuple[str, str]] = {
     95: ("beast_claw", "canMountWep_BeastClaw"),
 }
 
-_PLACEHOLDER_RE = re.compile(r"^(?:\[error\]|\[dummy\]|<error>|dummy|dlc dummy|\*+)$", re.IGNORECASE)
 _FMG_TAG_RE = re.compile(r"</?(?:font|color|size|b|i|u)(?:\s+[^>]*)?>", re.IGNORECASE)
 _THT_SCALING_ROW_MIN = 100
 _THT_SCALING_ROW_MAX = 119
@@ -260,12 +265,11 @@ def _norm_name(value: str) -> str:
 
 
 def _is_placeholder(text: str) -> bool:
-    stripped = text.strip()
-    return not stripped or stripped.casefold() in EMPTY_NAMES or bool(_PLACEHOLDER_RE.match(stripped))
+    return is_placeholder_text(text)
 
 
 def _read_tht_texts(directory: Path, relative_to: Path) -> tuple[dict[tuple[str, str], TextRow], list[dict[str, Any]]]:
-    """Read FMG XML layers (base < dlc01 < dlc02) without letting DLC dummy erase valid lower-layer text."""
+    """Read FMG XML layers (base < dlc01 < dlc02) via audited layer resolution rules."""
     candidates: dict[tuple[str, str], dict[int, list[TextRow]]] = defaultdict(lambda: defaultdict(list))
     issues: list[dict[str, Any]] = []
     for path in sorted(directory.rglob("*.fmg.xml")):
@@ -283,24 +287,11 @@ def _read_tht_texts(directory: Path, relative_to: Path) -> tuple[dict[tuple[str,
             candidates[(family, row.record_id)][layer].append(row)
     resolved: dict[tuple[str, str], TextRow] = {}
     for key, layers in sorted(candidates.items()):
-        fallback_placeholder: TextRow | None = None
-        for layer in sorted(layers, reverse=True):
-            rows = [row for row in layers[layer] if row.text is not None]
-            if not rows:
-                continue
-            non_dummy = [row for row in rows if row.text.strip().lower() != "dlc dummy"]
-            if not non_dummy:
-                if fallback_placeholder is None:
-                    fallback_placeholder = rows[0]
-                continue
-            if len({row.text for row in non_dummy}) != 1:
-                issues.append({"kind": "conflicting_text", "table": key[0], "id": key[1], "layer": layer,
-                               "occurrences": len(non_dummy), "status": "unresolved"})
-            else:
-                resolved[key] = non_dummy[0]
-            break
-        if key not in resolved and fallback_placeholder is not None:
-            resolved[key] = fallback_placeholder
+        winner, issue = resolve_fmg_layer(layers)
+        if issue is not None:
+            issues.append(issue)
+        elif winner is not None:
+            resolved[key] = winner
     return resolved, issues
 
 
@@ -807,6 +798,7 @@ def import_regulation_standard(
     named_param_ids: dict[str, set[str]] = defaultdict(set)
     pending_entities: list[dict[str, Any]] = []
     goods_candidates: dict[str, dict[str, Any]] = {}
+    placeholder_dispositions: list[dict[str, Any]] = []
 
     for family, prefix, param_name, default_kind in families:
         fmg_name = f"{family}Name"
@@ -817,21 +809,53 @@ def import_regulation_standard(
 
         for rid in family_ids:
             title_row = zh_texts[(fmg_name, rid)]
-            name_zh = display_text(title_row.text or "")
-            if _is_placeholder(name_zh):
-                src_stat.rejected_count += 1
-                src_stat.rejection_reasons["placeholder_or_empty_name"] += 1
-                _record_issue(
-                    writer,
-                    anomalies,
-                    kind="placeholder_or_empty_name",
-                    source_table=fmg_name,
-                    record_id=rid,
-                    field_name="text",
-                    value=title_row.text,
-                    detail="placeholder or empty FMG display name excluded",
+            raw_name_zh = display_text(title_row.text or "")
+            entity_id = f"er:{prefix}:{rid}"
+            param_row = tables[param_name].rows.get(rid) if param_name else None
+            name_zh = raw_name_zh
+            if _is_placeholder(raw_name_zh):
+                cap_row = zh_texts.get((f"{family}Caption", rid))
+                cap_text = display_text(cap_row.text or "") if (cap_row and cap_row.text) else None
+                reviewed_disp = verify_reviewed_mislabeled_evidence(
+                    entity_id,
+                    dataset_id=dataset_id,
+                    param_values=param_row.values if param_row is not None else None,
+                    caption_text=cap_text,
                 )
-                continue
+                if reviewed_disp is not None and reviewed_disp.reviewed_name_zh:
+                    name_zh = reviewed_disp.reviewed_name_zh
+                    placeholder_dispositions.append(reviewed_disp.to_dict())
+                    _record_issue(
+                        writer,
+                        anomalies,
+                        kind=reviewed_disp.disposition,
+                        source_table=fmg_name,
+                        record_id=rid,
+                        field_name="text",
+                        value=title_row.text,
+                        detail=reviewed_disp.reason,
+                    )
+                else:
+                    excl_disp = classify_placeholder_disposition(
+                        entity_id,
+                        raw_name_zh or title_row.text,
+                        family=family,
+                        record_id=rid,
+                    )
+                    src_stat.rejected_count += 1
+                    src_stat.rejection_reasons[excl_disp.disposition] += 1
+                    placeholder_dispositions.append(excl_disp.to_dict())
+                    _record_issue(
+                        writer,
+                        anomalies,
+                        kind=excl_disp.disposition,
+                        source_table=fmg_name,
+                        record_id=rid,
+                        field_name="text",
+                        value=title_row.text,
+                        detail=excl_disp.reason,
+                    )
+                    continue
 
             if family == "Place":
                 ok_place, reject_reason = _is_valid_place_id(rid, referenced_place_ids)
@@ -850,7 +874,6 @@ def import_regulation_standard(
                     )
                     continue
 
-            param_row = tables[param_name].rows.get(rid) if param_name else None
             if family == "Weapon" and param_row is None and rid.isdigit() and int(rid) % 10000 != 0:
                 base_id = str((int(rid) // 10000) * 10000)
                 if base_id in tables["EquipParamWeapon"].rows or ("WeaponName", base_id) in zh_texts:
@@ -900,7 +923,6 @@ def import_regulation_standard(
                     )
                     continue
 
-            entity_id = f"er:{prefix}:{rid}"
             values = param_row.values if param_row else {}
             kind, subcategory = default_kind, default_kind
             game_id = f"{family}:{rid}" if param_row is not None else f"{family}:{rid}"
@@ -2044,5 +2066,17 @@ def import_regulation_standard(
             "scaling_thresholds": scaling_thresholds,
         },
         "sources": {k: v.to_dict() for k, v in sorted(stats_by_source.items())},
+        "placeholder_dispositions": {
+            "admitted_active_count": sum(
+                1 for d in placeholder_dispositions if d["disposition"] == "upstream_mislabeled_active"
+            ),
+            "excluded_count": sum(
+                1 for d in placeholder_dispositions if d["disposition"] != "upstream_mislabeled_active"
+            ),
+            "counts_by_disposition": dict(
+                sorted(Counter(d["disposition"] for d in placeholder_dispositions).items())
+            ),
+            "records": placeholder_dispositions,
+        },
         "anomaly_samples": anomalies,
     }

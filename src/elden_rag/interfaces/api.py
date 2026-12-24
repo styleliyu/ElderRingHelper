@@ -64,6 +64,14 @@ from elden_rag.application.random_entry_service import RandomEntryRequest, Rando
 from elden_rag.application.acquisition_presentation import sanitize_public_text
 from elden_rag.application.catalog import CatalogFilters, CatalogQuery, CatalogService
 from elden_rag.domain.p0 import EntityType
+from elden_rag.domain.scope import (
+    ScopeCapability,
+    ScopeNotSupportedError,
+    compute_scope_capability,
+    resolve_scope_request,
+    scope_capability_from_catalog,
+    scope_capability_from_repository,
+)
 from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
 from elden_rag.storage.entry_images import EntryImageStore
@@ -100,12 +108,17 @@ class FilterBody(BaseModel):
     stat_max: float | None = None
 
 
+class CatalogBody(CatalogQuery):
+    strict_scope: bool = False
+
+
 class SearchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     query: str = Field(min_length=1)
     entity_types: list[str] = Field(default_factory=list)
     content_scope: Literal["all", "base", "dlc"] = "all"
+    strict_scope: bool = False
     stat_context: Literal["any", "default_pve", "shared", "pve", "pvp"] = "any"
     limit: int = Field(default=20, ge=1, le=10000)
     limit_per_group: int = Field(default=10, ge=1, le=10000)
@@ -201,6 +214,8 @@ class IntegrationCapabilities(BaseModel):
     random_entry: bool = False
     entry_feedback: bool = False
     site_feedback: bool = False
+    content_scope_supported: bool = False
+    content_scope: dict[str, Any] | None = None
 
 
 class DiagnosticsResponse(BaseModel):
@@ -644,6 +659,13 @@ def create_app(
     if catalog_repository_service is not None and isinstance(getattr(catalog_repository_service, "repository", None), ReadOnlyRepository):
         catalog_service = CatalogService(catalog_repository_service.repository)
 
+    if catalog_service is not None:
+        scope_capability: ScopeCapability = scope_capability_from_catalog(catalog_service)
+    elif catalog_repository_service is not None:
+        scope_capability = scope_capability_from_repository(getattr(catalog_repository_service, "repository", None))
+    else:
+        scope_capability = compute_scope_capability(total=0, base_count=0, dlc_count=0)
+
     image_store = None
     image_root = entry_images_root or (os.environ.get("ELDEN_RAG_ENTRY_IMAGES_ROOT") if dataset_id == "eldenring" else None)
     if (image_root or entry_image_mapping_path) and service is not None:
@@ -711,6 +733,7 @@ def create_app(
     app.state.dataset_id = dataset_id
     app.state.dataset_apps = {}
     app.state.catalog_service = catalog_service
+    app.state.scope_capability = scope_capability
     @app.middleware("http")
     async def dataset_identity(request: Request, call_next):
         response = await call_next(request)
@@ -1016,6 +1039,17 @@ def create_app(
             build_id=active_build_id(),
         )
 
+    @app.exception_handler(ScopeNotSupportedError)
+    async def scope_not_supported_handler(
+        request: Request, exc: ScopeNotSupportedError
+    ) -> JSONResponse:
+        return _error(
+            code=exc.code,
+            message=str(exc),
+            status_code=422,
+            build_id=active_build_id(),
+        )
+
     @app.exception_handler(CursorError)
     async def cursor_error_handler(request: Request, exc: CursorError) -> JSONResponse:
         return _error(
@@ -1048,10 +1082,14 @@ def create_app(
     }
 
     @app.post("/v1/catalog")
-    def catalog(body: CatalogQuery) -> dict[str, Any]:
+    def catalog(body: CatalogBody) -> dict[str, Any]:
         if catalog_service is None:
             raise HTTPException(status_code=503, detail="词条目录暂不可用")
-        normalized_body = _normalize_catalog_query(body, dataset_id=dataset_id)
+        scope_res = resolve_scope_request(body.scope, scope_capability, strict=body.strict_scope)
+        base_query = CatalogQuery.model_validate(
+            {**body.model_dump(exclude={"strict_scope"}), "scope": scope_res.effective_scope}
+        )
+        normalized_body = _normalize_catalog_query(base_query, dataset_id=dataset_id)
         response = catalog_service.browse(normalized_body)
         if dataset_id == "eldenring":
             facets = dict(response.get("facets") or {})
@@ -1070,6 +1108,11 @@ def create_app(
                 image = image_store.get(item["id"], build_id=catalog_service.build_id)
                 if image is not None:
                     item["image"] = image.model_dump(mode="json")
+        response["requested_scope"] = scope_res.requested_scope
+        response["effective_scope"] = scope_res.effective_scope
+        response["scope_adjusted"] = scope_res.adjusted
+        response["scope_adjusted_reason"] = scope_res.reason
+        response["scope_capability"] = scope_capability.to_dict()
         return response
 
     @app.get("/media/entry-images/{version}/{kind}/{filename}", include_in_schema=False)
@@ -1083,7 +1126,9 @@ def create_app(
 
     @app.post("/v1/search", response_model=SearchResponse, responses=error_responses)
     def search(body: SearchBody) -> SearchResponse:
-        normalized_body, active_catalog_filters = _normalize_search_body(body, dataset_id=dataset_id)
+        scope_res = resolve_scope_request(body.content_scope, scope_capability, strict=body.strict_scope)
+        scoped_body = body.model_copy(update={"content_scope": scope_res.effective_scope})
+        normalized_body, active_catalog_filters = _normalize_search_body(scoped_body, dataset_id=dataset_id)
         try:
             request = normalized_body.to_domain()
             needs_catalogue = bool(active_catalog_filters) or "ammo" in normalized_body.entity_types or normalized_body.require_all_terms
@@ -1217,6 +1262,11 @@ def create_app(
             "weak_results": [decorate(result) for result in response.weak_results],
             "facets": computed_facets,
             "facet_scope": facet_scope,
+            "requested_scope": scope_res.requested_scope,
+            "effective_scope": scope_res.effective_scope,
+            "scope_adjusted": scope_res.adjusted,
+            "scope_adjusted_reason": scope_res.reason,
+            "scope_capability": scope_capability.to_dict(),
         })
         if active_catalog_filters:
             response.request["catalog_filters"] = active_catalog_filters
@@ -1275,6 +1325,7 @@ def create_app(
     def random_entity(
         response: Response,
         scope: Literal["all", "base", "dlc"] = "all",
+        strict_scope: bool = False,
         entity_type: EntityType | None = Query(default=None, alias="type"),
         exclude_entity_id: str | None = Query(default=None, min_length=1, max_length=256),
     ) -> RandomEntryResponse:
@@ -1284,9 +1335,16 @@ def create_app(
                                 headers={"Cache-Control": "no-store"})
         if not effective_detail_enabled or detail_diagnostics.get("status") == "schema_unavailable":
             raise HTTPException(status_code=503, detail="validated detail index is unavailable")
-        return require_facade().get_random_entry(RandomEntryRequest(
-            entity_type=entity_type, scope=scope, exclude_entity_id=exclude_entity_id,
+        scope_res = resolve_scope_request(scope, scope_capability, strict=strict_scope)
+        selected = require_facade().get_random_entry(RandomEntryRequest(
+            entity_type=entity_type, scope=scope_res.effective_scope, exclude_entity_id=exclude_entity_id,
         ))
+        return selected.model_copy(update={
+            "requested_scope": scope_res.requested_scope,
+            "effective_scope": scope_res.effective_scope,
+            "scope_adjusted": scope_res.adjusted,
+            "scope_adjusted_reason": scope_res.reason,
+        })
 
     @app.post(
         "/v1/entries/summary",
@@ -1488,6 +1546,8 @@ def create_app(
                     "random_entry": effective_random_enabled and effective_detail_enabled,
                     "entry_feedback": feedback_config.enabled and effective_detail_enabled,
                     "site_feedback": feedback_config.enabled,
+                    "content_scope_supported": scope_capability.supported,
+                    "content_scope": scope_capability.to_dict(),
                 },
             }
         )

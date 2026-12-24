@@ -1,6 +1,6 @@
 import type { ApiClient } from "./api/client";
 import { isComparableType } from "./compare";
-import { hydrateEntryThumbnails } from "./components/entry-image";
+import { entryThumbnail, hydrateEntryThumbnails } from "./components/entry-image";
 import { entryHash } from "./router";
 import { datasetDisplayLabel, ENTITY_TYPE_LABELS_EN, isEn, t } from "./i18n";
 import { ENTITY_TYPES, parseSearchState, searchHash } from "./search/state";
@@ -182,12 +182,12 @@ export function renderSavedPage(
   library: SavedLibrary,
   dataset: string,
   compareEntry?: (id: string, label: string, entryType?: string) => HTMLElement,
-  api?: Pick<ApiClient, "entrySummaries">,
+  api?: Partial<Pick<ApiClient, "entrySummaries" | "entrySummariesWithMissing">>,
   options?: SavedPageOptions,
 ): () => void {
   host.replaceChildren();
   const controller = new AbortController();
-  const thumbTargets: { entityId: string; host: HTMLElement; label: string }[] = [];
+  const thumbTargets: { entityId: string; host: HTMLElement; label: string; row: HTMLLIElement }[] = [];
 
   const lookupLabel = (dsId: string): string => {
     const found = options?.datasets?.find((d) => d.id === dsId);
@@ -277,7 +277,7 @@ export function renderSavedPage(
       link.textContent = item.label;
       info.append(link);
       if (kind === "entry") {
-        thumbTargets.push({ entityId: item.id, host: info, label: item.label });
+        thumbTargets.push({ entityId: item.id, host: info, label: item.label, row });
       }
       if (kind === "entry" && item.entryType) {
         const badge = document.createElement("span");
@@ -318,6 +318,46 @@ export function renderSavedPage(
     grid.append(section);
   }
   host.append(grid);
-  hydrateEntryThumbnails(thumbTargets, api, controller.signal);
+  if (api && typeof api.entrySummariesWithMissing === "function" && thumbTargets.length) {
+    const ids = [...new Set(thumbTargets.map((item) => item.entityId))];
+    void api.entrySummariesWithMissing(ids, controller.signal).then(({ items, missingIds }) => {
+      if (controller.signal.aborted) return;
+      const missingSet = new Set(missingIds);
+      for (const target of thumbTargets) {
+        if (!target.row.parentElement) continue;
+        if (missingSet.has(target.entityId)) {
+          target.row.classList.add("saved-item--unavailable");
+          if (!target.host.querySelector(".saved-item__status")) {
+            const badge = document.createElement("span");
+            badge.className = "detail-tag saved-item__status";
+            badge.textContent = t("当前版本未收录", "Unavailable in this version");
+            target.host.append(badge);
+          }
+          if (!target.host.querySelector(".saved-item__note")) {
+            const note = document.createElement("p");
+            note.className = "muted saved-item__note";
+            note.textContent = t(
+              "该词条可能在数据整理或版本更新后已移除，你可以保留记录或点击移除。",
+              "This entry may have been removed in a catalog update. You can remove it here.",
+            );
+            target.host.append(note);
+          }
+          const compareBtn = target.row.querySelector<HTMLButtonElement>("button.compare-toggle");
+          if (compareBtn) {
+            compareBtn.disabled = true;
+            compareBtn.title = t("当前版本未收录此词条，无法对比", "Unavailable entries cannot be compared");
+          }
+          continue;
+        }
+        if (!target.host.querySelector(".entry-thumbnail")) {
+          const summary = items.get(target.entityId);
+          const thumb = entryThumbnail(summary?.image, target.label, "compact");
+          if (thumb) target.host.prepend(thumb);
+        }
+      }
+    }).catch(() => { /* Keep saved entries usable even when summary check fails. */ });
+  } else if (api && typeof api.entrySummaries === "function") {
+    hydrateEntryThumbnails(thumbTargets, api as Pick<ApiClient, "entrySummaries">, controller.signal);
+  }
   return () => controller.abort();
 }

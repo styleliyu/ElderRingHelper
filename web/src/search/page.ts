@@ -1,6 +1,6 @@
 import { createSearchForm, stateFromForm } from "./filters";
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { SearchResponse, SearchResult } from "../api/types";
+import type { ScopeCapability, SearchResponse, SearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { AFFINITY_LABELS_EN, isEn, MECHANIC_LABELS_EN, t } from "../i18n";
 import { SearchCache, type SearchPosition } from "./cache";
@@ -26,6 +26,7 @@ interface SearchPageOptions {
   resultActions?: ResultActions;
   readPosition?: () => SearchPosition | null;
   writePosition?: (position: SearchPosition) => void;
+  scopeCapability?: ScopeCapability | null;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -261,8 +262,14 @@ function errorState(error: unknown): { title: string; message: string } {
 
 export function mountSearchPage(container: HTMLElement, options: SearchPageOptions): () => void {
   let state = parseSearchState(options.query);
-  const scopeAdjusted = options.api.datasetId && options.api.datasetId !== "eldenring" && state.contentScope !== "all";
-  if (options.api.datasetId && options.api.datasetId !== "eldenring") state = { ...state, contentScope: "all" };
+  const dataset = options.api.datasetId ?? "eldenring";
+  let activeScopeCap: ScopeCapability | null = options.scopeCapability ?? null;
+  const knownScopeSupported = (cap: ScopeCapability | null): boolean =>
+    cap !== null ? cap.supported : dataset === "eldenring";
+  let scopeSupported = knownScopeSupported(activeScopeCap);
+  const initialRequestedNonAllScope = state.contentScope !== "all";
+  let scopeAdjusted = activeScopeCap !== null && !activeScopeCap.supported && initialRequestedNonAllScope;
+  if (scopeAdjusted) state = { ...state, contentScope: "all" };
   let requestController: AbortController | null = null;
   let requestSequence = 0;
   let disposed = false;
@@ -271,7 +278,6 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   let firstCursor: string | null = null;
 
   const workspace = element("div", "search-workspace");
-  const dataset = options.api.datasetId ?? "eldenring";
   const form = createSearchForm(state, dataset);
   const library = options.library;
   const actions = options.resultActions ?? (library ? (id: string, label: string) =>
@@ -281,20 +287,59 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   workspace.addEventListener("savedchange", () => {
     for (const control of workspace.querySelectorAll(".save-control")) control.dispatchEvent(new Event("refreshsaved"));
   });
-  if (scopeAdjusted) {
-    const notice = form.querySelector<HTMLElement>(".filter-notice")!;
-    notice.hidden = false;
-    notice.textContent = t(
-      "当前数据集没有可靠的本体／DLC范围资料，已改为全部内容。",
-      "Base/DLC scope is unavailable for this dataset; switched to all content.",
-    );
-  }
-  if (options.api.datasetId && options.api.datasetId !== "eldenring") {
-    const scope = form.querySelector<HTMLSelectElement>("[name=content_scope]");
-    if (scope) {
-      scope.value = "all";
-      scope.closest("label")?.remove();
+
+  const filterPanel = form.querySelector<HTMLElement>(".search-filters")!;
+  const filterHeading = filterPanel.querySelector<HTMLElement>(".filter-heading");
+  const scopeSelect = form.querySelector<HTMLSelectElement>("[name=content_scope]");
+  const scopeField = scopeSelect?.closest<HTMLLabelElement>("label") ?? null;
+  let scopeBanner: HTMLElement | null = null;
+
+  const scopeNoticeText = (cap: ScopeCapability | null): string =>
+    isEn()
+      ? (cap?.message_en || "Base/DLC scope is unavailable for this dataset; switched to all content.")
+      : (cap?.message_zh || "当前数据集没有可靠的本体／DLC 范围资料，已改为显示全部内容。");
+
+  const showScopeAdjustmentBanner = (cap: ScopeCapability | null): void => {
+    if (!scopeBanner) {
+      scopeBanner = element("div", "search-notice scope-adjustment-banner");
+      scopeBanner.setAttribute("role", "status");
+      results.before(scopeBanner);
     }
+    scopeBanner.hidden = false;
+    scopeBanner.replaceChildren(element("p", undefined, scopeNoticeText(cap)));
+  };
+
+  const applyScopeCapability = (
+    cap: ScopeCapability | null | undefined,
+    adjustedFromResponse?: boolean,
+  ): void => {
+    if (cap) {
+      activeScopeCap = cap;
+      scopeSupported = cap.supported;
+    }
+    if (!scopeSupported) {
+      if (scopeSelect) scopeSelect.value = "all";
+      scopeField?.remove();
+      if (adjustedFromResponse || scopeAdjusted) {
+        scopeAdjusted = true;
+        showScopeAdjustmentBanner(activeScopeCap);
+      }
+    } else {
+      if (scopeField && !scopeField.isConnected) {
+        if (filterHeading) filterHeading.after(scopeField);
+        else filterPanel.prepend(scopeField);
+      }
+      if (scopeSelect) scopeSelect.value = state.contentScope;
+      if (scopeBanner) {
+        scopeBanner.remove();
+        scopeBanner = null;
+      }
+    }
+  };
+
+  if (!scopeSupported) {
+    if (scopeSelect) scopeSelect.value = "all";
+    scopeField?.remove();
   }
   let catalogMeta: Pick<CatalogResponse, "numeric_fields" | "category_labels"> = {};
   let metaLoaded = false;
@@ -326,12 +371,12 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   results.setAttribute("aria-label", t("检索结果", "Search results"));
   results.setAttribute("aria-live", "polite");
   workspace.append(form, results);
+  if (scopeAdjusted) showScopeAdjustmentBanner(activeScopeCap);
   container.replaceChildren(workspace);
   const filterToggle = element("button", "filter-orb", t("筛选", "Filters"));
   filterToggle.type = "button";
   filterToggle.setAttribute("aria-controls", "search-filter-panel");
   filterToggle.setAttribute("aria-expanded", "false");
-  const filterPanel = form.querySelector<HTMLElement>(".search-filters")!;
   const primary = form.querySelector<HTMLElement>(".search-primary")!;
   const selectedFilters = form.querySelector(".selected-filters")!;
   const updateFilterCount = (): void => {
@@ -498,6 +543,11 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         }
         const response = await options.api.catalog<CatalogResponse>(toCatalogRequest(nextState), controller.signal);
         if (isStaleResponse(sequence, controller)) return;
+        applyScopeCapability(response.scope_capability, response.scope_adjusted);
+        if (response.scope_adjusted && state.contentScope !== "all") {
+          state = { ...state, contentScope: "all" };
+          options.replaceNavigate?.(searchHash(state));
+        }
         updateFacets(response);
         if (isStaleResponse(sequence, controller)) return;
         renderCatalogResults(results, response, (offset) => {
@@ -525,6 +575,11 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         ? await options.cache.search(options.api as Pick<ApiClient, "search" | "diagnostics">, searchRequest, controller.signal, refresh)
         : await options.api.search<SearchResponse>(searchRequest, controller.signal);
       if (isStaleResponse(sequence, controller)) return;
+      applyScopeCapability(response.scope_capability, response.scope_adjusted);
+      if (response.scope_adjusted && state.contentScope !== "all") {
+        state = { ...state, contentScope: "all" };
+        options.replaceNavigate?.(searchHash(state));
+      }
       const baseState = { ...nextState, cursor: undefined };
       const viewKey = `${options.api.datasetId ?? "eldenring"}|${searchHash(baseState)}`;
       const nextPage = (cursor: string): void => { void run({ ...baseState, cursor }, false, false, true); };

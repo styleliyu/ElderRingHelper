@@ -43,6 +43,8 @@ jobs:
           uv run pytest -q \
             tests/rag/evaluation/test_catalog_release.py \
             tests/rag/evaluation/test_synthetic_current_contracts.py \
+            tests/rag/ingest/test_tht_placeholders.py \
+            tests/rag/interfaces/test_scope_capabilities.py \
             tests/rag/storage/test_overlay_architecture.py \
             tests/rag/storage/test_overlay_performance_sharing.py \
             tests/rag/application/test_mechanic_presentation.py \

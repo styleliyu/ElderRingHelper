@@ -1408,6 +1408,14 @@ def build_tht_overlay_release(
             )
             review["stage2_totals"] = import_report["totals"]
             review["icon_audit_summary"] = icon_audit["summary"]
+            if "placeholder_dispositions" in import_report:
+                (output_dir / "placeholder-dispositions.json").write_text(
+                    json.dumps(import_report["placeholder_dispositions"], ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                review["placeholder_dispositions_summary"] = {
+                    k: v for k, v in import_report["placeholder_dispositions"].items() if k != "records"
+                }
             review_path.write_text(json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
             mod_snapshot = _load_standard_snapshot(None, review, release_version, standard_db=sdb)

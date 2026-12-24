@@ -1,5 +1,5 @@
 import { entryHash } from "../router";
-import type { EntryImage, EquipmentHint } from "../api/types";
+import type { EntryImage, EquipmentHint, ScopeCapability } from "../api/types";
 import { entryThumbnail } from "../components/entry-image";
 import { createStatePanel } from "../components/state-panel";
 import {
@@ -19,6 +19,11 @@ export interface CatalogResponse {
   total: number; offset: number; limit: number;
   type_unfiltered_total?: number | null;
   mod_diff_applicable?: boolean;
+  requested_scope?: "all" | "base" | "dlc" | null;
+  effective_scope?: "all" | "base" | "dlc" | null;
+  scope_adjusted?: boolean;
+  scope_adjusted_reason?: string | null;
+  scope_capability?: ScopeCapability | null;
   items: { id: string; name: string; name_en?: string | null; type: string; types?:string[]; dlc: number | null; image?: EntryImage | null; equipment_hint?: EquipmentHint | null; disambiguation_hint?: string | null; disambiguation_hint_en?: string | null; mod_diff?: string | null }[];
   facets: Record<string, Option[]>;
   numeric_fields?: Record<string, string[]>;

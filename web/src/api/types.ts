@@ -36,6 +36,38 @@ export interface HealthResponse extends ApiEnvelope {
   status: "ready" | "not_ready";
 }
 
+export interface ScopeCapability {
+  supported: boolean;
+  status: "supported" | "unsupported";
+  supported_scopes: ("all" | "base" | "dlc")[];
+  coverage_ratio?: number;
+  total_entities?: number;
+  known_entities?: number;
+  base_entities?: number;
+  dlc_entities?: number;
+  unknown_entities?: number;
+  reason?: string | null;
+  message_zh?: string | null;
+  message_en?: string | null;
+}
+
+export interface DatasetCapabilities {
+  hybrid?: boolean;
+  catalog?: boolean;
+  detail?: boolean;
+  content_scope?: ScopeCapability;
+}
+
+export interface DatasetChoice {
+  id: string;
+  label: string;
+  label_en?: string;
+  version?: string | null;
+  api_prefix?: string;
+  available: boolean;
+  capabilities?: DatasetCapabilities;
+}
+
 export interface IntegrationCapabilities {
   quest_player_enabled?: boolean;
   rest: boolean;
@@ -48,6 +80,8 @@ export interface IntegrationCapabilities {
   random_entry?: boolean;
   entry_feedback?: boolean;
   site_feedback?: boolean;
+  content_scope_supported?: boolean;
+  content_scope?: ScopeCapability | null;
 }
 
 export interface SiteFeedbackBody {
@@ -149,6 +183,7 @@ export interface SearchRequest {
   query: string;
   entity_types?: string[];
   content_scope?: "all" | "base" | "dlc";
+  strict_scope?: boolean;
   stat_context?: "any" | "default_pve" | "shared" | "pve" | "pvp";
   limit?: number;
   limit_per_group?: number;
@@ -270,6 +305,11 @@ export interface SearchResponse {
   degraded_reason?: string | null;
   facets?: Record<string, { value: string; count: number; label?: string }[]> | null;
   facet_scope?: "strong_matches" | "unavailable" | null;
+  requested_scope?: "all" | "base" | "dlc" | null;
+  effective_scope?: "all" | "base" | "dlc" | null;
+  scope_adjusted?: boolean;
+  scope_adjusted_reason?: string | null;
+  scope_capability?: ScopeCapability | null;
 }
 
 export type DetailAvailability =
