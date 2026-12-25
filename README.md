@@ -17,24 +17,24 @@
 
 同名武器在不同 Mod 里可能有不同的属性、战技和掉落地点。先选正在玩的资料库，再核对强化等级、质变和 PvE / PvP 环境。下面的数字是目录主条数，多个质变可以归入同一主条。
 
-| 资料库 | 在线入口 | 已部署目录 `player-v3` | 本地候选 `player-v5` |
-|---|---|---:|---:|
-| 原版与黄金树幽影 DLC | [搜索](https://rag.still-fantasy.com/ui/) · [目录](https://rag.still-fantasy.com/entries/) | 3,961 | 3,961 |
-| 法魂 The Convergence | [搜索](https://rag.still-fantasy.com/ui/?dataset=convergence) · [目录](https://rag.still-fantasy.com/datasets/convergence/entries/) | 5,772 | 5,772 |
-| 重回巅峰 The Hollow Throne 标准模式 | [搜索](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne) · [目录](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/) | 4,332 | 4,301 |
+| 游戏数据库 | 搜索与目录 | `player-v5` 主条数 |
+|---|---|---:|
+| 原版与黄金树幽影 DLC | [搜索](https://rag.still-fantasy.com/ui/) · [目录](https://rag.still-fantasy.com/entries/) | 3,961 |
+| 法魂 The Convergence | [搜索](https://rag.still-fantasy.com/ui/?dataset=convergence) · [目录](https://rag.still-fantasy.com/datasets/convergence/entries/) | 5,772 |
+| 重回巅峰 The Hollow Throne 标准模式 | [搜索](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne) · [目录](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/) | 4,301 |
 
-**v0.7 正在本地验收，七个资料库共 14,272 个目录主条。** 其中 14,034 条来自上表的游戏数据库，238 条来自下面的双语指南。 线上可用版本请看[当前资料库](https://rag.still-fantasy.com/v1/datasets)。作者已发布的新版与本站收录版本分开记录，见 [Mod 版本核对](docs/guides/MOD-VERSIONS.md)。
+**v0.7.0 收录七个资料库，共 14,272 个目录主条。** 上表三个游戏数据库占 14,034 条，四份双语指南另有 238 条。可在[资料库清单](https://rag.still-fantasy.com/v1/datasets)核对实际启用的版本。作者发布的新版与本站收录版本分开记录，见 [Mod 版本核对](docs/guides/MOD-VERSIONS.md)。
 
-### 四份可检索的 Mod 指南（本地候选）
+### 四份可检索的 Mod 指南
 
 在资料库下拉框的“玩法指南”组选库，搜索中英文名称、别名或描述。打开词条可查看出处和资料版次。
 
 | 指南 | 中英双语词条 | 试搜 |
 |---|---:|---|
-| 法环重铸 · ELDEN RING Reforged | 71 | 完美格挡、主命运与副命运 |
-| GRACEBORNE | 51 | 捕人斧、枪反 |
-| Clever’s Moveset Modpack | 62 | 银牙、Silverfang |
-| 艾尔登法环 × 鬼武者 | 54 | 雷斩刀、Wolf Necklace |
+| [法环重铸 · ELDEN RING Reforged](https://rag.still-fantasy.com/ui/?dataset=reforged-guide) | 71 | 完美格挡、主命运与副命运 |
+| [GRACEBORNE](https://rag.still-fantasy.com/ui/?dataset=graceborne-guide) | 51 | 捕人斧、枪反 |
+| [Clever’s Moveset Modpack](https://rag.still-fantasy.com/ui/?dataset=clever-guide) | 62 | 银牙、Silverfang |
+| [艾尔登法环 × 鬼武者](https://rag.still-fantasy.com/ui/?dataset=onimusha-guide) | 54 | 雷斩刀、Wolf Necklace |
 
 四份[独立指南](docs/guides/MOD-GUIDES.md)收录了 960 个别名、476 条来源标注和 107 条词条关联。104 条关联用于延伸阅读，3 条有明确的自带或固定战技记录。完整 Mod 的逐件装备参数、战灰兼容表、图标和原版差异仍待核验。
 
@@ -43,10 +43,10 @@
 | 想解决的问题 | 查找方法 |
 |---|---|
 | 记得装备名，想知道在哪里拿 | 搜索中英文名，打开详情核对地区、来源和前置条件。标为待确认的线索不能保证触发 |
-| 想比较同一把武器 | 选定资料库，在详情中调整强化与质变。Mod 差异只列有对应证据的项目 |
+| 想比较同一把武器 | 分别在两个资料库打开详情，选相同强化等级和质变。只有经过审核的映射才能直接显示跨库对照 |
 | 想补全制作材料或任务路线 | 从词条进入关联图谱、配方或 NPC 支线。可以在本机收藏词条，或复制链接分享 |
 
-### 本地候选新增的查找方式
+### v0.7.0 新增的查找方式
 
 - **按外观找图**。在搜索框切换模式，输入颜色、形状、材质。记得“石像鬼”这类系列名时也可一起写。一个图标可能对应多个词条，可继续按类别筛选。
 - **以图搜图**。在启用该能力的库中，裁剪菜单图标查找相似候选，也可从词条打开“找相似图标”。实机场景、角色建模和整屏截图尚未完成验证。
@@ -91,7 +91,7 @@ uv run --group onnx elden-rag serve --config config/rag/local-full.toml --host 1
 ## 开发与维护
 
 - [版本路线](docs/ROADMAP.md) · [当前状态](docs/project/CURRENT-STATE.md) · [架构与依赖边界](docs/architecture/OVERVIEW.md)
-- [维护三库目录](docs/guides/CATALOG.md) · [脚本索引](scripts/README.md) · [服务器准备](docs/deployment-linux.md)
+- [维护七库目录](docs/guides/CATALOG.md) · [脚本索引](scripts/README.md) · [服务器准备](docs/deployment-linux.md)
 - [检索实测](docs/METRICS.md) · [问答与引用评测](docs/guides/ANSWER-QUALITY.md)
 
 这是由玩家维护的非官方工具。维护者负责资料范围与验收，Codex、Gemini 等工具参与开发和测试。游戏及 Mod 内容归相应权利人所有。本仓库提供程序、界面、处理管线和合成测试，不分发游戏原文、原始参数、Mod 归档、私有索引、模型权重或访问密钥。

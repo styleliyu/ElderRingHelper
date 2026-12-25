@@ -1,6 +1,6 @@
 # 公开页面与引用指南
 
-这份说明针对 v0.7 本地候选。切换上线前，公开站点仍由原发布包提供服务。部署方式见 [Linux 运行说明](../deployment-linux.md)。
+这份说明适用于 v0.7.0。线上启用的资料库可查阅[资料库清单](https://rag.still-fantasy.com/v1/datasets)，部署和本机验证见 [Linux 运行说明](../deployment-linux.md)。
 
 ## 如何引用一个词条
 
@@ -42,7 +42,7 @@
 
 ### 在隔离服务上核对公开页面
 
-先按[运行说明](../deployment-linux.md)启动包含交互页面的本机候选服务。七库候选使用 `player-v5`。假设端口为 8788，`BUNDLE` 指向包含四份独立核验文件的候选目录。可在仓库根目录运行
+先按[运行说明](../deployment-linux.md)启动包含交互页面的本机候选服务。七库版本使用 `player-v5`。假设端口为 8788，`BUNDLE` 指向包含四份独立核验文件的候选目录。可在仓库根目录运行
 
 ```sh
 uv run python scripts/check_public_pages.py --port 8788 --catalog-version player-v5 \
@@ -52,7 +52,7 @@ uv run python scripts/check_public_pages.py --port 8788 --catalog-version player
   --guide-pin "$BUNDLE/pins/onimusha-guide.json" --all-guides
 ```
 
-这套本地候选包含 14,272 个词条。按两种语言逐一核对词条地址，并计入公开首页和资料库目录，共检查 28,559 个网址、7 份站点地图分片。四指南的 476 个中英词条页全部检查。计数只说明本地可读页面和链接的覆盖范围，外部搜索引擎是否抓取、收录或引用需另行观察。
+v0.7.0 七库验收包包含 14,272 个词条。按两种语言逐一核对词条地址，并计入公开首页和资料库目录，共检查 28,559 个网址、7 份站点地图分片。四指南的 476 个中英词条页全部检查。计数只说明站内可读页面和链接的覆盖范围，外部搜索引擎是否抓取、收录或引用需另行观察。
 
 每份在用的指南传入一次 `--guide-pin`。撤回后去掉对应参数，检查目录、导航和公开列表。只挂载三个游戏数据库的 `player-v5` 副本可用下列命令复核。
 

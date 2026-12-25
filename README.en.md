@@ -17,24 +17,24 @@
 
 A weapon can keep its name while its stats, skill or location change. Pick the version you play, then check the affinity, upgrade level and PvE or PvP context. Counts refer to catalog entries. Multiple weapon variants can share one entry.
 
-| Dataset | Online | Deployed `player-v3` | Local candidate `player-v5` |
-|---|---|---:|---:|
-| Elden Ring and Shadow of the Erdtree | [Search](https://rag.still-fantasy.com/ui/?lang=en) · [Directory](https://rag.still-fantasy.com/entries/?lang=en) | 3,961 | 3,961 |
-| The Convergence | [Search](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/convergence/entries/?lang=en) | 5,772 | 5,772 |
-| The Hollow Throne, standard mode | [Search](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/?lang=en) | 4,332 | 4,301 |
+| Dataset | Search and browse | Catalog entries in `player-v5` |
+|---|---|---:|
+| Elden Ring and Shadow of the Erdtree | [Search](https://rag.still-fantasy.com/ui/?lang=en) · [Directory](https://rag.still-fantasy.com/entries/?lang=en) | 3,961 |
+| The Convergence | [Search](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/convergence/entries/?lang=en) | 5,772 |
+| The Hollow Throne, standard mode | [Search](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/?lang=en) | 4,301 |
 
-**The local v0.7 candidate has 14,272 catalog entries across seven datasets.** The three game databases account for 14,034 entries. The four bilingual guides below add 238. Check the [live dataset registry](https://rag.still-fantasy.com/v1/datasets) for what the server actually runs. The [mod release guide](docs/guides/MOD-VERSIONS.md) tracks upstream versions separately.
+**v0.7.0 includes 14,272 entries across seven datasets.** The three game databases contain 14,034 entries. Four bilingual guides add 238. See the [dataset registry](https://rag.still-fantasy.com/v1/datasets) for the active versions. The [mod release guide](docs/guides/MOD-VERSIONS.md) tracks upstream versions separately.
 
-### Four searchable mod guides in the local candidate
+### Four searchable mod guides
 
 Choose a dataset under **Gameplay guides**, search for a name, alias or description in English or Chinese, then open an entry for its sources and edition.
 
 | Guide | Bilingual entries | Try searching for |
 |---|---:|---|
-| ELDEN RING Reforged | 71 | Perfect Deflect |
-| GRACEBORNE | 51 | Man Catcher |
-| Clever’s Moveset Modpack | 62 | Silverfang |
-| Elden Ring × Onimusha | 54 | Raizan, Wolf Necklace |
+| [ELDEN RING Reforged](https://rag.still-fantasy.com/ui/?dataset=reforged-guide&lang=en) | 71 | Perfect Deflect |
+| [GRACEBORNE](https://rag.still-fantasy.com/ui/?dataset=graceborne-guide&lang=en) | 51 | Man Catcher |
+| [Clever’s Moveset Modpack](https://rag.still-fantasy.com/ui/?dataset=clever-guide&lang=en) | 62 | Silverfang |
+| [Elden Ring × Onimusha](https://rag.still-fantasy.com/ui/?dataset=onimusha-guide&lang=en) | 54 | Raizan, Wolf Necklace |
 
 The four [independent guides](docs/guides/MOD-GUIDES.md) include 960 aliases, 476 source citations and 107 links between entries. Of those links, 104 lead to further reading and three document a default or fixed skill. Full equipment stats, Ash of War compatibility, icons and comparisons with the base game still need verification.
 
@@ -43,10 +43,10 @@ The four [independent guides](docs/guides/MOD-GUIDES.md) include 960 aliases, 47
 | Goal | Where to start |
 |---|---|
 | Find an item by name | Search in English or Chinese. Check the location, source and prerequisites in the entry. Unconfirmed clues may require other steps |
-| Compare gear | Pick the dataset, then match the upgrade level and affinity. The comparison shows changes supported by the available records |
+| Compare gear | Open the same item in each dataset and match its affinity and upgrade level. Linked comparisons require reviewed mappings |
 | Trace a recipe or quest | Follow the links to crafting materials, related entries and NPCs. Save a local bookmark or share a link |
 
-### Features in the local candidate
+### Search in v0.7.0
 
 - **Find by appearance.** Describe color, shape or material. If you remember a family name such as “Gargoyle”, include it. Narrow results by category when several entries share an icon.
 - **Search by image.** Where enabled, crop a menu icon or open **Similar icons** from an entry. Full gameplay screenshots and character models have not been validated.
