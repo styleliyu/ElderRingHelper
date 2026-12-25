@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 from typing import Iterator
 
-from elden_rag.domain.dataset import Fact, Icon, Inherit, Mapping, Publication, Release, ReleaseSpec, effective
+from elden_rag.domain.dataset import Fact, Icon, Inherit, Mapping, Publication, Release, ReleaseSpec, Slot, effective
 
 
 def encode(value: object) -> str:
@@ -117,17 +117,17 @@ class Writer:
                             (self.key, mapping.target.entity, release_id(mapping.original.owner), mapping.original.entity,
                              mapping.status, self.evidence([mapping.proof.model_dump()])))
 
-    def resolve(self, mapping: Mapping, local: list[Fact], base: list[Fact], rules: list[Inherit]) -> None:
+    def resolve(self, mapping: Mapping, local: list[Fact], base: list[Fact], rules: list[Inherit]) -> dict[Slot, Fact]:
         self.db.execute("SAVEPOINT resolve_fields")
         try:
-            self._resolve(mapping, local, base, rules)
+            return self._resolve(mapping, local, base, rules)
         except Exception:
             self.db.execute("ROLLBACK TO resolve_fields")
             raise
         finally:
             self.db.execute("RELEASE resolve_fields")
 
-    def _resolve(self, mapping: Mapping, local: list[Fact], base: list[Fact], rules: list[Inherit]) -> None:
+    def _resolve(self, mapping: Mapping, local: list[Fact], base: list[Fact], rules: list[Inherit]) -> dict[Slot, Fact]:
         fields = effective(self.pub, mapping, local, base, rules)
         proofs = {rule.slot: rule.proof for rule in rules}
         self.map(mapping)
@@ -156,6 +156,7 @@ class Writer:
             self.db.execute("INSERT INTO resolved_fields VALUES(?,?,?,?,?,?,?,?,?)",
                             (self.key, mapping.target.entity, encoded, fact.state, value,
                              owner, fact.address.entity, proof, inherited))
+        return fields
 
     def icon(self, icon: Icon, links: set[str], path: Path) -> None:
         entities = {r[0] for r in self.db.execute("SELECT id FROM entities WHERE release=?", (self.key,))}
