@@ -842,6 +842,14 @@ class EvidenceSelector:
                 continue
             candidates.append(candidate)
 
+        if public_filter or remote_filter:
+            # Discarded rows have not passed visibility checks. Only disclose
+            # their counts and reasons, with request-local placeholder IDs.
+            audits = [
+                {"evidence_id": f"omitted:{index}", "decision": "discarded", "reason": reason}
+                for index, reason in enumerate(sorted(row["reason"] for row in audits), 1)
+            ]
+
         ordered = sorted(_deduplicate_ids(candidates, audits), key=_priority_key)
 
         # Keep conflict groups in the diagnostic even when a later budget

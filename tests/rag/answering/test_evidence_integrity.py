@@ -144,3 +144,47 @@ def test_multiple_owners_without_an_explicit_target_do_not_imply_the_first_owner
     bundle = build_evidence_bundle([row], query="where?")
     assert bundle.status == "ready"
     assert citation_targets(bundle, "fixture", ("a",)) == {}
+
+
+def _restricted() -> Evidence:
+    return _chunk(
+        "restricted-key", text="restricted-text", entity_id="restricted-owner",
+        game_version="restricted-version", publicly_releasable=False,
+        source_refs=[{"source_id": "restricted-ref", "path": "restricted-path"}],
+    )
+
+
+@pytest.mark.parametrize("remote", [True, False])
+@pytest.mark.parametrize("public_match", [True, False])
+def test_discarded_private_metadata_stays_out_of_public_or_remote_diagnostics(remote, public_match) -> None:
+    captured = []
+
+    class CaptureProvider(FakeProvider):
+        def generate(self, bundle, *, timeout_seconds=None):
+            captured.append(bundle.model_dump_json())
+            return super().generate(bundle, timeout_seconds=timeout_seconds)
+
+    service = AnswerService(
+        CaptureProvider(), remote=remote, bundle_builder=EvidenceBundleBuilder(public_only=not remote),
+    )
+    items = [_restricted(), _chunk()] if public_match else [_restricted()]
+    result = service.answer(_bundle(*items))
+    assert result.status == ("ok" if public_match else "no_evidence")
+    assert len(captured) == int(public_match)
+    assert "restricted-" not in result.model_dump_json()
+    assert all("restricted-" not in payload for payload in captured)
+    diagnostics = result.retrieval_diagnostics
+    assert diagnostics["discarded_count"] == 1
+    assert isinstance(diagnostics["discarded_evidence_ids"], list)
+    discarded = [row for row in diagnostics["audit"] if row["decision"] == "discarded"]
+    reason = "remote_proprietary_text_disabled" if remote else "not_publicly_releasable"
+    assert len(discarded) == 1 and discarded[0]["reason"] == reason
+    assert diagnostics["selected_evidence_ids"] == (["a"] if public_match else [])
+
+
+def test_local_diagnostics_still_explain_exactly_which_record_was_discarded() -> None:
+    bundle = build_evidence_bundle([_chunk(), _restricted()], query="local", max_evidence=1)
+    assert bundle.diagnostics["discarded_evidence_ids"] == ["restricted-key"]
+    discarded = next(row for row in bundle.diagnostics["audit"] if row["decision"] == "discarded")
+    assert discarded["entity_ids"] == ["restricted-owner"]
+    assert discarded["game_version"] == "restricted-version"

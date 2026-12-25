@@ -66,6 +66,45 @@ def test_location_and_prerequisite_must_belong_to_the_same_route() -> None:
     assert audit_citations(_output("a", "c"), build_evidence_bundle([camp, same], query="获取")).passed
 
 
+@pytest.mark.parametrize("confidence", ["supported", "qualified", "uncertain"])
+def test_one_claim_cannot_attach_another_items_route_to_an_equipment_stat(confidence: str) -> None:
+    stat = _fact("stat", weight=4, context="pve")
+    shop = _fact("shop", "acquisition", acquisition_id="s", location="shop")
+    cave = _fact("cave", "acquisition", acquisition_id="c", location="cave").model_copy(
+        update={"entity_id": "fixture:other"}
+    )
+    bundle = build_evidence_bundle([stat, shop, cave], query="weight and location")
+    mixed = audit_citations(_output("stat", "cave", confidence=confidence), bundle)
+    assert "mixed_condition_subject" in mixed.failure_codes
+    assert audit_citations(_output("stat", "shop", confidence=confidence), bundle).passed
+    comparison = ProviderOutput(
+        status="ok", answer="Separate facts.",
+        claims=[
+            {"claim_id": "blade", "text": "Blade weight 4.", "evidence_ids": ["stat"]},
+            {"claim_id": "other", "text": "Another item is in the cave.", "evidence_ids": ["cave"]},
+        ],
+    )
+    assert audit_citations(comparison, bundle).passed
+
+
+def test_intersecting_owners_do_not_prove_the_stat_and_route_incompatible() -> None:
+    stat = _fact("stat", weight=4)
+    shop = _fact("shop", "acquisition", acquisition_id="shop", location="market").model_copy(
+        update={"entity_id": None, "entity_ids": ("fixture:blade", "fixture:other")}
+    )
+    bundle = build_evidence_bundle([stat, shop], query="weight and location")
+    assert audit_citations(_output("stat", "shop"), bundle).passed
+
+
+def test_non_equipment_context_does_not_create_a_false_subject_conflict() -> None:
+    location = _fact("location", "location", context="village", field="area")
+    shop = _fact("shop", "acquisition", acquisition_id="shop", location="village").model_copy(
+        update={"entity_id": "fixture:other"}
+    )
+    bundle = build_evidence_bundle([location, shop], query="where?")
+    assert audit_citations(_output("location", "shop"), bundle).passed
+
+
 @pytest.mark.parametrize("field", ["data_version", "game_version"])
 def test_claim_cannot_join_versions_of_the_same_entity(field: str) -> None:
     left = _fact("a", field="damage", value=8).model_copy(update={field: "v1"})

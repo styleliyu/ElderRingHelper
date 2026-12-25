@@ -96,6 +96,8 @@ def claim_scope_failures(items: Sequence[Evidence], bundle: EvidenceBundle) -> l
     datasets = {str(selected)} if selected else set()
     configurations = set()
     routes = set()
+    equipment_owners: set[str] = set()
+    route_owners: set[str] = set()
     units: dict[tuple[Any, ...], set[str]] = {}
     for item in items:
         fact = item.structured_fact or {}
@@ -106,6 +108,10 @@ def claim_scope_failures(items: Sequence[Evidence], bundle: EvidenceBundle) -> l
         if fact.get("dataset_id") is not None:
             datasets.add(str(fact["dataset_id"]))
         subject = _subject(item)
+        if item.evidence_type == "stat":
+            equipment_owners.update(owner for owner in subject if owner)
+        elif item.evidence_type == "acquisition":
+            route_owners.update(owner for owner in subject if owner)
         config = _configuration(item)
         if config is not None:
             configurations.add((subject, config))
@@ -123,6 +129,8 @@ def claim_scope_failures(items: Sequence[Evidence], bundle: EvidenceBundle) -> l
         errors.append("mixed_equipment_configuration")
     if len(routes) > 1:
         errors.append("mixed_acquisition_route")
+    if equipment_owners and route_owners and equipment_owners.isdisjoint(route_owners):
+        errors.append("mixed_condition_subject")
     if any(len(values) > 1 for values in units.values()):
         errors.append("mixed_fact_units")
     return errors
