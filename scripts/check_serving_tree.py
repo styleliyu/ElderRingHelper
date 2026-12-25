@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import tempfile
 
@@ -17,6 +17,43 @@ from elden_rag.evaluation.catalog_release import (
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
 from elden_rag.storage.overlay import sha256_file
 from elden_rag.storage.serving_reads import prepare, prepare_overlay
+
+
+def copy_serving_inputs(root: Path, dest: Path, *, catalog_version: str) -> None:
+    """Copy both layers and their shared baseline attestation into a fresh tree."""
+    root, dest = root.resolve(), dest.resolve()
+    if dest.is_relative_to(root) or root.is_relative_to(dest):
+        raise ValueError("source and destination must be separate serving trees")
+    baseline = root / "baseline" / "baseline-manifest.json"
+    for layer in ("rag", "detail"):
+        mod = root / "the-hollow-throne" / layer
+        manifest = json.loads((mod / "current-manifest.json").read_bytes())
+        binding = manifest["overlay_base"]
+        base = root / "baseline" / layer
+        expected = json.loads((base / "current-manifest.json").read_bytes())
+        database = (base / expected["database_path"]).resolve()
+        if not database.is_relative_to(base.resolve()):
+            raise ValueError(f"{layer}: baseline database escapes layer")
+        for key, target in (("database_path", database), ("baseline_manifest_path", baseline)):
+            if key == "baseline_manifest_path" and key not in binding and "baseline_manifest_sha256" not in binding:
+                continue
+            raw = binding.get(key)
+            if (not isinstance(raw, str) or not raw or Path(raw).is_absolute()
+                    or PureWindowsPath(raw).drive or (mod / raw).resolve() != target
+                    or not target.is_file()):
+                raise ValueError(f"{layer}: non-portable or missing overlay {key}")
+        if "baseline_manifest_sha256" in binding and sha256_file(baseline) != binding["baseline_manifest_sha256"]:
+            raise ValueError(f"{layer}: baseline manifest digest mismatch")
+    dest.mkdir(parents=True, exist_ok=False)
+    for name in expectations(catalog_version):
+        for layer in ("rag", "detail"):
+            shutil.copytree(
+                root / name / layer,
+                dest / name / layer,
+                ignore=shutil.ignore_patterns("serving-reads.sqlite3", "reports"),
+            )
+    if baseline.is_file():
+        shutil.copy2(baseline, dest / "baseline" / baseline.name)
 
 
 def build_serving_reads(root: Path, *, catalog_version: str = "player-v3") -> None:
@@ -102,16 +139,7 @@ def main() -> int:
     root = args.root.resolve()
     if args.build_to:
         dest = args.build_to.resolve()
-        if dest.is_relative_to(root):
-            parser.error("choose a new sibling tree")
-        dest.mkdir(parents=True, exist_ok=False)
-        for name in expectations(args.catalog_version):
-            for layer in ("rag", "detail"):
-                shutil.copytree(
-                    root / name / layer,
-                    dest / name / layer,
-                    ignore=shutil.ignore_patterns("serving-reads.sqlite3", "reports"),
-                )
+        copy_serving_inputs(root, dest, catalog_version=args.catalog_version)
         build_serving_reads(dest, catalog_version=args.catalog_version)
         root = dest
 
