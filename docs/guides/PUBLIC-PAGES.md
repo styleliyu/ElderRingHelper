@@ -39,3 +39,25 @@
 - 遍历站点地图索引，按 UTF-8 XML 解码并核对主条数、中英互链、规范地址与页面实际标题。复查含特殊字符的名称、共享图标与同名武器。
 - 断开 JavaScript 后确认中英文目录、详情和切库链接仍可用。针对旧收藏、缺失实体和无效页码检查状态码。
 - 定向验证可在仓库根目录运行 `uv run pytest -q tests/rag/interfaces/test_seo_discovery.py tests/rag/interfaces/test_seo_publication.py`。依赖本地索引的集成验证另见 `tests/rag/interfaces/test_seo_pages.py`。
+
+### 在隔离服务上核对公开页面
+
+先按[运行说明](../deployment-linux.md)启动包含交互页面的本机候选服务。假设端口为 8788，三份主库使用 `player-v4`，可在仓库根目录运行
+
+```sh
+uv run python scripts/check_public_pages.py --port 8788 --catalog-version player-v4
+```
+
+选用指南时，每份在用的指南追加一次 `--guide-pin`，传入独立审核的核验文件。以下示例使用两份指南。撤回指南后去掉对应参数，复查服务的目录、导航和公开列表是否同步更新。
+
+```sh
+uv run python scripts/check_public_pages.py --port 8788 --catalog-version player-v4 \
+  --guide-pin "$BUNDLE/pins/reforged-guide.json" \
+  --guide-pin "$BUNDLE/pins/graceborne-guide.json" --all-guides
+```
+
+服务设置了 `ELDEN_RAG_PUBLIC_BASE_URL` 时，传入相同的 `--public-base-url` 值，包括路径前缀。脚本只连接 `127.0.0.1` 上指定的 HTTP 端口，公开域名仅用于比对。脚本不跟随重定向，不访问引用网站。
+
+检查覆盖资料库集合、目录主条与构建、`robots.txt`、`llms.txt` 和各站点地图分片的所有中英地址及互链。每库抽查两种语言的目录首页和一个词条，指南使用核验文件指定的词条。`--all-guides` 会检查每份指南的全部双语词条、正文来源与 JSON-LD 引文。成功时输出 JSON 计数，失败时返回非零退出码。完整的文件绑定、视觉检索与内容审计仍按[指南发布流程](MOD-GUIDES.md)执行。
+
+只验证检查工具本身时，运行 `uv run pytest -q tests/rag/evaluation/test_public_pages.py`。合成测试可离线运行，无需启动服务或准备私有数据。

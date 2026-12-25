@@ -138,6 +138,7 @@ jobs:
             tests/rag/evaluation/test_comparison_inventory.py \
             tests/rag/evaluation/test_search_source_binding.py \
             tests/rag/evaluation/test_player_catalog_audit.py \
+            tests/rag/evaluation/test_public_pages.py \
             tests/rag/ingest/test_catalog_release_boundaries.py \
             tests/rag/ingest/test_mod_guide.py \
             tests/rag/ingest/test_reforged.py \
@@ -161,6 +162,7 @@ jobs:
             tests/rag/retrieval/test_condition_paraphrases.py \
             tests/rag/retrieval/test_equipment_paraphrases.py \
             tests/rag/retrieval/test_guide_text.py \
+            tests/rag/retrieval/test_mention_boundaries.py \
             tests/rag/retrieval/test_icon_match.py \
             tests/rag/retrieval/test_icon_names.py \
             tests/rag/retrieval/test_projection_memory.py \

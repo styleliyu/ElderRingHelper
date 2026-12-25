@@ -6,6 +6,7 @@
 
 | 脚本 | 用途 |
 |---|---|
+| `check_public_pages.py` | [本地核验](../docs/guides/PUBLIC-PAGES.md)公开目录、站点地图、规范网址、双语互链、指南引文与撤回后的清单 |
 | `check_serving_tree.py` | 独立子进程核验三库 8 份或含四份指南的 16 份 `serving-reads.sqlite3`、7 类运行产物绑定与整体目录搬迁（`--verify-relocation`） |
 | `smoke_catalog_release.py` | 只读端到端冒烟，挂载独立指南时逐份传入 `--guide-pin`（目录数、`content_scope` 能力与 422 严格模式、详情与 WebP 图片 200） |
 | `benchmark_serving_pair.py` | 双进程交替 HTTP A/B 性能与业务 JSON 逐字段等价校验 |
