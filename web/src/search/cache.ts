@@ -28,7 +28,9 @@ export class SearchCache {
   private views = new Map<string, Cached & { firstCursor: string | null }>();
   private pending = new Map<string, Pending>();
   private version: string | null = null;
-  private generation = 0;
+  private nextCheck = 0;
+  private appliedCheck = 0;
+  private clearedThrough = 0;
 
   constructor(
     private readonly maxEntries = 20,
@@ -38,7 +40,12 @@ export class SearchCache {
   ) {}
 
   clear(): void {
-    this.generation++;
+    this.clearedThrough = this.nextCheck;
+    this.invalidate(null);
+  }
+
+  private invalidate(version: string | null): void {
+    this.version = version;
     this.entries.clear();
     this.views.clear();
     for (const request of this.pending.values()) request.controller.abort();
@@ -69,18 +76,23 @@ export class SearchCache {
   }
 
   async search(api: SearchApi, request: SearchRequest, signal: AbortSignal, refresh = false): Promise<PlayerSearchResponse> {
-    // A failed or incomplete version check cannot serve old cached content.
+    const dataset = api.datasetId ?? "eldenring";
+    const check = ++this.nextCheck;
     let version: string | null = null;
     let diagnostics: DiagnosticsResponse | null = null;
     try { diagnostics = await api.diagnostics(signal); version = versionKey(diagnostics); } catch { /* search reports connectivity */ }
-    if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
+    // Concurrent checks for the same build may share work. An older check cannot reactivate a different build.
+    const stale = (): boolean => signal.aborted || dataset !== (api.datasetId ?? "eldenring")
+      || check <= this.clearedThrough || (check < this.appliedCheck && version !== this.version);
+    if (stale()) throw new DOMException("Cancelled", "AbortError");
+    this.appliedCheck = Math.max(check, this.appliedCheck);
+    if (!version || version !== this.version) this.invalidate(version);
     if (!version) {
-      this.clear();
-      this.version = null;
-      return api.search(request, signal);
+      const result = await api.search(request, signal);
+      if (stale()) throw new DOMException("Cancelled", "AbortError");
+      return result;
     }
-    if (version !== this.version) { this.clear(); this.version = version; }
-    const key = JSON.stringify([api.datasetId ?? "eldenring", version, canonical({
+    const key = JSON.stringify([dataset, version, canonical({
       ...request, query: request.query.normalize("NFKC").trim(),
       entity_types: [...new Set(request.entity_types ?? [])].sort(),
     })]);
@@ -94,10 +106,11 @@ export class SearchCache {
     let pending = this.pending.get(key);
     if (!pending) {
       const controller = new AbortController();
-      const generation = this.generation;
-      const current: Pending = { controller, users: 0, promise: Promise.resolve(null as unknown as PlayerSearchResponse) };
-      current.promise = api.search(request, controller.signal).then((response) => {
-        if (!controller.signal.aborted && generation === this.generation && response.build_id === diagnostics?.build_id) {
+      const promise = api.search(request, controller.signal).then((response) => {
+        if (controller.signal.aborted || dataset !== (api.datasetId ?? "eldenring")) {
+          throw new DOMException("Cancelled", "AbortError");
+        }
+        if (response.build_id === diagnostics?.build_id) {
           const bytes = new TextEncoder().encode(key + JSON.stringify(response)).byteLength;
           if (bytes <= this.maxBytes) {
             this.entries.delete(key);
@@ -106,9 +119,9 @@ export class SearchCache {
           }
         }
         return response;
-      }).finally(() => { if (this.pending.get(key) === current) this.pending.delete(key); });
-      pending = current;
-      this.pending.set(key, current);
+      }).finally(() => { if (this.pending.get(key)?.promise === promise) this.pending.delete(key); });
+      pending = { controller, users: 0, promise };
+      this.pending.set(key, pending);
       if (this.pending.size > this.maxEntries) {
         const oldest = this.pending.keys().next().value!;
         this.pending.get(oldest)!.controller.abort();

@@ -15,6 +15,83 @@ function setup(maxEntries = 20, maxBytes = 5 * 1024 * 1024) {
 }
 
 describe("bounded search memory", () => {
+  it("rejects a stale diagnostics result after navigation clears the cache", async () => {
+    const s = setup();
+    let finish!: () => void;
+    s.diagnostics.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(fixtureDiagnostics);
+    }));
+    const lookup = s.run();
+    s.cache.clear();
+    s.api.setDataset("sample");
+    finish();
+    await expect(lookup).rejects.toMatchObject({ name: "AbortError" });
+    expect(s.search).not.toHaveBeenCalled();
+  });
+
+  it("prevents a delayed version probe from evicting more recent data", async () => {
+    const s = setup();
+    let finish!: () => void;
+    s.diagnostics.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ...fixtureDiagnostics, build_id: "old" });
+    }));
+    const earlier = s.run();
+    const latest = await s.run();
+    finish();
+    await expect(earlier).rejects.toMatchObject({ name: "AbortError" });
+    expect(await s.run()).toBe(latest);
+    expect(s.search).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows a delayed matching version to reuse current data until an explicit clear", async () => {
+    const s = setup();
+    for (const clear of [false, true]) {
+      let finish!: () => void;
+      s.diagnostics.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(fixtureDiagnostics);
+      }));
+      const earlier = s.run();
+      if (clear) s.cache.clear();
+      const latest = await s.run();
+      finish();
+      if (clear) await expect(earlier).rejects.toMatchObject({ name: "AbortError" });
+      else expect(await earlier).toBe(latest);
+    }
+    expect(s.search).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a newer version supersede an older concurrent check that completes first", async () => {
+    const s = setup();
+    s.diagnostics.mockResolvedValueOnce(fixtureDiagnostics)
+      .mockResolvedValue({ ...fixtureDiagnostics, build_id: "updated" });
+    const update = { ...fixtureSearchResponse({ query: "moon" }), build_id: "updated" };
+    s.search.mockResolvedValueOnce(fixtureSearchResponse({ query: "moon" })).mockResolvedValue(update);
+    const early = s.run();
+    const late = s.run();
+    await expect(early).rejects.toMatchObject({ name: "AbortError" });
+    expect(await late).toBe(update);
+    expect(await s.run()).toBe(update);
+    expect(s.search).toHaveBeenCalledTimes(2);
+  });
+
+  it("discards pre-update requests even when a rollback reuses the same build id", async () => {
+    const s = setup();
+    let finish!: () => void;
+    const base = fixtureSearchResponse({ query: "moon" });
+    s.search.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(base); }));
+    const stale = s.run();
+    await vi.waitFor(() => expect(s.search).toHaveBeenCalledTimes(1));
+    s.diagnostics.mockResolvedValueOnce({ ...fixtureDiagnostics, detail: { status: "ready", build_id: "new" } });
+    const updated = await s.run();
+    s.cache.saveView("eldenring|moon", updated, updated.next_cursor ?? null);
+    const rollback = await s.run();
+    finish();
+    await expect(stale).rejects.toMatchObject({ name: "AbortError" });
+    expect(s.cache.readView("eldenring|moon", rollback)).toBeUndefined();
+    expect(await s.run()).toBe(rollback);
+    expect(s.search).toHaveBeenCalledTimes(3);
+  });
+
   it("restores appended views only for the same first result cursor and current version", async () => {
     const s = setup();
     const first = await s.run();
