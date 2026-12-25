@@ -965,20 +965,15 @@ def _p1_non_regression_gate(
     }
 
 
+_CODE_PATHS = (
+    *SEARCH_CODE_PATHS,
+    "src/elden_rag/evaluation/p25_repair.py",
+    "src/elden_rag/interfaces/cli.py",
+)
+
+
 def _code_binding() -> dict[str, Any]:
-    relative_paths = (
-        *SEARCH_CODE_PATHS,
-        "src/elden_rag/evaluation/p25_repair.py",
-        "src/elden_rag/interfaces/cli.py",
-        "src/elden_rag/retrieval/bm25.py",
-        "src/elden_rag/retrieval/embedding.py",
-        "src/elden_rag/retrieval/evidence_hydrator.py",
-        "src/elden_rag/retrieval/fusion.py",
-        "src/elden_rag/retrieval/hybrid.py",
-        "src/elden_rag/retrieval/structured.py",
-        "src/elden_rag/retrieval/vector.py",
-    )
-    files = {path: _sha256(_ROOT / path) for path in relative_paths}
+    files = {path: _sha256(_ROOT / path) for path in _CODE_PATHS}
     digest = hashlib.sha256(_canonical(files).encode("utf-8")).hexdigest()
     return {"sha256": digest, "files": files}
 

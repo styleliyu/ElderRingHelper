@@ -486,19 +486,15 @@ def run_p23_feasibility(
     return report
 
 
+_CODE_PATHS = (
+    *SEARCH_CODE_PATHS,
+    "src/elden_rag/evaluation/p23_feasibility.py",
+    "src/elden_rag/storage/repository.py",
+)
+
+
 def _code_binding() -> dict[str, Any]:
-    relative_paths = (
-        *SEARCH_CODE_PATHS,
-        "src/elden_rag/evaluation/p23_feasibility.py",
-        "src/elden_rag/retrieval/bm25.py",
-        "src/elden_rag/retrieval/embedding.py",
-        "src/elden_rag/retrieval/hybrid.py",
-        "src/elden_rag/retrieval/mention.py",
-        "src/elden_rag/retrieval/structured.py",
-        "src/elden_rag/retrieval/vector.py",
-        "src/elden_rag/storage/repository.py",
-    )
-    files = {path: _sha256(_ROOT / path) for path in relative_paths}
+    files = {path: _sha256(_ROOT / path) for path in _CODE_PATHS}
     digest = hashlib.sha256(
         json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
