@@ -863,7 +863,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "benchmark-fts":
-        from elden_rag.storage.fts_benchmark import run_fts_benchmark
+        from elden_rag.evaluation.fts_benchmark import run_fts_benchmark
 
         try:
             report = run_fts_benchmark(
@@ -880,7 +880,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "benchmark-retrieval":
-        from elden_rag.retrieval.benchmark import run_retriever_benchmark
+        from elden_rag.evaluation.retrieval_benchmark import run_retriever_benchmark
 
         try:
             report = run_retriever_benchmark(
@@ -903,7 +903,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "benchmark-fuzzy":
-        from elden_rag.retrieval.fuzzy_benchmark import FuzzyBenchmarkError, run_fuzzy_benchmark
+        from elden_rag.evaluation.fuzzy_benchmark import FuzzyBenchmarkError, run_fuzzy_benchmark
 
         try:
             report = run_fuzzy_benchmark(

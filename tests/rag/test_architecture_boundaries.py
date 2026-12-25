@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterator
+from importlib.util import resolve_name
 import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from elden_rag.application.entry_detail_service import EntryDetailService
 
@@ -16,31 +20,120 @@ SRC_ROOT = ROOT / "src" / "elden_rag"
 BOUNDARIES_PATH = ROOT / "config" / "rag" / "architecture-boundaries.json"
 
 
-def _scan_cross_layer_edges(layers: tuple[str, ...], allowed: dict[str, set[str]]) -> dict[str, set[str]]:
+@pytest.mark.parametrize("statement, destination", [
+    ("from ..storage.repository import ReadOnlyRepository", "elden_rag.storage.repository"),
+    ("from .. import storage as persistence", "elden_rag.storage"),
+    ("from elden_rag import storage", "elden_rag.storage"),
+    ("import elden_rag.storage as storage", "elden_rag.storage"),
+    ("from . import equipment", None),
+])
+def test_scanner_resolves_imports_by_package(tmp_path, statement, destination):
+    domain = tmp_path / "domain"
+    domain.mkdir()
+    (domain / "__init__.py").write_text(statement, encoding="utf-8")
+    layers = ("domain", "storage")
+    found = _scan_cross_layer_edges(layers, {k: set() for k in layers}, root=tmp_path)
+    assert found == ({"domain->storage": {f"domain/__init__.py -> {destination}"}} if destination else {})
+
+
+def test_nested_package_imports_cannot_bypass_the_boundary(tmp_path):
+    folder = tmp_path / "domain" / "nested"
+    folder.mkdir(parents=True)
+    (folder / "item.py").write_text("from ... import storage, retrieval as r", encoding="utf-8")
+    layers = ("domain", "storage", "retrieval")
+    assert _scan_cross_layer_edges(layers, {k: set() for k in layers}, root=tmp_path) == {
+        f"domain->{layer}": {f"domain/nested/item.py -> elden_rag.{layer}"}
+        for layer in ("storage", "retrieval")
+    }
+
+
+@pytest.mark.parametrize("statement", [
+    "from pathlib import Path as P\nP('tmp').read_bytes()",
+    "import sqlite3 as sql",
+    "open('test')",
+    "from os import getenv",
+    "from urllib.request import urlopen",
+])
+def test_domain_io_detection(statement):
+    assert _domain_io(ast.parse(statement))
+
+
+def test_domain_does_not_perform_io():
+    violations = {
+        path.relative_to(SRC_ROOT).as_posix(): issues
+        for path in (SRC_ROOT / "domain").rglob("*.py")
+        if (issues := _domain_io(ast.parse(path.read_text(encoding="utf-8"))))
+    }
+    assert not violations, violations
+
+
+def test_offline_benchmarks_have_only_evaluation_entry_points():
+    from elden_rag.evaluation.fts_benchmark import run_fts_benchmark
+    from elden_rag.evaluation.fuzzy_benchmark import run_fuzzy_benchmark
+    from elden_rag.evaluation.retrieval_benchmark import run_retriever_benchmark
+
+    assert all(callable(run) for run in (run_fts_benchmark, run_fuzzy_benchmark, run_retriever_benchmark))
+    for layer in ("storage", "retrieval"):
+        assert not list((SRC_ROOT / layer).glob("*benchmark*.py"))
+
+
+def _imports(tree: ast.AST, package: str) -> Iterator[str]:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            module = resolve_name("." * node.level + (node.module or ""), package)
+            if module == "elden_rag":
+                yield from (f"{module}.{alias.name}" for alias in node.names)
+            else:
+                yield module
+
+
+def _domain_io(tree: ast.AST) -> list[str]:
+    forbidden = {
+        "os", "pathlib", "sqlite3", "socket", "subprocess", "requests", "httpx",
+        "shutil", "tempfile", "urllib.request", "http.client", "builtins.open",
+        "elden_rag.config",
+    }
+    issues = [
+        module for module in _imports(tree, "elden_rag.domain")
+        if any(module == name or module.startswith(name + ".") for name in forbidden)
+    ]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in {"open", "input", "print"}:
+                issues.append(f"{node.func.id} at line {node.lineno}")
+            if isinstance(node.func, ast.Attribute) and node.func.attr in {
+                "open", "read_bytes", "read_text", "write_bytes", "write_text", "urlopen",
+            }:
+                issues.append(f"{node.func.attr} at line {node.lineno}")
+        if isinstance(node, ast.ImportFrom) and node.module in {"io", "builtins"}:
+            if any(alias.name == "open" for alias in node.names):
+                issues.append(f"open at line {node.lineno}")
+    return issues
+
+
+def _scan_cross_layer_edges(
+    layers: tuple[str, ...], allowed: dict[str, set[str]], *, root: Path = SRC_ROOT,
+) -> dict[str, set[str]]:
     layer_set = set(layers)
     violations: dict[str, set[str]] = {}
-    for py_file in sorted(SRC_ROOT.rglob("*.py")):
-        rel = py_file.relative_to(SRC_ROOT).as_posix()
+    for py_file in sorted(root.rglob("*.py")):
+        rel = py_file.relative_to(root).as_posix()
         parts = rel.split("/")
         if len(parts) < 2 or parts[0] not in layer_set:
             continue
         src_layer = parts[0]
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            mods: list[str] = []
-            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("elden_rag."):
-                mods.append(node.module)
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name.startswith("elden_rag."):
-                        mods.append(alias.name)
-            for mod in mods:
-                mp = mod.split(".")
-                if len(mp) >= 2 and mp[1] in layer_set and mp[1] != src_layer:
-                    dst_layer = mp[1]
-                    if dst_layer not in allowed[src_layer]:
-                        edge_key = f"{src_layer}->{dst_layer}"
-                        violations.setdefault(edge_key, set()).add(f"{rel} -> {mod}")
+        package = ".".join(("elden_rag", *parts[:-1]))
+        for mod in _imports(tree, package):
+            mp = mod.split(".")
+            if len(mp) < 2 or mp[0] != "elden_rag" or mp[1] not in layer_set:
+                continue
+            dst_layer = mp[1]
+            if dst_layer != src_layer and dst_layer not in allowed[src_layer]:
+                edge_key = f"{src_layer}->{dst_layer}"
+                violations.setdefault(edge_key, set()).add(f"{rel} -> {mod}")
     return violations
 
 
@@ -62,6 +155,14 @@ def test_no_unregistered_cross_layer_dependencies_added() -> None:
         for edge_key, entry in cfg["registered_legacy_exceptions"].items()
     }
     actual = _scan_cross_layer_edges(layers, allowed)
+    stale = {
+        key: sorted(missing)
+        for key, edges in registered.items()
+        if (missing := edges - actual.get(key, set()))
+    }
+    assert not stale, f"Remove obsolete architecture exceptions: {stale}"
+    for key, edges in registered.items():
+        assert edges and len(edges) == len(cfg["registered_legacy_exceptions"][key]["edges"])
     unregistered: dict[str, list[str]] = {}
     for edge_key, edges in actual.items():
         diff = sorted(edges - registered.get(edge_key, set()))

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from elden_rag.interfaces import cli
-from elden_rag.retrieval.fuzzy_benchmark import (
+from elden_rag.evaluation.fuzzy_benchmark import (
     FuzzyBenchmarkError,
     evaluate_fuzzy_gates,
     load_fuzzy_dev,
@@ -82,6 +82,6 @@ def test_fuzzy_benchmark_cli_returns_gate_status(
         },
         "gates": {"passed": passed},
     }
-    monkeypatch.setattr("elden_rag.retrieval.fuzzy_benchmark.run_fuzzy_benchmark", lambda **_: report)
+    monkeypatch.setattr("elden_rag.evaluation.fuzzy_benchmark.run_fuzzy_benchmark", lambda **_: report)
 
     assert cli.main(["benchmark-fuzzy"]) == expected_code
