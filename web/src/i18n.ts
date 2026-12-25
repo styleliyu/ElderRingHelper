@@ -495,6 +495,15 @@ export const GEOGRAPHY_GROUP_LABELS_EN: Record<string, string> = {
   enemy: "Enemies Here",
 };
 
+export const GEOGRAPHY_NOTES_EN: Record<string, string> = {
+  "宝箱": "Chest",
+  "宝箱；触发条件参见获取方式": "Chest. See acquisition details when available.",
+  "场景宝物；触发条件参见获取方式": "Field treasure. See acquisition details when available.",
+  "场景事件奖励；触发条件参见获取方式": "Event reward. See acquisition details when available.",
+  "场景事件奖励，触发条件未确认。": "Event reward. Trigger conditions are unconfirmed.",
+  "出现场所": "Encounter location",
+};
+
 export const SOURCE_GROUP_LABELS_EN: Record<string, string> = {
   "游戏文本": "In-Game Text",
   "物品说明": "Item Descriptions",

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { DetailSection, EntryIdentity } from "../api/types";
 import { hasDetailContent, renderDetailSection, renderQuestStage, renderSameNameConfigurations } from "./registry";
 import type { QuestStageData } from "../api/types";
+import { setLocale } from "../i18n";
 
 const entry = {
   entity_id: "er:npc:10",
@@ -107,6 +108,33 @@ describe("entry enrichments", () => {
     expect(root.querySelector("a")?.getAttribute("href")).toBe("#/entry/er%3Aplace%3A1");
     expect(root.querySelector("img")).toBeNull();
     expect(root.textContent).not.toContain("部分收录");
+  });
+
+  it("keeps partial event locations and acquisition hints explicit in both languages", () => {
+    const location = "Event reward associated with Trial Cave. Trigger conditions are unconfirmed.";
+    const locationZh = "场景事件奖励与「试炼洞」有关，触发条件未确认。";
+    const clue = section({ records: [{
+      acquisition_type: "unknown", location, location_zh: locationZh,
+      source_refs: [{ source_id: "local_original_game_geography", kind: "fact" }],
+    }] }, "acquisition");
+    clue.availability = "partial";
+    const places = section({ links: [{
+      entity_id: "er:place:1", relation: "location", name: "试炼洞", name_en: "Trial Cave",
+      note: "场景事件奖励，触发条件未确认。",
+    }] }, "geography");
+    try {
+      setLocale("zh", false);
+      expect(renderDetailSection(clue, entry).querySelector(".acquisition-card")?.textContent).toContain(locationZh);
+      expect(renderDetailSection(places, entry).textContent).toContain("场景事件奖励，触发条件未确认。");
+      setLocale("en", false);
+      const card = renderDetailSection(clue, entry).querySelector(".acquisition-card");
+      expect(card?.textContent).toContain("Acquisition Clue");
+      expect(card?.textContent).toContain(location);
+      const root = renderDetailSection(places, entry);
+      expect(root.querySelector(".geography-group a")?.textContent).toBe("Trial Cave");
+      expect(root.querySelector(".geography-group small")?.textContent).toBe("Event reward. Trigger conditions are unconfirmed.");
+      expect(root.textContent).not.toContain("触发条件");
+    } finally { setLocale("zh", false); }
   });
 
   it("shows attributed biography and ignores unsafe source links", () => {

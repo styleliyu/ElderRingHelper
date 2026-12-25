@@ -27,6 +27,7 @@ import {
   displayEntryNames,
   ENEMY_PHASE_LABELS_EN,
   GEOGRAPHY_GROUP_LABELS_EN,
+  GEOGRAPHY_NOTES_EN,
   isEn,
   localizeAffinity,
   localizedName,
@@ -1457,7 +1458,8 @@ function geography(section: DetailSection, _entry: EntryIdentity, _allSections?:
       const link = element("a", "questline-link", name);
       link.href = entryHash(id);
       row.append(link);
-      const note = text(item.note);
+      const original = text(item.note);
+      const note = isEn() && original && containsHan(original) ? GEOGRAPHY_NOTES_EN[original] : original;
       if (note) row.append(element("small", "muted", note));
       list.append(row);
     }
