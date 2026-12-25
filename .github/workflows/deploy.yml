@@ -112,6 +112,63 @@ jobs:
             tests/rag/release/test_release_audit.py::test_synthetic_repository_serves_representative_journeys \
             -k "not full_corpus and not disabled_provider_is_explicit_and_structured_search_remains_available"
 
+          # Include the repository root for tests importing scripts.*.
+          uv run python -m pytest -q \
+            tests/test_check_mod_versions.py \
+            tests/test_mod_convergence_versions.py \
+            tests/test_dataset_contract.py \
+            tests/test_product_version.py \
+            tests/test_release_metrics.py \
+            tests/test_feedback_backup.py \
+            tests/rag/application/test_acquisition_search.py \
+            tests/rag/application/test_comparison_coverage.py \
+            tests/rag/application/test_configuration_evidence.py \
+            tests/rag/application/test_configuration_search.py \
+            tests/rag/application/test_search_contracts.py \
+            tests/rag/application/test_search_lifetime.py \
+            tests/rag/application/test_search_resources.py \
+            tests/rag/application/test_visual_search.py \
+            tests/rag/application/test_weapon_scope.py \
+            tests/rag/evaluation/test_answer_code_binding.py \
+            tests/rag/evaluation/test_answer_live.py \
+            tests/rag/evaluation/test_answer_replay.py \
+            tests/rag/evaluation/test_answer_scenarios.py \
+            tests/rag/evaluation/test_comparison_audit.py \
+            tests/rag/evaluation/test_comparison_inventory.py \
+            tests/rag/evaluation/test_search_source_binding.py \
+            tests/rag/evaluation/test_player_catalog_audit.py \
+            tests/rag/ingest/test_catalog_release_boundaries.py \
+            tests/rag/ingest/test_reforged.py \
+            tests/rag/interfaces/test_application_lifetime.py \
+            tests/rag/interfaces/test_dataset_comparisons.py \
+            tests/rag/interfaces/test_private_deployment.py \
+            tests/rag/interfaces/test_seo_discovery.py \
+            tests/rag/interfaces/test_seo_publication.py \
+            tests/rag/interfaces/test_site_feedback.py \
+            tests/rag/release/test_serving_copy.py \
+            tests/rag/release/test_visual_capacity.py \
+            tests/rag/retrieval/test_acquisition_conditions.py \
+            tests/rag/retrieval/test_advanced_conditions.py \
+            tests/rag/retrieval/test_channel_admission.py \
+            tests/rag/retrieval/test_combat_effects.py \
+            tests/rag/retrieval/test_condition_composition.py \
+            tests/rag/retrieval/test_condition_frames.py \
+            tests/rag/retrieval/test_condition_paraphrases.py \
+            tests/rag/retrieval/test_equipment_paraphrases.py \
+            tests/rag/retrieval/test_icon_match.py \
+            tests/rag/retrieval/test_icon_names.py \
+            tests/rag/retrieval/test_projection_memory.py \
+            tests/rag/retrieval/test_query_conditions.py \
+            tests/rag/retrieval/test_route_paraphrases.py \
+            tests/rag/retrieval/test_search_read_performance.py \
+            tests/rag/retrieval/test_structured_projection.py \
+            tests/rag/retrieval/test_vector_contract.py \
+            tests/rag/storage/test_configuration_filtering.py \
+            tests/rag/storage/test_equipment_sources.py \
+            tests/rag/storage/test_projection_inputs.py \
+            tests/rag/storage/test_serving_binding.py \
+            tests/rag/storage/test_structured_entity_reads.py
+
       - name: Verify isolated Docker release rollback
         run: |
           docker pull python:3.11.14-slim-bookworm
