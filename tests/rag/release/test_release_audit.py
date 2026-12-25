@@ -38,6 +38,40 @@ def test_public_release_audit_passes() -> None:
     assert report.violations == ()
 
 
+def test_public_named_questions_keep_only_their_titled_summary(client):
+    for query, expected in [
+        ("焰星短刃在哪里获得", {"demo:weapon:ember-blade"}),
+        ("焰星短刃 雾谷观测台", {"demo:weapon:ember-blade", "demo:location:mist-observatory"}),
+    ]:
+        response = client.post("/v1/search", json={"query": query})
+        assert response.status_code == 200
+        results = [hit for group in response.json()["groups"] for hit in group["results"]]
+        assert {hit["entity_id"] for hit in results} == expected
+        for hit in results:
+            public = [ev["evidence_id"] for ev in hit["evidence"] if ev.get("chunk_id")]
+            assert public == ["demo:evidence:" + hit["entity_id"].split(":")[-1]]
+            if "获得" in query:
+                assert any(ev["evidence_id"] == "demo:acquisition:ember-blade" for ev in hit["evidence"])
+
+
+@pytest.mark.parametrize("patch", [
+    {"entity_ids": ["someone-else"]}, {"entity_ids": "demo:weapon:ember-blade"},
+    {"title": "另一个标题"}, {"text": "只写了一个地名。"}, {"publicly_releasable": 0},
+])
+def test_public_summary_fallback_requires_title_text_ownership_and_visibility(patch):
+    from elden_rag.retrieval.exact import ExactRetriever
+
+    with ReadOnlyRepository.open_manifest(
+        ROOT / "tests/fixtures/synthetic_release/release-manifest.json", public_only=True
+    ) as repo:
+        reader = ExactRetriever(repo)
+        eid = "demo:weapon:ember-blade"
+        entity = repo.get_entity(eid)
+        chunk, = repo.chunks_for_entity(eid, limit=2)
+        assert reader._evidence_ids(eid, entity, chunks=(chunk,)) == ("demo:evidence:ember-blade",)
+        assert not reader._evidence_ids(eid, entity, chunks=({**chunk, **patch},))
+
+
 def test_synthetic_repository_serves_representative_journeys(client) -> None:
     journeys = (
         "月冠学者",

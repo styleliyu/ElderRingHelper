@@ -18,17 +18,18 @@ def _route(text: str, **options):
     return focus_question(planner.plan(request), request)
 
 
-@pytest.mark.parametrize("query", [
-    "Where can I get Cold Iron Blade?",
-    "寒铁大剑的力量需求是多少",
-    "Show me the entry for Cold Iron Blade.",
-    "寒铁大剑的战技是什么",
+@pytest.mark.parametrize(("query", "channels"), [
+    ("Where can I get Cold Iron Blade?", ("exact", "structured")),
+    ("寒铁大剑哪里获得", ("exact", "structured")),
+    ("寒铁大剑的力量需求是多少", ("exact",)),
+    ("Show me the entry for Cold Iron Blade.", ("exact",)),
+    ("寒铁大剑的战技是什么", ("exact",)),
 ])
-def test_ask_about_one_item_retrieves_that_item(query):
+def test_ask_about_one_item_retrieves_that_item(query, channels):
     plan = _route(query)
     assert plan.request.allowed_entity_ids == frozenset({"blade"})
     assert plan.original_query == SearchRequest(query).query
-    assert plan.channels == ("exact",)
+    assert plan.channels == channels
     assert not plan.diagnostics["descriptive_context"]
     assert not plan.diagnostics["query_conditions"]["branches"]
 

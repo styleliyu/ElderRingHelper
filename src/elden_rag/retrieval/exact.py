@@ -280,6 +280,8 @@ class ExactRetriever:
         name_en = self._normalise_name(str(entity.get("name_en") or ""))
         names = tuple(value for value in (name_zh, name_en) if value)
         ranked: list[tuple[int, dict[str, Any]]] = []
+        public_summaries: list[dict[str, Any]] = []
+        public_only = bool(getattr(self.repository, "public_only", False))
         has_text = False
         for chunk in chunks:
             text = str(chunk.get("text") or "")
@@ -301,6 +303,13 @@ class ExactRetriever:
                 rank = 3
             else:
                 rank = 4
+                # A public summary can carry its heading in the title field only.
+                if public_only and chunk.get("publicly_releasable") == 1 and first_key:
+                    title = self._normalise_name(str(chunk.get("title") or ""))
+                    owners = chunk.get("entity_ids")
+                    if (title in names and title in first_key and isinstance(owners, (list, tuple))
+                            and entity_id in owners and chunk.get("evidence_id")):
+                        public_summaries.append(chunk)
             ranked.append((rank, chunk))
         direct = [
             chunk
@@ -313,7 +322,9 @@ class ExactRetriever:
             )
             if rank < 4
         ]
-        selected = direct if direct else ([] if has_text and names else list(chunks))
+        selected = direct or sorted(public_summaries, key=lambda row: str(row["evidence_id"]))
+        if not selected and not (has_text and names):
+            selected = list(chunks)
         return tuple(
             str(chunk["evidence_id"])
             for chunk in selected[: self.evidence_limit]

@@ -108,6 +108,8 @@ jobs:
             tests/rag/evaluation/test_hybrid_benchmark.py \
             tests/rag/evaluation/test_p2_evidence.py \
             tests/rag/evaluation/test_acceptance.py \
+            tests/rag/release/test_release_audit.py::test_public_named_questions_keep_only_their_titled_summary \
+            tests/rag/release/test_release_audit.py::test_public_summary_fallback_requires_title_text_ownership_and_visibility \
             tests/rag/release/test_release_audit.py::test_public_release_audit_passes \
             tests/rag/release/test_release_audit.py::test_synthetic_repository_serves_representative_journeys \
             -k "not full_corpus and not disabled_provider_is_explicit_and_structured_search_remains_available"

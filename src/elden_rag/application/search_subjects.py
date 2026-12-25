@@ -107,8 +107,9 @@ def _focus_names(plan: QueryPlan, request: SearchRequest, goals: set[str]) -> Qu
         intent = QueryIntent.EXACT_ENTITY
 
     plan = question_notice(plan, "subject", subjects=names)
-    # A quoted title can be the right search result even when a guide has
-    # no structured acquisition rows. Retain explicit caller evidence contracts.
+    # Read the route for the same resolved IDs, retaining the title if this
+    # edition only has the guide entry and no structured acquisition records.
+    channels = ("exact", "structured") if "acquisition" in goals else ("exact",)
     diagnostics = dict(plan.diagnostics)
     conditions = dict(diagnostics["query_conditions"])
     if not types:
@@ -123,7 +124,7 @@ def _focus_names(plan: QueryPlan, request: SearchRequest, goals: set[str]) -> Qu
     return replace(
         plan, request=focused, intent=intent, fallback=False, keywords=names, anchor=target,
         entity_anchor_ids=ids, form_anchor_ids=plan.form_anchor_ids if len(names) == 1 else (),
-        filters=request.filters, entity_types=types, channels=("exact",),
+        filters=request.filters, entity_types=types, channels=channels,
         coverage_passes=(CoveragePass(names, target, False, len(names), "question_subject"),),
         matched_rules=(*plan.matched_rules, "question_subject"),
         reasons=(*plan.reasons, "resolved the subject of a named question in the selected dataset"),
