@@ -1,10 +1,20 @@
-# 三库视觉检索与可选玩法指南的隔离验收
+# 七库候选的视觉检索与隔离容量验收
 
-适用于 `player-v4`。默认只验收原版、法魂和重回巅峰。每份额外的[玩法指南](MOD-GUIDES.md)都要单独指定已核准的 `--guide-pin`。脚本只在新建的无网络 Linux 容器内驱动进程内 ASGI 请求。脚本不接受服务地址，不修改注册表原件，不启用服务端口。正式服务、远程 Docker 和存量容器都排除在操作范围之外。
+本轮本地候选使用 `--catalog-version player-v5`。隔离 Linux 容量与整包恢复仍待实测。演练只在新建的无网络容器内驱动进程内 ASGI 请求，不接受服务地址，不修改注册表原件，不启用服务端口。正式服务、远程 Docker 和存量容器都排除在操作范围之外。
+
+| 核验范围 | 本轮预期 |
+|---|---|
+| 三个游戏库 | 原版 3,961 条、法魂 5,772 条、重回巅峰 4,301 条。共 14,034 条，其中 10,178 条有主图。共享同一图标的词条分别计数 |
+| 四份[玩法指南](MOD-GUIDES.md) | 法环重铸、GRACEBORNE、Clever 招式包、鬼武者共 238 条。提供带出处的双语摘录和已审核的文字关联，不提供图标检索、跨库对照或全量武器补正数据 |
+| 七库合计 | 14,272 个目录主条。三主库与独立基线共 8 份读取投影，四份指南各 2 份，共 16 份 |
+
+容量脚本省略版本时沿用 `player-v4`。旧版复测要换回完整的旧包、匹配的图像映射与向量，并设置新的运行编号。目录检查和接口验收脚本另有默认值，所有命令都显式指定同一版本。三库或七库取决于发布树、注册表与逐份 `--guide-pin`，切换版本不会自动增减指南。
 
 ## 先核对离线材料
 
-使用独立的 Linux 测试机和已在本机备好的候选镜像。镜像应包含当前工作树的后端及运行依赖。保留原包，在私有目录另备只读副本 `$BUNDLE`。所有路径在容器内按目录解析，不沿用 Windows 绝对路径。
+使用独立的 Linux 测试机和已在本机备好的候选镜像。按 [Dockerfile](../../Dockerfile) 和 [运行依赖清单](../../requirements-runtime.txt) 核对同一版本的源码、Python 3.11、FastAPI 测试客户端、ONNX Runtime、NumPy 与 tokenizers。容器外的目录检查使用同版源码和已备妥依赖的 Python。图标处理和模型导出离线完成，预演和服务无需安装 PyTorch、Transformers、Pillow 或 pytest。演练时单独只读挂载脚本与[目录版本表](../../config/rag/catalog-release.json)。
+
+保留原包，在私有目录另备只读副本 `$BUNDLE`。容器内按目录解析，不沿用 Windows 绝对路径。
 
 | 子目录或文件 | 内容 |
 |---|---|
@@ -19,17 +29,46 @@
 | `m2/<库 ID>/` | 三份主库的同版图标向量、选区图库和 `icon-manifest.json` |
 | `sample.rgb` | 使用本机已核验的石像鬼大剑图标准备 224 × 224 的 RGB8 行优先数据，150,528 字节，不带文件头。三库预期首组含 `er:weapon:3190000` |
 
-镜像和包先分别核对来源及版本。用 `scripts/check_serving_tree.py` 的 `--catalog-version player-v4 --check-visual upload` 及 `--registry`、`--runtime-manifest`、`--visual-base-images`、`--report` 和环境中的四个视觉目录在独立副本上做完整性检查。每份指南都加上 `--guide-pin "$BUNDLE/pins/<指南 ID>.json"`。该检查读取注册表中的本地绝对图片路径，需指向同一份可读材料。默认确认八个读取投影均已挂载，每份指南另加两个，三主库和四份指南合计十六个。搬迁选项 `--verify-relocation` 会移动文件夹，只能对另一个可写的专用副本使用。不要在训练机、开发机与正式主机之间自动传输任何资料。
+## 在宿主机核对只读副本
 
-## 隔离运行
-
-在授权的独立机器上从代码根目录执行。事先设置 `BUNDLE` 为上述私有副本的绝对路径，`IMAGE` 为本地候选镜像的不可变 ID。示例沿用 [1200 MiB 内存、848 MiB Swap 和 2 vCPU 的基准](../project/SERVER-CAPACITY.md)。仅使用本机 Unix 套接字。只读挂载脚本和目录基准表，输出挂在独立的忽略目录。镜像默认用户需要能读取输入并写入这一个输出目录。
+下面两段 Bash 在同一个终端从仓库根目录依次执行。先将 `BUNDLE` 设为专用只读副本的绝对路径，`IMAGE` 设为本机候选镜像的不可变 ID。注册表中的图片绝对路径应指向宿主机的同一份副本。核验文件名按实际批准的文件填写。只验三库时改用对应的三库副本和注册表，将 `GUIDES` 改为 `()` 并换一个 `RUN`。
 
 ```bash
 set -eu
 : "${BUNDLE:?}" "${IMAGE:?}"
+CATALOG_VERSION=player-v5
+RUN=seven-v5-01
 OUT="$PWD/artifacts/rag/v070-acceptance/linux"
 mkdir -p "$OUT"
+test ! -e "$OUT/$RUN"
+test ! -e "$OUT/$RUN-tree.json"
+GUIDES=(reforged-guide graceborne-guide clever-guide onimusha-guide)
+host_pins=()
+container_pins=()
+for guide in "${GUIDES[@]}"
+do
+  host_pins+=(--guide-pin "$BUNDLE/pins/$guide.json")
+  container_pins+=(--guide-pin "/bench/pins/$guide.json")
+done
+PYTHONPATH="$PWD/src" \
+ELDEN_RAG_VISUAL_ROOT="$BUNDLE/m1" \
+ELDEN_RAG_VISUAL_ENCODER_ROOT="$BUNDLE/encoder" \
+ELDEN_RAG_ICON_ROOT="$BUNDLE/m2" \
+ELDEN_RAG_ICON_GALLERY_ROOT="$BUNDLE/m2" \
+python -B -m scripts.check_serving_tree "$BUNDLE/release" \
+  --catalog-version "$CATALOG_VERSION" --registry "$BUNDLE/release/registry.json" \
+  --runtime-manifest "$BUNDLE/bge/runtime-manifest.json" "${host_pins[@]}" \
+  --check-visual upload --visual-base-images "$BUNDLE/images/eldenring" \
+  --report "$OUT/$RUN-tree.json"
+```
+
+先核对报告中的版本、全部读取投影和 `visual` 下的三库。`assets` 按库内图像摘要去重，`bindings` 可能包含变体。统计主图覆盖时仅保留无变体标记的记录，再按库和词条 ID 去重。任一检查失败都应先核对该版构建与材料。`--verify-relocation` 会移动目录，只能另用[专用可写副本](../deployment-linux.md#额外挂载玩法指南)执行。不要在训练机、开发机与正式主机之间自动传输任何资料。
+
+## 隔离运行
+
+示例沿用 [1200 MiB 内存、848 MiB Swap 和 2 vCPU 的基准](../project/SERVER-CAPACITY.md)。仅使用本机 Unix 套接字。当前用户需要能读取输入并写入独立的输出目录。
+
+```bash
 docker --host unix:///var/run/docker.sock run --rm --pull=never \
   --network none --cgroupns private --read-only --cpus 2 \
   --memory 1200m --memory-swap 2048m --tmpfs /tmp:rw,nosuid,nodev,size=64m \
@@ -38,17 +77,8 @@ docker --host unix:///var/run/docker.sock run --rm --pull=never \
   -v "$PWD/config/rag/catalog-release.json:/app/config/rag/catalog-release.json:ro" \
   -v "$BUNDLE:/bench:ro" -v "$OUT:/app/artifacts/rag/capacity:rw" \
   --entrypoint python "$IMAGE" -m scripts.verify_visual_capacity \
-  --bundle /bench --run visual-01 --rounds 24 --concurrency 4 --idle 15 --timeout 900
-```
-
-七库验收时使用已登记四份指南的独立 `$BUNDLE`，保留上述容器限制，将最后一行替换为以下参数。请按实际核验文件名填写，容器中的绝对路径须落在 `/bench` 内，相对路径从 `--bundle` 解析。
-
-```bash
-  --bundle /bench --run visual-guides-01 --rounds 24 --concurrency 4 --idle 15 --timeout 900 \
-  --guide-pin /bench/pins/reforged-guide.json \
-  --guide-pin /bench/pins/graceborne-guide.json \
-  --guide-pin /bench/pins/clever-guide.json \
-  --guide-pin /bench/pins/onimusha-guide.json
+  --bundle /bench --catalog-version "$CATALOG_VERSION" --run "$RUN" \
+  --rounds 24 --concurrency 4 --idle 15 --timeout 900 "${container_pins[@]}"
 ```
 
 启用指南时会检查包和核验文件所在挂载均为只读。核验文件必须是普通文件，不接受符号链接或置于 `release/`、`data/`、图片与模型目录中的文件。漏传、重复、额外注册或版本不一致都会中止。指南身份、构建、两个数据库摘要、向量清单及发布范围通过核对后才启动应用。只在新报告目录生成容器内使用的注册表和每库独立的反馈目录。
@@ -56,6 +86,8 @@ docker --host unix:///var/run/docker.sock run --rm --pull=never \
 不要加 `--init`。脚本要求自身为 PID 1、只有回环网卡、cgroup v2 配额与预期一致且初始 OOM 事件为零。已存在的运行编号会被拒绝。若另有获批的独立配额测试，可用 `--memory-mib` 校验指定内存上限，脚本本身没有调整配额的能力。
 
 ## 切换、回退和读数
+
+在 `$OUT/$RUN` 中逐行核对 `workers.jsonl`、采样和阶段报告的 `catalog_version`。父进程会拒收版本不匹配或缺失的子进程报告。`rollback` 只验证同一目录版本内关闭视觉能力后的常规检索。撤回指南或整包恢复需要另外装载留存组合，按[部署与恢复手册](../deployment-linux.md#恢复上一版本)复验。
 
 1. 每次使用全新的应用进程，顺序为常规检索、完整视觉、只停上传、只留文字搜图、全部撤回、重启完整视觉。图库和文字模型独立配置。移除 `ELDEN_RAG_ICON_GALLERY_ROOT` 只停上传，移除 `ELDEN_RAG_ICON_ROOT` 停相似和上传，移除 `ELDEN_RAG_VISUAL_ROOT` 同时停用全部视觉能力。单独移除 `ELDEN_RAG_VISUAL_ENCODER_ROOT` 或其文件校验失败时，仍可使用已核对的 M2 包。修改配置后重启。
 2. 所有库均检查能力、版本、目录总数、搜索和详情。三份主库另查文字首组、上传首组、相似排除和空白拒识，停用的视觉入口首轮应返回 503。每个进程都用核验文件中的真实查询和词条 ID 检查指南。首轮复用 `smoke_catalog_release.py` 的 `verify_guide_api`，检查前三命中、中英文正文、出处与版次。指南不得启用图标、视觉检索或资料库对照，任何轮次都不会向指南发起视觉请求。预热、并发和空闲唤醒后复核有序词条签名。接口异常、降级、串库、排序变化、超时或 OOM 均会中断。

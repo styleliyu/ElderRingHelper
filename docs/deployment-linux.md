@@ -1,34 +1,47 @@
 # 服务器、部署与恢复
 
-## 三库图鉴发布补充
+## 本地候选与线上基准
 
-按[图鉴手册](guides/CATALOG.md)核对当前构建。隔离容器和生产使用相同的只读数据，反馈目录分离。预先创建只读检索卷下的 onnx-runtime 挂载点。重回巅峰还需保留其声明的旧原版基线，不能随展示库指针一起替换。
+项目记录中的生产基准为 `1b86e56` / `player-v3` 三库，见[当前状态](project/CURRENT-STATE.md)。本轮 `player-v5` 七库属于本地验收候选，尚未完成隔离 Linux 容量与整包恢复演练，也未切换生产。候选的 14,034 个游戏目录主条中有 10,178 条绑定主图，四份文字指南另有 238 条。共享同一主图的词条分别计数。
+
+按[图鉴手册](guides/CATALOG.md)和[目录版本表](../config/rag/catalog-release.json)核对每层构建与摘要。隔离容器使用获准材料的独立只读副本和空反馈目录。预先创建只读检索卷下的 onnx-runtime 挂载点。重回巅峰的 `baseline` 在 `player-v5` 与展示原版的两层指纹一致，仍要按发布树保留基线目录。复测 `player-v4` 时使用该版声明的旧原版基线。不要单独改动基线指针或跨版拼接映射、视觉包与数据库。
 
 公网由 Nginx 直接提供原版和法魂图片。切换前，按获准清单将新 asset_version 下的 thumb 与 detail WebP 文件发布到各自静态目录。检查路径、文件签名与读取权限，保留旧版本，禁止暴露清单、数据库和原图。用公网 URL 分别验证原版映射、法魂原生图及重回巅峰原生图。确认返回 image/webp 并验证文件头。应用内部请求无法检查静态别名路径。
 
 ## 额外挂载玩法指南
 
-按[玩法指南的构建与撤回演练](guides/MOD-GUIDES.md)准备候选。四份指南分别使用独立目录和反馈路径，共用已核准的 BGE 运行时。每份核验文件单独保存在只读发布树外，并按获准的摘要确认。同名指南换版时先在新文件撤回旧登记。三库和七库注册表分别留存。
+按[玩法指南的构建与撤回演练](guides/MOD-GUIDES.md)准备候选。四份指南分别使用独立目录和反馈路径，共用已核准的 BGE 运行时。每份核验文件单独保存在只读发布树外，并按获准的摘要确认。同名指南换版时先在新文件撤回旧登记。三库和七库注册表分别留存。指南仅覆盖已收录的双语摘录和带出处的文字关联，不支持图标检索、跨库对照或全量补正筛选。核对战技关联时保留原文、来源和适用版本，缺少参数证据时不借用其他库的数值。
 
-以下为隔离环境的 bash 示例。`TREE` 是可整体移动的专用副本，`PINS` 是独立核验目录，`RUNTIME` 是 BGE 运行时清单，`REPORTS` 是新建的报告目录，`URL` 指向由该副本启动的环回服务。先完成目录检查，再启动隔离服务。只挂载部分指南时，为该组合另备独立目录与注册表，仅保留入选库及依赖的读取文件，传入匹配的核验文件。纯三库可直接使用留存的三库副本并省略全部指南参数。
+以下 Bash 示例在隔离机的仓库根目录依次执行，使用已备妥同版运行依赖的 Python 3.11。`TREE` 是可整体移动的专用可写副本。`PINS` 是独立核验目录，`RUNTIME` 是 BGE 运行时清单，`REPORTS` 是树外新建的私有报告目录。仅保留入选指南和配套登记。纯三库复测改用留存的三库副本并将 `GUIDES` 设为 `()`。复测旧包时将 `CATALOG_VERSION` 设为 `player-v4`，同时更换对应材料与报告目录。
 
 ```bash
-pins=(--guide-pin "$PINS/reforged-guide.json"
-      --guide-pin "$PINS/graceborne-guide.json"
-      --guide-pin "$PINS/clever-guide.json"
-      --guide-pin "$PINS/onimusha-guide.json")
-uv run python scripts/check_serving_tree.py "$TREE" --catalog-version player-v4 \
+set -eu
+: "${TREE:?}" "${RUNTIME:?}" "${REPORTS:?}"
+test ! -e "$REPORTS/tree.json"
+test ! -e "$REPORTS/catalog.json"
+CATALOG_VERSION=player-v5
+GUIDES=(reforged-guide graceborne-guide clever-guide onimusha-guide)
+pins=()
+for guide in "${GUIDES[@]}"
+do
+  pins+=(--guide-pin "${PINS:?}/$guide.json")
+done
+PYTHONPATH="$PWD/src" python -B -m scripts.check_serving_tree "$TREE" \
+  --catalog-version "$CATALOG_VERSION" \
   --registry "$TREE/registry.json" --runtime-manifest "$RUNTIME" "${pins[@]}" \
   --report "$REPORTS/tree.json" --verify-relocation
 ```
 
-达到预期的发布身份、构建号和读取投影数后，用独立反馈目录启动隔离服务，再运行以下命令。启用图标检索的副本另按[视觉容量演练](guides/VISUAL-REHEARSAL.md)核验模型与视觉接口。
+确认报告中的发布身份、构建号、读取投影数及 `relocation_verified=true`。将复原到原路径的副本只读挂载到隔离服务，使用独立反馈目录。在同一终端将 `PORT` 设置为该实例的回环端口，再执行以下命令。启用图标检索时另按[视觉容量演练](guides/VISUAL-REHEARSAL.md)核验模型与视觉接口。
 
 ```bash
-uv run python scripts/smoke_catalog_release.py "$URL" --catalog-version player-v4 \
+[[ "${PORT:?}" =~ ^[0-9]{1,5}$ ]]
+URL="http://127.0.0.1:$PORT"
+PYTHONPATH="$PWD/src" python -B -m scripts.smoke_catalog_release "$URL" \
+  --catalog-version "$CATALOG_VERSION" \
   --registry "$TREE/registry.json" --check-images "${pins[@]}"
-uv run python scripts/audit_player_catalog_repair.py --base-url "$URL" \
-  --catalog-version player-v4 --workers 4 --max-linked-extra 10000 \
+PYTHONPATH="$PWD/src" python -B -m scripts.audit_player_catalog_repair --base-url "$URL" \
+  --catalog-version "$CATALOG_VERSION" --workers 4 --max-linked-extra 10000 \
   --strict --output "$REPORTS/catalog.json" "${pins[@]}"
 ```
 
@@ -41,7 +54,7 @@ uv run python scripts/audit_player_catalog_repair.py --base-url "$URL" \
 | 生产 Web | [ElderRingHelper](https://rag.still-fantasy.com/ui/) |
 | API 状态 | [健康检查](https://rag.still-fantasy.com/v1/health) · [数据集](https://rag.still-fantasy.com/v1/datasets) · [诊断](https://rag.still-fantasy.com/v1/diagnostics) |
 | 代码与自动发布 | [GitHub 仓库](https://github.com/styleliyu/ElderRingHelper) · [发布工作流](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml) · [本地工作流文件](../.github/workflows/deploy.yml) |
-| 最近确认的生产发布 | **2026-12-21 v0.3.1 三库**（后于 `1b86e56` 补充三库图鉴与机制更新），恢复版本 `8823a87` / `a25f905`。见[初次三库发布记录](archive/releases/v0.3.1/EXECUTION.md)、[性能复验](archive/releases/v0.3.1/PERFORMANCE-REVIEW.md)与[当前状态](project/CURRENT-STATE.md)。 |
+| 最近记录的生产发布 | **v0.3.1 三库图鉴更新版**，`1b86e56` / `player-v3`。恢复点按私有发布记录核对。见[初次三库发布记录](archive/releases/v0.3.1/EXECUTION.md)、[性能复验](archive/releases/v0.3.1/PERFORMANCE-REVIEW.md)与[当前状态](project/CURRENT-STATE.md)。 |
 | 宿主机部署入口 | 部署目录 `/opt/elder-rag`，生效组合由该目录的私有 `.env` 中的 `COMPOSE_FILE` 指定。应用回环监听 `127.0.0.1:18081`，对外由 Nginx 提供 HTTPS。 |
 | 私有资料和恢复记录 | 私有根目录为 `/opt/elder-rag-private`，实际三套资料、模型、图集和反馈路径从运行组合查。发布记录位于 `releases/current-release.json` 与 `releases/rollback-release.json`。 |
 | SSH 与账号 | 复用已获授权的部署身份和已核对的主机指纹。CI 由已有 `DEPLOY_*` secrets 提供连接参数。新接手者通过项目维护者获得对应服务器访问权限。 |
@@ -99,7 +112,7 @@ ss -ltnp | grep '127.0.0.1:18081'
 
 `deploy/compose.local-full.yaml` 使用 Linux host network，明确指定 Uvicorn 监听 `127.0.0.1:18081`。桥接部署只允许把容器的 `8000/tcp` 发布到同一回环地址。单个容器只启动一个 Uvicorn worker。不得增加副本或使用 `--workers`，除非先另行设计共享会话存储。
 
-### 三库、视觉与容量
+### 七库候选、视觉与容量
 
 仓库示例默认只有原版，视觉和跨库对照均关闭。三库组合从私有只读挂载的 `ELDEN_RAG_DATASETS_CONFIG` 加载。核对 `/v1/datasets` 中原版、法魂和重回巅峰的可用状态、版本、基线和能力。版本 2 注册表的发布身份须与数据库摘要、图片映射和基线一致。额外资料库只在完成独立校验并实际挂载后出现。逐库核对健康、详情、目录和搜索，保留每套不可变的资料、模型、向量和映射。若另有整包清单，使用 `ELDEN_RAG_RELEASE_MANIFEST` 指向只读挂载内的清单。
 
@@ -110,7 +123,9 @@ ss -ltnp | grep '127.0.0.1:18081'
 | 图片上传检索 | 在相似图标基础上配置 `ELDEN_RAG_ICON_GALLERY_ROOT`，逐库核对图库摘要。停上传时只移除图库开关并重启 |
 | 跨库对照 | `ELDEN_RAG_COMPARISON_ROOT` 与已批准的 `ELDEN_RAG_COMPARISON_SHA256` 成对设置，核对清单与对照数据库摘要 |
 
-配置与挂载由私有组合显式提供。启用前按[视觉容量演练](guides/VISUAL-REHEARSAL.md)在隔离副本确认 `player-v4` 的 8 份读取投影和每份指南新增的 2 份投影，验证迁移、降级与撤回。按[公开页面检查](guides/PUBLIC-PAGES.md)复验站点地图、双语链接、出处和撤回后的目录。目录搬迁只在专用可写副本执行。旧 `scripts/verify_linux_capacity.sh` 是 v0.3.1 演练，依赖开发工具与旧包。当前隔离入口使用 `scripts/verify_visual_capacity.py`，无需给生产镜像增加开发依赖。
+按[视觉容量演练](guides/VISUAL-REHEARSAL.md)在隔离副本确认三主库连同独立基线的 8 份读取投影及每份指南新增的 2 份投影。完整七库应核对 16 份投影和 14,272 个目录主条。目录检查、接口冒烟、全目录审计与容量脚本均显式指定 `--catalog-version player-v5`。`scripts/verify_visual_capacity.py` 省略版本时默认 `player-v4`，其余三个脚本默认 `player-v3`。先确认每份报告属于同一候选，再按[公开页面检查](guides/PUBLIC-PAGES.md)复验站点地图、双语链接、出处和撤回后的目录。目录搬迁只在专用可写副本执行。
+
+旧 `scripts/verify_linux_capacity.sh` 适用 v0.3.1 旧包，依赖开发工具。当前候选镜像由 [Dockerfile](../Dockerfile) 按 [requirements-runtime.txt](../requirements-runtime.txt) 安装运行依赖，包含 FastAPI、ONNX Runtime、NumPy 和 tokenizers。模型、索引、图标和图库独立只读挂载。演练脚本和目录版本表也从外部只读挂载。服务运行无需 PyTorch、Transformers、Pillow 或 pytest。若现用镜像的 Python 或已安装包与来源镜像不同，先另行验证运行时升级，保留源码发布的版本检查。
 
 Linux 示例限制内存为 1200 MiB，内存加 Swap 总额为 2048 MiB，对应 848 MiB Swap。按 2 vCPU 检查独立 Linux cgroup 的配额、内存峰值、交换与 OOM 事件。缺少实测结果或超限时保留已验收的组合，按需撤回上传、相似或全部视觉能力。源码发布不会自动提高限额。
 
@@ -133,6 +148,12 @@ docker compose -f deploy/compose.local-full.yaml restart elden-rag
 ```
 
 ## 恢复上一版本
+
+预演时分开验证三个层次，分别保存结果。
+
+1. **停用视觉能力。** 容量脚本的 `rollback` 在同一目录版本内关闭视觉开关。核对原有搜索、目录和详情可用，停用的视觉接口按预期拒绝请求，随后验证重启。
+2. **撤回指南。** 改用同一目录版本的独立三库副本与注册表，去掉指南核验参数。复查三库构建和能力，确认撤回的指南不再出现在服务登记、搜索入口和公开目录中。保留各自的反馈目录和只读包。
+3. **恢复完整组合。** 在独立环境装载先前留存的镜像、配置、数据库指针、基线、注册表、图像映射及所需模型与向量。按该组合原有的版本和能力复查。`player-v4` 兼容演练不能替代 `player-v3` 生产恢复点核验。恢复点以实际接受过的组合为准。
 
 发布流程在替换容器前调用 `scripts/deployment_state.py` 的 `capture`，先核对所有绑定挂载的来源、目标、读写方式及内存限制，再把健康容器的不可变镜像 ID、实际命令、环境、解析后的 Compose、配置及两个活动指针冻结到 `/opt/elder-rag-private/releases/release-*`。配置和环境仅限宿主管理员访问。镜像保留独立标签。数据库按不可变引用和 SHA256 校验。快照还核对注册表、显式发布清单所列的文件及已启用的视觉与对照输入。未列入清单的其他私有文件仍由发布者独立保留与核验。
 
