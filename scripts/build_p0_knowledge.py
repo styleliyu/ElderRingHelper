@@ -952,9 +952,14 @@ def build_skills_and_bindings(
     config: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
     """Build canonical skill entities and built-in weapon bindings."""
+    from elden_rag.ingest.original_skill_names import original_skill_titles
+    from elden_rag.ingest.tht_placeholders import is_placeholder_text
 
     zh, zh_dlc = load_layered_fmg(ZH_FMG)
     en, _ = load_layered_fmg(EN_FMG)
+    stable = original_skill_titles(
+        ZH_FMG, EN_FMG, [source_ref(config, key) for key in ("local_game_zh_text", "local_game_en_text")],
+    )
     weapons = {
         entity["game_id"].split(":", 1)[1]: entity
         for entity in entities
@@ -995,6 +1000,14 @@ def build_skills_and_bindings(
         text_id = str(arts_row.get("textId") or skill_id)
         name_zh = clean_text(zh.get("ArtsName.fmg", {}).get(text_id))
         name_en = clean_text(en.get("ArtsName.fmg", {}).get(text_id))
+        if text_id == skill_id and text_id in stable:
+            zh_base, en_base = stable[text_id]
+            if name_zh in ("", zh_base) and name_en in ("", en_base):
+                name_zh, name_en = zh_base, en_base
+        if is_placeholder_text(name_zh):
+            name_zh = ""
+        if is_placeholder_text(name_en):
+            name_en = ""
         description_zh = clean_text(zh.get("ArtsCaption.fmg", {}).get(text_id))
         description_en = clean_text(en.get("ArtsCaption.fmg", {}).get(text_id))
         if not name_zh and not name_en:

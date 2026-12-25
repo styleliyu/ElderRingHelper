@@ -11,6 +11,11 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+if __name__ == "__main__" and str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
 
 from build_content_candidate import dump, file_hash, finalize, prepare_database, tables
 from elden_rag.domain.evidence import DocumentSpan, EvidenceChunk
@@ -18,13 +23,13 @@ from elden_rag.domain.item_categories import item_category
 from elden_rag.domain.p0 import SourceRef, DocumentSource
 from elden_rag.ingest.content_projection import digest
 from elden_rag.ingest.convergence import display_text, read_param, read_text_directory
+from elden_rag.ingest.tht_placeholders import is_placeholder_text
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.storage import ReadOnlyRepository, DetailReadOnlyRepository
 from elden_rag.storage.detail_builder import DetailSQLiteBuildManifest, activate_detail_build
 from elden_rag.storage.fts_builder import aliases_lexicon, build_fts_index, load_lexical_config
 from elden_rag.storage.sqlite_builder import SQLiteBuildManifest
 
-ROOT = Path(__file__).resolve().parents[1]
 FAMILIES = {'weapon': 'Weapon', 'goods': 'Goods', 'protector': 'Protector', 'accessory': 'Accessory', 'gem': 'Gem', 'skill': 'Arts'}
 
 
@@ -144,7 +149,11 @@ def supplement(repository, english_root: Path):
             if category:
                 update['subcategory'] = category
         name_row = english.get((family + 'Name', record_id))
+        if name_row and is_placeholder_text(display_text(name_row.text or '')):
+            name_row = None
         name = display_text(name_row.text or '') if name_row else entity.get('name_en')
+        if is_placeholder_text(name):
+            name = None
         if name and name != entity.get('name_en'):
             update['name_en'] = name
             if name_row:

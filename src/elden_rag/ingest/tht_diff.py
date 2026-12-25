@@ -38,10 +38,10 @@ from elden_rag.ingest.tht_adapter import (
     read_tht_weapon_effects,
 )
 from elden_rag.ingest.tht_audit import DATASET_ID
-from elden_rag.ingest.tht_place_names import reviewed_place_annotations
+from elden_rag.ingest.tht_reviewed_names import reviewed_catalog_names
 
 
-DIFF_RULES_VERSION = "tht-diff-v5-place-names-2026-12-25"
+DIFF_RULES_VERSION = "tht-diff-v6-reviewed-names-2026-12-25"
 
 _AUDIT_ONLY_COLS_BY_TABLE: dict[str, frozenset[str]] = {
     "SpEffectParam": frozenset({
@@ -435,6 +435,15 @@ def _text_body(texts: dict[tuple[str, str], Any], family: str, rid: str) -> str 
             if cleaned and not _is_placeholder(cleaned):
                 parts.append(cleaned)
     return "\n\n".join(parts) if parts else None
+
+
+def _same_skill_title_ids(base: _SparseParamTable | None, mod: _SparseParamTable | None) -> set[str]:
+    if base is None or mod is None:
+        return set()
+    return {
+        f"er:skill:{rid}" for rid in base.rows.keys() & mod.rows.keys()
+        if rid.isdecimal() and base.rows[rid].get("textId") == mod.rows[rid].get("textId") == int(rid)
+    }
 
 
 def _compare_indirect_row(
@@ -885,12 +894,13 @@ def compare_tht_against_vanilla(
         r["entity"]: r["value"]
         for r in db.execute("SELECT entity, value FROM names WHERE release=? AND role='display' AND language='zh'", (mod_key,))
     }
-    place_annotations = reviewed_place_annotations(
+    place_annotations, recovered_titles = reviewed_catalog_names(
         base_writer, mod_writer, root=mod_decoded_root, zh_dir=vanilla_zh_dir, en_dir=vanilla_en_dir,
         zh=v_zh, en=v_en, translated=m_zh,
+        direct_skills=_same_skill_title_ids(v_tables["SwordArtsParam"], m_tables["SwordArtsParam"]),
+        excluded={*REVIEWED_SAME_ENTITY_RENAMES, *REVIEWED_REUSED_ID_REPLACEMENTS,
+                  *REVIEWED_SPLITS, *REVIEWED_PLACEHOLDER_TO_NEW},
     )
-    for renamed in REVIEWED_SAME_ENTITY_RENAMES:
-        place_annotations.pop(renamed, None)
 
     # Pre-seed vanilla resolved_fields only for vanilla entities referenced during mapping
     seeded_base_facts: dict[str, dict[Slot, Fact]] = {}
@@ -914,7 +924,13 @@ def compare_tht_against_vanilla(
         if zh_val:
             facts.append(Fact(address=addr, slot=_slot("name_zh", "text"), state="known", value=zh_val, evidence=b_ev))
         en_val = base_names_en.get(base_eid)
-        if en_val:
+        if recovered := recovered_titles.get(base_eid):
+            raw_proof = _evidence(
+                base_owner, source="vanilla-arts-name-layer-review", revision=DIFF_RULES_VERSION,
+                locator=recovered.locator, license_str=b_ev.license,
+            )
+            facts.append(Fact(address=addr, slot=_slot("name_en"), state="known", value=recovered.name, evidence=raw_proof))
+        elif en_val and not _is_placeholder(en_val):
             facts.append(Fact(address=addr, slot=_slot("name_en", "text"), state="known", value=en_val, evidence=b_ev))
         fam, rid = _entity_family_and_id(base_eid)
         if fam == "Weapon" and v_tables["EquipParamWeapon"] and rid in v_tables["EquipParamWeapon"].rows:
@@ -1675,11 +1691,19 @@ def compare_tht_against_vanilla(
             inherited_en: str | None = None
             en_slot = _slot("name_en", "text")
             if not is_renamed and en_slot in base_seeded and base_seeded[en_slot].state == "known":
+                locator = annotation
+                if recovered := recovered_titles.get(eid):
+                    locator = recovered.locator
+                    audit_diffs.append({
+                        "field": "catalog_english_placeholder", "label": "英文名称分层复核",
+                        "vanilla_value": base_names_en[eid], "mod_value": recovered.name,
+                        "unit": None, "delta": "核实基础层名称", "category": "audit_only", "locator": locator,
+                    })
                 inh_proof = _evidence(
                     mod_owner,
                     source="me3-vfs-engus-fallback-review",
                     revision=DIFF_RULES_VERSION,
-                    locator=f"{eid}:name_en|{annotation}" if annotation else f"{eid}:name_en",
+                    locator=f"{eid}:name_en|{locator}" if locator else f"{eid}:name_en",
                     license_str=THT_LICENSE,
                 )
                 inherit_rules.append(Inherit(slot=en_slot, proof=inh_proof))
