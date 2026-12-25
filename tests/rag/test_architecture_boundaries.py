@@ -26,6 +26,10 @@ BOUNDARIES_PATH = ROOT / "config" / "rag" / "architecture-boundaries.json"
     ("from .. import storage as persistence", "elden_rag.storage"),
     ("from elden_rag import storage", "elden_rag.storage"),
     ("import elden_rag.storage as storage", "elden_rag.storage"),
+    ("__import__('elden_rag.storage')", "elden_rag.storage"),
+    ("from importlib import import_module as load\nload('elden_rag.storage.repository')",
+     "elden_rag.storage.repository"),
+    ("import importlib as lib\nlib.import_module('..storage', __package__)", "elden_rag.storage"),
     ("from . import equipment", None),
 ])
 def test_scanner_resolves_imports_by_package(tmp_path, statement, destination):
@@ -54,6 +58,13 @@ def test_nested_package_imports_cannot_bypass_the_boundary(tmp_path):
     "open('test')",
     "from os import getenv",
     "from urllib.request import urlopen",
+    "from urllib import request as network",
+    "from http import client",
+    "from builtins import input as read",
+    "from io import FileIO as reader",
+    "import httpx2",
+    "from importlib import import_module as load\nload(module_name)",
+    "__import__(module_name)",
 ])
 def test_domain_io_detection(statement):
     assert _domain_io(ast.parse(statement))
@@ -68,10 +79,19 @@ def test_domain_does_not_perform_io():
     assert not violations, violations
 
 
+def test_in_memory_operations_remain_available_to_domain():
+    assert not _domain_io(ast.parse("from urllib.parse import urlsplit\nfrom io import BytesIO"))
+
+
 def test_declared_layer_graph_is_complete_and_acyclic():
     config = json.loads(BOUNDARIES_PATH.read_text(encoding="utf-8"))
     layers = set(config["layers"])
     assert layers == {p.name for p in SRC_ROOT.iterdir() if (p / "__init__.py").is_file()}
+    uncovered = [
+        path.relative_to(SRC_ROOT).as_posix() for path in SRC_ROOT.rglob("*.py")
+        if path != SRC_ROOT / "__init__.py" and path.relative_to(SRC_ROOT).parts[0] not in layers
+    ]
+    assert not uncovered, f"Modules outside the configured layer graph: {uncovered}"
     allowed = config["allowed_dependencies"]
     assert allowed.keys() == layers
     assert not allowed["domain"]
@@ -113,21 +133,44 @@ def test_offline_benchmarks_have_only_evaluation_entry_points():
 
 
 def _imports(tree: ast.AST, package: str) -> Iterator[str]:
+    loaders = {"__import__"}
+    libraries = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             yield from (alias.name for alias in node.names)
+            libraries.update(alias.asname or alias.name for alias in node.names if alias.name == "importlib")
         elif isinstance(node, ast.ImportFrom):
             module = resolve_name("." * node.level + (node.module or ""), package)
             if module == "elden_rag":
                 yield from (f"{module}.{alias.name}" for alias in node.names)
             else:
                 yield module
+            if module in {"importlib", "builtins"}:
+                loaders.update(
+                    alias.asname or alias.name for alias in node.names
+                    if alias.name in {"import_module", "__import__"}
+                )
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        function = node.func
+        direct = isinstance(function, ast.Name) and function.id in loaders
+        qualified = (
+            isinstance(function, ast.Attribute) and function.attr == "import_module"
+            and isinstance(function.value, ast.Name) and function.value.id in libraries
+        )
+        if not (direct or qualified):
+            continue
+        literal = node.args[0]
+        if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
+            yield resolve_name(literal.value, package)
 
 
 def _domain_io(tree: ast.AST) -> list[str]:
     forbidden = {
         "os", "pathlib", "sqlite3", "socket", "subprocess", "requests", "httpx",
-        "shutil", "tempfile", "urllib.request", "http.client", "builtins.open",
+        "shutil", "tempfile", "urllib.request", "http.client", "httpx2", "importlib",
+        "builtins.open", "builtins.input", "builtins.print", "builtins.__import__", "io.FileIO",
         "elden_rag.config",
     }
     issues = [
@@ -136,15 +179,18 @@ def _domain_io(tree: ast.AST) -> list[str]:
     ]
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name) and node.func.id in {"open", "input", "print"}:
+            if isinstance(node.func, ast.Name) and node.func.id in {"open", "input", "print", "__import__"}:
                 issues.append(f"{node.func.id} at line {node.lineno}")
             if isinstance(node.func, ast.Attribute) and node.func.attr in {
                 "open", "read_bytes", "read_text", "write_bytes", "write_text", "urlopen",
+                "__import__", "FileIO",
             }:
                 issues.append(f"{node.func.attr} at line {node.lineno}")
-        if isinstance(node, ast.ImportFrom) and node.module in {"io", "builtins"}:
-            if any(alias.name == "open" for alias in node.names):
-                issues.append(f"open at line {node.lineno}")
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                qualified = f"{node.module}.{alias.name}"
+                if qualified == "io.open" or qualified in forbidden:
+                    issues.append(f"{qualified} at line {node.lineno}")
     return issues
 
 

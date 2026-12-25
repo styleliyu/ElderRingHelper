@@ -1,20 +1,20 @@
 # 系统架构与数据流
 
-更新于 2026-12-24。当前交付态与待办见[当前状态](../project/CURRENT-STATE.md)与[项目待办](../project/BACKLOG.md)。原版、法魂与重回巅峰标准模式共用 Web 与服务框架，各自绑定独立的检索、详情、目录、图片与反馈资源；重回巅峰通过共享只读原版基线与差异表实现增量叠加。
+更新于 2026-12-25。本文说明本地开发分支的架构。已部署版本与待办见[当前状态](../project/CURRENT-STATE.md)与[项目待办](../project/BACKLOG.md)。原版、法魂与重回巅峰共用 Web 与服务框架，各自绑定检索、详情、目录、图片与反馈资源。重回巅峰通过只读原版基线与差异表实现增量叠加。
 
 ## 离线构建
 
-原始游戏文本、参数、机制声明与审核过的补充来源，经 `scripts/` 与 `ingest/` 标准化、占位过滤（`ingest/tht_placeholders.py`）、跨库差异比对、实体关联与校验后，构建以下运行期只读产物：
+构建入口选择数据版本，校验来源、声明和适用范围。`ingest/` 负责标准化、占位过滤、跨库差异比对、实体关联与校验。构建器接收 `ProjectionInputs`，从中读取 `P0Snapshot` 和 `DetailProjection`，先校验再发布 SQLite 与清单。任一步失败都要保留原有有效版本。
 
-- **离线标准库（[STANDARD-STORE](../plans/STANDARD-STORE.md)）**：规范化实体、配置、机制、路线与跨库对应关系，留存本地供审计与导出。
-- **检索 SQLite（schema v1）**：实体、别名、结构化事实、获取与 FTS5 文本索引；重回巅峰以叠加视图（`storage/overlay.py`）共享原版基线。
-- **详情 SQLite（schema v2）**：类型化机械数值、获取、地图、人物、支线、配方、游戏机制与跨库参数差异投影。
-- **预计算派生索引**：
-  - `catalog.sqlite3`（完整目录分页与筛选）与 `structured-search.json`（结构化加速）；
-  - `fuzzy-index.bin/json`（名称纠错）；
-  - `serving-reads.sqlite3`（证据批量预读与装备数值条件过滤投影，采用 POSIX 便携相对基线路径）；
-  - 可选 `numpy_mmap` 向量 sidecar（共享 ONNX 编码器，按库隔离向量与查询缓存）。
-- **版本门禁**：三库目录总数、构建号与图片绑定由 [config/rag/catalog-release.json](../../config/rag/catalog-release.json) 驱动，并通过 `scripts/check_serving_tree.py --verify-relocation` 与 `scripts/smoke_catalog_release.py` 验收。
+| 产物 | 使用范围 |
+|---|---|
+| [标准库](../plans/STANDARD-STORE.md) | 维护实体、配置、机制、路线、来源和跨库对应关系。审核候选须与可展示的映射分开。 |
+| 检索 SQLite，schema v1 | 实体、别名、结构化事实、获取与 FTS5 文本索引。叠加视图由 `storage/overlay.py` 维护。 |
+| 详情 SQLite，schema v2 | 数值、获取、地图、人物、支线、配方、游戏机制与单库差异。 |
+| 读取投影 | `catalog.sqlite3` 负责目录，`structured-search.json` 与 `fuzzy-index.bin/json` 加速结构化检索与纠错，`serving-reads.sqlite3` 支持证据预读和装备筛选。叠加索引按所在构建目录解析相对路径。 |
+| 可选模型与图标包 | 文本向量可用 `numpy_mmap`。M1 和 M2 绑定相同版本的词条与图标，分别使用外观向量、图标向量和选区图库。详见[多模态启用条件](../plans/MULTIMODAL-DRAFT.md)。 |
+
+[目录发布清单](../../config/rag/catalog-release.json)固定三库目录总数、构建号与图片绑定。先在一次性副本上用 `scripts/check_serving_tree.py --verify-relocation` 核对各库和共享基线，再对隔离服务运行 `scripts/smoke_catalog_release.py`。搬迁测试会实际移动目录。
 
 ## 在线请求
 
@@ -27,8 +27,11 @@ flowchart TD
     F --> R[精确 / 结构化 / BM25 / 可选向量]
     R --> P[融合 / 拒识准入 / 去重折叠 / 证据投影]
     A --> C[CatalogService 范围解析 / 完整目录分页]
-    C -->|带详细筛选的 HTTP 检索：允许实体集合| S
+    C -->|允许的实体集合| S
     A --> D[EntryDetailService 词条详情 / 机制 / 跨库 Diff / 关系]
+    I --> V[按外观查找 / 选区识别 / 相似图标]
+    V --> C
+    I --> X[独立多库对照 / 已审核且可展示的对应关系]
     DB[(只读投影与 relation_reads 高速批查)] --> R
     DB --> C
     DB --> D
@@ -42,16 +45,28 @@ flowchart TD
 
 ## 模块边界与门禁
 
-- `domain`：无 I/O 纯领域模型与契约（**零跨层依赖，由 CI 强制门禁守护**）。
-- `ingest`：来源解析、占位清理、差异构建与标准库写入。
-- `storage`：SQLite / 叠加库 / 预计算读取投影 / 向量存储与高速只读关系查询。
-- `retrieval`：查询规划、分词、精确/纠错/结构化/BM25/向量召回、融合折叠与离线诊断。
-- `application`：搜索、目录、详情、随机词条、机制与差异展示编排及 `KnowledgeFacade`。
-- `answering`：证据包与生成问答审计（公网默认关闭）。
-- `interfaces`：FastAPI REST、多数据集挂载（`datasets.py`）、CLI 与只读 MCP。
-- `evaluation`：离线评测、合成契约与发布清单校验。
+| 模块 | 职责与依赖约定 |
+|---|---|
+| `domain` | 领域模型、构建快照、分词、证据归属、配置匹配和向量契约。禁止 I/O 与任何跨层依赖。 |
+| `config` | 从显式路径加载运行配置与词法设置。保留 `from elden_rag.config import load_config`。配置形状错误在解析时报告。 |
+| `ingest` | 读取来源、清理占位、构建差异、写入标准库，向 SQLite 构建器提供审核后的输入。 |
+| `storage` | 持有 SQLite 连接、文件绑定、叠加视图与可释放的索引。武器类型按当前详情库延迟分组，仓库关闭时释放。 |
+| `retrieval` | 查询规划、精确匹配、纠错、结构化检索、BM25、向量、融合和证据排序。只通过 `readers.py` 的只读契约与向量接口访问数据。 |
+| `application` | 组装检索器与存储实现，编排搜索、目录、详情、随机词条、图标检索和多库对照。 |
+| `answering` | 组装生成服务，核对证据范围、预算、引用和条件支持。对外生成默认关闭。 |
+| `interfaces` | 多数据集挂载、REST、CLI 与只读 MCP。负责解析输入、状态码和展示字段裁剪。 |
+| `evaluation` | 构建协调、离线评测、合成契约与发布清单校验。CLI 按需加载基准入口。 |
 
-跨层依赖边界登记在 [config/rag/architecture-boundaries.json](../../config/rag/architecture-boundaries.json)，由 `tests/rag/test_architecture_boundaries.py` 在本地与 CI 核对绝对导入、相对导入及根包导入，拒绝新增、失效和重复的例外。另检查领域层的常见 I/O。FTS、检索和纠错基准只由 CLI 按需加载 evaluation 下的入口。
+[依赖清单](../../config/rag/architecture-boundaries.json)与 `tests/rag/test_architecture_boundaries.py` 共同核对包覆盖、允许依赖图的环、绝对与相对导入、根包导入、可静态解析的动态导入及常见领域层 I/O。未登记、失效和重复的例外都会使测试失败。当前两个兼容入口在移除前均需迁移原调用方。
+
+- `application/answer_runtime.py` 维持旧 Python 导入路径。新代码使用 `answering.runtime`。
+- `storage/sqlite_builder.py` 仅在旧构造器未收到输入工厂时调用 `ProjectionInputs.defaults()`。显式注入后无需构造器导入来源解析器。
+
+## 请求归属与资源释放
+
+1. `interfaces/search_routes.py` 先解析当前库和可用范围，再调用同一套搜索逻辑。默认 `POST /v1/search` 返回完整合同。首页使用 `?view=player`，保留顺序、分页、分类、匹配配置与同名提示。问答和原有客户端继续使用完整证据。参见[条件搜索](../guides/SEARCH-CONDITIONS.md)。
+2. 装备条件必须属于同一配置，价格与前置必须属于同一路线。跨库比对还要核对双方版本、可见性、对应关系和目标可达性。缺少依据时保留缺失状态。
+3. 每次挂载单独验证共享文本塔，首个外观请求才创建会话。浏览器仅提交用户确认的选区像素。关闭弹窗、卸载页面或切库时停止请求、释放位图与画布。缺包降级与资源测量见[隔离验收](../guides/VISUAL-REHEARSAL.md)。
 
 前端 `web/src/` 按搜索/目录、词条详情、对比、收藏、反馈与设置划分；独立人物关系图保留在分支 `codex/character-graph`。
 
