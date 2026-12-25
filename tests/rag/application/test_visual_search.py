@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -57,11 +58,121 @@ def test_icon_name_and_visible_siblings(tmp_path, monkeypatch):
     visual = service.VisualSearchService(store, images, tmp_path)
     assert visual.search("旋风", frozenset(), 1) == []
     encoder = SimpleNamespace(scores=lambda q, matrix: [0.01])
-    monkeypatch.setattr(service, "_shared_encoder", lambda *args: encoder)
+    monkeypatch.setattr(visual.encoders, "get", lambda *args: encoder)
     cards = visual.search("旋风", frozenset("ab"), 1)
     assert len(cards) == 1 and cards[0]["match"] == "strong"
     assert [item["id"] for item in cards[0]["entries"]] == ["b", "a"]
     assert visual.search("旋风", frozenset("a"), 1) == []
+
+
+def _encoder_files(root: Path):
+    images = _package(root)
+    ids = {}
+    for key, name in (("encoder_sha256", "int8.onnx"), ("tokenizer_sha256", "tokens.json")):
+        (root / name).write_bytes(name.encode())
+        ids[key] = sha256(name.encode()).hexdigest()
+    manifest = root / "eldenring/visual-manifest.json"
+    data = VisualManifest.model_validate_json(manifest.read_bytes()).model_copy(update=ids)
+    manifest.write_text(data.model_dump_json())
+    return images, data
+
+
+def test_tower_files_verified_once_per_app_and_loaded_once_per_first_request(tmp_path, monkeypatch):
+    from elden_rag.storage import visual_store
+
+    _, manifest = _encoder_files(tmp_path)
+    digests = []
+    actual = visual_store.file_digest
+    calls = []
+
+    def track(stream, algorithm):
+        digests.append(Path(stream.name).name)
+        return actual(stream, algorithm)
+
+    def encoder(model, tokens):
+        calls.append((model, tokens))
+        return object()
+
+    monkeypatch.setattr(visual_store, "file_digest", track)
+    monkeypatch.setattr(service, "VisualEncoder", encoder)
+    pool = service.VisualEncoderPool()
+    for _ in range(3):
+        pool.verify(tmp_path, manifest)
+    assert digests == ["int8.onnx", "tokens.json"] and not calls
+    with ThreadPoolExecutor(max_workers=4) as threads:
+        models = list(threads.map(lambda _: pool.get(tmp_path, manifest), range(12)))
+    assert len(calls) == 1 and len({id(model) for model in models}) == 1 and len(digests) == 2
+    other = service.VisualEncoderPool()
+    assert other.get(tmp_path, manifest) is not models[0] and len(digests) == 4
+    pool.clear()
+    assert pool.get(tmp_path, manifest) is not models[0] and len(digests) == 6
+
+
+@pytest.mark.parametrize("filename", ["int8.onnx", "tokens.json"])
+def test_tower_same_path_replacement_is_verified_again(tmp_path, monkeypatch, filename):
+    _, manifest = _encoder_files(tmp_path)
+    pool = service.VisualEncoderPool()
+    monkeypatch.setattr(service, "VisualEncoder", lambda *args: object())
+    first = pool.get(tmp_path, manifest)
+    with pytest.raises(ValueError, match="digest"):
+        pool.get(tmp_path, manifest.model_copy(update={"encoder_sha256": "c" * 64}))
+    target = tmp_path / filename
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"x" * len(filename))
+    replacement.replace(target)
+    with pytest.raises(ValueError, match="digest"):
+        pool.get(tmp_path, manifest)
+    target.write_bytes(filename.encode())
+    assert pool.get(tmp_path, manifest) is not first
+
+
+def test_model_replacement_during_initialization_cannot_publish_a_session(tmp_path, monkeypatch):
+    _, manifest = _encoder_files(tmp_path)
+    pool = service.VisualEncoderPool()
+
+    def replace(model, tokens):
+        model.write_bytes(b"different file")
+        return object()
+
+    monkeypatch.setattr(service, "VisualEncoder", replace)
+    with pytest.raises(ValueError, match="digest"):
+        pool.get(tmp_path, manifest)
+    assert pool._encoder is None
+
+
+@pytest.mark.parametrize("problem", ["no_setting", "missing", "corrupt", "none"])
+def test_model_fault_disables_only_text_search(tmp_path, monkeypatch, problem):
+    from fastapi import FastAPI
+    from elden_rag.interfaces.catalog_routes import install_catalog_routes
+    from elden_rag.interfaces.datasets import _dataset_capabilities
+
+    images, manifest = _encoder_files(tmp_path)
+    folder = tmp_path / "eldenring"
+    np.save(folder / "gallery.npy", np.zeros((1, 32, 32, 4), dtype=np.uint8))
+    icons = IconManifest(
+        schema_version=2, build=manifest.build, model=manifest.model, revision=manifest.revision,
+        preprocessing="charcoal-34-bilinear-224-v1", entries_sha256=manifest.entries_sha256,
+        vectors_sha256=manifest.vectors_sha256, gallery_sha256=sha256((folder / "gallery.npy").read_bytes()).hexdigest(),
+        threshold=0.8,
+    )
+    (folder / "icon-manifest.json").write_text(icons.model_dump_json())
+    for setting in ("VISUAL_ROOT", "VISUAL_ENCODER_ROOT", "ICON_ROOT", "ICON_GALLERY_ROOT"):
+        monkeypatch.setenv("ELDEN_RAG_" + setting, str(tmp_path))
+    if problem == "no_setting":
+        monkeypatch.delenv("ELDEN_RAG_VISUAL_ENCODER_ROOT")
+    elif problem == "missing":
+        (tmp_path / "int8.onnx").unlink()
+    elif problem == "corrupt":
+        (tmp_path / "tokens.json").write_bytes(b"other")
+    app = FastAPI()
+    app.state.dataset_id = "eldenring"
+    app.state.entry_images = images
+    app.state.catalog_service = SimpleNamespace(build_id="detail")
+    monkeypatch.setattr(service, "VisualEncoder", lambda *args: pytest.fail("tower initialization was not lazy"))
+    install_catalog_routes(app)
+    caps = _dataset_capabilities(app)
+    assert caps.get("visual_search", False) is (problem == "none")
+    assert caps.get("similar_icons") and caps.get("icon_search")
 
 
 @pytest.mark.parametrize("change", ["detail", "mapping", "entries.json", "vectors.npy", "image"])

@@ -167,6 +167,7 @@ def _open_child(app: FastAPI, entry: dict[str, Any], config_path: Path,
             entry_images_root=location("images_root") if entry.get("images_root") else None,
             entry_image_mapping_path=location("image_mapping_manifest") if entry.get("image_mapping_manifest") else None,
             source_image_stores=source_image_stores,
+            visual_encoders=app.state.visual_encoders,
             mount_context=mount_ctx)
         for resource in (child.state.detail_projection_service, child.state.catalog_service):
             if resource is not None:

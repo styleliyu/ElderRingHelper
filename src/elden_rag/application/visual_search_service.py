@@ -1,7 +1,6 @@
 """Optional text-to-icon service. All three catalogues share the CPU text tower."""
 from __future__ import annotations
 
-from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -10,24 +9,51 @@ from elden_rag.domain.multimodal import IconCatalog, IconHit
 from elden_rag.retrieval.icon_match import IconMatcher
 from elden_rag.retrieval.visual import IconNames, VisualEncoder, rank_icons
 from elden_rag.storage.entry_images import EntryImageStore
-from elden_rag.storage.visual_store import VisualEntry, VisualStore, verified_file
+from elden_rag.storage.visual_store import VisualEntry, VisualFile, VisualFileVerifier, VisualManifest, VisualStore
 
 
-_LOAD_LOCK = Lock()
+class VisualEncoderPool:
+    """One lazy ONNX session shared by the catalogues of a single running application."""
 
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._files = VisualFileVerifier()
+        self._binding: tuple[VisualFile, VisualFile] | None = None
+        self._encoder: VisualEncoder | None = None
 
-@lru_cache(maxsize=1)
-def _shared_encoder(root: Path, encoder_sha256: str, tokenizer_sha256: str) -> VisualEncoder:
-    model = verified_file(root, "int8.onnx", encoder_sha256)
-    tokens = verified_file(root, "tokens.json", tokenizer_sha256)
-    return VisualEncoder(model, tokens)
+    def _require(self, root: Path, manifest: VisualManifest) -> tuple[VisualFile, VisualFile]:
+        model = self._files.require(root, "int8.onnx", manifest.encoder_sha256)
+        tokens = self._files.require(root, "tokens.json", manifest.tokenizer_sha256)
+        return model, tokens
+
+    def verify(self, root: Path, manifest: VisualManifest) -> None:
+        with self._lock:
+            self._require(root, manifest)
+
+    def get(self, root: Path, manifest: VisualManifest) -> VisualEncoder:
+        with self._lock:
+            binding = self._require(root, manifest)
+            if self._encoder is None or binding != self._binding:
+                encoder = VisualEncoder(binding[0].path, binding[1].path)
+                if self._require(root, manifest) != binding:
+                    raise ValueError("visual encoder changed during loading")
+                self._encoder = encoder
+                self._binding = binding
+            return self._encoder
+
+    def clear(self) -> None:
+        with self._lock:
+            self._encoder = self._binding = None
+            self._files = VisualFileVerifier()
 
 
 class VisualSearchService:
-    def __init__(self, store: VisualStore, images: EntryImageStore, encoder_root: Path) -> None:
+    def __init__(self, store: VisualStore, images: EntryImageStore, encoder_root: Path | None,
+                 *, encoders: VisualEncoderPool | None = None) -> None:
         self.store = store
         self.images = images
         self.encoder_root = encoder_root
+        self.encoders = encoders or VisualEncoderPool()
         self.catalog = IconCatalog(store.manifest.build, store.bindings())
         self.entries = {row.entity_id: row for row in store.entries}
         self.names = IconNames(
@@ -43,8 +69,9 @@ class VisualSearchService:
         if not eligible:
             return []
         manifest = self.store.manifest
-        with _LOAD_LOCK:
-            encoder = _shared_encoder(self.encoder_root, manifest.encoder_sha256, manifest.tokenizer_sha256)
+        if self.encoder_root is None:
+            raise ValueError("visual encoder is unavailable")
+        encoder = self.encoders.get(self.encoder_root, manifest)
         values = encoder.scores(query, self.store.vectors)
         scores = {k: v for k, v in zip(self.store.keys, values, strict=True) if k in eligible}
         ranked = rank_icons(

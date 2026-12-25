@@ -58,6 +58,7 @@ from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository, RepositoryVersionError
 from elden_rag.application.random_entry_service import RandomEntryRequest, RandomEntryResponse
 from elden_rag.application.catalog import CatalogService
+from elden_rag.application.visual_search_service import VisualEncoderPool
 from elden_rag.domain.p0 import EntityType
 from elden_rag.domain.scope import (
     ScopeCapability,
@@ -378,6 +379,7 @@ def create_app(
     optional_datasets: frozenset[str] | None = None,
     detail_output_root: Path | str | None = None,
     mount_context: Any | None = None,
+    visual_encoders: VisualEncoderPool | None = None,
 ) -> FastAPI:
     """Create an app; an unavailable index remains inspectable via health/version."""
 
@@ -626,6 +628,8 @@ def create_app(
                     await resources.enter_async_context(app.state.mcp_server.session_manager.run())
                 yield
         finally:
+            if visual_encoders is None:
+                app.state.visual_encoders.clear()
             if app.state.comparison_store is not None:
                 app.state.comparison_store.close()
             if catalog_service is not None:
@@ -1006,7 +1010,7 @@ def create_app(
         503: {"model": ErrorResponse, "description": "Index not ready"},
     }
 
-    install_catalog_routes(app)
+    install_catalog_routes(app, visual_encoders=visual_encoders)
     install_comparison_route(app)
     install_search_route(app, require_facade, error_responses)
 

@@ -13,6 +13,7 @@ from elden_rag.domain.dataset import Digest, Key
 from elden_rag.domain.multimodal import IconBinding, VisualBuild
 from elden_rag.domain.p0 import StrictModel
 from elden_rag.storage.entry_images import EntryImageStore
+from elden_rag.storage.overlay import file_identity
 
 
 class VisualManifest(StrictModel):
@@ -52,14 +53,44 @@ class IconManifest(StrictModel):
     threshold: float = Field(gt=0, le=1)
 
 
-def verified_file(root: Path, filename: str, expected: str) -> Path:
+def _asset_path(root: Path, filename: str) -> Path:
     path = (root / filename).resolve(strict=True)
     if not path.is_relative_to(root.resolve()) or not path.is_file():
         raise ValueError("invalid visual asset path")
-    with path.open("rb") as stream:
-        if file_digest(stream, "sha256").hexdigest() != expected:
-            raise ValueError("visual asset digest mismatch")
     return path
+
+
+@dataclass(frozen=True, slots=True)
+class VisualFile:
+    path: Path
+    identity: tuple[int, int, int, int]
+
+
+class VisualFileVerifier:
+    """Verify a shared file once per physical identity, always checking the caller's expected digest."""
+
+    def __init__(self) -> None:
+        self._seen: dict[Path, tuple[VisualFile, str]] = {}
+
+    def require(self, root: Path, filename: str, expected: str) -> VisualFile:
+        path = _asset_path(root, filename)
+        asset = VisualFile(path, file_identity(path))
+        cached = self._seen.get(path)
+        if cached is None or cached[0] != asset:
+            with path.open("rb") as stream:
+                digest = file_digest(stream, "sha256").hexdigest()
+            if file_identity(path) != asset.identity:
+                raise ValueError("visual file changed during verification")
+            self._seen[path] = asset, digest
+        else:
+            digest = cached[1]
+        if digest != expected:
+            raise ValueError("visual asset digest mismatch")
+        return asset
+
+
+def verified_file(root: Path, filename: str, expected: str) -> Path:
+    return VisualFileVerifier().require(root, filename, expected).path
 
 
 def _matrix(folder: Path, digest: str, size: int) -> Any:

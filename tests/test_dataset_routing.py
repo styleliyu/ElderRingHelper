@@ -83,6 +83,20 @@ def test_registered_app_uses_scoped_paths_and_independent_answer_sessions(tmp_pa
         root_repository.close()
 
 
+def test_visual_encoder_pool_belongs_to_the_root_app_only(tmp_path, monkeypatch):
+    app, _, _, root_repository = setup_registry(tmp_path, monkeypatch)
+    pool = app.state.visual_encoders
+    releases = []
+    monkeypatch.setattr(pool, "clear", lambda: releases.append("released"))
+    try:
+        with TestClient(app):
+            assert app.state.dataset_apps["convergence"].state.visual_encoders is pool
+            assert releases == []
+        assert releases == ["released"]
+    finally:
+        root_repository.close()
+
+
 @pytest.mark.parametrize("failure", ["foreign", "wrong_build"])
 def test_registration_never_falls_back_to_another_corpus(tmp_path, monkeypatch, failure):
     with pytest.raises(ValueError, match="ownership|build"):

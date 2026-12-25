@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import os
-from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -12,9 +10,9 @@ from fastapi.responses import FileResponse
 from pydantic import Field
 
 from elden_rag.application.catalog import CatalogQuery, CatalogService
-from elden_rag.application.visual_search_service import IconSearchService, VisualSearchService
+from elden_rag.application.visual_search_service import VisualEncoderPool
 from elden_rag.domain.scope import resolve_scope_request
-from elden_rag.storage.visual_store import VisualStore
+from .visual_setup import install_visual_services
 
 
 class CatalogBody(CatalogQuery):
@@ -50,36 +48,9 @@ def _normalize_catalog_query(body: CatalogQuery, service: CatalogService, *, dat
     return body
 
 
-def install_catalog_routes(app: FastAPI) -> None:
+def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool | None = None) -> None:
     dataset_id = app.state.dataset_id
-    image_store = app.state.entry_images
-    catalog_service = app.state.catalog_service
-    app.state.visual_search = None
-    app.state.icon_search = None
-    visual_root = os.environ.get("ELDEN_RAG_VISUAL_ROOT")
-    encoder_root = os.environ.get("ELDEN_RAG_VISUAL_ENCODER_ROOT")
-    if visual_root and encoder_root and image_store is not None and catalog_service is not None:
-        try:
-            encoder_path = Path(encoder_root).resolve(strict=True)
-            if not all((encoder_path / name).is_file() for name in ("int8.onnx", "tokens.json")):
-                raise ValueError("missing visual encoder")
-            store = VisualStore.open(Path(visual_root), image_store, catalog_service.build_id)
-            app.state.visual_search = VisualSearchService(store, image_store, encoder_path)
-        except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
-            logging.getLogger(__name__).warning("Visual search disabled for %s", dataset_id)
-    icon_root = os.environ.get("ELDEN_RAG_ICON_ROOT")
-    if icon_root and app.state.visual_search is not None:
-        try:
-            icons = IconSearchService(app.state.visual_search, Path(icon_root))
-            app.state.icon_search = icons
-        except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
-            logging.getLogger(__name__).warning("Icon search disabled for %s", dataset_id)
-    gallery_root = os.environ.get("ELDEN_RAG_ICON_GALLERY_ROOT")
-    if gallery_root and app.state.icon_search is not None:
-        try:
-            app.state.icon_search.enable_upload(Path(gallery_root))
-        except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
-            logging.getLogger(__name__).warning("Image upload search disabled for %s", dataset_id)
+    install_visual_services(app, visual_encoders)
 
     @app.post("/v1/visual-search")
     def visual_search(request: Request, body: CatalogBody) -> dict[str, Any]:
