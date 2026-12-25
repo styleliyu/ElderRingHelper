@@ -6,11 +6,9 @@ from collections import defaultdict
 from contextlib import ExitStack
 from dataclasses import replace
 from functools import cached_property
-import inspect
 from pathlib import Path
 import json
 import re
-import time
 import unicodedata
 from typing import Any, Literal, Mapping
 
@@ -18,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from elden_rag import __version__
 from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
-from elden_rag.application.condition_candidates import condition_candidates
+from elden_rag.application.search_channels import PrimaryChannels
 from elden_rag.application.search_planning import PreparedQuery, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.related_candidates import formal_relation_candidates, quest_projection_candidates
@@ -29,7 +27,6 @@ from elden_rag.application.search_projection import (
     description_relation_matches,
     description_purpose_adjustment,
     description_clause_hits,
-    hydration_failures,
     is_credible_name_correction,
     is_fuzzy_name_match,
     evidence_supports_entity as _evidence_supports_entity,
@@ -40,6 +37,7 @@ from elden_rag.application.search_projection import (
     quest_source_refs,
     structured_fact_for_evidence as _structured_fact_for_evidence,
 )
+from elden_rag.application.search_ranking import rank_candidates
 from elden_rag.application.search_resources import open_search_resources
 from elden_rag.application.search_timing import SearchTiming as _SearchTiming
 from elden_rag.application.search_results import SearchResults, player_sort_key, annotate_same_names
@@ -61,14 +59,13 @@ from elden_rag.retrieval import (
     SearchRequest,
     StructuredRetriever,
     fold_candidates,
-    fuse_candidates,
     paginate_groups,
 )
 from elden_rag.retrieval.admission import annotate_admission
 from elden_rag.retrieval.base import Candidate
 from elden_rag.retrieval.base import allowed_stat_contexts
-from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator, evidence_contract_for_plan
-from elden_rag.retrieval.hybrid import HybridEngine, vector_route_allowed
+from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator
+from elden_rag.retrieval.hybrid import HybridEngine
 from elden_rag.retrieval.trace import build_stage_trace
 from elden_rag.retrieval.vector import VectorRetriever
 from elden_rag.retrieval.pagination import filter_hash
@@ -76,17 +73,6 @@ from elden_rag.storage import ReadOnlyRepository
 
 
 _QUEST_SEARCH_CANDIDATE_CAP = 200
-
-
-def _accepts_keyword(callable_obj: Any, name: str) -> bool:
-    try:
-        parameters = inspect.signature(callable_obj).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD or parameter.name == name
-        for parameter in parameters
-    )
 
 
 class IndexNotReady(RuntimeError):
@@ -349,591 +335,25 @@ class SearchService:
         matched = prepared.configurations
         configuration_query = matched.query if matched else None
         matching_configurations = matched.rows if matched else {}
-        branches = configuration_query.branches if configuration_query else ()
         retained_limit = prepared.retained_limit
         form_boundary_ids = prepared.form_boundary_ids
-        p1_started = timing.begin()
-        raw: dict[str, list[Candidate]] = defaultdict(list)
-        condition_only = prepared.condition_only
-        if condition_only:
-            direct, count = condition_candidates(
-                self.retrievers["structured"], configurations=matched, routes=routes,
-                build_id=self.build_id, limit=retained_limit,
-            )
-            raw["structured"].extend(direct)
-            if count > retained_limit:
-                conditions["notices"] = [
-                    *conditions.get("notices", ()),
-                    f"共有 {count} 个候选词条，本次最多保留 {retained_limit} 个。可添加条件缩小范围。",
-                ]
-                conditions["matched_identity_count"] = count
-                conditions["retained_limit"] = retained_limit
-                plan = replace(plan, diagnostics={**plan.diagnostics, "query_conditions": conditions})
-        quest_projection_count = 0
-        p25_relation_supplement = bool(
-            self.hybrid_engine is not None
-            and self.hybrid_engine.enabled
-            and self.hybrid_engine.config.relation_endpoint_supplement
+        primary = PrimaryChannels(
+            self.repository, self.retrievers, self.hybrid_engine,
+            quests=self._quest_projection_candidates, relations=self._timed_formal_relation_candidates,
+            annotate=self._annotate_admission,
+        ).collect(request, prepared, timing)
+        plan = primary.plan
+        ranked = rank_candidates(
+            primary, prepared, repository=self.repository, engine=self.hybrid_engine,
+            vector_retriever=self.vector_retriever, evidence_hydrator=self.evidence_hydrator,
+            player_results_enabled=self.player_results_enabled, evidence_contract=evidence_contract, timing=timing,
         )
-        relation_candidates = (
-            self._timed_formal_relation_candidates(
-                plan,
-                timing=timing,
-                anchor_ids=(
-                    (
-                        *plan.entity_anchor_ids,
-                        *plan.form_anchor_ids,
-                    )
-                    if p25_relation_supplement
-                    else ()
-                ),
-            )
-            if plan.relationship_enabled
-            else []
-        )
-        raw["structured"].extend(relation_candidates)
-        passes = plan.coverage_passes or ()
-        if not passes:
-            passes = ()
-        requests = [plan.request]
-        if passes:
-            requests = [
-                SearchRequest(
-                    step.query,
-                    entity_types=plan.request.entity_types,
-                    content_scope=plan.request.content_scope,
-                    stat_context=plan.request.stat_context,
-                    limit=plan.request.limit,
-                    require_all_terms=step.require_all_terms,
-                    filters=plan.request.filters,
-                    limit_per_group=plan.request.limit_per_group,
-                    allowed_entity_ids=plan.request.allowed_entity_ids,
-                )
-                for step in passes
-            ]
-        literal_location_lookup = (
-            plan.intent.value == "location"
-            and not plan.diagnostics.get("descriptive_context")
-            and not plan.filters.values()
-            and not plan.diagnostics.get("explicit_entity_types")
-            and not plan.entity_anchor_ids
-        )
-        channels = () if condition_only else plan.channels
-        if literal_location_lookup:
-            channels = ("exact", "bm25")
-        if relation_candidates:
-            channels = ()
-        elif plan.intent.value == "multi_keyword" and not condition_only and not plan.diagnostics.get('descriptive_context'):
-            # Multi-keyword intersection is ranked from lexical term coverage.
-            # Structured rows describe one field at a time and add broad theme
-            # noise while repeating a full table scan for every fallback pass.
-            # P2.5 additionally admits the structured association route: a
-            # multi-keyword query can describe an acquisition location that is
-            # absent from the item's text (for example, a Chinese region and
-            # an English Church location in the immutable metadata).
-            p25_structured_association = bool(
-                self.hybrid_engine is not None
-                and self.hybrid_engine.enabled
-                and self.hybrid_engine.config.config_version.startswith("p2_5-")
-            )
-            channels = (
-                ("exact", "structured", "bm25")
-                if p25_structured_association
-                else ("exact", "bm25")
-            )
-        if plan.intent.value == "structured_filter" and plan.stat_context == "pvp":
-            # An explicit PvP numeric request must never fall back to lexical
-            # prose or shared/PvE evidence when no PvP structured row exists.
-            channels = ("structured",)
-        p22_admission = (
-            self.hybrid_engine is not None
-            and self.hybrid_engine.enabled
-            and self.hybrid_engine.config.admission_mode
-            in {"hard_anchor_competitive", "hard_anchor_rrf"}
-        )
-        p22_competitive_bm25 = (
-            p22_admission
-            and vector_route_allowed(plan, self.hybrid_engine.config)  # type: ignore[union-attr]
-        )
-        for pass_request in requests:
-            pass_has_candidates = False
-            for channel in channels:
-                channel_started = timing.begin()
-                skip_bm25_for_p1 = (
-                    (
-                        plan.intent.value in {"exact_entity", "ambiguous"}
-                        and raw["exact"]
-                    )
-                    or (
-                        plan.intent.value
-                        in {"acquisition", "theme", "structured_filter", "location"}
-                        and raw["structured"]
-                    )
-                )
-                if channel == "bm25" and skip_bm25_for_p1 and not p22_competitive_bm25:
-                    continue
-                retrieve_kwargs: dict[str, Any] = {}
-                if channel == "exact":
-                    if plan.form_anchor_ids:
-                        retrieve_kwargs = {
-                            "anchor_entity_ids": plan.form_anchor_ids,
-                            "anchor_kind": "form",
-                            "anchor_reason": "explicit form mention in long query",
-                        }
-                    elif plan.entity_anchor_ids:
-                        retrieve_kwargs = {
-                            "anchor_entity_ids": plan.entity_anchor_ids,
-                            "anchor_kind": "entity",
-                            "anchor_reason": "explicit entity mention in long query",
-                        }
-                if channel == "exact" and plan.intent.value not in {"exact_entity", "ambiguous"} and not literal_location_lookup and _accepts_keyword(
-                    self.retrievers[channel].retrieve, "allow_fuzzy",
-                ):
-                    # Typo matching belongs to name lookup. Structured and
-                    # content questions already have their own recall paths.
-                    retrieve_kwargs["allow_fuzzy"] = False
-                if (
-                    channel == "structured"
-                    and self.hybrid_engine is not None
-                    and self.hybrid_engine.enabled
-                    and self.hybrid_engine.config.config_version.startswith("p2_5-")
-                    and plan.intent.value == "multi_keyword"
-                    and _accepts_keyword(
-                        self.retrievers[channel].retrieve,
-                        "association_only",
-                    )
-                ):
-                    # P2.5's wide structured budget is for acquisition
-                    # associations.  Let the retriever use field indexes for
-                    # region/location rows while retaining its historical
-                    # route for multi-keyword theme queries.
-                    retrieve_kwargs["association_only"] = True
-                retrieval_request = pass_request
-                if (
-                    channel == "structured"
-                    and self.hybrid_engine is not None
-                    and self.hybrid_engine.enabled
-                    and self.hybrid_engine.config.config_version.startswith("p2_5-")
-                    and plan.intent.value == "multi_keyword"
-                ):
-                    retrieval_request = replace(
-                        pass_request,
-                        limit=max(
-                            pass_request.limit,
-                            self.hybrid_engine.config.vector_search_k,
-                        ),
-                    )
-                candidates = self.retrievers[channel].retrieve(
-                    retrieval_request,
-                    **retrieve_kwargs,
-                )
-                candidates = self._annotate_admission(
-                    candidates,
-                    plan,
-                    channel=channel,
-                )
-                if channel == "bm25" and (plan.intent.value == "exact_entity" or literal_location_lookup):
-                    # A few matching n-grams do not identify an unknown name.
-                    # Preserve them in the existing weak partition, including
-                    # when Vector is disabled and P1 fusion handles the result.
-                    candidates = tuple(
-                        replace(candidate, diagnostics={
-                            **candidate.diagnostics,
-                            "weak": True,
-                            "admission_class": "weak",
-                            "admission_reason": "partial text overlap does not establish the queried name",
-                        })
-                        if candidate.diagnostics.get("surface_term_coverage", 1.0) < 1.0
-                        else candidate
-                        for candidate in candidates
-                    )
-                if (
-                    channel == "structured"
-                    and self.hybrid_engine is not None
-                    and self.hybrid_engine.enabled
-                    and self.hybrid_engine.config.config_version.startswith("p2_5-")
-                    and plan.intent.value == "multi_keyword"
-                ):
-                    acquisition_candidates = tuple(
-                        candidate
-                        for candidate in candidates
-                        if any(
-                            str(field).startswith("acquisition.")
-                            for field in candidate.matched_fields
-                        )
-                    )
-                    if acquisition_candidates:
-                        # The structured retriever may also return theme facts
-                        # for the same region.  Those facts are not the
-                        # acquisition association being asked for and can
-                        # consume the fixed structured fetch budget before a
-                        # valid location row reaches fusion.
-                        candidates = acquisition_candidates
-                if channel == "bm25" and p22_competitive_bm25 and skip_bm25_for_p1:
-                    candidates = tuple(
-                        replace(
-                            candidate,
-                            diagnostics={
-                                **candidate.diagnostics,
-                                "p22_bm25_override": True,
-                            },
-                        )
-                        for candidate in candidates
-                    )
-                if form_boundary_ids:
-                    form_ids = set(form_boundary_ids)
-                    candidates = tuple(
-                        candidate
-                        for candidate in candidates
-                        if candidate.entity_id in form_ids
-                    )
-                if request.allowed_entity_ids is not None:
-                    candidates = tuple(c for c in candidates if c.entity_id in request.allowed_entity_ids)
-                if bool(getattr(self.repository, "public_only", False)):
-                    candidates = tuple(
-                        projected
-                        for candidate in candidates
-                        if (projected := self._public_candidate(candidate)) is not None
-                    )
-                raw[channel].extend(candidates)
-                if plan.intent.value == "multi_keyword":
-                    pass_has_candidates = pass_has_candidates or (
-                        channel in {"exact", "bm25"} and bool(candidates)
-                    )
-                else:
-                    pass_has_candidates = pass_has_candidates or bool(candidates)
-                timing.end_sub(
-                    "p1_retrieval",
-                    channel,
-                    channel_started,
-                    accumulate=True,
-                )
-            # Coverage passes are an ordered fallback plan: once the full-term
-            # pass succeeds, executing every partial combination only adds
-            # noise and makes three-term searches several seconds slower.
-            if pass_has_candidates:
-                break
-        acquisition_matches = ()
-        acquisition_reader = getattr(self.retrievers.get("structured"), "acquisition_keyword_matches", None)
-        if (callable(acquisition_reader) and plan.intent.value == "multi_keyword" and not condition_only
-                and not request.filters.values() and not branches
-                and not plan.diagnostics.get("descriptive_context") and not form_boundary_ids):
-            acquisition_matches = acquisition_reader(plan.request, plan.keywords)
-            if acquisition_matches:
-                if bool(getattr(self.repository, "public_only", False)):
-                    acquisition_matches = tuple(
-                        projected for candidate in acquisition_matches
-                        if (projected := self._public_candidate(candidate)) is not None
-                    )
-                raw["structured"][0:0] = self._annotate_admission(acquisition_matches, plan, channel="structured")
-        acquisition_match_ids = {item.entity_id for item in acquisition_matches}
-        quest_projection_started = timing.begin()
-        quest_candidates = self._quest_projection_candidates(plan)
-        if request.allowed_entity_ids is not None:
-            quest_candidates = tuple(c for c in quest_candidates if c.entity_id in request.allowed_entity_ids)
-        if form_boundary_ids:
-            form_ids = set(form_boundary_ids)
-            quest_candidates = tuple(
-                candidate
-                for candidate in quest_candidates
-                if candidate.entity_id in form_ids
-            )
-        if bool(getattr(self.repository, "public_only", False)):
-            quest_candidates = tuple(
-                projected
-                for candidate in quest_candidates
-                if (projected := self._public_candidate(candidate)) is not None
-            )
-        raw["structured"].extend(quest_candidates)
-        quest_projection_count = len(quest_candidates)
-        timing.end_sub(
-            "p1_retrieval",
-            "quest_projection",
-            quest_projection_started,
-        )
-        if plan.relationship_enabled and p25_relation_supplement:
-            # A relationship question can contain role words instead of a
-            # catalog alias (for example “半狼骑士…哪位女巫”).  When lexical or
-            # structured P1 retrieval has already returned both endpoints,
-            # close the database-backed relation loop before fusion so the
-            # endpoint entities carry the confirmed relation row as evidence.
-            endpoint_ids = tuple(
-                dict.fromkeys(
-                    candidate.entity_id
-                    for channel in ("exact", "structured", "bm25")
-                    for candidate in raw[channel]
-                )
-            )
-            endpoint_relation_candidates = self._timed_formal_relation_candidates(
-                plan,
-                timing=timing,
-                endpoint_ids=endpoint_ids,
-            )
-            existing_relation_keys = {
-                (candidate.entity_id, evidence_id)
-                for candidate in raw["structured"]
-                for evidence_id in candidate.diagnostics.get("relationship_ids", ())
-            }
-            supplemented: list[Candidate] = []
-            for candidate in endpoint_relation_candidates:
-                relation_ids = tuple(
-                    str(value)
-                    for value in candidate.diagnostics.get("relationship_ids", ())
-                    if str(value)
-                )
-                if any(
-                    (candidate.entity_id, relation_id) not in existing_relation_keys
-                    for relation_id in relation_ids
-                ):
-                    supplemented.append(candidate)
-                    existing_relation_keys.update(
-                        (candidate.entity_id, relation_id)
-                        for relation_id in relation_ids
-                    )
-            if supplemented:
-                # The structured channel has a fixed fetch budget.  Relation
-                # evidence is a protected supplement, so it must be visible
-                # before ordinary lexical rows rather than appended after the
-                # budget and discarded by RRF admission.
-                raw["structured"][0:0] = supplemented
-        timing.end("p1_retrieval", p1_started)
-        for channel in ("exact", "structured", "bm25", "quest_projection"):
-            timing.ensure_sub("p1_retrieval", channel)
-        degraded_reason: str | None = None
-        channel_latency_ms: dict[str, float] = {}
-        vector_allowed = False
-        vector_stage_started = timing.begin()
-        vector_subtimings: dict[str, float] = {}
-        vector_timing_available = False
-        if self.hybrid_engine is not None and self.hybrid_engine.enabled:
-            if self.vector_retriever is None:
-                degraded_reason = "vector backend is not attached"
-            else:
-                # Exact identity and formal relation routes are already
-                # resolved by protected P1 channels and must not be
-                # semantically displaced.
-                p22_admission = self.hybrid_engine.config.admission_mode in {
-                    "hard_anchor_competitive",
-                    "hard_anchor_rrf",
-                }
-                vector_allowed = (
-                    not condition_only
-                    and not literal_location_lookup
-                    and vector_route_allowed(plan, self.hybrid_engine.config)
-                    and (p22_admission or not bool(raw["exact"]))
-                )
-                if vector_allowed:
-                    started = time.perf_counter()
-                    location_post_filter = bool(
-                        self.hybrid_engine.config.location_entity_type_post_filter
-                        and plan.intent.value == "location"
-                        and not plan.diagnostics.get("explicit_entity_types", False)
-                        and not conditions.get('entity_types')
-                    )
-                    vector_retrieve_kwargs: dict[str, Any] = {}
-                    retrieve_callable = getattr(self.vector_retriever, "retrieve", None)
-                    if location_post_filter and callable(retrieve_callable) and _accepts_keyword(
-                        retrieve_callable,
-                        "post_filter_entity_types",
-                    ):
-                        vector_retrieve_kwargs["post_filter_entity_types"] = True
-                    try:
-                        timed_retrieve = getattr(
-                            self.vector_retriever, "retrieve_with_timings", None
-                        )
-                        if (
-                            self.detailed_timing
-                            and callable(timed_retrieve)
-                            and _accepts_keyword(timed_retrieve, "timing_sink")
-                        ):
-                            vector_timing_available = True
-                            timed_vector_kwargs = dict(vector_retrieve_kwargs)
-                            if (
-                                "post_filter_entity_types" in timed_vector_kwargs
-                                and not _accepts_keyword(
-                                    timed_retrieve,
-                                    "post_filter_entity_types",
-                                )
-                            ):
-                                timed_vector_kwargs.pop("post_filter_entity_types", None)
-                            vector_request = self._vector_request(plan.request)
-                            vector_candidates = timed_retrieve(
-                                vector_request,
-                                timing_sink=vector_subtimings,
-                                **timed_vector_kwargs,
-                            )
-                        else:
-                            vector_request = self._vector_request(plan.request)
-                            vector_candidates = self.vector_retriever.retrieve(
-                                vector_request,
-                                **vector_retrieve_kwargs,
-                            )
-                    except Exception as exc:  # atomic route failure -> complete P1 fallback
-                        vector_allowed = False
-                        degraded_reason = f"vector route unavailable: {type(exc).__name__}"
-                    else:
-                        vector_candidates = self._annotate_admission(
-                            vector_candidates,
-                            plan,
-                            channel="vector",
-                        )
-                        if form_boundary_ids:
-                            form_ids = set(form_boundary_ids)
-                            vector_candidates = tuple(
-                                candidate
-                                for candidate in vector_candidates
-                                if candidate.entity_id in form_ids
-                        )
-                        raw["vector"].extend(vector_candidates)
-                    channel_latency_ms["vector"] = (time.perf_counter() - started) * 1000.0
-                    if self.detailed_timing and not vector_timing_available:
-                        # An injected legacy retriever may not expose internal
-                        # boundaries.  Attribute its measured call to the
-                        # store stage while retaining the complete vector time.
-                        vector_subtimings["store_search"] = channel_latency_ms["vector"]
-        timing.end("vector", vector_stage_started)
-        for name in ("embedding", "store_search"):
-            timing.set_sub("vector", name, vector_subtimings.get(name, 0.0))
-
-        if not vector_allowed and raw.get("bm25"):
-            # If a P2.2 semantic route cannot attach a working Vector result,
-            # remove only the BM25 candidates that were admitted beyond the
-            # frozen P1 skip rule before invoking the atomic P1 fallback.
-            raw["bm25"] = [
-                candidate
-                for candidate in raw["bm25"]
-                if not candidate.diagnostics.get("p22_bm25_override")
-            ]
-
-        fusion_started = timing.begin()
-        if plan.request.allowed_entity_ids is not None:
-            for channel, values in raw.items():
-                raw[channel] = [c for c in values if c.entity_id in plan.request.allowed_entity_ids]
-        if self.hybrid_engine is not None:
-            if plan.diagnostics.get('descriptive_context') and not condition_only:
-                raw = {channel: [replace(c, diagnostics={**c.diagnostics, 'admission_class': 'competitive'})
-                                 for c in candidates] for channel, candidates in raw.items()}
-            # Description support and player ranking must see the bounded
-            # retrieved union before the final identity budget cuts it down.
-            # Otherwise a lexical match below RRF's output limit never gets
-            # its owned prose checked, even when almost all earlier hits fail.
-            fusion_limit = (max(retained_limit, len({c.entity_id for candidates in raw.values() for c in candidates}))
-                            if self.player_results_enabled and plan.diagnostics.get('descriptive_context') and not condition_only
-                            else retained_limit)
-            engine = (HybridEngine(replace(self.hybrid_engine.config, output_k=fusion_limit, fetch_k=max(retained_limit, self.hybrid_engine.config.fetch_k)))
-                      if fusion_limit > self.hybrid_engine.config.output_k else self.hybrid_engine)
-            fusion = engine.fuse(
-                raw,
-                query=plan.normalized_query,
-                query_terms=plan.keywords,
-                relationship_enabled=plan.relationship_enabled,
-                build_id=self.build_id,
-                vector_allowed=vector_allowed,
-            )
-            main_candidates = fusion.candidates
-            weak_candidates = fusion.weak_candidates
-            backend = (
-                self.hybrid_engine.config.backend
-                if fusion.enabled
-                else "p1"
-            )
-        else:
-            fusion = fuse_candidates(
-                raw,
-                query=plan.normalized_query,
-                query_terms=plan.keywords,
-                relationship_enabled=plan.relationship_enabled,
-                build_id=self.build_id,
-            )
-            main_candidates = fusion.candidates
-            weak_candidates = fusion.weak_candidates
-            backend = "p1"
-        timing.end("fusion", fusion_started)
-
-        hydration = None
-        unavailable_evidence = {}
-        hydration_started = timing.begin()
+        condition_only, literal_location_lookup = primary.condition_only, primary.literal_location
+        acquisition_match_ids = {item.entity_id for item in primary.acquisition_matches}
+        main_candidates, weak_candidates = ranked.candidates, ranked.weak_candidates
+        hydration = ranked.hydration
         clauses = conditions.get("clauses") or ()
         semantic_conditions = any(atom["kind"] == "effect" for clause in clauses for atom in clause)
-        allow_routes = evidence_contract is None or "acquisition" in evidence_contract.evidence_types
-        if routes is not None:
-            minimum = evidence_contract.minimum_evidence_count if evidence_contract is not None else 1
-            main_candidates = routes.bind(main_candidates, allow_routes=allow_routes, minimum=minimum)
-            weak_candidates = routes.bind(weak_candidates, allow_routes=allow_routes, minimum=minimum)
-        hybrid_hydration = (self.hybrid_engine is not None and fusion.enabled
-                            and self.hybrid_engine.config.evidence_hydration and self.evidence_hydrator is not None)
-        if hybrid_hydration or semantic_conditions or (routes is not None and evidence_contract is not None):
-            # Exact condition requests deliberately skip vectors. An explicit
-            # evidence contract still applies to this structured-only path.
-            hydrator = self.evidence_hydrator or EvidenceHydrator(self.repository, cache_size=0)
-            hydration_callable = hydrator.hydrate
-            hydration_kwargs = {}
-            if self.detailed_timing and _accepts_keyword(hydration_callable, "collect_timings"):
-                hydration_kwargs["collect_timings"] = True
-            hydration_contract = evidence_contract
-            if hydration_contract is None and (acquisition_matches or routes is not None):
-                default_contract = evidence_contract_for_plan(plan)
-                hydration_contract = replace(default_contract, evidence_types=tuple(dict.fromkeys(
-                    ("acquisition", *default_contract.evidence_types),
-                )))
-            elif hydration_contract is None and semantic_conditions and all(
-                any(atom["kind"] == "effect" for atom in clause) for clause in clauses
-            ):
-                hydration_contract = EvidenceContract("entity_detail", ("description",))
-            if hydration_contract is not None:
-                if not _accepts_keyword(hydration_callable, "contract"):
-                    raise TypeError("evidence hydrator does not accept an explicit contract")
-                hydration_kwargs["contract"] = hydration_contract
-            candidates_to_hydrate = (*main_candidates, *weak_candidates)
-            evidence_query = " ".join(dict.fromkeys(
-                atom["label"] for clause in clauses for atom in clause if atom["kind"] == "effect"
-            ))
-            hydration = hydration_callable(
-                replace(plan, normalized_query=evidence_query) if evidence_query else plan,
-                candidates_to_hydrate,
-                **hydration_kwargs,
-            )
-            accepted = {candidate.entity_id: candidate for candidate in hydration.candidates}
-            main_candidates = tuple(
-                accepted[candidate.entity_id]
-                for candidate in main_candidates
-                if candidate.entity_id in accepted
-            )
-            weak_candidates = tuple(
-                accepted[candidate.entity_id]
-                for candidate in weak_candidates
-                if candidate.entity_id in accepted
-            )
-            if routes is not None:
-                qualified = hydration.evidence_rows_by_id
-                main_candidates = routes.bind(main_candidates, allow_routes=allow_routes,
-                                              qualified=qualified, minimum=minimum)
-                weak_candidates = routes.bind(weak_candidates, allow_routes=allow_routes,
-                                              qualified=qualified, minimum=minimum)
-            if hydration.rejected:
-                unavailable_evidence = hydration_failures(self.repository, hydration, candidates_to_hydrate)
-                if unavailable_evidence and degraded_reason is None:
-                    degraded_reason = "one or more candidates failed evidence hydration"
-        timing.end("evidence_hydration", hydration_started)
-        if hydration is not None:
-            hydration_stage_timings = hydration.diagnostics.get("stage_timings_ms", {})
-            if isinstance(hydration_stage_timings, Mapping):
-                for name in (
-                    "entity_prefetch",
-                    "supplemental_id_prefetch",
-                    "evidence_materialization_and_validation",
-                ):
-                    timing.set_sub(
-                        "evidence_hydration",
-                        name,
-                        hydration_stage_timings.get(name),
-                    )
-        for name in (
-            "entity_prefetch",
-            "supplemental_id_prefetch",
-            "evidence_materialization_and_validation",
-        ):
-            timing.ensure_sub("evidence_hydration", name)
         folding_started = timing.begin()
         if matched is not None:
             matched.load(c.entity_id for c in (*main_candidates, *weak_candidates))
@@ -1163,28 +583,16 @@ class SearchService:
             status = "ok"
         plan_payload = self._plan_dict(plan.as_dict())
         plan_diagnostics = dict(plan_payload.get("diagnostics", {}))
-        active_hybrid = bool(
-            self.hybrid_engine is not None and getattr(fusion, "enabled", False)
-        )
+        active_hybrid = ranked.hybrid
         plan_diagnostics.update(
             {
                 "retrieval_profile": "hybrid" if active_hybrid else "p1",
-                "backend": backend,
-                "vector_allowed": vector_allowed,
-                "vector_admitted": bool(raw.get("vector")),
-                "vector_entity_type_filter": (
-                    "post_filter"
-                    if (
-                        self.hybrid_engine is not None
-                        and self.hybrid_engine.config.location_entity_type_post_filter
-                        and plan.intent.value == "location"
-                        and not plan.diagnostics.get("explicit_entity_types", False)
-                        and not conditions.get('entity_types')
-                    )
-                    else "pre_filter"
-                ),
+                "backend": ranked.backend,
+                "vector_allowed": ranked.vector_allowed,
+                "vector_admitted": bool(ranked.raw.get("vector")),
+                "vector_entity_type_filter": "post_filter" if ranked.location_post_filter else "pre_filter",
                 "evidence_hydration": hydration.as_dict() if hydration is not None else None,
-                "unavailable_evidence": unavailable_evidence,
+                "unavailable_evidence": ranked.unavailable_evidence,
                 "unsupported_description_ids": [candidate.entity_id for candidate in unsupported_descriptions],
                 "name_suggestions_only": name_suggestions_only,
                 "suppressed_weak_count": suppressed_weak_count,
@@ -1196,7 +604,7 @@ class SearchService:
                 "quest_search": {
                     "enabled": self.quest_search_enabled,
                     "candidate_cap": self.quest_search_candidate_cap,
-                    "candidate_count": quest_projection_count,
+                    "candidate_count": primary.quest_count,
                 },
             }
         )
@@ -1220,9 +628,9 @@ class SearchService:
                 if self.player_results_enabled else None
             ),
             retrieval_profile="hybrid" if active_hybrid else "p1",
-            backend=backend,
-            channel_latency_ms=channel_latency_ms,
-            degraded_reason=degraded_reason,
+            backend=ranked.backend,
+            channel_latency_ms=ranked.latency_ms,
+            degraded_reason=ranked.degraded_reason,
         )
         response._strong_entity_ids = frozenset(
             eid
@@ -1252,7 +660,7 @@ class SearchService:
             trace_sink.append(
                 build_stage_trace(
                     plan=plan,
-                    raw_by_channel=raw,
+                    raw_by_channel=ranked.raw,
                     name_suggestions_only=name_suggestions_only,
                     excluded_reasons={
                         "unsupported_description": len(unsupported_descriptions),
@@ -1334,23 +742,6 @@ class SearchService:
             plan, repository=self.quest_projection_repository, build_id=self.build_id,
             limit=self.quest_search_candidate_cap,
         )
-
-    def _vector_request(self, request: SearchRequest) -> SearchRequest:
-        """Expose the configured semantic Top-K to the fusion stage.
-
-        P1 uses the request limit as its channel budget.  P2.5 has a separate
-        frozen ``vector_search_k`` budget: the vector channel must return all
-        semantic Top200 candidates so post-filtering and admission can decide
-        what belongs in the final Top20.  This only changes the private
-        request sent to the attached vector retriever.
-        """
-
-        if self.hybrid_engine is None:
-            return request
-        search_k = int(self.hybrid_engine.config.vector_search_k)
-        if search_k <= request.limit:
-            return request
-        return replace(request, limit=search_k)
 
     def _timed_formal_relation_candidates(
         self,
@@ -1631,32 +1022,6 @@ class SearchService:
     ) -> tuple[Candidate, ...]:
         config = self.hybrid_engine.config if self.hybrid_engine is not None else None
         return annotate_admission(candidates, plan, channel=channel, config=config)
-
-    def _public_candidate(self, candidate: Candidate) -> Candidate | None:
-        if candidate.diagnostics.get("quest_projection"):
-            # Quest projection rows are intentionally evidence-light: their
-            # source labels are already path-free and their readable text is
-            # release-filtered by the repository query.
-            if candidate.diagnostics.get("quest_visibility") == "public_only":
-                return candidate
-            return None
-        evidence_ids = tuple(
-            evidence_id
-            for evidence_id in candidate.evidence_ids
-            if self.repository.get_evidence(evidence_id) is not None
-        )
-        if not evidence_ids:
-            return None
-        return Candidate(
-            entity_id=candidate.entity_id,
-            channel=candidate.channel,
-            matched_fields=candidate.matched_fields,
-            raw_score=candidate.raw_score,
-            evidence_ids=evidence_ids,
-            build_id=candidate.build_id,
-            reasons=candidate.reasons,
-            diagnostics=candidate.diagnostics,
-        )
 
     _quest_source_refs = staticmethod(quest_source_refs)
 
