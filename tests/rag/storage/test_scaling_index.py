@@ -16,6 +16,7 @@ from elden_rag.domain.detail_mechanics import EQUIPMENT_PROJECTION_VERSION
 from elden_rag.domain.equipment import NumericPredicate
 from elden_rag.domain.weapon_scaling import ScalingUnavailable, scaling_layout
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
+from elden_rag.storage.repository import RepositoryVersionError
 from elden_rag.storage.scaling_index import ScalingIndexError, build_scaling_index, open_scaling_index
 
 
@@ -301,3 +302,52 @@ def test_invalid_source_or_writer_error_does_not_publish_a_partial_file(tmp_path
         with pytest.raises(ScalingIndexError):
             build_scaling_index(repo, path)
         assert not path.exists()
+
+
+def test_bundle_reopens_bound_index_from_another_thread_and_owns_its_lifetime(tmp_path, monkeypatch):
+    from elden_rag.evaluation.build import scaling_bundle as bundle
+
+    tree = tmp_path / "serving"
+    root = tree / "eldenring/detail"
+    root.mkdir(parents=True)
+    output = tmp_path / "prepared"
+    with _source(root, [("item", "shared", [_row(0), _row(1)])]) as repo:
+        source = repo.manifest["database_sha256"]
+        expected = {"baseline": {}, "eldenring": {"detail": ("synthetic", source)}}
+        monkeypatch.setattr(bundle, "expectations", lambda version: expected)
+        before = _search(repo)
+        report = bundle.build_scaling_bundle(tree, output, "synthetic")
+        path = output / "scaling-manifest.json"
+        assert report["manifest_sha256"] == _sha(path)
+        assert json.loads(path.read_bytes())["indexes"] == {source: _sha(output / f"{source}.sqlite3")}
+        with pytest.raises(ScalingIndexError):
+            repo.attach_scaling_bundle(path, "0" * 64)
+        assert repo._scaling_index is None and _search(repo) == before
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(repo.attach_scaling_bundle, path, _sha(path)).result(timeout=5)
+        index = repo._scaling_index
+        assert index is not None and _search(repo) == before
+        with pytest.raises(RepositoryVersionError):
+            repo.attach_scaling_bundle(path, _sha(path))
+        assert _sha(repo.database_path) == source
+    assert index._db is None
+    with pytest.raises(RepositoryVersionError):
+        repo.attach_scaling_bundle(path, _sha(path))
+    with pytest.raises(FileExistsError):
+        bundle.build_scaling_bundle(tree, output, "synthetic")
+
+
+def test_incomplete_scaling_release_does_not_publish_a_manifest(tmp_path, monkeypatch):
+    from elden_rag.evaluation.build import scaling_bundle as bundle
+
+    tree, output = tmp_path / "serving", tmp_path / "out"
+    root = tree / "eldenring/detail"
+    root.mkdir(parents=True)
+    with _source(root, [("item", "shared", [_row(0)])]) as repo:
+        expected = {"baseline": {}, "eldenring": {"detail": ("synthetic", repo.manifest["database_sha256"])},
+                    "other": {"detail": ("other", "b" * 64)}}
+        monkeypatch.setattr(bundle, "expectations", lambda version: expected)
+        with pytest.raises((OSError, RepositoryVersionError, ValueError)):
+            bundle.build_scaling_bundle(tree, output, "synthetic")
+        assert (output / (repo.manifest["database_sha256"] + ".sqlite3")).is_file()
+        assert not (output / "scaling-manifest.json").exists()

@@ -19,6 +19,8 @@ def _handle(**attrs):
 
 @pytest.fixture
 def boot(tmp_path, monkeypatch):
+    monkeypatch.delenv("ELDEN_RAG_SCALING_MANIFEST", raising=False)
+    monkeypatch.delenv("ELDEN_RAG_SCALING_SHA256", raising=False)
     monkeypatch.delenv("ELDEN_RAG_VECTOR_MANIFEST", raising=False)
     monkeypatch.delenv("ELDEN_RAG_ONNX_MANIFEST", raising=False)
     monkeypatch.delenv("UNIT_DATA", raising=False)
@@ -316,3 +318,25 @@ def test_cleanup_error_does_not_hide_the_primary_failure(boot, caplog):
         pytest.fail("unavailable build")
     _assert_closed(boot.detail, boot.adapter, boot.store)
     assert "cleanup failed" in caplog.text
+
+
+@pytest.mark.parametrize("state", ["ready", "missing_pin", "missing_manifest", "invalid", "guide", "off"])
+def test_scaling_is_optional_and_preserves_detail_ownership(boot, monkeypatch, caplog, state):
+    manifest, pin = boot.root / "index.json", "1" * 64
+    if state not in ("off", "missing_manifest"):
+        monkeypatch.setenv("ELDEN_RAG_SCALING_MANIFEST", str(manifest))
+    if state not in ("off", "missing_pin"):
+        monkeypatch.setenv("ELDEN_RAG_SCALING_SHA256", pin)
+    attach = boot.detail.attach_scaling_bundle = Mock(return_value=True)
+    boot.detail.is_mod_guide = state == "guide"
+    if state == "invalid":
+        attach.side_effect = ValueError("private path to release")
+    with resources.open_search_resources(**boot.args, hybrid_enabled=False) as opened:
+        assert opened.quest_projection_repository is boot.detail
+    if state in ("ready", "invalid"):
+        attach.assert_called_once_with(manifest, pin)
+    else:
+        attach.assert_not_called()
+    assert ("Scaling index unavailable" in caplog.text) == (state in {"invalid", "missing_pin", "missing_manifest"})
+    assert "private path" not in caplog.text
+    _assert_live(boot.main, boot.detail)

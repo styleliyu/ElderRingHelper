@@ -6,6 +6,7 @@ import hashlib
 import json
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
@@ -14,6 +15,8 @@ from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT, display_configu
 from elden_rag.storage.equipment_sources import read_configuration_sources
 from elden_rag.storage.guide_links import GuideLink, GuideLinkIndex, guide_dataset_id
 from elden_rag.storage.repository import ReadOnlyRepository, RepositoryVersionError
+from elden_rag.storage.scaling_bundle import open_scaling_bundle
+from elden_rag.storage.scaling_index import ScalingIndex
 from elden_rag.storage.skill_owners import SkillOwnerHit, SkillOwnerIndex, SkillOwnerMode
 from elden_rag.storage.weapon_scaling import check_scaling_sources, matching_source_configurations
 
@@ -615,6 +618,22 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
 
     _weapon_type_ids: dict[int, frozenset[str]] | None = None
     _skill_owner_index: SkillOwnerIndex | None = None
+    _scaling_index: ScalingIndex | None = None
+
+    def attach_scaling_bundle(self, manifest: Path, sha256: str) -> bool:
+        with self._conn_lock:
+            if self._closed or self._scaling_index is not None:
+                raise RepositoryVersionError("scaling attachment requires an open, unbound detail repository")
+        # Overlay validation can acquire _conn_lock to create a thread-local reader.
+        index = open_scaling_bundle(self, manifest, sha256)
+        if index is None:
+            return False
+        with self._conn_lock:
+            if not self._closed and self._scaling_index is None:
+                self._scaling_index = index
+                return True
+        index.close()
+        raise RepositoryVersionError("detail repository changed while attaching the scaling index")
 
     def eligible_skill_owners(
         self, skill_ids: Sequence[str], *, mode: SkillOwnerMode = "any",
@@ -668,6 +687,9 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         super().close()
         self._weapon_type_ids = None
         self._skill_owner_index = None
+        if self._scaling_index is not None:
+            self._scaling_index.close()
+            self._scaling_index = None
         self._guide_link_index = None
         self._armor_slot_ids = None
 

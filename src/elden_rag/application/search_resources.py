@@ -280,6 +280,16 @@ def open_search_resources(
             output_root=output_root, detail_root=detail_root, mount_context=mount_context,
             vector_plan=plan, deferred_vector=deferred, embedding_adapter=embedding_adapter, owner=owner,
         )
+        if detail is not None and not getattr(detail, "is_mod_guide", False):
+            manifest = os.environ.get("ELDEN_RAG_SCALING_MANIFEST")
+            pin = os.environ.get("ELDEN_RAG_SCALING_SHA256")
+            if manifest or pin:
+                try:
+                    if not manifest or not pin:
+                        raise ValueError("missing scaling manifest or digest")
+                    detail.attach_scaling_bundle(Path(manifest), pin)
+                except (OSError, ValueError, RepositoryVersionError):
+                    _LOG.warning("Scaling index unavailable for this build. Using verified source rows.")
         yield SearchResources(
             repository=repository, profile=profile, player_results_enabled=player_results_enabled is not False,
             quest_enabled=bool(quest_enabled), quest_search_enabled=quest_search_enabled,
