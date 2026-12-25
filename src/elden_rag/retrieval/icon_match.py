@@ -10,10 +10,27 @@ if TYPE_CHECKING:
 def _normalize(images: ndarray) -> ndarray:
     import numpy as np
 
-    values = images.astype(np.float32)
+    values = images.astype(np.float32, order="C")
     values -= values.mean(axis=(-3, -2), keepdims=True)
     flat = values.reshape(*values.shape[:-3], -1)
-    return flat / np.maximum(np.linalg.norm(flat, axis=-1, keepdims=True), 1)
+    flat /= np.maximum(np.linalg.norm(flat, axis=-1, keepdims=True), 1)
+    return flat
+
+
+def _window_scores(images: ndarray, size: int, query: ndarray) -> ndarray:
+    """Score overlapping crops in bounded batches without changing reduction order."""
+    import numpy as np
+
+    windows = np.lib.stride_tricks.sliding_window_view(images, (size, size), axis=(1, 2))
+    windows = windows.transpose(0, 1, 2, 4, 5, 3)
+    scores = np.empty(windows.shape[:3], dtype=np.float32)
+    # Limit the contiguous window copy to roughly 1 MiB per request.
+    image_bytes = int(np.prod(windows.shape[1:])) * scores.itemsize
+    batch_size = max(1, (1 << 20) // image_bytes)
+    for start in range(0, len(images), batch_size):
+        part = slice(start, start + batch_size)
+        np.einsum("nijd,d->nij", _normalize(windows[part]), query, out=scores[part])
+    return scores
 
 
 def _compose(rgba: ndarray, background: ndarray | int) -> ndarray:
@@ -80,9 +97,7 @@ def _match_crops(
     best = np.full(len(batch), -1.0)
     anchors = np.zeros((len(batch), 3), dtype=np.intp)
     for size, query in crops.items():
-        windows = np.lib.stride_tricks.sliding_window_view(batch, (size, size), axis=(1, 2))
-        windows = windows.transpose(0, 1, 2, 4, 5, 3)
-        scores = np.einsum("nijd,d->nij", _normalize(windows), query)
+        scores = _window_scores(batch, size, query)
         top = scores.max(axis=(1, 2))
         y, x = np.unravel_index(scores.reshape(len(batch), -1).argmax(axis=1), scores.shape[1:])
         anchors[top > best] = np.column_stack((y, x, np.full_like(x, size)))[top > best]
