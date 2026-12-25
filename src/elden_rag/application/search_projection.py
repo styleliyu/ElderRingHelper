@@ -13,8 +13,10 @@ import unicodedata
 from elden_rag.retrieval.guide_evidence import GuideRequirements
 from elden_rag.retrieval.guide_text import english_hits, supports_chinese, supports_english
 from elden_rag.retrieval.query import description_text
-from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects, supports_effects
-from elden_rag.retrieval.combat_effects import COMBAT_PATTERNS, negated_action
+from elden_rag.retrieval.condition_language import (
+    RECOVERY_SOURCE_PATTERNS, expand_shared_recovery, requested_attack_boost, requested_effects, supports_effects,
+)
+from elden_rag.retrieval.combat_effects import COMBAT_PATTERNS, supports_effect_group
 from elden_rag.retrieval.base import content_scope_allows
 
 
@@ -413,26 +415,22 @@ def description_purpose_adjustment(plan: Any, candidate: Any, rows: Mapping[str,
 def description_clause_hits(clauses: Sequence[Sequence[Mapping[str, Any]]], candidate: Any,
                             rows: Mapping[str, Mapping[str, Any]], *, entity=None) -> frozenset[int]:
     """Positive purpose requirements need owned evidence; missing prose is unknown."""
-    patterns = {
-        'hp': r'恢复(?:全部|所有|大量|少量|一定量的|部分)?(?:血量|生命值|生命|hp)|(?:restore|replenish)\w*.{0,16}(?:hp|health)',
-        'fp': r'恢复(?:全部|所有|大量|少量|一定量的|部分)?(?:专注值|专注|fp)|(?:restore|replenish)\w*.{0,16}fp',
-    }
     combat = any(atom.get("effect") in COMBAT_PATTERNS for clause in clauses for atom in clause)
     texts = _description_texts(candidate, rows, entity, include_dialogue=False, descriptions_only=combat)
     primary = (entity or {}).get("description")
     primary = description_text(primary.casefold()) if primary and combat else ""
     texts = tuple(re.sub(r'(不会|不能|无法|没有|不)?恢复(?:全部|所有)?(血量|生命值|生命)(?:、|和|与|及)(专注值|专注)',
-                         lambda m: (m[1] or '')+'恢复'+m[2]+'，'+(m[1] or '')+'恢复'+m[3], text) for text in texts)
-    def supports(text, effect):
-        pattern = COMBAT_PATTERNS.get(effect) or patterns[effect]
-        return any(not negated_action(text, match.start()) for match in re.finditer(pattern, text))
+                         lambda m: (m[1] or '')+'恢复'+m[2]+'，'+(m[1] or '')+'恢复'+m[3],
+                         expand_shared_recovery(text)) for text in texts)
     def satisfies(clause):
         effects = [atom["effect"] for atom in clause if atom["kind"] == "effect"]
         if not effects:
             return True
-        if primary and not all(supports(primary, key) for key in effects if key in COMBAT_PATTERNS):
+        if primary and not supports_effect_group(
+            primary, [key for key in effects if key in COMBAT_PATTERNS], RECOVERY_SOURCE_PATTERNS,
+        ):
             return False
-        return any(all(supports(text, key) for key in effects) for text in texts)
+        return any(supports_effect_group(text, effects, RECOVERY_SOURCE_PATTERNS) for text in texts)
     return frozenset(i for i, clause in enumerate(clauses) if satisfies(clause))
 
 
