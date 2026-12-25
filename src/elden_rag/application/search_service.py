@@ -23,6 +23,7 @@ from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
 from elden_rag.application.condition_candidates import condition_candidates
 from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery
 from elden_rag.application.mechanic_presentation import player_mechanic_text
+from elden_rag.application.related_candidates import formal_relation_candidates, quest_projection_candidates
 from elden_rag.application.search_projection import (
     description_has_subject_support,
     description_coverage_scores,
@@ -65,6 +66,7 @@ from elden_rag.retrieval import (
     fuse_candidates,
     paginate_groups,
 )
+from elden_rag.retrieval.admission import annotate_admission
 from elden_rag.retrieval.base import Candidate
 from elden_rag.retrieval.base import allowed_stat_contexts
 from elden_rag.retrieval.conditions import only_condition_target
@@ -80,7 +82,6 @@ from elden_rag.retrieval.embedding import (
     OnnxEmbeddingAdapter,
 )
 from elden_rag.retrieval.pagination import filter_hash
-from elden_rag.retrieval.query import normalize_user_query
 from elden_rag.storage import (
     DetailReadOnlyRepository,
     NumpyVectorStore,
@@ -91,12 +92,6 @@ from elden_rag.storage.vector_store import OverlayNumpyVectorStore, open_vector_
 
 
 _QUEST_SEARCH_CANDIDATE_CAP = 200
-_QUEST_EVIDENCE_LABELS = {
-    "guide": "攻略提示",
-    "game_script": "游戏脚本已验证",
-    "reviewed_derivation": "人工审核推导",
-    "unknown": "尚未验证",
-}
 
 
 def _accepts_keyword(callable_obj: Any, name: str) -> bool:
@@ -1664,168 +1659,12 @@ class SearchService:
         }, deep=True)
 
     def _quest_projection_candidates(self, plan: Any) -> tuple[Candidate, ...]:
-        """Read the bounded quest projection without entering the old indexes."""
-
-        if not self.quest_search_enabled or plan.request is None:
+        if not self.quest_search_enabled:
             return ()
-        # An explicit non-character filter is a caller boundary.  Inferred
-        # entity types remain eligible because a location/stage query should
-        # still be able to return the character whose quest contains it.
-        if (
-            bool(plan.diagnostics.get("explicit_entity_types"))
-            and plan.entity_types
-            and "character" not in plan.entity_types
-        ):
-            return ()
-        projection_repository = self.quest_projection_repository
-        search = getattr(projection_repository, "search_quest_projection", None)
-        if not callable(search):
-            return ()
-        terms = tuple(
-            dict.fromkeys(
-                normalize_user_query(str(value))
-                for value in (plan.keywords or (plan.normalized_query,))
-                if normalize_user_query(str(value))
-            )
+        return quest_projection_candidates(
+            plan, repository=self.quest_projection_repository, build_id=self.build_id,
+            limit=self.quest_search_candidate_cap,
         )
-        if not terms:
-            return ()
-        try:
-            rows = search(
-                terms,
-                scope=plan.content_scope,
-                limit=self.quest_search_candidate_cap,
-            )
-        except TypeError:
-            # Keep injected read-only test repositories compatible with the
-            # small pre-P4 method shape while the real repository remains
-            # explicit about scope and the hard candidate cap.
-            try:
-                rows = search(terms, limit=self.quest_search_candidate_cap)
-            except Exception:
-                return ()
-        except Exception:
-            # The additive route is fail-closed: a malformed optional
-            # projection must not take down the established P1 search path.
-            return ()
-
-        grouped: dict[str, dict[str, Any]] = {}
-        for row in rows or ():
-            if not isinstance(row, Mapping):
-                continue
-            entity_id = str(row.get("entity_id") or "")
-            quest_id = str(row.get("quest_id") or "")
-            if not entity_id or not quest_id:
-                continue
-            search_text = normalize_user_query(str(row.get("search_text") or ""))
-            matched_terms = tuple(term for term in terms if term in search_text)
-            if not matched_terms:
-                continue
-            stage_id_value = row.get("stage_id")
-            stage_id = str(stage_id_value) if stage_id_value else None
-            bucket = grouped.setdefault(
-                entity_id,
-                {
-                    "matched_terms": set(),
-                    "matched_fields": [],
-                    "matches": {},
-                    "source_refs": {},
-                    "evidence_levels": set(),
-                    "scope": str(row.get("scope") or "base_game"),
-                },
-            )
-            bucket["matched_terms"].update(matched_terms)
-            for field_name in row.get("projection_fields") or ():
-                value = str(field_name)
-                if value and value not in bucket["matched_fields"]:
-                    bucket["matched_fields"].append(value)
-            match_key = (quest_id, stage_id or "")
-            bucket["matches"].setdefault(
-                match_key,
-                {
-                    "quest_id": quest_id,
-                    "stage_id": stage_id,
-                    "scope": str(row.get("scope") or bucket["scope"]),
-                },
-            )
-            for source_ref in row.get("source_labels") or ():
-                if not isinstance(source_ref, Mapping):
-                    continue
-                source_id = str(source_ref.get("source_id") or "")
-                if not source_id:
-                    continue
-                safe_ref = {
-                    "source_id": source_id,
-                    "revision": str(source_ref.get("revision") or ""),
-                    "kind": str(source_ref.get("kind") or "fact"),
-                }
-                ref_key = json.dumps(safe_ref, ensure_ascii=False, sort_keys=True)
-                bucket["source_refs"][ref_key] = safe_ref
-            bucket["evidence_levels"].update(
-                str(value)
-                for value in row.get("evidence_levels") or ()
-                if str(value)
-            )
-
-        candidates: list[Candidate] = []
-        for entity_id, bucket in grouped.items():
-            matched = tuple(sorted(bucket["matched_terms"]))
-            coverage = len(matched) / len(terms)
-            matches = tuple(
-                bucket["matches"][key]
-                for key in sorted(bucket["matches"])
-            )
-            source_refs = tuple(
-                bucket["source_refs"][key]
-                for key in sorted(bucket["source_refs"])
-            )
-            evidence_levels = tuple(sorted(bucket["evidence_levels"]))
-            target_reasons = tuple(
-                "支线阶段命中："
-                + str(item["quest_id"])
-                + (f" / {item['stage_id']}" if item.get("stage_id") else "")
-                for item in matches
-            )
-            label_reasons = tuple(
-                f"证据标签：{_QUEST_EVIDENCE_LABELS.get(level, level)}"
-                for level in evidence_levels
-            )
-            candidates.append(
-                Candidate(
-                    entity_id=entity_id,
-                    channel="structured",
-                    matched_fields=tuple(bucket["matched_fields"]),
-                    raw_score=1.0 + coverage + min(0.25, len(matches) / 1000),
-                    evidence_ids=(),
-                    build_id=self.build_id,
-                    reasons=(*target_reasons, *label_reasons),
-                    diagnostics={
-                        "entity_type": "character",
-                        "quest_projection": True,
-                        "quest_visibility": "public_only"
-                        if projection_repository.public_only
-                        else "local_only",
-                        "quest_matches": matches,
-                        "quest_source_refs": source_refs,
-                        "quest_evidence_levels": evidence_levels,
-                        "matched_terms": matched,
-                        "query_terms": terms,
-                        "all_terms": len(matched) == len(terms),
-                        "term_coverage": coverage,
-                        "hit_channel": "questline",
-                        "quest_scope": bucket["scope"],
-                    },
-                )
-            )
-        candidates.sort(
-            key=lambda candidate: (
-                -int(candidate.diagnostics.get("all_terms", False)),
-                -float(candidate.diagnostics.get("term_coverage", 0.0)),
-                -candidate.raw_score,
-                candidate.entity_id,
-            )
-        )
-        return tuple(candidates)
 
     def _vector_request(self, request: SearchRequest) -> SearchRequest:
         """Expose the configured semantic Top-K to the fusion stage.
@@ -1878,142 +1717,10 @@ class SearchService:
         anchor_ids: tuple[str, ...] = (),
         endpoint_ids: tuple[str, ...] = (),
     ) -> list[Candidate]:
-        """Project curated relation rows for named or embedded endpoints.
-
-        Relationship questions are often phrased as ``半狼布莱泽侍奉的
-        主人`` rather than as a separator-delimited list.  Use exact alias
-        lookups for the extracted terms first, then inspect only the alias
-        metadata for aliases embedded in the normalized query.  This keeps
-        the route database-backed and deterministic without treating prose
-        co-occurrence as a relationship.
-        """
-
-        anchor_groups: list[set[str]] = [
-            {
-                str(row["entity_id"])
-                for row in self.repository.find_entities_by_alias(keyword, limit=20)
-            }
-            for keyword in keywords
-        ]
-        anchor_groups.extend(
-            {str(entity_id)}
-            for entity_id in anchor_ids
-            if str(entity_id)
+        return formal_relation_candidates(
+            self.repository, self.build_id, keywords, query=query, entity_types=entity_types,
+            anchor_ids=anchor_ids, endpoint_ids=endpoint_ids,
         )
-        normalized_query = normalize_user_query(query or "")
-        if normalized_query:
-            embedded: dict[str, set[str]] = defaultdict(set)
-            for row in self.repository.iter_alias_records():
-                alias = str(row.get("normalized_alias") or "")
-                if alias and alias in normalized_query:
-                    embedded[alias].add(str(row["entity_id"]))
-            anchor_groups.extend(embedded.values())
-
-        # Overlapping aliases (for example a full title and its short form)
-        # are alternatives for one endpoint, not separate relation endpoints.
-        merged_groups: list[set[str]] = []
-        for group in anchor_groups:
-            if not group:
-                continue
-            overlaps = [existing for existing in merged_groups if existing & group]
-            if overlaps:
-                combined = set(group)
-                for existing in overlaps:
-                    combined.update(existing)
-                    merged_groups.remove(existing)
-                merged_groups.append(combined)
-            else:
-                merged_groups.append(set(group))
-        anchor_groups = merged_groups
-        anchor_ids = set().union(*anchor_groups) if anchor_groups else set()
-        endpoint_id_set = {str(entity_id) for entity_id in endpoint_ids if str(entity_id)}
-        relation_lookup_ids = endpoint_id_set or anchor_ids
-        if not relation_lookup_ids:
-            return []
-        relations = {
-            str(row["relationship_id"]): row
-            for entity_id in relation_lookup_ids
-            for row in self.repository.relations_for_entity(entity_id, limit=10000)
-            if (
-                (
-                    endpoint_id_set
-                    and {
-                        str(row.get("source_entity_id") or ""),
-                        str(row.get("target_entity_id") or ""),
-                    } <= endpoint_id_set
-                    and str(row.get("certainty") or "").casefold() == "confirmed"
-                    and str(row.get("assertion_type") or "") == "direct_fact"
-                )
-                or (
-                    not endpoint_id_set
-                    and (
-                        (
-                            str(row.get("certainty") or "").casefold() == "confirmed"
-                            and str(row.get("assertion_type") or "") == "direct_fact"
-                        )
-                        or (
-                            str(row.get("certainty") or "").casefold() == "high"
-                            and str(row.get("assertion_type") or "") == "plot_inference"
-                            and bool(row.get("inference_note"))
-                        )
-                    )
-                )
-            )
-            and (
-                endpoint_id_set
-                or len(anchor_groups) < 2
-                or all(
-                    {
-                        str(row["source_entity_id"]),
-                        str(row["target_entity_id"]),
-                    }
-                    & group
-                    for group in anchor_groups
-                )
-            )
-        }
-        candidates: list[Candidate] = []
-        for relationship_id, row in sorted(relations.items()):
-            endpoints = (str(row["source_entity_id"]), str(row["target_entity_id"]))
-            for entity_id in endpoints:
-                entity = self.repository.get_entity(entity_id)
-                if entity_types and (
-                    entity is None or str(entity.get("entity_type") or "") not in entity_types
-                ):
-                    continue
-                candidates.append(
-                    Candidate(
-                        entity_id=entity_id,
-                        channel="structured",
-                        matched_fields=("relationship",),
-                        raw_score=100.0,
-                        evidence_ids=(relationship_id,),
-                        build_id=self.build_id,
-                        reasons=(f"正式关系记录命中: {relationship_id}",),
-                        diagnostics={
-                            "entity_type": (
-                                str(entity.get("entity_type") or "unknown")
-                                if isinstance(entity, Mapping)
-                                else "unknown"
-                            ),
-                            "relation_layer": "direct",
-                            "relationship_ids": (relationship_id,),
-                            "required_relationship_ids": (relationship_id,),
-                            "confirmed_relation": (
-                                str(row.get("certainty") or "").casefold() == "confirmed"
-                                and str(row.get("assertion_type") or "") == "direct_fact"
-                            ),
-                            "relation_endpoints": endpoints,
-                            "relation_candidate_source": (
-                                "p2_5_endpoint_supplement"
-                                if endpoint_id_set
-                                else "formal_alias"
-                            ),
-                            "matched_terms": keywords,
-                        },
-                    )
-                )
-        return candidates
 
     def get_entity(self, entity_id: str) -> EntityResponse:
         entity = self.repository.get_entity(entity_id)
@@ -2253,147 +1960,8 @@ class SearchService:
         *,
         channel: str,
     ) -> tuple[Candidate, ...]:
-        """Attach P2.2 admission facts without changing channel scores."""
-
-        if not candidates:
-            return ()
-        admission_enabled = self.hybrid_engine is not None and self.hybrid_engine.config.admission_mode in {
-            "protected_incremental",
-            "hard_anchor_competitive",
-            "hard_anchor_rrf",
-        }
-        if not admission_enabled:
-            return candidates
-        protected_incremental = (
-            self.hybrid_engine is not None
-            and self.hybrid_engine.config.admission_mode == "protected_incremental"
-        )
-        p25_repair = bool(
-            self.hybrid_engine is not None
-            and (
-                self.hybrid_engine.config.config_version.startswith("p2_5-")
-                or self.hybrid_engine.config.location_entity_type_post_filter
-                or self.hybrid_engine.config.relation_endpoint_supplement
-            )
-        )
-        explicit_fields = set(
-            str(value)
-            for value in (getattr(plan, "diagnostics", {}).get("explicit_filter_fields", ()) or ())
-        )
-        # Request-level filters are not the only explicit structured facts.
-        # A dedicated natural-language theme route (for example, “带有火焰
-        # 属性”) is itself an explicit constraint.  Treat its structured
-        # rows as hard anchors while keeping incidental theme words on an
-        # entity-detail route competitive.
-        intent = str(
-            getattr(
-                getattr(plan, "intent", None),
-                "value",
-                getattr(plan, "intent", ""),
-            )
-        )
-        filters = getattr(plan, "filters", None)
-        if intent == "theme" and filters is not None:
-            explicit_fields.update(
-                field
-                for field in ("theme", "subtype", "relation")
-                if getattr(filters, field, None)
-            )
-        values: list[Candidate] = []
-        for candidate in candidates:
-            diagnostics = dict(candidate.diagnostics)
-            admission = "competitive"
-            reason = "rank-fusion competitive candidate"
-            if channel == "exact" and diagnostics.get("hit_channel") != "fuzzy":
-                admission = "hard_anchor"
-                reason = "explicit exact/entity/form anchor"
-            elif channel == "structured":
-                direct = str(diagnostics.get("relation_layer") or "").casefold() in {
-                    "direct",
-                    "confirmed",
-                    "formal",
-                }
-                if diagnostics.get("acquisition_keyword_match"):
-                    admission = "hard_anchor"
-                    reason = "single acquisition row covers region and every keyword"
-                elif direct:
-                    admission = "hard_anchor"
-                    reason = "confirmed structured relationship"
-                elif explicit_fields:
-                    admission = "hard_anchor"
-                    reason = "explicit structured filter"
-                elif (
-                    p25_repair
-                    and intent == "multi_keyword"
-                    and {"acquisition.region", "acquisition.location"}
-                    <= {str(value) for value in candidate.matched_fields}
-                ):
-                    # A multilingual acquisition association is a
-                    # deterministic structured anchor even when the item's
-                    # description contains none of the query's location
-                    # words.  Keep it ahead of semantic/lexical competition;
-                    # vector remains an incremental source only.
-                    admission = "hard_anchor"
-                    reason = "protected P2.5 structured acquisition association"
-                elif (protected_incremental or p25_repair) and intent in {
-                    "acquisition",
-                    "theme",
-                    "structured_filter",
-                    "location",
-                }:
-                    # These deterministic P1 routes are hard anchors in both
-                    # the protected-incremental mode and the P2.5 repair
-                    # mode.  P2.5 still lets non-anchor BM25/vector results
-                    # compete for the remaining output slots.
-                    admission = "hard_anchor"
-                    reason = "protected P1 structured route"
-            elif channel == "bm25" and (protected_incremental or p25_repair):
-                matched_fields = {str(value) for value in candidate.matched_fields}
-                all_terms = bool(diagnostics.get("all_terms")) or "all_terms" in matched_fields
-                # The lexical channel stores CJK bigrams for matching, while
-                # the planner exposes surface query phrases.  Prefer the
-                # producer's surface-term projection so a valid 2/3
-                # multi-keyword hit is not mistaken for one-third coverage.
-                matched_terms_raw = diagnostics.get(
-                    "surface_matched_terms",
-                    diagnostics.get("matched_terms", ()),
-                )
-                if isinstance(matched_terms_raw, str):
-                    matched_terms = {matched_terms_raw}
-                elif isinstance(matched_terms_raw, (tuple, list, set, frozenset)):
-                    matched_terms = {str(value) for value in matched_terms_raw if str(value)}
-                else:
-                    matched_terms = set()
-                query_terms = {
-                    str(value)
-                    for value in (getattr(plan, "keywords", ()) or ())
-                    if str(value)
-                }
-                required_terms = max(2, (2 * len(query_terms) + 2) // 3) if query_terms else 2
-                reliable_multi_keyword = (
-                    p25_repair
-                    and intent == "multi_keyword"
-                    and len(query_terms) >= 2
-                    and (
-                        (
-                            float(diagnostics.get("surface_term_coverage"))
-                            if diagnostics.get("surface_term_coverage") is not None
-                            else len(matched_terms & query_terms) / len(query_terms)
-                        )
-                        >= (required_terms / len(query_terms))
-                    )
-                )
-                if all_terms or reliable_multi_keyword:
-                    admission = "hard_anchor"
-                    reason = (
-                        "protected P1 full-term lexical anchor"
-                        if all_terms
-                        else "protected P1 multi-keyword lexical anchor"
-                    )
-            diagnostics["admission_class"] = admission
-            diagnostics["admission_reason"] = reason
-            values.append(replace(candidate, diagnostics=diagnostics))
-        return tuple(values)
+        config = self.hybrid_engine.config if self.hybrid_engine is not None else None
+        return annotate_admission(candidates, plan, channel=channel, config=config)
 
     def _public_candidate(self, candidate: Candidate) -> Candidate | None:
         if candidate.diagnostics.get("quest_projection"):
