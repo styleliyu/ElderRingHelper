@@ -38,9 +38,10 @@ from elden_rag.ingest.tht_adapter import (
     read_tht_weapon_effects,
 )
 from elden_rag.ingest.tht_audit import DATASET_ID
+from elden_rag.ingest.tht_place_names import reviewed_place_annotations
 
 
-DIFF_RULES_VERSION = "tht-diff-v4-placeholders-2026-12-24"
+DIFF_RULES_VERSION = "tht-diff-v5-place-names-2026-12-25"
 
 _AUDIT_ONLY_COLS_BY_TABLE: dict[str, frozenset[str]] = {
     "SpEffectParam": frozenset({
@@ -884,6 +885,12 @@ def compare_tht_against_vanilla(
         r["entity"]: r["value"]
         for r in db.execute("SELECT entity, value FROM names WHERE release=? AND role='display' AND language='zh'", (mod_key,))
     }
+    place_annotations = reviewed_place_annotations(
+        base_writer, mod_writer, root=mod_decoded_root, zh_dir=vanilla_zh_dir, en_dir=vanilla_en_dir,
+        zh=v_zh, en=v_en, translated=m_zh,
+    )
+    for renamed in REVIEWED_SAME_ENTITY_RENAMES:
+        place_annotations.pop(renamed, None)
 
     # Pre-seed vanilla resolved_fields only for vanilla entities referenced during mapping
     seeded_base_facts: dict[str, dict[Slot, Fact]] = {}
@@ -980,7 +987,13 @@ def compare_tht_against_vanilla(
         # Text comparison
         m_name = mod_names_zh.get(entity_id)
         v_name = base_names_zh.get(original_id)
-        if m_name != v_name:
+        if entity_id == original_id and entity_id in place_annotations:
+            audit_only_diffs.append({
+                "field": "catalog_place_annotation", "label": "原版目录地点消歧标注",
+                "vanilla_value": v_name, "mod_value": m_name, "delta": "原始地名一致",
+                "unit": None, "category": "audit_only", "locator": place_annotations[entity_id],
+            })
+        elif m_name != v_name:
             diff_items.append({
                 "field": "name_zh", "label": "中文名称",
                 "vanilla_value": v_name, "mod_value": m_name,
@@ -1648,7 +1661,8 @@ def compare_tht_against_vanilla(
         if eid in base_entities:
             base_seeded = _ensure_base_seeded(eid)
             v_name_zh = base_names_zh.get(eid)
-            is_renamed = (eid in REVIEWED_SAME_ENTITY_RENAMES) or (mod_zh_name != v_name_zh)
+            annotation = place_annotations.get(eid)
+            is_renamed = eid in REVIEWED_SAME_ENTITY_RENAMES or (mod_zh_name != v_name_zh and not annotation)
             proof = _evidence(
                 mod_owner,
                 source="tht-exact-baseline-key-match",
@@ -1665,7 +1679,7 @@ def compare_tht_against_vanilla(
                     mod_owner,
                     source="me3-vfs-engus-fallback-review",
                     revision=DIFF_RULES_VERSION,
-                    locator=f"{eid}:name_en",
+                    locator=f"{eid}:name_en|{annotation}" if annotation else f"{eid}:name_en",
                     license_str=THT_LICENSE,
                 )
                 inherit_rules.append(Inherit(slot=en_slot, proof=inh_proof))
