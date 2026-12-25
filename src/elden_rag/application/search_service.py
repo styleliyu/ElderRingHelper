@@ -1302,15 +1302,16 @@ class SearchService:
         hydration_started = timing.begin()
         allow_routes = evidence_contract is None or "acquisition" in evidence_contract.evidence_types
         if routes is not None:
-            main_candidates = routes.bind(main_candidates, allow_routes=allow_routes)
-            weak_candidates = routes.bind(weak_candidates, allow_routes=allow_routes)
-        if (
-            self.hybrid_engine is not None
-            and fusion.enabled
-            and self.hybrid_engine.config.evidence_hydration
-            and self.evidence_hydrator is not None
-        ):
-            hydration_callable = self.evidence_hydrator.hydrate
+            minimum = evidence_contract.minimum_evidence_count if evidence_contract is not None else 1
+            main_candidates = routes.bind(main_candidates, allow_routes=allow_routes, minimum=minimum)
+            weak_candidates = routes.bind(weak_candidates, allow_routes=allow_routes, minimum=minimum)
+        hybrid_hydration = (self.hybrid_engine is not None and fusion.enabled
+                            and self.hybrid_engine.config.evidence_hydration and self.evidence_hydrator is not None)
+        if hybrid_hydration or (routes is not None and evidence_contract is not None):
+            # Exact condition requests deliberately skip vectors. An explicit
+            # evidence contract still applies to this structured-only path.
+            hydrator = self.evidence_hydrator or EvidenceHydrator(self.repository, cache_size=0)
+            hydration_callable = hydrator.hydrate
             hydration_kwargs = {}
             if self.detailed_timing and _accepts_keyword(hydration_callable, "collect_timings"):
                 hydration_kwargs["collect_timings"] = True
@@ -1342,8 +1343,11 @@ class SearchService:
                 if candidate.entity_id in accepted
             )
             if routes is not None:
-                main_candidates = routes.bind(main_candidates, allow_routes=allow_routes)
-                weak_candidates = routes.bind(weak_candidates, allow_routes=allow_routes)
+                qualified = hydration.evidence_rows_by_id
+                main_candidates = routes.bind(main_candidates, allow_routes=allow_routes,
+                                              qualified=qualified, minimum=minimum)
+                weak_candidates = routes.bind(weak_candidates, allow_routes=allow_routes,
+                                              qualified=qualified, minimum=minimum)
             if hydration.rejected:
                 unavailable_evidence = hydration_failures(self.repository, hydration, candidates_to_hydrate)
                 if unavailable_evidence and degraded_reason is None:
@@ -1546,14 +1550,15 @@ class SearchService:
         evidence_ids = tuple(
             dict.fromkeys(
                 evidence_id
-                for group in (*folded.groups, *weak_folded.groups)
+                for group_page in page.groups.values()
+                for group in group_page.items
                 for evidence_id in group.evidence_ids
             )
         )
         projection_read_started = timing.begin()
         evidence_map, projection_diagnostics = self._projection_evidence_map(
             evidence_ids,
-            hydration=hydration,
+            hydration=hydration if hydration is not None else routes,
         )
         timing.end_sub(
             "response_projection",
@@ -1705,7 +1710,14 @@ class SearchService:
         ids = tuple(dict.fromkeys(eid for group in groups for eid in group.variant_entity_ids))
         entities = self.repository.get_entities_many(ids)
         evidence_ids = tuple(dict.fromkeys(eid for group in groups for eid in group.evidence_ids))
-        evidence_map, _ = self._projection_evidence_map(evidence_ids, hydration=None)
+        # Retained pages contain IDs, never route payloads. Recheck the visible
+        # owners against this build before reusing any acquisition evidence.
+        route = RouteQuery.from_request(request, entry.template.query_conditions.get("route") or {})
+        routes = None
+        if route is not None and self.reuse_hydrated_evidence:
+            routes = RouteMatches.find(route, replace(request, allowed_entity_ids=frozenset(ids)),
+                                       self.retrievers["structured"])
+        evidence_map, _ = self._projection_evidence_map(evidence_ids, hydration=routes)
 
         def project(group):
             result = self._project_result(group, evidence_map=evidence_map, entity=entities.get(group.entity_id))

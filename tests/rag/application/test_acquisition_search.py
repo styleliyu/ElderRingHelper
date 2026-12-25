@@ -122,3 +122,25 @@ def test_hydration_does_not_reattach_other_paths_or_override_the_evidence_contra
     assert _acquisition_ids(response) == ["local"]
     restricted = service.search(request, evidence_contract=EvidenceContract("detail", ("description",)))
     assert not _acquisition_ids(restricted)
+    need_two = EvidenceContract("acquisition", ("acquisition",), minimum_evidence_count=2)
+    assert not service.search(request, evidence_contract=need_two).total
+
+
+def test_verified_acquisition_rows_are_reused_only_within_the_matching_request(merchant, monkeypatch):
+    repo = merchant.repository
+    previous = repo.get_evidence_many
+    calls = []
+
+    def record(ids):
+        calls.extend(ids)
+        return previous(ids)
+
+    monkeypatch.setattr(repo, "get_evidence_many", record)
+    local = SearchRequest("宁姆格福商人出售的武器")
+    far = SearchRequest("盖利德商人出售的武器")
+    assert _acquisition_ids(merchant.search(local)) == ["local"]
+    assert _acquisition_ids(merchant.search(far)) == ["far"]
+    assert not calls
+    merchant.reuse_hydrated_evidence = False
+    assert _acquisition_ids(merchant.search(local)) == ["local"]
+    assert calls == ["local"]
