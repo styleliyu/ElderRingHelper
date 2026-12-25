@@ -97,6 +97,36 @@ describe("verified weapon scaling", () => {
     view.dispose();
   });
 
+  it("translates numeric readings and grouping choices while submitting the original condition IDs", async () => {
+    setLocale("en", false);
+    const query = "weight < 6 or faith < 10 and strength < 20";
+    const search = vi.fn(async (request: SearchRequest) => ({
+      ...fixtureSearchResponse(request),
+      query_conditions: {
+        interpretation: "重量限制或两项能力要求", interpretation_en: "Weight or both requirements",
+        choices: [
+          { id: "group:and_first", label: "先且", label_en: "Weight or both requirements" },
+          { id: "group:or_first", label: "先或", label_en: "Either filter and strength" },
+        ],
+        applied: [{ id: "condition:0", label: "重量 < 6", label_en: "Weight < 6" }],
+        notices: ["两种理解"], notices_en: ["Choose the intended grouping."],
+      },
+    }));
+    const view = mount(`q=${encodeURIComponent(query)}`, apiFrom(search));
+    await tick();
+    const panel = view.container.querySelector(".automatic-conditions")!;
+    expect(panel.textContent).toContain("Interpreted as: Weight or both requirements");
+    expect(panel.textContent).toContain("Choose the intended grouping.");
+    expect(panel.textContent).not.toMatch(/重量|先且|先或|两种理解/);
+    const or = [...panel.querySelectorAll("button")].find(button => button.textContent === "Either filter and strength")!;
+    or.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      query, ignored_conditions: ["group:or_first"],
+    }), expect.any(AbortSignal));
+    view.dispose();
+  });
+
   it("keeps the full query and removes only the requested scaling filter", async () => {
     setLocale("en", false);
     const query = "faith scaling S";

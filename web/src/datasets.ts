@@ -6,7 +6,10 @@ export function isGuideDataset(choice?: Pick<DatasetChoice, "id" | "scope">): bo
 }
 
 export function guideScope(): string {
-  return t("玩法与规则摘录，仅收录标注来源的内容。", "Sourced excerpts on gameplay and rules.");
+  return t(
+    "可查名称、别名和有来源的玩法说明。战技仅列已核实的关联，暂无完整的装备数值和战灰兼容表。",
+    "Search names, aliases and sourced guides. Skill links are verified individually. Full item stats and Ash of War compatibility tables are unavailable.",
+  );
 }
 
 export function guideQuery(query: URLSearchParams): URLSearchParams {

@@ -674,17 +674,20 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         const automatic = element("section", "search-notice automatic-conditions");
         if (notice) automatic.append(renderQuestionNotice(notice, retryOriginal()));
         if (conditions?.interpretation) {
+          const reading = isEn() && conditions.interpretation_en ? conditions.interpretation_en : conditions.interpretation;
           automatic.append(element(
             "p",
             undefined,
-            `${conditions.issues?.length ? t("已识别部分（尚未执行）", "Parsed (not applied)") : t("本次理解", "Interpreted as")}${isEn() ? ": " : "："}${conditions.interpretation}`,
+            `${conditions.issues?.length ? t("已识别部分（尚未执行）", "Parsed (not applied)") : t("本次理解", "Interpreted as")}${isEn() ? ": " : "："}${reading}`,
           ));
         }
         if (conditions?.choices?.length) {
           const choices = element("div", "automatic-condition-chips");
           for (const choice of conditions.choices) {
             const selected = choice.id === ((baseState.ignoredConditions ?? []).includes("group:or_first") ? "group:or_first" : "group:and_first");
-            const button = element("button", "filter-chip", choice.label); button.type = "button";
+            const label = isEn() && choice.label_en ? choice.label_en : choice.label;
+            const button = element("button", "filter-chip", label);
+            button.type = "button";
             button.setAttribute("aria-pressed", String(selected));
             button.onclick = () => {
               const next = { ...baseState, ignoredConditions: [...(baseState.ignoredConditions ?? []).filter(id => !id.startsWith("group:")), choice.id] };
