@@ -165,6 +165,14 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   let disposePage: (() => void) | null = null;
   let disposeRandom: (() => void) | null = null;
   let disposeHeaderMenu: (() => void) | null = null;
+  const disposeRoute = (): void => {
+    disposePage?.();
+    disposeRandom?.();
+    disposeHeaderMenu?.();
+    disposePage = null;
+    disposeRandom = null;
+    disposeHeaderMenu = null;
+  };
   const localHost = isLoopbackHost(location.hostname);
   let uiAnsweringEnabled = localHost;
   const preferences = new BrowserPreferences();
@@ -242,9 +250,11 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const dataset = searchParams.get("dataset") ?? "eldenring";
     if (typeof api.setDataset === "function" && api.datasetId !== dataset) {
       datasetSearchPositions.set(api.datasetId, { hash: lastSearchHash, position: lastSearchPosition });
-      disposePage?.(); disposeRandom?.();
+      disposeRoute();
       settings.dispose(); settingsHost.replaceChildren();
       try { api.setDataset(dataset); } catch {
+        renderedKey = "";
+        settings = makeSettings();
         root.replaceChildren(createStatePanel({
           kind: "error",
           title: t("数据集不可用", "Dataset Unavailable"),
@@ -264,12 +274,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     if (key === renderedKey) return;
     renderedKey = key;
     settings.close(false);
-    disposePage?.();
-    disposeRandom?.();
-    disposeHeaderMenu?.();
-    disposeRandom = null;
-    disposePage = null;
-    disposeHeaderMenu = null;
+    disposeRoute();
     const resolution = resolveRoute(location.hash);
     if (!uiAnsweringEnabled && resolution.route.kind === "integrations") {
       history.replaceState(null, "", `${location.pathname}${location.search}#/search`);
@@ -780,9 +785,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     settings.dispose();
     preferences.dispose();
     settingsListeners.clear();
-    disposeRandom?.();
-    disposeHeaderMenu?.();
-    disposePage?.();
+    disposeRoute();
     window.removeEventListener("hashchange", render);
     window.removeEventListener("popstate", render);
     document.removeEventListener("keydown", onModalityKeyDown, true);

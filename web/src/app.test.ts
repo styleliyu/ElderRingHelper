@@ -5,6 +5,26 @@ import { createApp } from "./app";
 import type { AnsweringSettingsResponse } from "./api/types";
 
 describe("application shell", () => {
+  it("recovers the same search page and settings after visiting an invalid dataset URL", async () => {
+    history.replaceState(null, "", "/ui/#/search?q=blade");
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
+    const visit = (url: string) => {
+      history.pushState(null, "", url);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    };
+    try {
+      await vi.waitFor(() => expect(root.querySelector(".result-link")).not.toBeNull());
+      visit("/ui/?dataset=bad%20name#/search?q=blade");
+      expect(root.textContent).toContain("链接中的数据集标识无效");
+      visit("/ui/#/search?q=blade");
+      expect(root.querySelector(".app-shell")).not.toBeNull();
+      root.querySelector<HTMLButtonElement>(".settings-orb")!.click();
+      expect(root.querySelector(".settings-drawer__header")).not.toBeNull();
+      await vi.waitFor(() => expect(root.querySelector(".result-link")).not.toBeNull());
+    } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+
   it("keeps the detail route on dataset switch and never reuses a same-ID foreign entry", async () => {
     window.history.replaceState(null, "", "#/entry/er%3Aweapon%3Adark-moon-greatsword");
     const api = new ApiClient({ mode: "fixture" });
