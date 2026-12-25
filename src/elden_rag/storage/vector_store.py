@@ -1117,6 +1117,31 @@ class _NumpyFilterIndex:
         return np.intersect1d(eligible, record_eligible, assume_unique=True)
 
 
+def _numpy_filtered_scores(vectors: Any, query: Any, eligible: Any) -> Any:
+    """Score only the sorted, unique rows selected by _NumpyFilterIndex."""
+    count = len(eligible)
+    if count == len(vectors):
+        return vectors @ query
+
+    def row_index(rows: Any) -> Any:
+        start, stop = int(rows[0]), int(rows[-1]) + 1
+        return slice(start, stop) if stop - start == len(rows) else rows
+
+    # Fold the remainder into the last block to avoid a separate single-row
+    # dot product. At 512 float32 dimensions even that gather is under 512 KiB.
+    block_rows = 128
+    blocks = count // block_rows
+    index = row_index(eligible)
+    if isinstance(index, slice) or blocks < 2:
+        return vectors[index] @ query
+    scores = _require_numpy().empty(count, dtype=query.dtype)
+    for block in range(blocks):
+        start = block * block_rows
+        stop = count if block == blocks - 1 else start + block_rows
+        scores[start:stop] = vectors[row_index(eligible[start:stop])] @ query
+    return scores
+
+
 class _SharedVectorBuffer:
     """Thread-safe reference-counted holder for an immutable read-only vector array.
 
@@ -1388,15 +1413,13 @@ class NumpyVectorStore:
         if not len(eligible):
             return ()
         np = _require_numpy()
-        # A full-scope query can multiply the mmap directly; advanced
-        # indexing would copy the entire matrix for every request.
-        matrix = self.vectors if len(eligible) == len(self.chunk_ids) else self.vectors[eligible]
-        scores = matrix @ values[0]
-        positions = np.arange(len(eligible))
+        scores = _numpy_filtered_scores(self.vectors, values[0], eligible)
         if len(scores) > limit:
             cutoff = np.partition(scores, -limit)[-limit]
             # Include every boundary tie before the stable ID tie-breaker.
             positions = np.flatnonzero(scores >= cutoff)
+        else:
+            positions = range(len(scores))
         ranked = sorted(
             ((int(eligible[index]), scores[index]) for index in positions),
             key=lambda item: (-float(item[1]), self.chunk_ids[item[0]], self.point_ids[item[0]]),

@@ -188,3 +188,83 @@ def test_encoder_rebuilds_invalid_cache_while_index_publication_rejects_it(tmp_p
     assert cache.load(ids) is None
     with pytest.raises(vector_store.VectorStoreIntegrityError, match="missing or invalid"):
         vector_store._read_embedding_cache(tmp_path, binding, ids)
+
+
+class _CheckedVectors:
+    """Record which rows were scored and distinguish mmap views from matrix copies."""
+
+    def __init__(self, values):
+        self.values = values
+        self.read = []
+        self.copies = []
+
+    def __len__(self):
+        return len(self.values)
+
+    def __getitem__(self, key):
+        block = self.values[key]
+        self.read.extend(range(len(self))[key] if isinstance(key, slice) else key)
+        if not np.shares_memory(block, self.values):
+            self.copies.append(block.nbytes)
+        return block
+
+    def __matmul__(self, vector):
+        self.read.extend(range(len(self)))
+        return self.values @ vector
+
+
+def _filtered_store(tmp_path, vectors, visible):
+    record = {"entity_id": "target", "entity_type": "weapon", "is_dlc": False, "stat_contexts": ["shared"]}
+    other = {**record, "entity_id": "other"}
+    # Different records satisfy individual dimensions, but none satisfies the full query.
+    excluded = [{**other, "is_dlc": True}, {**other, "entity_type": "armor"}, {**other, "stat_contexts": ["pvp"]}]
+    payloads = [{"publicly_releasable": bool(ok), "entity_records": [record] if ok else excluded} for ok in visible]
+    return vector_store.NumpyVectorStore(
+        vectors_path=tmp_path / "vectors.npy", sidecar_path=tmp_path / "sidecar.json",
+        manifest_path=tmp_path / "manifest.json", manifest={"dimension": vectors.values.shape[1]},
+        vectors=vectors, payloads=payloads,
+        chunk_ids=[f"chunk:{(len(visible) - i) // 2:04}" for i in range(len(visible))],
+        point_ids=[f"point:{i:04}" for i in range(len(visible))],
+    )
+
+
+@pytest.mark.parametrize(("selection", "filters"), [
+    ("dense", {"public_only": True}),
+    ("dense", {"allowed_entity_ids": frozenset({"target"})}),
+    ("dense", {"entity_types": ("weapon",), "content_scope": "base", "stat_context": "default_pve"}),
+    ("sparse", {"public_only": True}),
+    ("contiguous", {"allowed_entity_ids": frozenset({"target"})}),
+])
+def test_numpy_filtered_scores_match_single_gather_with_bounded_row_reads(tmp_path, selection, filters):
+    rows = np.arange(1031)
+    visible = {"dense": rows % 8 != 0, "sparse": rows % 3 == 1, "contiguous": rows >= 31}[selection]
+    rng = np.random.default_rng(902)
+    query = vector_store.normalize_vectors(rng.standard_normal(512))[0]
+    values = vector_store.normalize_vectors(rng.standard_normal((len(rows), 512), dtype=np.float32))
+    values[~visible] = query  # Excluded points would have won an unfiltered Top-K.
+    values.flags.writeable = False
+    matrix = _CheckedVectors(values)
+    eligible = rows[visible]
+    legacy = values[eligible] @ vector_store.normalize_vectors(query)[0]
+    with _filtered_store(tmp_path, matrix, visible) as store:
+        hits = store.search(query, limit=len(rows), **filters)
+        order = sorted(range(len(eligible)), key=lambda i: (
+            -float(legacy[i]), store.chunk_ids[eligible[i]], store.point_ids[eligible[i]],
+        ))
+        assert [hit.point_id for hit in hits] == [store.point_ids[eligible[i]] for i in order]
+        np.testing.assert_allclose([hit.score for hit in hits], legacy[order], atol=1e-7)
+    assert matrix.read == eligible.tolist()
+    assert max(matrix.copies, default=0) <= 512 * 1024
+    if selection == "contiguous":
+        assert not matrix.copies
+
+
+def test_numpy_filtered_topk_resolves_boundary_ties_across_blocks(tmp_path):
+    visible = np.arange(1031) % 8 != 0
+    values = np.zeros((len(visible), 2), dtype=np.float32)
+    values[visible, 1] = 1
+    values[~visible, 0] = 1
+    with _filtered_store(tmp_path, _CheckedVectors(values), visible) as store:
+        hits = store.search([1, 0], public_only=True, limit=2)
+        assert [hit.point_id for hit in hits] == ["point:1030", "point:1028"]
+        assert all(hit.score == 0 for hit in hits)
