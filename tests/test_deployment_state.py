@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -44,7 +45,8 @@ def runtime(tmp_path):
         "Config": {"Cmd": ["python", "-m", "app"], "Env": ["LITERAL=$value"], "Labels": {
             "com.docker.compose.project": "elder-rag", "org.opencontainers.image.revision": "old-sha",
         }},
-        "Mounts": [{"Source": v["source"], "Destination": v["target"]} for v in volumes],
+        "Mounts": [{"Type": "bind", "Source": v["source"], "Destination": v["target"],
+                    "RW": not v["read_only"]} for v in volumes],
     }
     return compose, container
 
@@ -54,6 +56,220 @@ def freeze(tmp_path, runtime, name="snapshot"):
     directory.mkdir()
     state.freeze(directory, *copy.deepcopy(runtime))
     return directory
+
+
+def add_bind(runtime, source, target, *, readonly=True):
+    runtime[0]["services"]["elden-rag"]["volumes"].append({
+        "type": "bind", "source": str(source), "target": target, "read_only": readonly,
+    })
+    runtime[1]["Mounts"].append({
+        "Type": "bind", "Source": str(source), "Destination": target, "RW": not readonly,
+    })
+
+
+@pytest.mark.parametrize("change", ["wrong_source", "missing", "extra", "writable", "duplicate", "changed_type"])
+def test_every_private_bind_must_match_the_running_container_before_freeze(tmp_path, runtime, change):
+    add_bind(runtime, tmp_path / "feedback", "/app/artifacts/feedback", readonly=False)
+    mounts = runtime[1]["Mounts"]
+    if change == "wrong_source":
+        mounts[-1]["Source"] = str(tmp_path / "other")
+    elif change == "missing":
+        mounts.pop()
+    elif change == "extra":
+        mounts.append({"Type": "bind", "Source": "unexpected", "Destination": "/extra", "RW": False})
+    elif change == "writable":
+        mounts[0]["RW"] = True
+    elif change == "duplicate":
+        mounts.append(dict(mounts[-1]))
+    else:
+        mounts[-1]["Type"] = "volume"
+    with pytest.raises(ValueError, match="mount"):
+        freeze(tmp_path, runtime)
+    assert not (tmp_path / "snapshot/config").exists()
+
+
+@pytest.mark.parametrize("change", ["setting", "supplemental_mount"])
+def test_runtime_selection_is_part_of_the_distinct_release_fingerprint(tmp_path, runtime, change):
+    add_bind(runtime, tmp_path / "first", "/app/artifacts/feedback", readonly=False)
+    old = state.validate_snapshot(freeze(tmp_path, runtime, "old"))
+    if change == "setting":
+        runtime[1]["Config"]["Env"].append("ELDEN_RAG_UI_ANSWERING_ENABLED=false")
+    else:
+        runtime[0]["services"]["elden-rag"]["volumes"][-1]["source"] = str(tmp_path / "second")
+        runtime[1]["Mounts"][-1]["Source"] = str(tmp_path / "second")
+    new = state.validate_snapshot(freeze(tmp_path, runtime, "new"))
+    assert old["fingerprint"] != new["fingerprint"]
+    assert "LITERAL" not in json.dumps(new)
+
+
+def test_registry_uses_the_actual_readonly_file_bind_and_checks_it_on_restore(tmp_path, runtime):
+    root = tmp_path / "outer"
+    root.mkdir()
+    (root / "registry.json").write_text('{"datasets":[]}')
+    registry = tmp_path / "registered.json"
+    registry.write_text('{"schema_version":2,"datasets":[]}')
+    add_bind(runtime, root, "/app/bundle")
+    add_bind(runtime, registry, "/app/bundle/registry.json")
+    runtime[1]["Config"]["Env"].append("ELDEN_RAG_DATASETS_CONFIG=/app/bundle/registry.json")
+    snapshot = freeze(tmp_path, runtime)
+    registry.write_text('{"schema_version":2,"datasets":[{"id":"new"}]}')
+    with pytest.raises(ValueError, match="release asset integrity"):
+        state.validate_snapshot(snapshot)
+
+
+def test_writable_nested_registry_cannot_hide_behind_readonly_outer_bundle(tmp_path, runtime):
+    registry = tmp_path / "registry.json"
+    registry.write_text('{"schema_version":1,"datasets":[]}')
+    add_bind(runtime, tmp_path, "/app/data")
+    add_bind(runtime, registry, "/app/data/registry.json", readonly=False)
+    runtime[1]["Config"]["Env"].append("ELDEN_RAG_DATASETS_CONFIG=/app/data/registry.json")
+    with pytest.raises(ValueError, match="read-only"):
+        freeze(tmp_path, runtime)
+
+
+def test_recapture_of_restored_pointers_and_config_keeps_the_same_fingerprint(tmp_path, runtime):
+    original = freeze(tmp_path, runtime, "first")
+    compose = json.loads((original / "compose.json").read_text())
+    restored = copy.deepcopy(runtime[1])
+    restored["Mounts"] = [{"Type": "bind", "Source": v["source"], "Destination": v["target"],
+                            "RW": not v["read_only"]} for v in compose["services"]["elden-rag"]["volumes"]]
+    recaptured = freeze(tmp_path, (compose, restored), "second")
+    assert state.validate_snapshot(original)["fingerprint"] == state.validate_snapshot(recaptured)["fingerprint"]
+
+
+def test_previous_snapshot_without_new_optional_metadata_remains_readable(tmp_path, runtime):
+    snapshot = freeze(tmp_path, runtime)
+    record = json.loads((snapshot / "release.json").read_text())
+    record["identity"].pop("runtime_sha256")
+    record["fingerprint"] = hashlib.sha256(json.dumps(record["identity"], sort_keys=True).encode()).hexdigest()
+    state.write_json(snapshot / "release.json", record)
+    assert state.validate_snapshot(snapshot)["identity"]["image"] == "sha256:old"
+
+
+def test_changed_identity_is_rejected_before_restoring_a_container(tmp_path, runtime, monkeypatch):
+    snapshot = freeze(tmp_path, runtime)
+    record = json.loads((snapshot / "release.json").read_text())
+    record["identity"]["data"].clear()
+    state.write_json(snapshot / "release.json", record)
+    monkeypatch.setattr(state, "command", lambda *args: pytest.fail("invalid snapshot must not issue commands"))
+    with pytest.raises(ValueError, match="identity integrity"):
+        state.restore(snapshot)
+
+
+@pytest.mark.parametrize("actual", ["host", "none", "default"])
+def test_saved_network_mode_must_match_the_container(tmp_path, runtime, actual):
+    runtime[0]["services"]["elden-rag"]["network_mode"] = "none" if actual == "host" else "host"
+    runtime[1]["HostConfig"] = {"NetworkMode": actual}
+    with pytest.raises(ValueError, match="network mode"):
+        freeze(tmp_path, runtime)
+
+
+def _enable_visual(tmp_path, runtime, *, text=True, upload=False):
+    root = tmp_path / "visual"
+    m1 = root / "m1/eldenring"
+    m2 = root / "m2/eldenring"
+    m1.mkdir(parents=True)
+    m2.mkdir(parents=True)
+    add_bind(runtime, root, "/app/visual")
+    env = runtime[1]["Config"]["Env"]
+    env.extend(["ELDEN_RAG_VISUAL_ROOT=/app/visual/m1", "ELDEN_RAG_ICON_ROOT=/app/visual/m2"])
+    (m1 / "entries.json").write_text("[]")
+    (m1 / "vectors.npy").write_bytes(b"m1")
+    (m2 / "vectors.npy").write_bytes(b"m2")
+    manifest = {"entries_sha256": state.digest(m1 / "entries.json"), "vectors_sha256": state.digest(m1 / "vectors.npy")}
+    icon = {"entries_sha256": manifest["entries_sha256"], "vectors_sha256": state.digest(m2 / "vectors.npy")}
+    if text:
+        env.append("ELDEN_RAG_VISUAL_ENCODER_ROOT=/app/visual/encoder")
+        encoder = root / "encoder"
+        encoder.mkdir()
+        (encoder / "int8.onnx").write_bytes(b"encoder")
+        (encoder / "tokens.json").write_text("{}")
+        manifest.update(encoder_sha256=state.digest(encoder / "int8.onnx"), tokenizer_sha256=state.digest(encoder / "tokens.json"))
+    if upload:
+        env.append("ELDEN_RAG_ICON_GALLERY_ROOT=/app/visual/gallery")
+        gallery = root / "gallery/eldenring/gallery.npy"
+        gallery.parent.mkdir(parents=True)
+        gallery.write_bytes(b"gallery")
+        icon["gallery_sha256"] = state.digest(gallery)
+    (m1 / "visual-manifest.json").write_text(json.dumps(manifest))
+    (m2 / "icon-manifest.json").write_text(json.dumps(icon))
+    return root
+
+
+@pytest.mark.parametrize("asset", [
+    "m1/eldenring/visual-manifest.json", "m1/eldenring/entries.json", "m1/eldenring/vectors.npy",
+    "m2/eldenring/icon-manifest.json", "m2/eldenring/vectors.npy", "gallery/eldenring/gallery.npy",
+    "encoder/int8.onnx", "encoder/tokens.json",
+])
+def test_enabled_visual_assets_are_bound_to_the_snapshot_and_verified_before_restore(tmp_path, runtime, asset):
+    root = _enable_visual(tmp_path, runtime, upload=True)
+    snapshot = freeze(tmp_path, runtime)
+    (root / asset).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="release asset integrity"):
+        state.validate_snapshot(snapshot)
+
+
+def test_neighbour_only_does_not_require_encoder_or_gallery_and_checks_its_input(tmp_path, runtime):
+    root = _enable_visual(tmp_path, runtime, text=False)
+    state.validate_snapshot(freeze(tmp_path, runtime))
+    (root / "m2/eldenring/vectors.npy").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="integrity"):
+        freeze(tmp_path, runtime, "changed")
+
+
+def test_text_only_does_not_require_m2_and_an_explicit_null_digest_cannot_disable_validation(tmp_path, runtime):
+    root = _enable_visual(tmp_path, runtime)
+    runtime[1]["Config"]["Env"].remove("ELDEN_RAG_ICON_ROOT=/app/visual/m2")
+    assets = state.release_assets(runtime[1], {"eldenring": {"visual_search": True}})
+    assert all("/m2/" not in Path(asset["path"]).as_posix() for asset in assets)
+    path = root / "m1/eldenring/visual-manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["encoder_sha256"] = None
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="integrity"):
+        state.release_assets(runtime[1])
+
+
+def test_actual_selected_features_allow_an_unmounted_optional_library_but_not_a_silent_disable(tmp_path, runtime):
+    _enable_visual(tmp_path, runtime, upload=True)
+    registry = tmp_path / "registry.json"
+    registry.write_text('{"schema_version":2,"datasets":[{"id":"reforged"}]}')
+    add_bind(runtime, registry, "/app/datasets.json")
+    runtime[1]["Config"]["Env"].append("ELDEN_RAG_DATASETS_CONFIG=/app/datasets.json")
+    caps = {"visual_search": True, "similar_icons": True, "icon_search": True}
+    assets = state.release_assets(runtime[1], {"eldenring": caps})
+    assert any(Path(asset["path"]).name == "gallery.npy" for asset in assets)
+    caps["icon_search"] = False
+    with pytest.raises(ValueError, match="capabilities"):
+        state.release_assets(runtime[1], {"eldenring": caps})
+
+
+@pytest.mark.parametrize("setting", [
+    "ELDEN_RAG_ICON_GALLERY_ROOT=/app/gallery", "ELDEN_RAG_VISUAL_ENCODER_ROOT=/app/encoder",
+    "ELDEN_RAG_COMPARISON_ROOT=/app/comparison", "ELDEN_RAG_COMPARISON_SHA256=unpaired",
+])
+def test_partial_feature_configuration_cannot_be_accepted_as_verified(tmp_path, runtime, setting):
+    runtime[1]["Config"]["Env"].append(setting)
+    with pytest.raises(ValueError):
+        freeze(tmp_path, runtime)
+
+
+def test_comparison_manifest_needs_an_explicit_pin_and_matching_database(tmp_path, runtime):
+    root = tmp_path / "comparison"
+    root.mkdir()
+    add_bind(runtime, root, "/app/comparison")
+    (root / "comparisons.sqlite3").write_bytes(b"comparison database")
+    manifest = root / "manifest.json"
+    manifest.write_text(json.dumps({"database_sha256": state.digest(root / "comparisons.sqlite3")}))
+    env = runtime[1]["Config"]["Env"]
+    env.extend(["ELDEN_RAG_COMPARISON_ROOT=/app/comparison", "ELDEN_RAG_COMPARISON_SHA256=" + "0" * 64])
+    with pytest.raises(ValueError, match="integrity"):
+        freeze(tmp_path, runtime, "bad-pin")
+    env[-1] = "ELDEN_RAG_COMPARISON_SHA256=" + state.digest(manifest)
+    snapshot = freeze(tmp_path, runtime)
+    (root / "comparisons.sqlite3").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="release asset integrity"):
+        state.validate_snapshot(snapshot)
 
 
 def test_snapshot_preserves_config_and_pointers_after_live_files_change(tmp_path, runtime):
@@ -78,6 +294,19 @@ def test_snapshot_roundtrips_compose_exported_string_swappiness_as_integer(tmp_p
     service = json.loads((snapshot / "compose.json").read_text())["services"]["elden-rag"]
     assert type(service["mem_swappiness"]) is int
     assert service["mem_swappiness"] == 20
+
+
+@pytest.mark.parametrize("memory,swap", [("1200m", "2048m"), ("1258291200", 2147483648)])
+def test_snapshot_preserves_lighthouse_memory_and_total_swap_without_expanding(tmp_path, runtime, memory, swap):
+    runtime[0]["services"]["elden-rag"].update(mem_limit=memory, memswap_limit=swap)
+    runtime[1]["HostConfig"] = {"Memory": 1200 * 1024 ** 2, "MemorySwap": 2048 * 1024 ** 2}
+    state.validate_snapshot(freeze(tmp_path, runtime))
+    runtime[0]["services"]["elden-rag"]["memswap_limit"] = "2400m"
+    with pytest.raises(ValueError, match="swap limit"):
+        freeze(tmp_path, runtime, "larger")
+    runtime[0]["services"]["elden-rag"].pop("mem_limit")
+    with pytest.raises(ValueError, match="memory limit"):
+        freeze(tmp_path, runtime, "no-limit")
 
 
 @pytest.mark.parametrize("relative", ["config/local-full.toml", "rag-current.json", "compose.json"])
@@ -113,9 +342,7 @@ def test_multi_dataset_release_assets_are_bound_and_checked_before_restore(tmp_p
         {"path": "datasets.json", "sha256": state.digest(registry)},
     ]}))
     runtime[1]["Config"]["Env"].append("ELDEN_RAG_RELEASE_MANIFEST=/app/convergence/bundle-manifest.json")
-    volume = {"type": "bind", "source": str(assets), "target": "/app/convergence", "read_only": True}
-    runtime[0]["services"]["elden-rag"]["volumes"].append(volume)
-    runtime[1]["Mounts"].append({"Source": str(assets), "Destination": "/app/convergence", "RW": False})
+    add_bind(runtime, assets, "/app/convergence")
     snapshot = freeze(tmp_path, runtime)
     assert len(state.validate_snapshot(snapshot)["identity"]["release_assets"]) == 2
     registry.write_text('{"datasets":["changed"]}')
@@ -164,10 +391,14 @@ def test_wrong_revision_does_not_publish_release(tmp_path, runtime, monkeypatch)
 def test_restore_uses_saved_compose_without_down_or_build(tmp_path, runtime, monkeypatch):
     snapshot = freeze(tmp_path, runtime)
     calls = []
+    service = json.loads((snapshot / "compose.json").read_text())["services"]["elden-rag"]
+    restored = copy.deepcopy(runtime[1])
+    restored["Mounts"] = [{"Type": "bind", "Source": v["source"], "Destination": v["target"],
+                            "RW": not v["read_only"]} for v in service["volumes"]]
     def command(*args):
         calls.append(args)
         if args[:2] == ("docker", "inspect"):
-            return json.dumps([runtime[1]])
+            return json.dumps([restored])
         if "ps" in args:
             return "container-id"
         return ""
@@ -175,3 +406,13 @@ def test_restore_uses_saved_compose_without_down_or_build(tmp_path, runtime, mon
     state.restore(snapshot)
     assert calls[0] == ("docker", "compose", "-p", "elder-rag", "-f", str(snapshot / "compose.json"), "up", "-d", "--no-build", "--remove-orphans")
     assert json.loads((tmp_path / "current-release.json").read_text())["snapshot"] == str(snapshot)
+
+
+def test_restore_rejects_a_healthy_image_if_the_frozen_mounts_were_not_applied(tmp_path, runtime, monkeypatch):
+    snapshot = freeze(tmp_path, runtime)
+    monkeypatch.setattr(state, "command", lambda *args: (
+        json.dumps([runtime[1]]) if args[:2] == ("docker", "inspect") else "container-id"
+    ))
+    with pytest.raises(ValueError, match="mount"):
+        state.restore(snapshot)
+    assert not (tmp_path / "current-release.json").exists()

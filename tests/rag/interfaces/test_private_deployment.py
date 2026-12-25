@@ -20,6 +20,15 @@ def test_private_compose_is_local_full_loopback_single_worker_and_read_only() ->
     assert "workers" not in compose.casefold()
     assert compose.count(":ro\"") >= 3
     assert "read_only: true" in compose
+    assert "mem_limit: 1200m" in compose
+    assert "memswap_limit: 2048m" in compose
+    assert "ELDEN_RAG_FEEDBACK_HOST_PATH:?" in compose
+    assert compose.count(':rw"') == 1
+    assert ':/app/artifacts/feedback:rw"' in compose
+    assert "ELDEN_RAG_PUBLIC_BASE_URL:" in compose
+    assert "ELDEN_RAG_UI_ANSWERING_ENABLED:-false" in compose
+    assert "ELDEN_RAG_VISUAL_ROOT" not in compose
+    assert "ELDEN_RAG_ICON_GALLERY_ROOT" not in compose
     assert "ELDEN_RAG_PROVIDER_CREDENTIAL" not in compose
     assert "api_key" not in compose.casefold()
 
@@ -63,5 +72,12 @@ def test_runbook_contains_security_rotation_session_clear_and_saved_runtime_rest
         "恢复上一版本",
         "capture/restore",
         '"profile":"local-full"',
+        "ELDEN_RAG_PUBLIC_BASE_URL=https://rag.still-fantasy.com",
+        "/datasets/{id}/entries/",
+        "/robots.txt",
+        "/llms.txt",
+        "/sitemap*.xml",
+        "ELDEN_RAG_FEEDBACK_HOST_PATH",
+        "VISUAL-REHEARSAL.md",
     ):
         assert expected in runbook

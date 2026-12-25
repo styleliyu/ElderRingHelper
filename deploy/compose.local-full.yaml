@@ -9,6 +9,8 @@ services:
     image: elden-rag:local-full
     restart: unless-stopped
     init: true
+    mem_limit: 1200m
+    memswap_limit: 2048m
     # Linux-only private deployment: host networking lets Uvicorn bind only
     # 127.0.0.1 while Nginx on the same host proxies the protected site.
     network_mode: host
@@ -31,11 +33,13 @@ services:
       ELDEN_RAG_DATA_ROOT: /app/data
       FORWARDED_ALLOW_IPS: "127.0.0.1"
       ELDEN_RAG_UI_ANSWERING_ENABLED: "${ELDEN_RAG_UI_ANSWERING_ENABLED:-false}"
+      ELDEN_RAG_PUBLIC_BASE_URL: "${ELDEN_RAG_PUBLIC_BASE_URL:-}"
     volumes:
       - ../config/rag:/app/config/rag:ro
       - "${ELDEN_RAG_ARTIFACTS_HOST_PATH:?set private RAG artifacts path}:/app/artifacts/rag:ro"
       - "${ELDEN_RAG_DETAIL_HOST_PATH:?set private detail artifacts path}:/app/artifacts/detail-v2:ro"
       - "${ELDEN_RAG_DATA_HOST_PATH:?set private data path}:/app/data:ro"
+      - "${ELDEN_RAG_FEEDBACK_HOST_PATH:?set private feedback path}:/app/artifacts/feedback:rw"
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777

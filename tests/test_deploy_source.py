@@ -101,6 +101,144 @@ def test_runtime_contract_rejects_a_degraded_dataset(monkeypatch):
         deploy_source.runtime_contract()
 
 
+def _set_host_network(compose, container):
+    command = ['python', '-m', 'elden_rag.interfaces.cli', 'serve', '--host', '127.0.0.1', '--port', '18081']
+    compose['services']['elden-rag'].update(network_mode='host', command=list(command))
+    container['Config']['Cmd'] = list(command)
+    container['HostConfig'] = {'NetworkMode': 'host'}
+    container['NetworkSettings']['Ports'] = {'8000/tcp': None}
+
+
+def test_host_network_accepts_explicit_loopback_and_no_published_port(deployment):
+    _, _, _, compose, container, _, _ = deployment
+    _set_host_network(compose, container)
+    deploy_source.check_runtime(container, compose, 'sha256:new', 'a' * 40)
+
+
+@pytest.mark.parametrize('change', [
+    'wildcard', 'wrong_port', 'duplicate_host', 'extra_port', 'workers', 'network', 'other_command', 'entrypoint',
+])
+def test_host_network_requires_verifiable_single_loopback_process(deployment, change):
+    _, _, _, compose, container, _, _ = deployment
+    _set_host_network(compose, container)
+    command = container['Config']['Cmd']
+    if change == 'wildcard':
+        command[-3] = '0.0.0.0'
+    elif change == 'wrong_port':
+        command[-1] = '8000'
+    elif change == 'duplicate_host':
+        command.append('--host=127.0.0.1')
+    elif change == 'extra_port':
+        container['NetworkSettings']['Ports']['9000/tcp'] = [{'HostIp': '127.0.0.1', 'HostPort': '18082'}]
+    elif change == 'workers':
+        command.append('--workers=2')
+    elif change == 'network':
+        container['HostConfig']['NetworkMode'] = 'bridge'
+    elif change == 'other_command':
+        command[2] = 'other.main'
+    else:
+        container['Config']['Entrypoint'] = ['/start.sh']
+    compose['services']['elden-rag']['command'] = list(command)
+    with pytest.raises(ValueError):
+        deploy_source.check_runtime(container, compose, 'sha256:new', 'a' * 40)
+
+
+@pytest.mark.parametrize('change', ['publishes_extra_port', 'host_mode', 'workers'])
+def test_bridge_rejects_an_extra_port_host_mode_or_worker_override(deployment, change):
+    _, _, _, compose, container, _, _ = deployment
+    if change == 'publishes_extra_port':
+        container['NetworkSettings']['Ports']['9000/tcp'] = [{'HostIp': '0.0.0.0', 'HostPort': '9000'}]
+    elif change == 'host_mode':
+        container['HostConfig'] = {'NetworkMode': 'host'}
+    else:
+        container['Config']['Cmd'].append('--workers=2')
+    with pytest.raises(ValueError):
+        deploy_source.check_runtime(container, compose, 'sha256:new', 'a' * 40)
+
+
+@pytest.mark.parametrize('attribute', [
+    'icon_search', 'similar_icons', 'visual_search', 'dataset_comparison', 'release', 'baseline', 'ui_enabled',
+])
+def test_runtime_contract_observes_feature_and_publication_changes(monkeypatch, attribute):
+    dataset = {'id': 'eldenring', 'available': True, 'capabilities': {},
+               'release': {'dataset': 'eldenring', 'release': 'original'}, 'baseline': None}
+    diagnostics = {'detail': {'build_id': 'detail', 'status': 'ready'}, 'capabilities': {},
+                   'answering': {'ui_enabled': False, 'session_status': 'unconfigured'}}
+    responses = {
+        '/v1/datasets': {'datasets': [dataset]},
+        '/v1/health': {'profile': 'local-full', 'status': 'ready', 'build_id': 'rag', 'retrieval_profile': 'hybrid'},
+        '/v1/diagnostics': diagnostics,
+    }
+    monkeypatch.setattr(deploy_source, 'request', lambda path: copy.deepcopy(responses[path]))
+    before = deploy_source.runtime_contract()
+    diagnostics['answering']['session_status'] = 'temporary'
+    assert before == deploy_source.runtime_contract()
+    if attribute == 'ui_enabled':
+        diagnostics['answering']['ui_enabled'] = True
+    elif attribute in {'release', 'baseline'}:
+        dataset[attribute] = {'dataset': 'eldenring', 'release': 'updated'}
+    else:
+        dataset['capabilities'][attribute] = True
+    assert before != deploy_source.runtime_contract()
+
+
+def test_failed_env_rewrite_still_restores_the_previous_service(deployment, monkeypatch):
+    workdir, root, _, _, _, _, calls = deployment
+    def fail(*args):
+        raise OSError('unwritable deployment environment')
+    monkeypatch.setattr(deploy_source, 'select_compose', fail)
+    monkeypatch.setattr(Path, 'write_bytes', fail)
+    with pytest.raises(OSError, match='unwritable'):
+        deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert ('restore',) in calls
+
+
+@pytest.mark.parametrize('change', ['duplicate_selector', 'network_disagreement'])
+def test_invalid_selection_stops_before_replacing_the_service(deployment, change):
+    workdir, root, _, _, container, _, calls = deployment
+    if change == 'duplicate_selector':
+        (workdir / '.env').write_text('COMPOSE_FILE=first\nCOMPOSE_FILE=other\n')
+    else:
+        container['HostConfig'] = {'NetworkMode': 'host'}
+    with pytest.raises(ValueError):
+        deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert not any('up' in args for args in calls)
+    assert ('restore',) not in calls
+
+
+def test_extra_environment_override_and_its_value_are_never_accepted_or_logged(deployment):
+    _, _, _, compose, container, _, _ = deployment
+    container['Config']['Env'].append('ELDEN_RAG_VISUAL_ROOT=/private/extra')
+    with pytest.raises(ValueError, match='environment changed') as exc:
+        deploy_source.check_runtime(container, compose, 'sha256:new', 'a' * 40)
+    assert 'extra' not in str(exc.value)
+
+
+def test_ci_status_contains_no_private_manifest_locations_or_dataset_payload(deployment, monkeypatch, capsys):
+    workdir, root, _, _, _, _, _ = deployment
+    monkeypatch.setattr(sys, 'argv', [
+        'deploy_source.py', '--source-bundle', 'bundle.tar.gz', '--workdir', str(workdir),
+        '--root', str(root), '--revision', 'a' * 40,
+    ])
+    monkeypatch.setattr(deploy_source.os, 'umask', lambda mask: None)
+    monkeypatch.setattr(deploy_source, 'source_bundle_layer', lambda *args: 'sha256:new')
+    deploy_source.run()
+    output = json.loads(capsys.readouterr().out)
+    assert set(output) == {'status', 'revision', 'startup'}
+    assert output['status'] == 'published'
+    assert str(root) not in json.dumps(output)
+
+
+def test_ci_failure_hides_private_arguments_and_files(monkeypatch):
+    def fail():
+        raise OSError('/private/release/config printed secret')
+    monkeypatch.setattr(deploy_source, 'main', fail)
+    with pytest.raises(SystemExit, match='OSError') as exc:
+        deploy_source.run()
+    assert 'private/release' not in str(exc.value)
+    assert 'secret' not in str(exc.value)
+
+
 def test_source_layer_rejects_runtime_changes_before_build_or_activation(tmp_path, monkeypatch):
     monkeypatch.setattr(deploy_source, 'runtime_signature', lambda image: {'numpy': 'old' if image == 'runtime' else 'new'})
     def unexpected(*args):

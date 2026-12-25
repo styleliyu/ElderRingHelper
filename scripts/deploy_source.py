@@ -29,20 +29,35 @@ def request(path, body=None):
 def runtime_contract():
     """Read only runtime identity, selected features and data bindings."""
     datasets = request("/v1/datasets")
-    available = sorted(item["id"] for item in datasets["datasets"] if item["available"])
-    if "eldenring" not in available:
+    available = [item for item in datasets["datasets"] if item["available"]]
+    if not any(item["id"] == "eldenring" for item in available):
         raise ValueError("The default dataset is unavailable")
     result = {}
-    for dataset in available:
+    for item in sorted(available, key=lambda entry: entry["id"]):
+        dataset = item["id"]
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", dataset) or dataset in result:
+            raise ValueError("Invalid or duplicate dataset identifier")
         prefix = "" if dataset == "eldenring" else "/datasets/" + dataset
         health = request(prefix + "/v1/health")
         diagnostics = request(prefix + "/v1/diagnostics")
         if health["status"] != "ready" or health["profile"] != "local-full" or health.get("degraded_reason"):
             raise ValueError("Dataset is not ready without degradation: " + dataset)
+        detail = diagnostics.get("detail") or {}
+        if detail.get("status", "ready") != "ready" or not detail.get("build_id") or not health.get("build_id"):
+            raise ValueError("Dataset has no ready RAG and detail binding")
+        capabilities = item.get("capabilities") or {}
+        features = {key: capabilities.get(key, False) for key in (
+            "visual_search", "similar_icons", "icon_search", "dataset_comparison",
+        )}
+        answering_ui = (diagnostics.get("answering") or {}).get("ui_enabled", False)
+        if any(type(value) is not bool for value in [answering_ui, *features.values()]):
+            raise ValueError("Invalid dataset feature status")
         result[dataset] = {
-            "rag": health["build_id"], "detail": diagnostics["detail"]["build_id"],
+            "rag": health["build_id"], "detail": detail["build_id"],
             "retrieval": health["retrieval_profile"], "backend": health.get("backend"),
             "answering": health.get("answering_status"), "capabilities": diagnostics["capabilities"],
+            "answering_ui": answering_ui, "features": features,
+            "publication": {key: item.get(key) for key in ("version", "release", "baseline", "scope")},
         }
     return result
 
@@ -159,23 +174,39 @@ def build_source_layer(context, runtime_image, revision):
     return json.loads(state.command("docker", "image", "inspect", tag))[0]["Id"]
 
 
+def _check_listener(container, service):
+    command = container["Config"]["Cmd"]
+    if (not isinstance(command, list) or state.escape_compose(command) != service["command"]
+            or any(arg.split("=", 1)[0] == "--workers" for arg in command)):
+        raise ValueError("Runtime command changed or uses multiple workers")
+    ports = {key: values for key, values in (container["NetworkSettings"]["Ports"] or {}).items() if values}
+    host = container.get("HostConfig", {}).get("NetworkMode") == "host"
+    if host != (service.get("network_mode") == "host"):
+        raise ValueError("Unexpected network mode")
+    if not host:
+        if ports != {"8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18081"}]}:
+            raise ValueError("Application must remain loopback-only")
+        return
+    if (ports or container["Config"].get("Entrypoint")
+            or command[:4] != ["python", "-m", "elden_rag.interfaces.cli", "serve"]):
+        raise ValueError("Cannot verify host network listener")
+    for name, expected in (("--host", "127.0.0.1"), ("--port", "18081")):
+        values = []
+        for index, arg in enumerate(command):
+            if arg == name:
+                values.append(command[index + 1] if index + 1 < len(command) else None)
+            elif arg.startswith(name + "="):
+                values.append(arg.split("=", 1)[1])
+        if values != [expected]:
+            raise ValueError("Application must remain loopback-only")
+
+
 def check_runtime(container, compose, image, revision):
     service = compose["services"]["elden-rag"]
     if container["Image"] != image or container["Config"]["Labels"].get("org.opencontainers.image.revision") != revision:
         raise ValueError("Running image does not match the requested source revision")
-    if container["Config"]["Cmd"] != service["command"] or "--workers" in service["command"]:
-        raise ValueError("Runtime command changed or uses multiple workers")
-    if container["NetworkSettings"]["Ports"].get("8000/tcp") != [{"HostIp": "127.0.0.1", "HostPort": "18081"}]:
-        raise ValueError("Application must remain loopback-only")
-    expected = {v["target"]: (v["source"], not v.get("read_only", False))
-                for v in service["volumes"] if v["type"] == "bind"}
-    actual = {v["Destination"]: (v["Source"], v["RW"])
-              for v in container["Mounts"] if v["Type"] == "bind"}
-    if actual != expected:
-        raise ValueError("A private runtime mount changed")
-    environment = dict(value.split("=", 1) for value in container["Config"]["Env"])
-    if any(environment.get(key) != value.replace("$$", "$") for key, value in service["environment"].items()):
-        raise ValueError("Selected runtime environment changed")
+    _check_listener(container, service)
+    state.verify_selection(service, container)
 
 
 def wait_for_ui(prefix, started):
@@ -225,11 +256,16 @@ def first_requests(datasets):
     return result
 
 
-def select_compose(env_file, compose_file):
+def _selected_environment(env_file, compose_file):
     original = env_file.read_text(encoding="utf-8")
     updated, count = re.subn(r"(?m)^COMPOSE_FILE=.*$", lambda _: "COMPOSE_FILE=" + str(compose_file), original)
     if count != 1:
         raise ValueError("Expected one explicit COMPOSE_FILE in the private deployment .env")
+    return updated
+
+
+def select_compose(env_file, compose_file):
+    updated = _selected_environment(env_file, compose_file)
     temporary = env_file.with_suffix(".deploy-tmp")
     temporary.write_text(updated, encoding="utf-8")
     temporary.chmod(0o600)
@@ -238,15 +274,16 @@ def select_compose(env_file, compose_file):
 
 def activate(root, workdir, image, revision, source_artifact=None, runtime_base=None):
     os.chdir(str(workdir))
-    original_env = (workdir / ".env").read_bytes()
     before = runtime_contract()
-    previous = state.capture(root)
+    previous = state.capture(root, "elden-rag", {key: entry.get("features", {}) for key, entry in before.items()})
     state.validate_snapshot(previous)
     candidate = Path(tempfile.mkdtemp(prefix="source-" + revision[:12] + "-", dir=str(root)))
     for name in ("deploy_source.py", "deployment_state.py"):
         shutil.copyfile(str(Path(__file__).with_name(name)), str(candidate / name))
     compose = compose_for_image(previous, image)
     compose_file = candidate / "compose.json"
+    _selected_environment(workdir / ".env", compose_file)
+    _check_listener(current_container(["docker", "compose"]), compose["services"]["elden-rag"])
     state.write_json(compose_file, compose)
     prefix = ["docker", "compose", "-p", compose["name"], "-f", str(compose_file)]
     state.command(*(prefix + ["config", "--quiet"]))
@@ -273,7 +310,8 @@ def activate(root, workdir, image, revision, source_artifact=None, runtime_base=
             raise RuntimeError("Docker healthcheck timeout")
         check_runtime(container, compose, image, revision)
         select_compose(workdir / ".env", compose_file)
-        state.accept(root, previous, revision)
+        state.accept(root, previous, revision, "elden-rag",
+                     {key: entry.get("features", {}) for key, entry in after.items()})
         report = {"status": "published", "revision": revision, "image": image, "rollback": str(previous),
                   "compose": str(compose_file), "datasets": after, "startup": startup, "first_requests": timings,
                   "source_artifact": source_artifact, "runtime_base": runtime_base}
@@ -281,8 +319,6 @@ def activate(root, workdir, image, revision, source_artifact=None, runtime_base=
         return report
     except BaseException:
         if switched:
-            (workdir / ".env").write_bytes(original_env)
-            (workdir / ".env").chmod(0o600)
             state.restore(previous)
             # Keep subsequent `docker compose` calls on the restored combination.
             select_compose(workdir / ".env", previous / "compose.json")
@@ -306,24 +342,35 @@ def main():
     image = args.image
     if args.image_archive:
         image = "elden-rag:source-" + args.revision
-        subprocess.check_call(["docker", "load", "--input", str(args.image_archive)])
+        state.command("docker", "load", "--input", str(args.image_archive))
     artifact = None
     if image:
         metadata = json.loads(state.command("docker", "image", "inspect", image))[0]
         if metadata["Config"].get("Labels", {}).get("org.opencontainers.image.revision") != args.revision:
             raise ValueError("Image revision differs from the requested source commit")
         artifact = metadata["Id"]
-    os.chdir(str(args.workdir.resolve()))
+    root, workdir = args.root.resolve(), args.workdir.resolve()
+    bundle = args.source_bundle.resolve() if args.source_bundle else None
+    os.chdir(str(workdir))
     current = current_container(["docker", "compose"])
     if current["State"].get("Health", {}).get("Status") != "healthy":
         raise ValueError("The accepted runtime must be healthy before a source release")
-    if args.source_bundle:
-        image = source_bundle_layer(args.root.resolve(), args.source_bundle, current["Image"], args.revision)
+    if bundle:
+        image = source_bundle_layer(root, bundle, current["Image"], args.revision)
     else:
-        image = source_layer(args.root.resolve(), artifact, current["Image"], args.revision)
-    print(json.dumps(activate(args.root.resolve(), args.workdir.resolve(), image, args.revision,
-                             source_artifact=artifact, runtime_base=current["Image"])))
+        image = source_layer(root, artifact, current["Image"], args.revision)
+    report = activate(root, workdir, image, args.revision, source_artifact=artifact, runtime_base=current["Image"])
+    print(json.dumps({key: report[key] for key in ("status", "revision", "startup")}))
+
+
+def run():
+    try:
+        main()
+    except Exception as exc:
+        # CI output is public. Paths, arguments and Compose diagnostics stay private.
+        raise SystemExit("Source deployment failed ({}). Verify the private deployment state.".format(
+            type(exc).__name__)) from None
 
 
 if __name__ == "__main__":
-    main()
+    run()

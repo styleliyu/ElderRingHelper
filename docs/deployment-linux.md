@@ -24,7 +24,7 @@
 
 ## 部署边界
 
-容器仅支持 `local-full`，镜像仅包含源码、运行配置与 Web 静态资源，不携带真实或合成数据库。默认 Compose 必须设置检索、详情、输入根三个挂载路径；缺失时配置直接失败，不回退到演示资料。应用只映射宿主机回环地址 `127.0.0.1:18081`。私有资料不得进入 Git 或 Actions 归档，公开资料校验和远程模型外发权限保持独立。
+容器只支持 `local-full`。镜像内有源码、运行配置和 Web 静态资源。数据库、模型和获准资料需另行挂载。Linux 示例要求显式设置检索、详情、输入根和私有反馈目录。缺失时配置直接失败。应用只监听宿主机回环地址 `127.0.0.1:18081`。私有资料不得进入 Git 或 Actions 归档，公开资料校验和远程模型外发权限保持独立。
 
 仓库同时提供 `deploy/compose.local-full.yaml` 和 Nginx 配置，供已经取得数据所有者授权的站点使用。当前按用户要求免站点密码访问，保留 HTTPS、宿主机回环监听和单 worker；它不提供账户体系，也不自动迁移私有数据。访客的 DeepSeek Key 仅进入服务端进程内存中的独立会话，不写入 `.env`、TOML、文件、数据库、日志或镜像。
 
@@ -37,9 +37,13 @@ ELDEN_RAG_RUNTIME_CONFIG=/app/config/rag/local-full.toml
 ELDEN_RAG_ARTIFACTS_HOST_PATH=/opt/elder-rag-private/artifacts/rag
 ELDEN_RAG_DETAIL_HOST_PATH=/opt/elder-rag-private/artifacts/detail-v2
 ELDEN_RAG_DATA_HOST_PATH=/opt/elder-rag-private/data
+ELDEN_RAG_FEEDBACK_HOST_PATH=/opt/elder-rag-private/feedback/eldenring
+ELDEN_RAG_PUBLIC_BASE_URL=https://rag.still-fantasy.com
 ```
 
-索引和数据卷均以只读方式挂载。`local-full` 默认不携带共享 Provider 密钥；每位访客在问答页设置抽屉中临时填写自己的 DeepSeek Key。会话空闲 30 分钟或创建 8 小时后失效，手动清除和容器重启也会立即清空。
+索引、配置和数据卷均以只读方式挂载。预先创建反馈目录，让容器内应用用户有写入权限。根库的反馈目录单独挂在 `/app/artifacts/feedback`，各子库按注册表的 `feedback_root` 分开挂载。反馈不得与数据、索引、图集、站点静态目录或其他库的反馈目录重叠。演练用独立的空反馈目录，切换与回退保留原反馈，禁止在生产写入测试反馈。
+
+`local-full` 默认关闭共享问答模型。访客主动配置的临时 Key 只存于独立服务端会话，空闲 30 分钟或创建 8 小时后失效，手动清除和容器重启也会立即清空。
 
 ## 服务器前置条件
 
@@ -65,14 +69,34 @@ curl --fail http://127.0.0.1:18081/v1/diagnostics | grep '"profile":"local-full"
 ss -ltnp | grep '127.0.0.1:18081'
 ```
 
-`deploy/compose.local-full.yaml` 使用 Linux host network，使 Uvicorn 严格监听 `127.0.0.1:18081`；CLI 不提供 worker 参数，单个容器只启动一个 Uvicorn worker。不得增加副本或使用 `--workers`，除非先另行设计共享会话存储。
+`deploy/compose.local-full.yaml` 使用 Linux host network，明确指定 Uvicorn 监听 `127.0.0.1:18081`。桥接部署只允许把容器的 `8000/tcp` 发布到同一回环地址。单个容器只启动一个 Uvicorn worker。不得增加副本或使用 `--workers`，除非先另行设计共享会话存储。
+
+### 三库、视觉与容量
+
+仓库示例默认只有原版，视觉和跨库对照均关闭。三库组合从私有只读挂载的 `ELDEN_RAG_DATASETS_CONFIG` 加载。核对 `/v1/datasets` 中原版、法魂和重回巅峰的可用状态、版本、基线和能力。版本 2 注册表的发布身份须与数据库摘要、图片映射和基线一致。额外资料库只在完成独立校验并实际挂载后出现。逐库核对健康、详情、目录和搜索，保留每套不可变的资料、模型、向量和映射。若另有整包清单，使用 `ELDEN_RAG_RELEASE_MANIFEST` 指向只读挂载内的清单。
+
+| 准备启用的能力 | 私有只读输入与核对项 |
+|---|---|
+| 文字搜图 | `ELDEN_RAG_VISUAL_ROOT` 下每库的视觉清单、词条和向量，另需 `ELDEN_RAG_VISUAL_ENCODER_ROOT` 中匹配摘要的文本塔与分词器 |
+| 相似图标 | 保留视觉根目录，增加 `ELDEN_RAG_ICON_ROOT` 中匹配词条摘要的图标清单与向量。该能力可独立于文字编码器运行 |
+| 图片上传检索 | 在相似图标基础上配置 `ELDEN_RAG_ICON_GALLERY_ROOT`，逐库核对图库摘要。停上传时只移除图库开关并重启 |
+| 跨库对照 | `ELDEN_RAG_COMPARISON_ROOT` 与已批准的 `ELDEN_RAG_COMPARISON_SHA256` 成对设置，核对清单与对照数据库摘要 |
+
+配置与挂载由私有组合显式提供。启用前按[视觉容量演练](guides/VISUAL-REHEARSAL.md)在隔离副本完成 `player-v4` 八个读取投影、迁移、降级与撤回验证。目录搬迁只在专用可写副本执行。旧 `scripts/verify_linux_capacity.sh` 是 v0.3.1 演练，依赖开发工具与旧包。当前隔离入口使用 `scripts/verify_visual_capacity.py`，无需给生产镜像增加开发依赖。
+
+Linux 示例限制内存为 1200 MiB，内存加 Swap 总额为 2048 MiB，对应 848 MiB Swap。按 2 vCPU 检查独立 Linux cgroup 的配额、内存峰值、交换与 OOM 事件。缺少实测结果或超限时保留已验收的组合，按需撤回上传、相似或全部视觉能力。源码发布不会自动提高限额。
 
 ## HTTPS、公开收录与线上裁剪
 
 线上公网版与线下本地版共用同一套源码，仅通过运行开关做轻量裁剪：
 
-- **线上网页隐藏问答入口**：`compose.yaml` 与 `deploy/compose.local-full.yaml` 默认注入 `ELDEN_RAG_UI_ANSWERING_ENABLED=false`（前端在非回环公网域名下也会默认隐藏顶栏「问答」与设置中的「API 与模型」），后端 `/v1/answer` 与只读 MCP 保持同源可用；线下本地运行默认 `ui.answering_enabled = true`，保留完整问答界面。
-- **开放 SEO / GEO 收录**：现有入口关闭 Basic Auth，保留 HTTPS 与宿主机回环监听，**不再附加 `X-Robots-Tag: noindex, nofollow, noarchive`**；由 FastAPI 直接提供无 JS 可读的 `/entries/`、`/datasets/convergence/entries/`（支持 `?lang=en` 与 `hreflang`）及动态 `/sitemap.xml`。面板管理的站点只调整需要的配置，不用仓库示例覆盖整份文件；变更后先执行 `nginx -t`，成功后再 reload。源站健康与公网可用分别判断，不沿用旧 TLS／备案故障作为当前结论。
+- `compose.yaml` 与 `deploy/compose.local-full.yaml` 默认注入 `ELDEN_RAG_UI_ANSWERING_ENABLED=false`，隐藏线上问答与 API 设置入口。核对诊断中的 `answering.ui_enabled` 与健康接口的问答状态。界面开关只影响显示，`/v1/answer` 仍按后端配置和访客会话处理。只读 MCP 以实际诊断开关为准。
+- 当前公开站点关闭 Basic Auth，保留 HTTPS、宿主机回环监听和受控转发头。正式组合向应用传入 `ELDEN_RAG_PUBLIC_BASE_URL=https://rag.still-fantasy.com`，其他站点换为自己的 HTTPS 源站。禁止把本机回环地址、内部端口或任意来访 Host 作为正式规范地址。
+- `/entries/`、`/datasets/{id}/entries/`、`/llms.txt`、`/robots.txt` 和 `/sitemap*.xml` 均由 FastAPI 动态提供。Nginx 将这些路径连同查询参数转发给回环服务。保留原有访问控制与请求限制，禁止使用静态站目录、SPA 回落或指向私有目录的别名处理这些路径。只把已核验的版本化图标放在公开媒体目录。
+- 授权验收时分别检查源站和正式域名。确认 `/robots.txt` 指向正式 `/sitemap.xml`，按其返回的索引逐个检查分片，或直接检查单库 URL 集。对照实际挂载的目录和 `/llms.txt`，抽查中英页面的 `?lang=en`、规范链接和 `hreflang` 互链。网页入口只提交规范 `/ui/`。禁止对这些公开页面统一附加 `noindex`。爬虫指令不能代替私有接口权限检查。
+- 按应用的 `Cache-Control` 缓存公开页面和发现文件，按语言参数和资料库区分缓存。切换或回退后核对旧页面与分片的缓存有效期。仅带不可变版本号的公开图标使用长期缓存。上传、反馈、问答会话、设置和私有响应不得进入共享缓存。
+
+面板管理的站点只调整需要的配置。若使用示例中的 `$connection_upgrade`，先核对 Nginx 的 `http` 级配置已定义该变量。变更后先执行 `nginx -t`，成功后再 reload。源站健康与公网可用分别判断。
 
 临时模型 Key 仅在服务端会话内存中使用。凭据疑似泄漏时在对应服务商轮换密钥；若另行启用共享入口密码，再按那套访问控制处理。清空全部问答会话可重启实际运行的应用容器；仓库示例命令如下，私有部署替换为实际 Compose：
 
@@ -82,11 +106,11 @@ docker compose -f deploy/compose.local-full.yaml restart elden-rag
 
 ## 恢复上一版本
 
-发布 workflow 在替换容器前调用现有 `scripts/deployment_state.py capture`，将当前健康容器的不可变镜像 ID、实际启动命令/环境、解析后的 Compose、配置文件及两个 active manifest 冻结到 `/opt/elder-rag-private/releases/release-*`。它也绑定实际挂载的多数据集私有包。目录仅宿主管理员可访问；配置和环境不可提交或公开。数据不复制，保留不可变数据库引用及 SHA256；镜像保留独立标签，避免被 mutable tag 覆盖后失去引用。
+发布流程在替换容器前调用 `scripts/deployment_state.py` 的 `capture`，先核对所有绑定挂载的来源、目标、读写方式及内存限制，再把健康容器的不可变镜像 ID、实际命令、环境、解析后的 Compose、配置及两个活动指针冻结到 `/opt/elder-rag-private/releases/release-*`。配置和环境仅限宿主管理员访问。镜像保留独立标签。数据库按不可变引用和 SHA256 校验。快照还核对注册表、显式发布清单所列的文件及已启用的视觉与对照输入。未列入清单的其他私有文件仍由发布者独立保留与核验。
 
 镜像通过 `GIT_REVISION` 写入 OCI revision 标签，两个 Compose 文件通过 `ELDEN_RAG_GIT_REVISION` 传入。完成健康/profile/loopback/单 worker 门禁后，`accept --revision <SHA>` 验证运行镜像提交并记录 `current-release.json`。只有组合指纹变化才更新 `rollback-release.json`；只有镜像不同才更新旧的 `elden-rag:rollback` 标签。不要再单独依赖该 mutable 标签判断可回滚版本。
 
-失败恢复使用已保存的 Compose 和镜像，不先 `compose down`；配置使用冻结副本，两个 current manifest 以只读文件挂载覆盖，宿主原指针不被改写。恢复前验证 Compose、配置、指针和数据库哈希，恢复后核对健康状态与镜像 ID。源码发布失败还将 `.env` 的 `COMPOSE_FILE` 指向恢复组合，避免下一条普通 Compose 命令误用失败候选。数据库被改写/删除、快照损坏或新服务无法恢复时明确失败，禁止假称回滚成功。原不可变构建和保留镜像在回滚窗口内不得清理。
+失败恢复直接使用已保存的 Compose 和镜像。配置使用冻结副本，两个 current manifest 以只读文件挂载覆盖，保留宿主原指针。恢复前验证 Compose、配置、指针、数据库及已记录发布文件的哈希，恢复后核对健康、镜像 ID、挂载和内存限制。源码发布失败优先尝试恢复容器，再将 `.env` 的 `COMPOSE_FILE` 指向恢复组合。任何一步失败都要明确报告，特别要检查宿主配置写入失败时的实际容器与后续 Compose 选择。原不可变构建和保留镜像在回滚窗口内不得清理。
 
 恢复使用已保存组合的 capture/restore，不以 `docker compose down` 加不带数据卷的裸 `docker run` 替代；不清空资料、不挂合成数据、不恢复已撤除的产品模式。恢复后检查实际镜像、配置、数据绑定及健康状态；只有相关发布方式变化或具体疑点时才补验证，不把隔离演练变成日常固定步骤。
 
@@ -94,12 +118,12 @@ docker compose -f deploy/compose.local-full.yaml restart elden-rag
 
 仓库中的 `.github/workflows/deploy.yml` 对 `main` 分支 push 配置了自动更新。以实际 Actions 和发布结果判断成功，推送本身不等于部署。验证阶段使用仓库内可复现的公开/无本地数据测试；依赖本机忽略数据的完整离线审计仍在有数据的开发机上执行，不会把私有数据上传到 GitHub。
 
-1. 在 GitHub runner 上运行后端测试、公开发布审计和前端验证；
-2. 在 runner 按仓库 Dockerfile 构建本次 SHA 的来源镜像，经 SSH 上传镜像及部署助手；服务器不需要访问镜像仓库；
-3. 核对来源镜像与现用运行时的 Python 和全部已安装包版本；有变化时明确拒绝源码发布，需另行处理运行时升级。只从来源镜像取出源码和已构建网页，在现用运行时上离线构建应用层，保留当前系统库和依赖。清除旧应用目录后复制新目录，避免已删除文件残留；
-4. 读取实际 Compose 与健康容器，复用已保存的私有配置、环境、数据集、模型、图片和两份反馈目录，只替换应用镜像。当前运行配置也保持原值，不以源码默认配置覆盖；修改规则或其他运行配置时需单独明确其影响；
-5. 检查所有可用数据集的构建绑定、Hybrid、问答状态和功能能力，以及镜像 SHA、回环端口、单 worker 和挂载。记录新容器到首页及两个数据集的首次目录、名称、描述请求；
-6. 检查通过才更新私有 `.env` 中的 `COMPOSE_FILE` 和已接受版本；任何失败恢复原镜像、配置及数据组合。
+1. 在 GitHub runner 上运行后端测试、公开发布审计和前端验证。
+2. 在 runner 按仓库 Dockerfile 构建本次 SHA 的来源镜像，经 SSH 上传源码、已构建网页、提交与运行时签名组成的压缩包及部署助手。
+3. 核对提交号与现用运行时的 Python 和全部已安装包版本。有变化时停止源码发布，另行处理运行时升级。服务器在现用运行时上离线构建应用层，清除旧应用目录后复制新目录，避免已删除文件残留。
+4. 读取实际 Compose 与健康容器，保留私有配置、环境、数据集、模型、图片和每库反馈目录，只替换应用镜像。修改规则或其他运行配置时单独评估并演练。
+5. 检查所有可用库的构建、版本、基线、Hybrid、问答后端与网页状态、视觉与对照能力，以及镜像 SHA、回环端口、单 worker、挂载和内存限制。记录新容器到首页及每库首次目录、名称、描述请求的耗时。
+6. 检查通过才更新私有 `.env` 中的 `COMPOSE_FILE` 和已接受版本。替换期间发生失败时尝试恢复原镜像、配置及数据组合。
 
 新发布的 Compose、部署助手、结果及恢复点保存在 `/opt/elder-rag-private/releases/source-<SHA前12位>-*/`。源码流程不切换数据、不重建资料、不修改原反馈目录；旧恢复点所引用的资源必须继续保留。
 
@@ -134,7 +158,7 @@ Action 在 runner 构建源码镜像，从中提取应用源码、编译后的�
 
 配置完成后，向 `main` 推送一次提交，或在 GitHub 的 **Actions → Verify and deploy → Run workflow** 手动执行。Action 不会修改 Nginx、证书、域名或服务器上的 `data/`、`artifacts/`；它只更新应用代码和 Docker 容器。
 
-如果服务器上的部署目录不是 `/opt/elder-rag`，请先修改 workflow 顶部的 `DEPLOY_PATH`。服务器不需要能访问 GitHub，也不需要 Git checkout；Action 通过 SSH 上传本次提交的镜像。部署用户需要有该目录和私有发布目录的读写权限，并能执行 `docker load` 和 `docker compose`。前提是已有健康运行的私有组合，且部署目录 `.env` 有唯一显式 `COMPOSE_FILE`；它不负责第一次创建站点。
+部署目录与 `/opt/elder-rag` 不同时，先修改 workflow 顶部的 `DEPLOY_PATH`。服务器可在没有 GitHub 连接与 Git 工作区的情况下处理上传的源码包。部署用户需要有该目录和私有发布目录的读写权限，并能执行离线镜像构建和 `docker compose`。首次创建站点需单独操作。源码流程要求已有健康运行的私有组合，且部署目录 `.env` 有唯一显式 `COMPOSE_FILE`。
 
 ## 专用支线增表发布
 

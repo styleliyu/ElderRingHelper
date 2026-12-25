@@ -9,7 +9,7 @@ import hashlib
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import tempfile
@@ -17,7 +17,7 @@ import time
 
 
 def command(*args):
-    return subprocess.check_output(list(args), universal_newlines=True).strip()
+    return subprocess.check_output(list(args), stderr=subprocess.PIPE, universal_newlines=True).strip()
 
 
 def digest(path):
@@ -26,6 +26,10 @@ def digest(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             result.update(block)
     return result.hexdigest()
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
 def write_json(path, value):
@@ -49,39 +53,169 @@ def escape_compose(value):
     return value
 
 
-def release_assets(container):
-    """Bind an explicitly mounted multi-dataset bundle to its rollback record."""
-    environment = dict(item.split("=", 1) for item in container["Config"].get("Env", []))
-    manifest_target = environment.get("ELDEN_RAG_RELEASE_MANIFEST")
-    if not manifest_target:
-        return []
-    target = Path(manifest_target)
-    for mount in sorted(container["Mounts"], key=lambda item: len(item["Destination"]), reverse=True):
-        destination = Path(mount["Destination"])
-        if destination not in target.parents:
-            continue
-        if mount.get("RW", True):
-            raise ValueError("Release assets must be mounted read-only")
-        manifest = Path(mount["Source"]) / target.relative_to(destination)
-        root = manifest.parent.resolve()
-        content = json.loads(manifest.read_text())
-        assets = [{"path": str(manifest), "sha256": digest(manifest)}]
-        seen = set()
-        for entry in content["files"]:
-            relative = Path(entry["path"])
-            path = root / relative
-            if (relative.is_absolute() or ".." in relative.parts or str(relative) in seen
-                    or root not in path.resolve().parents or path.is_symlink()):
+def verify_mounts(volumes, container, frozen=False):
+    """Compare all bind sources and access modes, including nested mounts."""
+    def indexed(rows):
+        result = {}
+        for target, source, writable in rows:
+            if target in result or type(writable) is not bool:
+                raise ValueError("Ambiguous runtime mount")
+            result[target] = (source, writable)
+        return result
+
+    expected = indexed((v["target"], v["source"], not v.get("read_only", False))
+                       for v in volumes if v["type"] == "bind")
+    actual = indexed((m["Destination"], m["Source"], m.get("RW"))
+                     for m in container["Mounts"] if m["Type"] == "bind")
+    if frozen:
+        actual = {escape_compose(target): (escape_compose(source), writable)
+                  for target, (source, writable) in actual.items()}
+    if actual != expected:
+        raise ValueError("A private runtime mount changed")
+
+
+def verify_host_config(service, container):
+    """Keep host networking and the memory and swap limits of the selected service."""
+    def size(value):
+        match = re.fullmatch(r"(-?[0-9]+)([kmg]?)b?", str(value).lower())
+        if not match:
+            raise ValueError("Unrecognized resolved memory limit")
+        return int(match.group(1)) * {"": 1, "k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}[match.group(2)]
+
+    host = container.get("HostConfig", {})
+    selected, active = service.get("network_mode"), host.get("NetworkMode")
+    if selected != active and ({selected, active} & {"host", "none"}):
+        raise ValueError("Runtime network mode changed")
+    memory = size(service.get("mem_limit", 0))
+    if memory != host.get("Memory", 0):
+        raise ValueError("Runtime memory limit changed")
+    # The Engine may report twice the memory limit when no swap limit was supplied.
+    allowed = {size(service["memswap_limit"])} if "memswap_limit" in service else {0, 2 * memory}
+    if host.get("MemorySwap", 0) not in allowed:
+        raise ValueError("Runtime memory and swap limit changed")
+
+
+def verify_selection(service, container):
+    config = container["Config"]
+    if escape_compose(config.get("Cmd")) != service["command"]:
+        raise ValueError("Selected runtime command changed")
+    environment = dict(item.split("=", 1) for item in config.get("Env", []))
+    if escape_compose(environment) != service["environment"]:
+        raise ValueError("Selected runtime environment changed")
+    verify_mounts(service["volumes"], container, frozen=True)
+    verify_host_config(service, container)
+
+
+_UNPINNED = object()
+
+
+class _ReleaseFiles:
+    """Resolve container paths through the innermost actual bind, never through a guessed host root."""
+
+    def __init__(self, container):
+        self.mounts = sorted(container["Mounts"], key=lambda item: len(item["Destination"]), reverse=True)
+        self.checked = {}
+        self.assets = []
+
+    def file(self, target, expected=_UNPINNED):
+        target = PurePosixPath(target)
+        if not target.is_absolute() or ".." in target.parts:
+            raise ValueError("Invalid release asset path")
+        for mount in self.mounts:
+            destination = PurePosixPath(mount["Destination"])
+            if target != destination and destination not in target.parents:
+                continue
+            if mount["Type"] != "bind" or mount["RW"]:
+                raise ValueError("Release assets must be mounted read-only")
+            source = Path(mount["Source"])
+            path = source.joinpath(*target.relative_to(destination).parts)
+            if path.is_symlink() or (path != source and source.resolve() not in path.resolve().parents):
                 raise ValueError("Invalid release asset path")
-            seen.add(str(relative))
-            if digest(path) != entry["sha256"]:
+            if path not in self.checked:
+                self.checked[path] = digest(path)
+                # The config bind is copied into the snapshot and verified there.
+                if str(destination) != "/app/config/rag":
+                    self.assets.append({"path": str(path), "sha256": self.checked[path]})
+            if expected is not _UNPINNED and self.checked[path] != expected:
                 raise ValueError("Release asset integrity check failed")
-            assets.append({"path": str(path), "sha256": entry["sha256"]})
-        return assets
-    raise ValueError("Release manifest must belong to an explicit read-only mount")
+            return path
+        raise ValueError("Release assets require an explicit read-only mount")
+
+    def metadata(self, target, expected=_UNPINNED):
+        return json.loads(self.file(target, expected).read_text(encoding="utf-8"))
+
+    def bundle(self, manifest):
+        target = PurePosixPath(manifest)
+        seen = set()
+        for entry in self.metadata(target)["files"]:
+            relative = PurePosixPath(entry["path"])
+            if not relative.parts or relative.is_absolute() or ".." in relative.parts or relative in seen:
+                raise ValueError("Invalid release asset path")
+            seen.add(relative)
+            self.file(target.parent / relative, entry["sha256"])
 
 
-def freeze(snapshot, compose, container):
+def _visual_files(files, env, dataset, features):
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", dataset):
+        raise ValueError("Invalid visual dataset identifier")
+    root = PurePosixPath(env["ELDEN_RAG_VISUAL_ROOT"]) / dataset
+    visual = files.metadata(root / "visual-manifest.json")
+    files.file(root / "entries.json", visual["entries_sha256"])
+    files.file(root / "vectors.npy", visual["vectors_sha256"])
+    if features.get("visual_search"):
+        encoder = PurePosixPath(env["ELDEN_RAG_VISUAL_ENCODER_ROOT"])
+        files.file(encoder / "int8.onnx", visual["encoder_sha256"])
+        files.file(encoder / "tokens.json", visual["tokenizer_sha256"])
+    if features.get("similar_icons"):
+        icons = PurePosixPath(env["ELDEN_RAG_ICON_ROOT"]) / dataset
+        icon = files.metadata(icons / "icon-manifest.json")
+        if icon["entries_sha256"] != visual["entries_sha256"]:
+            raise ValueError("Icon and visual entry digests differ")
+        files.file(icons / "vectors.npy", icon["vectors_sha256"])
+        if features.get("icon_search"):
+            gallery = PurePosixPath(env["ELDEN_RAG_ICON_GALLERY_ROOT"]) / dataset
+            files.file(gallery / "gallery.npy", icon["gallery_sha256"])
+
+
+def release_assets(container, selected=None):
+    """Freeze registry and enabled feature inputs without copying model or database files."""
+    env = dict(item.split("=", 1) for item in container["Config"].get("Env", []))
+    files = _ReleaseFiles(container)
+    if env.get("ELDEN_RAG_RELEASE_MANIFEST"):
+        files.bundle(env["ELDEN_RAG_RELEASE_MANIFEST"])
+    datasets = {"eldenring"}
+    if env.get("ELDEN_RAG_DATASETS_CONFIG"):
+        registry = files.metadata(env["ELDEN_RAG_DATASETS_CONFIG"])
+        datasets.update(entry["id"] for entry in registry["datasets"])
+    requested = {
+        "visual_search": bool(env.get("ELDEN_RAG_VISUAL_ENCODER_ROOT")),
+        "similar_icons": bool(env.get("ELDEN_RAG_ICON_ROOT")),
+        "icon_search": bool(env.get("ELDEN_RAG_ICON_GALLERY_ROOT")),
+        "dataset_comparison": bool(env.get("ELDEN_RAG_COMPARISON_ROOT")),
+    }
+    if (bool(env.get("ELDEN_RAG_VISUAL_ROOT")) != (requested["visual_search"] or requested["similar_icons"])
+            or (requested["icon_search"] and not requested["similar_icons"])
+            or bool(env.get("ELDEN_RAG_COMPARISON_SHA256")) != requested["dataset_comparison"]):
+        raise ValueError("Incomplete optional feature configuration")
+    if selected is None:
+        selected = {key: requested for key in datasets}
+    if any(any(caps.get(name) for caps in selected.values()) != enabled for name, enabled in requested.items()):
+        raise ValueError("Mounted capabilities differ from the selected feature configuration")
+    for key, caps in sorted(selected.items()):
+        if caps.get("icon_search") and not caps.get("similar_icons"):
+            raise ValueError("Upload requires the matching icon index")
+        if caps.get("visual_search") or caps.get("similar_icons"):
+            if key not in datasets:
+                raise ValueError("Unregistered visual dataset")
+            _visual_files(files, env, key, caps)
+    if requested["dataset_comparison"]:
+        root = PurePosixPath(env["ELDEN_RAG_COMPARISON_ROOT"])
+        metadata = files.metadata(root / "manifest.json", env["ELDEN_RAG_COMPARISON_SHA256"])
+        files.file(root / "comparisons.sqlite3", metadata["database_sha256"])
+    return files.assets
+
+
+def freeze(snapshot, compose, container, selected=None):
     """Freeze the image, runtime config and active data pointers as one unit."""
     if container.get("State", {}).get("Health", {}).get("Status") != "healthy":
         raise ValueError("Previous container must be healthy before deployment")
@@ -99,6 +233,8 @@ def freeze(snapshot, compose, container):
     service["image"] = container["Image"]
     service["command"] = container["Config"].get("Cmd")
     service["environment"] = dict(item.split("=", 1) for item in container["Config"].get("Env", []))
+    verify_mounts(service.get("volumes", []), container)
+    verify_host_config(service, container)
     mounts = {item["Destination"]: item for item in container["Mounts"]}
     pointer_targets = {"/app/artifacts/rag/current-manifest.json", "/app/artifacts/detail-v2/current-manifest.json"}
     volumes = [v for v in service.get("volumes", []) if v.get("target") not in pointer_targets]
@@ -146,12 +282,17 @@ def freeze(snapshot, compose, container):
     service["volumes"] = volumes + extra
     # Reuse the existing network/project rather than create a second stack.
     compose["name"] = project
-    identity = {"image": container["Image"], "config": config_hashes, "data": pointers}
-    assets = release_assets(container)
+    runtime = {key: service.get(key) for key in (
+        "command", "environment", "network_mode", "ports", "mem_limit", "memswap_limit", "mem_swappiness",
+    )}
+    runtime["binds"] = sorted((v["target"], v["source"], v.get("read_only", False)) for v in volumes
+                              if v["type"] == "bind" and v["target"] != "/app/config/rag")
+    identity = {"image": container["Image"], "config": config_hashes, "data": pointers,
+                "runtime_sha256": fingerprint(runtime)}
+    assets = release_assets(container, selected)
     if assets:
         identity["release_assets"] = assets
-    fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    record = {"project": project, "identity": identity, "fingerprint": fingerprint,
+    record = {"project": project, "identity": identity, "fingerprint": fingerprint(identity),
               "revision": container["Config"]["Labels"].get("org.opencontainers.image.revision", "unknown")}
     write_json(snapshot / "compose.json", escape_compose(compose))
     record["compose_sha256"] = digest(snapshot / "compose.json")
@@ -159,7 +300,7 @@ def freeze(snapshot, compose, container):
     return record
 
 
-def capture(root, image_repository="elden-rag"):
+def capture(root, image_repository="elden-rag", selected=None):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     root.chmod(0o700)
     container_id = command("docker", "compose", "ps", "-q", "elden-rag")
@@ -172,7 +313,7 @@ def capture(root, image_repository="elden-rag"):
         prefix.extend(["-f", filename])
     compose = json.loads(command(*(prefix + ["config", "--format", "json"])))
     snapshot = Path(tempfile.mkdtemp(prefix="release-", dir=str(root)))
-    record = freeze(snapshot, compose, container)
+    record = freeze(snapshot, compose, container, selected)
     # Keep the image reachable even when the mutable application tag moves.
     command("docker", "image", "tag", record["identity"]["image"], image_repository + ":" + snapshot.name)
     return snapshot
@@ -180,6 +321,8 @@ def capture(root, image_repository="elden-rag"):
 
 def validate_snapshot(snapshot):
     record = json.loads((snapshot / "release.json").read_text())
+    if fingerprint(record["identity"]) != record["fingerprint"]:
+        raise ValueError("Rollback identity integrity check failed")
     if digest(snapshot / "compose.json") != record["compose_sha256"]:
         raise ValueError("Rollback Compose integrity check failed")
     for relative, expected in record["identity"]["config"].items():
@@ -197,23 +340,25 @@ def validate_snapshot(snapshot):
 
 def restore(snapshot):
     record = validate_snapshot(snapshot)
+    service = json.loads((snapshot / "compose.json").read_text())["services"]["elden-rag"]
     prefix = ["docker", "compose", "-p", record["project"], "-f", str(snapshot / "compose.json")]
     command(*(prefix + ["up", "-d", "--no-build", "--remove-orphans"]))
-    for _ in range(40):
+    for _ in range(70):
         cid = command(*(prefix + ["ps", "-q", "elden-rag"]))
         if cid:
             state = json.loads(command("docker", "inspect", cid))[0]
             if state["State"].get("Health", {}).get("Status") == "healthy":
                 if state["Image"] != record["identity"]["image"]:
                     raise ValueError("Rollback started an unexpected image")
+                verify_selection(service, state)
                 write_json(snapshot.parent / "current-release.json", {"snapshot": str(snapshot), **record})
                 return
         time.sleep(3)
     raise RuntimeError("Rollback did not become healthy")
 
 
-def accept(root, previous, revision, image_repository="elden-rag"):
-    current = capture(root, image_repository)
+def accept(root, previous, revision, image_repository="elden-rag", selected=None):
+    current = capture(root, image_repository) if selected is None else capture(root, image_repository, selected)
     record = json.loads((current / "release.json").read_text())
     if record["revision"] != revision:
         raise ValueError("Running image revision does not match the requested commit")
