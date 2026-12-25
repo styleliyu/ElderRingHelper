@@ -51,6 +51,14 @@ def _compact(value: str) -> str:
     return "".join(value.split())
 
 
+def _inside_word(query: str, position: int) -> bool:
+    """Check the original spacing after locating a compact alias."""
+    if position <= 0 or position >= len(query):
+        return False
+    pair = query[position - 1:position + 1]
+    return pair.isalnum() and not _CJK.search(pair)
+
+
 def _form_suffixes(name: str) -> tuple[str, ...]:
     """Return conservative suffixes for non-primary form names.
 
@@ -318,6 +326,10 @@ class MentionResolver:
             offset = compact_query.find(compact_alias)
             while offset >= 0:
                 end = offset + len(compact_alias)
+                if (_inside_word(normalized_query, compact_positions[offset])
+                        or _inside_word(normalized_query, compact_positions[end - 1] + 1)):
+                    offset = compact_query.find(compact_alias, offset + 1)
+                    continue
                 if not any(offset < right and end > left for left, right in occupied):
                     entries = self._aliases[alias]
                     match = self._make_match(
