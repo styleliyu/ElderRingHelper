@@ -180,6 +180,47 @@ def test_v2_registry_rejects_mismatch_before_open(tmp_path, monkeypatch, mutatio
     assert app.state.dataset_apps == {}
 
 
+@pytest.mark.parametrize("failure", ["missing", "mismatch", "unverified", "duplicate", "overlap"])
+def test_optional_mount_rejects_bad_assets_without_hiding_invalid_registry(tmp_path, failure):
+    from fastapi import FastAPI
+    from elden_rag.interfaces.datasets import install_datasets
+
+    def service(name, digest):
+        return SimpleNamespace(repository=SimpleNamespace(
+            manifest_path=tmp_path / name / "current-manifest.json",
+            manifest={"database_sha256": digest}), vector_retriever=None)
+
+    app = FastAPI()
+    app.state.search_service = service("rag", "1" * 64)
+    app.state.detail_projection_service = service("detail", "2" * 64)
+    app.state.catalog_service = None
+    app.state.feedback_directory = tmp_path / "feedback"
+    base = dict(identity=dict(game="eldenring", dataset="eldenring", release="v1"), scope="excerpt",
+                languages=["en"], label_en="Base", rag_sha256="1"*64, detail_sha256="2"*64)
+    target = dict(base, identity=dict(base["identity"], dataset="reforged"), baseline=base["identity"])
+    child = dict(id="reforged", publication=target, data_root="missing", feedback_root="fourth/feedback",
+                 rag_root="fourth/rag", detail_root="fourth/detail", config_path="absent",
+                 project_root=".", label="Optional")
+    if failure == "mismatch":
+        target["baseline"] = dict(base["identity"], release="wrong")
+    if failure == "overlap":
+        child["rag_root"] = "rag"
+    config = tmp_path / "registry.json"
+    config.write_text(json.dumps(dict(schema_version=1 if failure == "unverified" else 2, base=base,
+                                      datasets=[child] * (2 if failure == "duplicate" else 1))))
+    if failure in ("duplicate", "overlap", "unverified"):
+        with pytest.raises(ValueError, match="duplicate|overlapping|versioned"):
+            install_datasets(app, config, optional=frozenset({"reforged"}))
+        return
+    install_datasets(app, config, optional=frozenset({"reforged"}))
+    assert app.state.dataset_apps == {}
+    assert set(app.state.dataset_publications) == {"eldenring"}
+    assert list(app.state.dataset_mount_errors) == ["reforged"]
+    with TestClient(app) as client:
+        assert [r["id"] for r in client.get("/v1/datasets").json()["datasets"]] == ["eldenring"]
+        assert client.get("/datasets/reforged/v1/health").status_code == 404
+
+
 def test_large_catalog_scope_includes_tail_without_relaxing_public_batch_limits():
     with ReadOnlyRepository.open_manifest(FIXTURE) as repository:
         entities = list(repository.iter_entities())

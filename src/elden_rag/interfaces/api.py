@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from dataclasses import replace
 import logging
 import json
@@ -449,6 +449,7 @@ def create_app(
     | None = None,
     dataset_id: str = "eldenring",
     datasets_config_path: Path | str | None = None,
+    optional_datasets: frozenset[str] | None = None,
     detail_output_root: Path | str | None = None,
     mount_context: Any | None = None,
 ) -> FastAPI:
@@ -1604,7 +1605,16 @@ def create_app(
 
     if dataset_id == "eldenring":
         from elden_rag.interfaces.datasets import install_datasets
-        install_datasets(app, datasets_config_path or os.environ.get("ELDEN_RAG_DATASETS_CONFIG"))
+        if optional_datasets is None:
+            raw_optional = os.environ.get("ELDEN_RAG_OPTIONAL_DATASETS", "")
+            optional_datasets = frozenset(item.strip() for item in raw_optional.split(",") if item.strip())
+        with ExitStack() as mounting:
+            for resource in (service if owns_service else None, detail_projection_service, catalog_service):
+                if resource is not None:
+                    mounting.callback(resource.close)
+            install_datasets(app, datasets_config_path or os.environ.get("ELDEN_RAG_DATASETS_CONFIG"),
+                             create_child=create_app, optional=optional_datasets)
+            mounting.pop_all()
     return app
 
 

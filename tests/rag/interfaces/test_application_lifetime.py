@@ -3,6 +3,7 @@ from pathlib import Path
 import weakref
 
 from fastapi.testclient import TestClient
+import pytest
 
 from elden_rag.application import SearchService
 from elden_rag.interfaces.api import create_app
@@ -26,3 +27,20 @@ def test_closed_routes_release_app_state_and_repositories_without_clearing_frame
     refs = _closed_application()
     gc.collect()
     assert [type(ref()).__name__ for ref in refs if ref() is not None] == []
+
+
+@pytest.mark.parametrize("caller_owns", [False, True])
+def test_invalid_registry_releases_only_app_owned_search(tmp_path, monkeypatch, caller_owns):
+    fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+    service = SearchService(ReadOnlyRepository.open_manifest(fixture), owns_repository=True)
+    closed = []
+    close = service.close
+    monkeypatch.setattr(SearchService, "open", lambda **kwargs: service)
+    monkeypatch.setattr(service, "close", lambda: closed.append(True))
+    try:
+        with pytest.raises(FileNotFoundError):
+            create_app(service if caller_owns else None, datasets_config_path=tmp_path / "not-present.json",
+                       mcp_enabled=False, mcp_http_enabled=False)
+        assert closed == ([] if caller_owns else [True])
+    finally:
+        close()
