@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
-import type { ApiClient } from "../api/client";
-import { fixtureSearchResponse } from "../api/fixtures";
+import { ApiClient } from "../api/client";
+import { fixtureEntryDetail, fixtureSearchResponse } from "../api/fixtures";
+import { createApp } from "../app";
 import { mountSearchPage } from "./page";
 
 const response = {
@@ -63,4 +64,45 @@ it("does not display cards from a different dataset", async () => {
     await vi.waitFor(() => expect(view.container.textContent).toContain("重试"));
     expect(view.container.querySelector(".visual-grid")).toBeNull();
   } finally { view.dispose(); }
+});
+
+it.each([true, false])("checks upload and similar icons independently of the text encoder (available=%s)", async available => {
+  history.replaceState(null, "", "/ui/#/search?mode=visual&q=blade");
+  const api = new ApiClient({ mode: "fixture" });
+  vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets: [{
+    id: "eldenring", label: "游戏原版", available,
+    capabilities: { visual_search: false, similar_icons: true, icon_search: true },
+  }] });
+  const visual = vi.spyOn(api, "visualSearch");
+  const icon = vi.spyOn(api, "iconSearch").mockResolvedValue({ dataset_id: "eldenring", cards: [] });
+  const id = "er:weapon:dark-moon-greatsword";
+  const image = { url: "/ui/favicon.svg", width: 160, height: 160 };
+  vi.spyOn(api, "entryDetail").mockResolvedValue({
+    ...fixtureEntryDetail(id)!, image: { thumbnail: image, detail: image },
+  });
+  const root = document.createElement("div"); document.body.append(root);
+  const dispose = createApp(root, { api });
+  try {
+    await vi.waitFor(() => expect(root.querySelector(".search-results .result-link")).not.toBeNull());
+    expect(visual).not.toHaveBeenCalled();
+    expect(root.querySelector("[name=mode]")).toBeNull();
+    const upload = root.querySelector<HTMLButtonElement>(".search-primary .icon-trigger");
+    expect(Boolean(upload)).toBe(available);
+    if (upload) {
+      upload.click();
+      expect(root.querySelector(".icon-dialog input[type=file]")).not.toBeNull();
+      expect(icon).not.toHaveBeenCalled();
+      root.querySelector(".icon-dialog")!.dispatchEvent(new Event("close"));
+    }
+    history.pushState(null, "", "/ui/#/entry/" + encodeURIComponent(id));
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await vi.waitFor(() => expect(root.querySelector(".entry-picture")).not.toBeNull());
+    const similar = root.querySelector<HTMLButtonElement>(".entry-picture .icon-trigger");
+    expect(Boolean(similar)).toBe(available);
+    if (similar) {
+      similar.click();
+      expect(icon.mock.calls[0]?.[0]).toEqual({ entity_id: id });
+      root.querySelector(".icon-dialog")!.dispatchEvent(new Event("close"));
+    }
+  } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
 });

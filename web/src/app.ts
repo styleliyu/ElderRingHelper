@@ -1,5 +1,5 @@
 import { createApiClient, type ApiClient } from "./api/client";
-import type { AnsweringSettingsResponse, DatasetChoice, DiagnosticsResponse, HealthResponse } from "./api/types";
+import type { AnsweringSettingsResponse, DatasetCapabilities, DatasetChoice, DiagnosticsResponse, HealthResponse } from "./api/types";
 import { createStatePanel, type ViewState } from "./components/state-panel";
 import { viewStateFixtures } from "./fixtures/view-states";
 import { mountEntryDetailPage } from "./entry-detail/page";
@@ -467,6 +467,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       render(); root.querySelector<HTMLElement>("#main-content")?.focus();
     });
     const diagnosticsRequest = cachedRequest(diagnosticsCache, dataset, () => api.diagnostics(lifecycle.signal));
+    const supports = (capability: keyof DatasetCapabilities) => datasetRegistry.then(registry =>
+      registry?.datasets.some(choice => choice.id === dataset && choice.available
+        && choice.capabilities?.[capability] === true) ?? false);
     void diagnosticsRequest.then(diagnostics => {
       if (disposed || root.firstElementChild !== shell) return;
       const serverAllowsUiAnswering = diagnostics.answering?.ui_enabled !== false
@@ -501,10 +504,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         cache: searchCache,
         library,
         scopeCapability: datasetChoices.find((choice) => choice.id === dataset)?.capabilities?.content_scope ?? null,
-        visualAvailable: datasetRegistry.then(registry =>
-          registry?.datasets.some(choice => choice.id === dataset && choice.capabilities?.visual_search === true) ?? false),
-        iconAvailable: datasetRegistry.then(registry =>
-          registry?.datasets.some(choice => choice.id === dataset && choice.capabilities?.icon_search === true) ?? false),
+        visualAvailable: supports("visual_search"),
+        iconAvailable: supports("icon_search"),
         resultActions: (id, label, type) => {
           const actions = element("div", "record-actions");
           actions.append(saveEntry(id, label, type));
@@ -538,11 +539,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       let entryUrl = location.hash;
       disposePage = mountEntryDetailPage(content, {
         api,
-        comparisonAvailable: datasetRegistry.then(registry =>
-          registry?.datasets.some(choice => choice.id === dataset && choice.available
-            && choice.capabilities?.dataset_comparison === true) ?? false),
-        similarAvailable: datasetRegistry.then(registry =>
-          registry?.datasets.some(choice => choice.id === dataset && choice.capabilities?.similar_icons === true) ?? false),
+        comparisonAvailable: supports("dataset_comparison"),
+        similarAvailable: supports("similar_icons"),
         entityId: route.entityId,
         query: route.query,
         navigate: (hash, navOptions) => {
