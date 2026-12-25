@@ -21,7 +21,6 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
   close: (restoreFocus?: boolean) => void;
   dispose: () => void;
 } {
-  const showApiTab = options.showApiTab ?? true;
   const trigger = document.createElement("button");
   trigger.className = "settings-orb";
   trigger.type = "button";
@@ -68,6 +67,7 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
   }
 
   function open(tab: SettingsTab = "general"): void {
+    const showApiTab = options.showApiTab ?? true;
     const targetTab: SettingsTab = showApiTab ? tab : "general";
     if (overlay) { activateTab?.(targetTab); return; }
     restoreTarget = document.activeElement instanceof HTMLElement ? document.activeElement : trigger;

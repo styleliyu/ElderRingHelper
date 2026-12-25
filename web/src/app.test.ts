@@ -213,7 +213,9 @@ describe("application shell", () => {
     const dispose = createApp(root, { api: new ApiClient({ mode: "fixture" }) });
 
     expect(root.querySelector("nav")?.getAttribute("aria-label")).toBe("主导航");
-    expect([...root.querySelectorAll(".site-nav a:not([hidden])")].map((link) => link.textContent)).toEqual(["搜索", "收藏", "问答", "对比"]);
+    expect(root.querySelector('.site-nav [href="#/integrations"]')).toBeNull();
+    await vi.waitFor(() => expect([...root.querySelectorAll(".site-nav a:not([hidden])")].map((link) => link.textContent))
+      .toEqual(["搜索", "收藏", "问答", "对比"]));
     expect(root.querySelector(".random-exploration button")?.textContent).toBe("随机词条");
     expect(root.querySelector(".settings-orb")).not.toBeNull();
     expect(root.querySelectorAll("[data-state]")).toHaveLength(5);
@@ -257,6 +259,38 @@ describe("application shell", () => {
     dispose();
   });
 
+  it.each(["#/search", "#/search?q=moon"])("keeps the original form and requests while resolving disabled Q&A on %s", async hash => {
+    window.history.replaceState(null, "", hash);
+    const api = new ApiClient({ mode: "fixture" });
+    const diagnostics = await api.diagnostics();
+    let confirm!: () => void;
+    const pending = new Promise<typeof diagnostics>(resolve => {
+      confirm = () => resolve({ ...diagnostics, answering: { ...diagnostics.answering, ui_enabled: false } });
+    });
+    const read = vi.spyOn(api, "diagnostics").mockReturnValue(pending);
+    const catalog = vi.spyOn(api, "catalog").mockResolvedValue({ items: [], total: 0, offset: 0, limit: 30, facets: {} });
+    const search = vi.spyOn(api, "search");
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    try {
+      const input = root.querySelector<HTMLInputElement>(".search-query input")!;
+      input.value = "未提交的搜索";
+      expect(root.querySelector('.site-nav [href="#/integrations"]')).toBeNull();
+      root.querySelector<HTMLButtonElement>(".settings-orb")!.click();
+      const dialog = root.querySelector('[role="dialog"]')!;
+      expect(dialog.querySelector("#settings-tab-api")).toBeNull();
+      confirm();
+      await pending;
+      await vi.waitFor(() => expect(catalog).toHaveBeenCalledOnce());
+      expect(root.querySelector(".search-query input")).toBe(input);
+      expect(input.value).toBe("未提交的搜索");
+      expect(root.querySelector('[role="dialog"]')).toBe(dialog);
+      expect(root.querySelector('.site-nav [href="#/integrations"]')).toBeNull();
+      expect(read).toHaveBeenCalledOnce();
+      expect(search).toHaveBeenCalledTimes(hash.includes("?q=") ? 1 : 0);
+    } finally { dispose(); root.remove(); }
+  });
+
   it("hides Q&A nav and API settings when ui_answering is disabled (online mode)", async () => {
     window.history.replaceState(null, "", "#/integrations");
     const api = new ApiClient({ mode: "fixture" });
@@ -265,19 +299,60 @@ describe("application shell", () => {
       ...diagnostics,
       answering: { ...diagnostics.answering, ui_enabled: false },
     });
+    const readSettings = vi.spyOn(api, "answeringSettings");
     const root = document.createElement("div");
     document.body.append(root);
     const dispose = createApp(root, { api });
+    expect(root.querySelector("textarea")).toBeNull();
     await vi.waitFor(() => {
+      expect(window.location.hash).toBe("#/search");
       const labels = [...root.querySelectorAll(".site-nav a:not([hidden])")].map((node) => node.textContent);
       expect(labels).toEqual(["搜索", "收藏", "对比"]);
     });
-    expect(window.location.hash).toBe("#/search");
+    expect(readSettings).not.toHaveBeenCalled();
     root.querySelector<HTMLButtonElement>(".settings-orb")!.click();
     expect(root.querySelector("#settings-tab-api")).toBeNull();
     expect(root.querySelector('[name="sendShortcut"]')).toBeNull();
     dispose();
     window.history.replaceState(null, "", "#/search");
+  });
+
+  it("keeps a direct Q&A link closed if the service cannot confirm access", async () => {
+    window.history.replaceState(null, "", "#/integrations?settings=1");
+    const api = new ApiClient({ mode: "fixture" });
+    const read = vi.spyOn(api, "diagnostics").mockRejectedValue(new Error("offline"));
+    const readSettings = vi.spyOn(api, "answeringSettings");
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    try {
+      await vi.waitFor(() => expect(root.querySelector('.content-panel [data-state=error] a')?.getAttribute("href")).toBe("#/search"));
+      expect(root.querySelector('textarea, [role="dialog"], .site-nav [href="#/integrations"]')).toBeNull();
+      expect(read).toHaveBeenCalledOnce();
+      expect(readSettings).not.toHaveBeenCalled();
+    } finally { dispose(); root.remove(); window.history.replaceState(null, "", "#/search"); }
+  });
+
+  it("rechecks Q&A access before opening a shared settings link for a different dataset", async () => {
+    window.history.replaceState(null, "", "/ui/#/saved");
+    const api = new ApiClient({ mode: "fixture" });
+    const diagnostics = await api.diagnostics();
+    const read = vi.spyOn(api, "diagnostics")
+      .mockResolvedValueOnce({ ...diagnostics, answering: { ...diagnostics.answering, ui_enabled: true } })
+      .mockResolvedValueOnce({ ...diagnostics, answering: { ...diagnostics.answering, ui_enabled: false } });
+    const readSettings = vi.spyOn(api, "answeringSettings");
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    try {
+      await vi.waitFor(() => expect(root.querySelector('.site-nav [href="#/integrations"]')).not.toBeNull());
+      history.pushState(null, "", "/ui/?dataset=convergence#/integrations?settings=1");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(root.querySelector('textarea, [role="dialog"], .site-nav [href="#/integrations"]')).toBeNull();
+      await vi.waitFor(() => expect(location.hash).toBe("#/search"));
+      expect(location.search).toBe("?dataset=convergence");
+      expect(root.querySelector('.site-nav [href="#/integrations"]')).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(readSettings).not.toHaveBeenCalled();
+    } finally { dispose(); root.remove(); window.history.replaceState(null, "", "/ui/#/search"); }
   });
 
   it("switches to English UI via header toggle and displays English entry names first", async () => {

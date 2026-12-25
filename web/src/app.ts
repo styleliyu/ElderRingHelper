@@ -174,7 +174,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     disposeHeaderMenu = null;
   };
   const localHost = isLoopbackHost(location.hostname);
-  let uiAnsweringEnabled = localHost;
+  let uiAnsweringEnabled = false;
   const preferences = new BrowserPreferences();
   const library = new SavedLibrary();
   let compareSelections: ComparisonEntry[] = [];
@@ -203,14 +203,12 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       diagnosticsCache.clear();
       for (const listener of settingsListeners) listener(state);
     },
-    returnToChat: uiAnsweringEnabled
-      ? () => {
-        if (resolveRoute(location.hash).route.kind === "integrations") return;
-        history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/integrations`);
-        render();
-      }
-      : undefined,
-    showApiTab: uiAnsweringEnabled,
+    returnToChat: () => {
+      if (!uiAnsweringEnabled || resolveRoute(location.hash).route.kind === "integrations") return;
+      history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/integrations`);
+      render();
+    },
+    get showApiTab() { return uiAnsweringEnabled; },
     onLocaleChange: switchLocale,
   });
   let settings = makeSettings();
@@ -229,7 +227,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   };
   const replace = (hash: string): void => {
     history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
-    renderedKey = `${getLocale()}|${uiAnsweringEnabled ? "qa" : "noqa"}|${location.search}|${hash}|${history.state?.p10Navigation ?? ""}`;
+    renderedKey = `${getLocale()}|${location.search}|${hash}|${history.state?.p10Navigation ?? ""}`;
     if (hash.startsWith("#/search")) lastSearchHash = hash;
   };
 
@@ -270,18 +268,13 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       lastSearchHash = savedSearch?.hash ?? "#/search"; lastSearchPosition = savedSearch?.position ?? null;
       settings = makeSettings();
     }
-    const key = `${getLocale()}|${uiAnsweringEnabled ? "qa" : "noqa"}|${location.search}|${location.hash}|${history.state?.p10Navigation ?? ""}`;
+    const key = `${getLocale()}|${location.search}|${location.hash}|${history.state?.p10Navigation ?? ""}`;
     if (key === renderedKey) return;
     renderedKey = key;
     settings.close(false);
     disposeRoute();
+    uiAnsweringEnabled = false;
     const resolution = resolveRoute(location.hash);
-    if (!uiAnsweringEnabled && resolution.route.kind === "integrations") {
-      history.replaceState(null, "", `${location.pathname}${location.search}#/search`);
-      renderedKey = "";
-      render();
-      return;
-    }
     applyRouteRedirect(resolution, location, history);
     const route = resolution.route;
     const skipLinkEl = document.querySelector<HTMLAnchorElement>(".skip-link");
@@ -311,7 +304,6 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     nav.append(
       navLink("#/search", t("搜索", "Search"), route.kind === "search"),
       navLink("#/saved", t("收藏", "Saved"), route.kind === "saved"),
-      ...(uiAnsweringEnabled ? [navLink("#/integrations", t("问答", "Q&A"), route.kind === "integrations")] : []),
     );
     const comparison = navLink("#/compare", t("对比", "Compare"), route.kind === "compare");
     let menuCompareLink: HTMLAnchorElement | null = null;
@@ -471,6 +463,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
       render(); root.querySelector<HTMLElement>("#main-content")?.focus();
     });
+    const content = element("section", "content-panel");
+    content.setAttribute("aria-label", t("页面内容", "Page content"));
     const freshDiagnostics = !diagnosticsCache.has(dataset);
     const diagnosticsRequest = cachedRequest(diagnosticsCache, dataset, () => api.diagnostics(lifecycle.signal));
     const supports = (capability: keyof DatasetCapabilities) => datasetRegistry.then(registry =>
@@ -478,25 +472,41 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         && choice.capabilities?.[capability] === true) ?? false);
     void diagnosticsRequest.then(diagnostics => {
       if (disposed || root.firstElementChild !== shell) return;
-      const serverAllowsUiAnswering = diagnostics.answering?.ui_enabled !== false
+      uiAnsweringEnabled = diagnostics.answering?.ui_enabled !== false
         && (localHost || diagnostics.answering?.status !== "disabled");
-      if (serverAllowsUiAnswering !== uiAnsweringEnabled) {
-        uiAnsweringEnabled = serverAllowsUiAnswering;
-        settings.dispose();
-        settingsHost.replaceChildren();
-        settings = makeSettings();
-        renderedKey = "";
-        render();
-        return;
+      if (uiAnsweringEnabled) comparison.before(navLink("#/integrations", t("问答", "Q&A"), route.kind === "integrations"));
+      if (route.kind === "integrations") {
+        if (!uiAnsweringEnabled) {
+          history.replaceState(null, "", `${location.pathname}${location.search}#/search`);
+          render();
+          return;
+        }
+        content.replaceChildren();
+        disposePage = mountIntegrationsPage(content, {
+          api,
+          diagnostics: diagnosticsRequest,
+          preferences,
+          openSettings: () => settings.open("api"),
+          subscribeSettings: (listener) => {
+            settingsListeners.add(listener);
+            return () => { settingsListeners.delete(listener); };
+          },
+        });
+        if (route.query.get("settings") === "1") settings.open("api");
       }
       if (!exploration.isConnected || diagnostics.capabilities.random_entry !== false) return;
       const button = exploration.querySelector("button"); if (button) button.disabled = true;
       const status = exploration.querySelector('[role="status"]'); if (status) status.textContent = t("随机探索暂未启用。", "Random entry is not enabled.");
       if (route.kind === "entry") exploration.hidden = true;
-    }).catch(() => { /* A clicked random button reports connectivity errors. */ });
-
-    const content = element("section", "content-panel");
-    content.setAttribute("aria-label", t("页面内容", "Page content"));
+    }, () => {
+      if (disposed || root.firstElementChild !== shell || route.kind !== "integrations") return;
+      content.replaceChildren(createStatePanel({
+        kind: "error",
+        title: t("暂时无法确认问答是否可用", "Could not check Q&A availability"),
+        message: t("请检查服务连接后重试。", "Check your connection and try again."),
+        action: { label: t("返回搜索", "Back to search"), href: "#/search" },
+      }));
+    });
     if (route.kind === "search") {
       lastSearchHash = location.hash;
       const resultsRoot = element("div");
@@ -648,17 +658,12 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
           replace(compareSlotsHash(nextSlots));
         },
       });
-    } else if (route.kind === "integrations" && uiAnsweringEnabled) {
-      disposePage = mountIntegrationsPage(content, {
-        api,
-        diagnostics: diagnosticsRequest,
-        preferences,
-        openSettings: () => settings.open("api"),
-        subscribeSettings: (listener) => {
-          settingsListeners.add(listener);
-          return () => { settingsListeners.delete(listener); };
-        },
-      });
+    } else if (route.kind === "integrations") {
+      content.append(createStatePanel({
+        kind: "loading",
+        title: t("正在检查问答服务", "Checking Q&A service"),
+        message: t("正在确认当前资料库是否支持问答。", "Checking Q&A availability for this dataset."),
+      }));
     } else {
       content.append(createStatePanel(placeholderState(route)));
     }
@@ -682,7 +687,6 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
 
     shell.append(header, main, footer);
     root.append(shell);
-    if (uiAnsweringEnabled && route.kind === "integrations" && route.query.get("settings") === "1") settings.open("api");
 
     void cachedRequest(healthCache, dataset, () => api.health(lifecycle.signal)).then(
       (health) => {
