@@ -3,6 +3,7 @@
   "description": "Package-level dependency boundaries for src/elden_rag/. Domain must remain I/O-free with zero cross-layer imports. Existing reverse/cross-layer imports are explicitly registered below with their rationale and removal conditions; new unregistered cross-layer imports fail CI.",
   "layers": [
     "domain",
+    "config",
     "ingest",
     "storage",
     "retrieval",
@@ -13,13 +14,14 @@
   ],
   "allowed_dependencies": {
     "domain": [],
+    "config": ["domain"],
     "ingest": ["domain"],
-    "storage": ["domain"],
-    "retrieval": ["domain"],
-    "application": ["domain", "storage", "retrieval"],
-    "answering": ["domain", "storage", "retrieval", "application"],
-    "evaluation": ["domain", "ingest", "storage", "retrieval", "application", "answering"],
-    "interfaces": ["domain", "storage", "retrieval", "application", "answering", "evaluation"]
+    "storage": ["domain", "config"],
+    "retrieval": ["domain", "config"],
+    "application": ["domain", "config", "storage", "retrieval"],
+    "answering": ["domain", "config", "storage", "retrieval", "application"],
+    "evaluation": ["domain", "config", "ingest", "storage", "retrieval", "application", "answering"],
+    "interfaces": ["domain", "config", "storage", "retrieval", "application", "answering", "evaluation"]
   },
   "registered_legacy_exceptions": {
     "application->answering": {
@@ -33,7 +35,6 @@
       "rationale": "Lexical retrievers read from ReadOnlyRepository and shared overlay metadata.",
       "removal_condition": "Define small read-only repository Protocols in domain/ or retrieval/ and inject implementations from application/.",
       "edges": [
-        "retrieval/bm25.py -> elden_rag.storage.fts_builder",
         "retrieval/bm25.py -> elden_rag.storage.repository",
         "retrieval/exact.py -> elden_rag.storage.repository",
         "retrieval/fuzzy.py -> elden_rag.storage.overlay",

@@ -9,7 +9,7 @@ from typing import Any
 from elden_rag.retrieval.base import Candidate, SearchRequest, coerce_request, content_scope_allows
 from elden_rag.retrieval.ranking import RankingConfig, load_ranking_config
 from elden_rag.retrieval.tokenization import lexicon_from_aliases
-from elden_rag.storage.fts_builder import LexicalConfig, load_lexical_config
+from elden_rag.config.lexical import LexicalConfig, load_lexical_config
 from elden_rag.storage.repository import ReadOnlyRepository
 
 

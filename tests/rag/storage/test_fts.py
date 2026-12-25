@@ -1,9 +1,26 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
+
+import pytest
 
 from elden_rag.retrieval.tokenization import CANDIDATES, get_candidate
-from elden_rag.storage.fts_builder import build_fts_index, load_lexical_config
+from elden_rag.storage.fts_builder import FTSConfigError, build_fts_index, load_lexical_config
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("schema_version = 1", "schema_version = true"),
+    ("schema_version = 1", "schema_version = 1.0"),
+    ("[fts5]", "fts5 = 'bad section'"),
+])
+def test_invalid_lexical_shapes_use_the_config_error(tmp_path: Path, old: str, new: str) -> None:
+    path = tmp_path / "lexical.toml"
+    text = Path("config/rag/lexical.toml").read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    with pytest.raises(FTSConfigError):
+        load_lexical_config(path)
 
 
 def test_lexical_config_declares_exactly_three_candidates_and_one_selection() -> None:
