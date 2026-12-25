@@ -1,0 +1,213 @@
+"""Offline, single-worker ASGI rehearsal in a fresh network-disabled cgroup v2 container.
+
+Run from the image workdir with python -m scripts.verify_visual_capacity.
+No server address, Docker API, package installation or production switch is used.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from importlib.metadata import version
+import json
+import multiprocessing
+import os
+from pathlib import Path
+import platform
+import socket
+import sys
+from time import perf_counter, sleep
+from typing import Any
+
+from scripts.visual_capacity_inputs import RELEASE, application, bind, digest, registry, sample_rgb, source_digest
+from scripts.visual_capacity_metrics import counters, delta, isolated, measures
+from scripts.visual_capacity_probes import execute, mounted, requests_for
+
+
+CGROUP = Path("/sys/fs/cgroup")
+PLAN = (("baseline", "off"), ("candidate", "upload"), ("no-upload", "similar"),
+        ("text-only", "text"), ("rollback", "off"), ("restart", "upload"))
+
+
+def arguments(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--rounds", type=int, default=24)
+    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--idle", type=int, default=15)
+    parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--memory-mib", type=int, default=1200)
+    args = parser.parse_args(argv)
+    if not args.run.isascii() or not args.run.replace("-", "").isalnum():
+        parser.error("use an ASCII alphanumeric run ID with optional hyphens")
+    if min(args.rounds, args.concurrency, args.memory_mib) < 1 or args.idle < 0 or args.timeout <= args.idle:
+        parser.error("require positive sizes and a worker timeout longer than the idle interval")
+    return args
+
+
+def validate_calls(rows: list[dict], known: dict[str, str]) -> None:
+    for row in rows:
+        if not row["ok"]:
+            raise ValueError(f"unexpected response for {row['key']}")
+        signature = row["signature"]
+        if signature is not None and known.setdefault(row["key"], signature) != signature:
+            raise ValueError(f"unstable result for {row['key']}")
+
+
+def _stage(client: Any, spec: dict, mode: str, sample: str, *, gate: bool, rounds: int, workers: int) -> list[dict]:
+    probes = requests_for(mode, sample, gate=gate)
+    jobs = [(name, key, probe) for key, probe in probes.items() for name in spec]
+
+    def run(job: tuple) -> dict:
+        name, key, probe = job
+        return execute(client, name, spec[name], key, probe)
+
+    if workers == 1:
+        return [run(job) for _ in range(rounds) for job in jobs]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return [row for _ in range(rounds) for row in pool.map(run, jobs)]
+
+
+def _append(path: Path, data: dict) -> None:
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(data, sort_keys=True) + "\n")
+
+
+def _checkpoint(log: Path, phase: str, start: float, before: dict, rows: list[dict] | None = None) -> None:
+    elapsed = round((perf_counter() - start) * 1000, 3)
+    now = counters(CGROUP)
+    event = dict(phase=phase, elapsed_ms=elapsed, cgroup=now)
+    if rows:
+        groups = defaultdict(list)
+        for row in rows:
+            groups[row["key"]].append(row)
+        event.update(measures(rows), results={key: measures(group) for key, group in groups.items()})
+    try:
+        event["delta"] = delta(before, now)
+    finally:
+        _append(log, event)
+
+
+def exercise(client: Any, spec: dict, mode: str, sample: str, args: argparse.Namespace,
+             log: Path, known: dict[str, str]) -> None:
+    rows = mounted(client, set(spec), mode)
+    for phase, count, workers in (
+        ("first", 1, 1), ("warm", args.rounds, 1),
+        ("concurrent", args.rounds, args.concurrency), ("wake", 1, 1),
+    ):
+        if phase == "wake":
+            before = counters(CGROUP)
+            start = perf_counter()
+            sleep(args.idle)
+            _checkpoint(log, "idle", start, before)
+        before = counters(CGROUP)
+        start = perf_counter()
+        results = _stage(client, spec, mode, sample, gate=phase == "first", rounds=count, workers=workers)
+        _checkpoint(log, phase, start, before, results)
+        validate_calls(results, known)
+        if phase == "first" and mode != "off":
+            from scripts.smoke_catalog_release import verify_visual_api
+
+            def api(path: str, payload: dict) -> dict:
+                response = client.post(path, json=payload, follow_redirects=False)
+                if response.status_code != 200:
+                    raise ValueError("visual smoke failed")
+                return response.json()
+
+            for row in rows:
+                verify_visual_api(api, row, spec[row["id"]]["detail"][0], mode)
+
+
+def _run(args: argparse.Namespace, out: Path, name: str, mode: str, known: dict[str, str]) -> None:
+    start = perf_counter()
+    before = counters(CGROUP)
+    log = out / (name + ".jsonl")
+    _append(log, dict(phase="before", mode=mode, cgroup=before))
+    from elden_rag.evaluation.catalog_release import expectations
+    from fastapi.testclient import TestClient
+
+    spec = expectations(RELEASE)
+    spec.pop("baseline", None)
+    bind(args.bundle, mode, spec)
+    sample = sample_rgb(args.bundle)
+    with TestClient(application(args.bundle, out)) as client:
+        _checkpoint(log, "startup", start, before)
+        exercise(client, spec, mode, sample, args, log, known)
+    _checkpoint(log, "lifetime", start, before)
+    _append(log, {"phase": "complete", "signatures": known})
+
+
+def _start(args: argparse.Namespace, out: Path, name: str, mode: str, known: dict[str, str]) -> None:
+    ctx = multiprocessing.get_context("spawn")
+    worker = ctx.Process(target=_run, args=(args, out, name, mode, known))
+    before = counters(CGROUP)
+    start = perf_counter()
+    worker.start()
+    try:
+        while worker.is_alive():
+            remaining = args.timeout - (perf_counter() - start)
+            if remaining <= 0:
+                raise TimeoutError(f"{name} exceeded its timeout")
+            worker.join(min(1, remaining))
+            if worker.is_alive():
+                _checkpoint(out / "samples.jsonl", name, start, before)
+    finally:
+        if worker.is_alive():
+            worker.kill()
+            worker.join()
+        code = worker.exitcode
+        worker.close()
+        _checkpoint(out / "workers.jsonl", name, start, before)
+    if code != 0:
+        raise RuntimeError(f"{name} worker failed ({code})")
+    report = out / (name + ".jsonl")
+    last = json.loads(report.read_text(encoding="utf-8").splitlines()[-1])
+    if last["phase"] != "complete":
+        raise ValueError("incomplete worker report")
+    known.update(last["signatures"])
+
+
+def main() -> None:
+    args = arguments()
+    if sys.platform != "linux":
+        raise SystemExit("requires an isolated Linux cgroup v2 container")
+    isolated(CGROUP, interfaces={name for _, name in socket.if_nameindex()}, pid=os.getpid(),
+             memory_mib=args.memory_mib)
+    for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ[name] = "1"
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    args.bundle = args.bundle.resolve(strict=True)
+    root = Path.cwd() / "artifacts/rag"
+    out = root / "capacity" / args.run
+    if out.resolve() != out or out.is_relative_to(args.bundle) or args.bundle.is_relative_to(out):
+        raise ValueError("use a separate, fresh report mount")
+    out.mkdir(exist_ok=False, parents=True)
+    from elden_rag.evaluation.catalog_release import expectations
+
+    registered = registry(args.bundle, out)
+    files = ["release/registry.json", "bge/runtime-manifest.json", "sample.rgb"]
+    for key in expectations(RELEASE).keys() - {"baseline"}:
+        files.extend([f"m1/{key}/visual-manifest.json", f"m2/{key}/icon-manifest.json"])
+    inputs = {item: digest(args.bundle / item) for item in sorted(files)}
+    code_digest, registry_digest = source_digest(Path.cwd()), digest(registered)
+    _append(out / "workers.jsonl", {
+        "phase": "inputs", "sha256": inputs, "registry_sha256": registry_digest,
+        "source_sha256": code_digest,
+        "packages": {name: version(name) for name in ("fastapi", "onnxruntime", "numpy", "tokenizers")},
+        "expected": expectations(RELEASE), "runtime": sys.version, "machine": platform.machine(),
+        "kernel": platform.release(), "threads": 1, "cpus": 2, "swap_mib": 848,
+        "options": {k: v for k, v in vars(args).items() if k != "bundle"},
+    })
+    known = {}
+    for name, mode in PLAN:
+        _start(args, out, name, mode, known)
+    if (digest(registered) != registry_digest or source_digest(Path.cwd()) != code_digest
+            or any(digest(args.bundle / item) != value for item, value in inputs.items())):
+        raise ValueError("inputs changed during rehearsal")
+    _append(out / "workers.jsonl", {"phase": "complete", "status": "checked"})
+    print("ASGI rehearsal complete. Review latency, swap and cgroup events before making capacity decisions.")
+
+
+if __name__ == "__main__":
+    main()

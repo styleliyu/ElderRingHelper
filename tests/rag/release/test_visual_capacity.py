@@ -1,0 +1,266 @@
+"""Synthetic controls for the isolated ASGI/cgroup rehearsal. No live target."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import Request
+
+with pytest.MonkeyPatch.context() as imports:
+    imports.syspath_prepend(str(Path(__file__).resolve().parents[3]))
+    from scripts import verify_visual_capacity as verify
+    from scripts.visual_capacity_inputs import bind, registry, sample_rgb
+    from scripts.visual_capacity_metrics import counters, delta, isolated, measures
+    from scripts.visual_capacity_probes import SOURCE, execute, requests_for, selected
+
+
+@pytest.fixture
+def group(tmp_path):
+    values = {
+        "memory.current": "3072", "memory.peak": "8192", "memory.swap.current": "512",
+        "memory.events": "max 6\noom 0\noom_kill 0\n",
+        "memory.stat": "anon 2048\nfile 1024\npgmajfault 3\n",
+        "cpu.stat": "usage_usec 1901\nnr_throttled 2\n",
+        "memory.max": str(1200 << 20), "memory.swap.max": str(848 << 20), "cpu.max": "200000 100000",
+    }
+    for name, value in values.items():
+        (tmp_path / name).write_text(value, encoding="ascii")
+    return tmp_path
+
+
+def test_samples_distinguish_bytes_counters_and_oom(group):
+    isolated(group, interfaces={"lo"}, pid=1)
+    before = counters(group)
+    (group / "memory.events").write_text("max 13\noom 0\noom_kill 0\n", encoding="ascii")
+    (group / "memory.current").write_text("1024", encoding="ascii")
+    after = counters(group)
+    assert before["anon"] == 2048 and before["pgmajfault"] == 3
+    assert after["current"] == 1024 and after["swap"] == 512
+    assert delta(before, after)["max"] == 7
+    assert "peak" not in delta(before, after)
+    for field in ("oom", "oom_kill"):
+        with pytest.raises(ValueError, match="oom"):
+            delta(before, {**after, field: 1})
+    with pytest.raises(ValueError, match="counter"):
+        delta(before, {**after, "pgmajfault": 1})
+
+
+@pytest.mark.parametrize("name,value", [
+    ("memory.max", "max"), ("memory.swap.max", "0"), ("cpu.max", "100 100"),
+])
+def test_refuse_unmatched_cgroup_limits(group, name, value):
+    (group / name).write_text(value, encoding="ascii")
+    with pytest.raises(ValueError):
+        isolated(group, interfaces={"lo"}, pid=1)
+
+
+def test_refuse_host_network_or_existing_container(group):
+    with pytest.raises(ValueError):
+        isolated(group, interfaces={"lo", "eth0"}, pid=1)
+    with pytest.raises(ValueError):
+        isolated(group, interfaces={"lo"}, pid=19)
+    (group / "memory.events").write_text("max 1\noom 1\noom_kill 1", encoding="ascii")
+    with pytest.raises(ValueError):
+        isolated(group, interfaces={"lo"}, pid=1)
+
+
+def test_missing_kernel_measurements_are_not_treated_as_zero(group):
+    (group / "memory.stat").write_text("anon 1024\nfile 1024\n", encoding="ascii")
+    with pytest.raises(ValueError, match="pgmajfault"):
+        counters(group)
+
+
+def test_measures_report_failed_and_successful_calls_separately():
+    stats = measures([{"ok": i != 21, "ms": i, "bytes": i * 2} for i in range(1, 22)])
+    assert stats == {"requests": 21, "errors": 1, "p50_ms": 10, "p95_ms": 19, "bytes": 462}
+    assert measures([{"ok": False, "ms": 1, "bytes": 0}])["p95_ms"] is None
+
+
+@pytest.mark.parametrize("mode, enabled", [
+    ("off", set()), ("text", {"text"}), ("similar", {"text", "similar"}),
+    ("upload", {"text", "similar", "upload"}),
+])
+def test_rollback_only_exercises_disabled_endpoints_during_gate(mode, enabled):
+    assert set(selected(mode)) == enabled
+    regular = requests_for(mode, "sample")
+    assert set(regular) == {"catalog", "detail", "search"} | enabled
+    for key, request in requests_for(mode, "sample", gate=True).items():
+        assert request.status == (200 if key in regular else 503)
+
+
+def test_search_validation_fails_on_cross_build_degradation_or_redirect():
+    spec = {"rag": ["current", "sha"], "detail": ["detail", "sha"], "total": 7}
+    query = requests_for("off", "sample")["search"]
+    body = {"build_id": "current", "status": "ok", "total": 1, "groups": [{"results": [{"entity_id": "a"}]}]}
+    def call(status=200, **changes):
+        def request(method, path, **options):
+            assert path == "/datasets/test/v1/search" and options.get("follow_redirects") is False
+            return SimpleNamespace(status_code=status, json=lambda: body | changes, content=b"test")
+        return execute(SimpleNamespace(request=request), "test", spec, "search", query)
+    assert call()["ok"]
+    assert not call(build_id="foreign")["ok"]
+    assert not call(degraded_reason="absent")["ok"]
+    assert not call(status=302)["ok"]
+    assert not call(dataset_id="foreign")["ok"]
+    assert call()["signature"] != call(groups=[{"results": [{"entity_id": "b"}]}])["signature"]
+
+
+def test_cli_refuses_remote_target_and_invalid_rounds(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for override in (["--url", "https://invalid.example/"], ["--rounds", "0"], ["--concurrency", "0"]):
+        with pytest.raises(SystemExit):
+            verify.arguments(["--bundle", "input", "--run", "sample", *override])
+    with pytest.raises(SystemExit):
+        verify.arguments(["--bundle", "input", "--run", "../old"])
+
+
+def test_rehearsal_binds_a_fresh_registry_without_touching_source(tmp_path, monkeypatch):
+    from elden_rag.evaluation import catalog_release
+
+    bundle = tmp_path / "private"
+    out = tmp_path / "scratch"
+    out.mkdir()
+    spec = catalog_release.expectations("player-v4")
+    for name in ("bge", "data", "images", "m1", "m2", "encoder"):
+        (bundle / name).mkdir(parents=True)
+    (bundle / "bge/runtime-manifest.json").write_text("{}")
+    for ds in ("eldenring", "convergence", "the-hollow-throne"):
+        base = bundle / "release" / ds
+        hybrid = base / "rag" / spec[ds]["rag"][0] / "hybrid"
+        hybrid.mkdir(parents=True)
+        (hybrid / "vector-manifest.json").write_text("{}")
+        (base / "detail").mkdir()
+        (bundle / "images" / ds).mkdir()
+        (bundle / "images" / (ds + ".json")).write_text("{}")
+    entries = [{"id": name, "feedback_root": "unused", "rag_root": "unused"}
+               for name in ("convergence", "the-hollow-throne")]
+    original = bundle / "release/registry.json"
+    payload = json.dumps({"schema_version": 2, "datasets": entries}).encode()
+    original.write_bytes(payload)
+    checked = []
+    monkeypatch.setattr(catalog_release, "check_registry", lambda path, *, catalog_version: checked.append(path))
+    copy = registry(bundle, out)
+    assert checked == [copy]
+    assert original.read_bytes() == payload
+    for row in json.loads(copy.read_bytes())["datasets"]:
+        assert Path(row["feedback_root"]).is_relative_to(out)
+        assert Path(row["vector_manifest_path"]).is_relative_to(bundle)
+        assert Path(row["rag_root"]).is_relative_to(bundle)
+    with pytest.raises(FileExistsError):
+        registry(bundle, out)
+    monkeypatch.setattr(os, "environ", {"ELDEN_RAG_ICON_ROOT": "external"})
+    for mode, count in (("upload", 7), ("similar", 6), ("text", 5), ("off", 3)):
+        bind(bundle, mode, spec)
+        assert len(os.environ) == count and all(Path(v).is_relative_to(bundle) for v in os.environ.values())
+    raw = bundle / "sample.rgb"
+    raw.write_bytes(b"bad")
+    with pytest.raises(ValueError):
+        sample_rgb(bundle)
+    raw.write_bytes(b"a" * (224 * 224 * 3))
+    assert len(sample_rgb(bundle)) == 200704
+
+
+def test_oom_preserves_the_last_sample_and_no_complete_record(tmp_path, group, monkeypatch):
+    monkeypatch.setattr(verify, "CGROUP", group)
+    log = tmp_path / "failed.jsonl"
+    before = counters(group)
+    (group / "memory.events").write_text("max 8\noom 1\noom_kill 1\n", encoding="ascii")
+    with pytest.raises(ValueError, match="oom"):
+        verify._checkpoint(log, "first", 0, before)
+    event = json.loads(log.read_text(encoding="utf-8"))
+    assert event["phase"] == "first" and event["cgroup"]["oom_kill"] == 1
+
+
+def test_timed_out_worker_is_stopped_and_never_counts_as_complete(group, monkeypatch):
+    monkeypatch.setattr(verify, "CGROUP", group)
+    activity = []
+    worker = SimpleNamespace(
+        start=lambda: activity.append("start"), is_alive=lambda: True,
+        kill=lambda: activity.append("kill"), join=lambda: activity.append("join"),
+        close=lambda: activity.append("close"), exitcode=-9,
+    )
+    monkeypatch.setattr(verify.multiprocessing, "get_context",
+                        lambda method: SimpleNamespace(Process=lambda **kwargs: worker))
+    with pytest.raises(TimeoutError):
+        verify._start(SimpleNamespace(timeout=0), group, "start", "off", {})
+    assert activity == ["start", "kill", "join", "close"]
+    assert json.loads((group / "workers.jsonl").read_text(encoding="utf-8"))["phase"] == "start"
+
+
+def test_event_stream_detects_missing_or_changed_signatures():
+    rows = [{"key": "eldenring/catalog", "ok": True, "signature": "a"}]
+    known = {}
+    verify.validate_calls(rows, known)
+    assert known == {"eldenring/catalog": "a"}
+    with pytest.raises(ValueError):
+        verify.validate_calls([{**rows[0], "signature": "b"}], known)
+    with pytest.raises(ValueError):
+        verify.validate_calls([{**rows[0], "ok": False}], known)
+
+
+def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
+    monkeypatch.setattr(verify, "CGROUP", group)
+    sample = "positive-synthetic-rgb"
+    spec = {
+        ds: {"detail": ["d-" + ds, ""], "rag": ["s-" + ds, ""], "total": 4}
+        for ds in ("eldenring", "convergence", "the-hollow-throne")
+    }
+    names = {"text": "visual_search", "similar": "similar_icons", "upload": "icon_search"}
+
+    def setup(mode):
+        from fastapi.responses import JSONResponse
+        app = FastAPI()
+        mounted = {
+            ds: {"id": ds, "available": True, "api_prefix": "" if ds == "eldenring" else "/datasets/" + ds,
+                 "capabilities": {"catalog": True, "detail": True, "hybrid": True,
+                                  **{names[k]: True for k in selected(mode)}}}
+            for ds in spec
+        }
+
+        @app.get("/v1/datasets")
+        def datasets():
+            return {"datasets": list(mounted.values())}
+
+        async def handle(path: str, request: Request):
+            prefix, endpoint = path.split("v1/")
+            ds = prefix.split("/")[1] if prefix else "eldenring"
+            if endpoint == "search":
+                return {"build_id": "s-" + ds, "status": "ok", "groups": [{"results": [{"entity_id": "x"}]}],
+                        "total": 1}
+            meta = {"dataset_id": ds, "build_id": "d-" + ds}
+            if endpoint == "catalog":
+                return {**meta, "total": 4}
+            if endpoint.endswith("/detail"):
+                return {**meta, "entry": {"entity_id": SOURCE}}
+            query = await request.json()
+            kind = "text" if endpoint == "visual-search" else "upload" if "rgb" in query else "similar"
+            if kind not in selected(mode):
+                return JSONResponse({"detail": "disabled"}, status_code=503)
+            eid = "neighbor" if kind == "similar" else SOURCE
+            cards = [{"entries": [{"id": eid, "type": "weapon"}], "thumbnail": eid}]
+            return {**meta, "cards": cards if query.get("rgb", sample) == sample else []}
+
+        app.add_api_route("/{path:path}", handle, methods=["GET", "POST"])
+        return app
+
+    options = SimpleNamespace(rounds=1, concurrency=2, idle=0)
+    known = {}
+    assert [mode for _, mode in verify.PLAN] == ["off", "upload", "similar", "text", "off", "upload"]
+    for stage, mode in verify.PLAN:
+        log = group / (stage + ".jsonl")
+        with TestClient(setup(mode)) as client:
+            verify.exercise(client, spec, mode, sample, options, log, known)
+        stages = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        loads = [event for event in stages if "requests" in event]
+        assert [event["phase"] for event in loads] == ["first", "warm", "concurrent", "wake"]
+        assert loads[0]["requests"] == 18 and loads[-1]["requests"] == (3 + len(selected(mode))) * 3
+        assert all(event["errors"] == 0 for event in loads)
+        assert sample not in log.read_text(encoding="utf-8")
+    assert len(known) == 18
