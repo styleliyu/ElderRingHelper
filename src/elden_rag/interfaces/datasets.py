@@ -5,6 +5,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -15,6 +16,7 @@ from fastapi import FastAPI
 from elden_rag.application.search_service import SearchService
 from elden_rag.config import load_config
 from elden_rag.domain.dataset import Publication
+from elden_rag.interfaces.comparison_routes import install_comparisons
 from elden_rag.retrieval.embedding import EmbeddingError
 from elden_rag.storage.overlay import OverlayBaselineError, OverlayMountContext
 from elden_rag.storage.repository import RepositoryVersionError
@@ -273,6 +275,8 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
                     "api_prefix": prefix, "available": True, "capabilities": _dataset_capabilities(child),
                     **metadata,
                 })
+            install_comparisons(app, choices, os.environ.get("ELDEN_RAG_COMPARISON_ROOT"),
+                                os.environ.get("ELDEN_RAG_COMPARISON_SHA256"))
             mounted.pop_all()
 
     @app.get("/v1/datasets")

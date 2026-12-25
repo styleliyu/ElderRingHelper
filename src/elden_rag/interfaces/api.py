@@ -77,6 +77,7 @@ from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
 from elden_rag.storage.entry_images import EntryImageStore
 from .catalog_routes import equipment_hint, install_catalog_routes
+from .comparison_routes import install_comparison_route
 from .feedback import create_feedback_router
 
 from .answer_sessions import (
@@ -702,6 +703,8 @@ def create_app(
                     await resources.enter_async_context(app.state.mcp_server.session_manager.run())
                 yield
         finally:
+            if app.state.comparison_store is not None:
+                app.state.comparison_store.close()
             if catalog_service is not None:
                 catalog_service.close()
             app.state.answer_sessions.clear()
@@ -1081,6 +1084,7 @@ def create_app(
     }
 
     install_catalog_routes(app)
+    install_comparison_route(app)
 
     @app.post("/v1/search", response_model=SearchResponse, responses=error_responses)
     def search(body: SearchBody) -> SearchResponse:

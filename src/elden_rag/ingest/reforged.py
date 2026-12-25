@@ -4,15 +4,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
-import json
 import math
 from pathlib import Path
-from typing import Annotated, Literal, TypeVar
+from typing import Annotated, Literal
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, model_validator
 
 from elden_rag.domain.dataset import Digest, Evidence, Key, Publication, Release, ReleaseSpec, Slot
 from elden_rag.domain.p0 import EntityType, StrictModel
+from elden_rag.ingest.review_input import parse_review, placeholder
 
 
 DATASET_ID = "reforged"
@@ -21,7 +21,6 @@ EntityId = Annotated[str, Field(pattern=r"^er:[a-z_]+:[a-zA-Z0-9._:-]{1,128}$")]
 Language = Literal["zh-CN", "en"]
 Use = Literal["local", "display", "redistribute"]
 Category = Literal["coverage", "metadata", "text", "translation", "parameter", "mapping", "route", "icon"]
-_PLACEHOLDERS = {"unknown", "pending", "none", "n/a", "todo", "未知", "待定", "未核验"}
 
 
 class Source(StrictModel):
@@ -38,7 +37,7 @@ class Source(StrictModel):
     @model_validator(mode="after")
     def require_review(self) -> Source:
         if (not self.reviewed or "local" not in self.uses or len(set(self.uses)) != len(self.uses)
-                or any(v.casefold() in _PLACEHOLDERS for v in (self.license, self.grant, self.revision))):
+                or any(placeholder(v) for v in (self.license, self.grant, self.revision))):
             raise ValueError("source requires a verified revision and permission")
         return self
 
@@ -168,31 +167,9 @@ class Transfer:
     digest: str
 
 
-def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("duplicate JSON key")
-    return fields
-
-
-T = TypeVar("T", bound=StrictModel)
-
-
-def _parse(raw: bytes, model: type[T], location: str) -> T:
-    try:
-        json.loads(raw, object_pairs_hook=_unique)
-        return model.model_validate_json(raw, strict=True)
-    except ValidationError as exc:
-        problems = ", ".join(f"{'.'.join(map(str, item['loc']))} ({item['type']})"
-                             for item in exc.errors(include_input=False, include_context=False)[:10])
-        raise ValueError(f"{location}: {problems}") from None
-    except (UnicodeError, json.JSONDecodeError):
-        raise ValueError(f"{location}: invalid JSON") from None
-
-
 def load_transfer(folder: Path, *, base: Publication) -> Transfer:
     raw = (folder / "manifest.json").read_bytes()
-    manifest = _parse(raw, Manifest, "manifest")
+    manifest = parse_review(raw, Manifest, "manifest")
     manifest.bind(base)
     contents = (folder / "records.jsonl").read_bytes()
     if sha256(contents).hexdigest() != manifest.records_sha256:
@@ -200,7 +177,7 @@ def load_transfer(folder: Path, *, base: Publication) -> Transfer:
     rows = []
     seen = set()
     for line, data in enumerate(contents.splitlines(), 1):
-        row = _parse(data, Record, f"records:{line}")
+        row = parse_review(data, Record, f"records:{line}")
         key = row.side, row.entity_id
         if key in seen:
             raise ValueError(f"records:{line}: duplicate entity")

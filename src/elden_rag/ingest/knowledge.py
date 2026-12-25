@@ -91,6 +91,17 @@ class Writer:
                             ((self.key, r["entity_id"], r["alias_type"], "und", r["alias"], r["normalized_alias"])
                              for r in source.execute("SELECT * FROM aliases")))
 
+    def comparison_endpoint(self, entity: str, *, removed: bool = False) -> None:
+        """Reserve an address only. The active catalogue supplies all player-visible labels."""
+        if not isinstance(self.pub, Publication):
+            raise ValueError("comparison endpoints require a bound publication")
+        kind = "tombstone" if removed else "reference"
+        proof = self.evidence([{"detail_sha256": self.pub.detail_sha256, "entity": entity, "kind": kind}])
+        self.db.execute(
+            """INSERT INTO entities(release,id,kind,subtype,primary_flag,verification,proof)
+               VALUES(?,?,?,?,?,?,?)""", (self.key, entity, kind, kind, 0, "address_only", proof),
+        )
+
     def comparison(self, row: sqlite3.Row, peer: Release) -> None:
         section = json.loads(row["section_json"])
         data = section["data"]

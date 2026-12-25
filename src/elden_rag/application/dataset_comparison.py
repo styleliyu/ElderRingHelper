@@ -63,7 +63,7 @@ class ComparisonService:
             if (link.target.owner, link.proof) not in visible or not exists(link.original):
                 continue
             target = link.target if link.status == "matched" else None
-            if target is not None and not exists(target):
+            if exists(link.target) != (target is not None):
                 continue
             fields = tuple(
                 DisplayField(f.slot, f.comparison, f.original_state, f.target_state, f.original_value, f.target_value)
