@@ -58,13 +58,6 @@
         "storage/sqlite_builder.py -> elden_rag.ingest.entity_linking",
         "storage/sqlite_builder.py -> elden_rag.ingest.relation_candidates"
       ]
-    },
-    "storage->retrieval": {
-      "rationale": "Serving reads reuse the evidence ranking helpers.",
-      "removal_condition": "Move pure ranking logic into domain/.",
-      "edges": [
-        "storage/serving_reads.py -> elden_rag.retrieval.evidence_hydrator"
-      ]
     }
   }
 }

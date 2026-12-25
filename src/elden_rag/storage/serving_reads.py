@@ -17,6 +17,7 @@ from urllib.parse import quote
 import zlib
 from collections.abc import Iterable, Mapping, Sequence
 
+from elden_rag.domain.evidence_priority import EvidencePriority
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate
 from elden_rag.storage.equipment_filtering import COLUMNS as _COLUMNS, read_equipment
 
@@ -25,7 +26,7 @@ _FIELDS = tuple(FIELD_LABELS)
 _RULES = hashlib.sha256((''.join(path.read_text(encoding='utf-8') for path in (
     Path(__file__),Path(__file__).with_name('repository.py'),Path(__file__).with_name('detail_repository.py'),
     Path(__file__).with_name('equipment_filtering.py'),
-    Path(__file__).parents[1]/'retrieval'/'evidence_hydrator.py',
+    Path(__file__).parents[1]/'domain'/'evidence_priority.py',
     Path(__file__).parents[1]/'domain'/'tokenization.py'))
     + json.dumps(_FIELDS)).encode('utf-8')).hexdigest()
 # The 2026-10-28 projection contains the same v1 payloads and selection
@@ -718,7 +719,6 @@ class ServingReads:
         retain the existing 10,000 linked chunks per entity, before type or
         ownership restrictions. No entity/candidate budget is reduced here.
         """
-        from elden_rag.retrieval.evidence_hydrator import EvidenceHydrator
         ids = tuple(entities)
         options: dict[str, dict[str, Any]] = {eid:{} for eid in ids}
         requested = tuple(dict.fromkeys(key for values in supplied.values() for key in values))
@@ -834,9 +834,11 @@ class ServingReads:
             valid = {key:value for key,value in options[eid].items()
                      if eid in owners[value['chunk_id']] and value['content_type'] in content_types
                      and (not source_required or value['sourced']) and (not public_only or value['public'])}
-            def rank(key):
+            priority = EvidencePriority.for_entity(entity)
+
+            def rank(key: str) -> tuple[int, int, int, str]:
                 value = valid[key]
-                return (EvidenceHydrator._entity_evidence_priority({'evidence_type':'chunk','title':value['title']},entity),
+                return (priority.chunk(value['title']),
                         -relevance[value['chunk_id']], order.get(key,len(order)),key)
             selected[eid] = tuple(heapq.nsmallest(limit,valid,key=rank))
         rows = self.chunk_evidence((key for values in selected.values() for key in values),public_only=public_only)

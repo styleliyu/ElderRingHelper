@@ -16,8 +16,8 @@ from types import MappingProxyType
 from threading import Lock
 import time
 from typing import Any, Literal
-import unicodedata
 
+from elden_rag.domain.evidence_priority import EvidencePriority
 from elden_rag.retrieval.base import StructuredFilters, allowed_stat_contexts, content_scope_allows, numeric_bounds_allow
 from elden_rag.retrieval.fusion import FusedCandidate
 from elden_rag.retrieval.tokenization import LexicalCandidate, normalize_text
@@ -656,6 +656,8 @@ class EvidenceHydrator:
             supplied_order = {value: index for index, value in enumerate(candidate.evidence_ids)}
             query_terms = _EVIDENCE_TOKENIZER.query_terms(str(getattr(plan, "normalized_query", "")))
 
+            priority = EvidencePriority.for_entity(entity)
+
             def relevance(evidence_id: str) -> int:
                 raw = evidence_map.get(evidence_id) or {}
                 if raw.get("evidence_type") != "chunk":
@@ -667,10 +669,7 @@ class EvidenceHydrator:
                 sorted(
                     evidence_ids,
                     key=lambda evidence_id: (
-                        self._entity_evidence_priority(
-                            evidence_map.get(evidence_id),
-                            entity,
-                        ),
+                        priority.record(evidence_map.get(evidence_id)),
                         -relevance(evidence_id),
                         supplied_order.get(evidence_id, len(supplied_order)),
                         evidence_id,
@@ -699,33 +698,6 @@ class EvidenceHydrator:
         if len(qualifying) < contract.minimum_evidence_count:
             return tuple(qualifying), "missing_or_invalid_evidence"
         return tuple(qualifying), None
-
-    @classmethod
-    def _entity_evidence_priority(
-        cls,
-        raw: Mapping[str, Any] | None,
-        entity: Mapping[str, Any],
-    ) -> int:
-        """Prefer text owned by the result over incidental text mentions."""
-
-        if not isinstance(raw, Mapping) or str(raw.get("evidence_type") or "") != "chunk":
-            return 0
-        title = cls._normalise_title(str(raw.get("title") or ""))
-        name_zh = cls._normalise_title(str(entity.get("name_zh") or ""))
-        name_en = cls._normalise_title(str(entity.get("name_en") or ""))
-        if title and name_zh and title == name_zh:
-            return 0
-        if title and name_en and title == name_en:
-            return 1
-        if title and name_zh and (title.startswith(name_zh) or title.endswith(name_zh)):
-            return 2
-        if title and name_en and (title.startswith(name_en) or title.endswith(name_en)):
-            return 3
-        return 4
-
-    @staticmethod
-    def _normalise_title(value: str) -> str:
-        return "".join(unicodedata.normalize("NFKC", value).casefold().split())
 
     def _cache_key(
         self,
