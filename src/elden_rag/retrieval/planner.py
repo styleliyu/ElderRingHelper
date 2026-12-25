@@ -23,6 +23,7 @@ from elden_rag.retrieval.conditions import parse_conditions, only_condition_targ
 from elden_rag.retrieval.condition_targets import explicit_class_spans
 from elden_rag.retrieval.condition_vocabulary import has_base_game_scope, plural_class_spans
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects
+from elden_rag.retrieval.guide_text import chinese_question, english_clues, preferred_kind
 from elden_rag.retrieval.intent import (
     IntentClassifier,
     IntentDecision,
@@ -377,10 +378,12 @@ class QueryPlanner:
         rules: QueryRules | None = None,
         *,
         mention_resolver: MentionResolver | None = None,
+        guide_text: bool = False,
     ) -> None:
         self.rules = rules or load_query_rules()
         self.classifier = IntentClassifier(self.rules)
         self.mention_resolver = mention_resolver
+        self.guide_text = guide_text
 
     def plan(
         self,
@@ -559,7 +562,11 @@ class QueryPlanner:
         # A type word inside a sentence describes context as often as the
         # requested object. Only metadata-free lexical inference is softened;
         # caller-provided filters and types remain authoritative.
-        descriptive = not scoped_name and self._is_description(normalized, decision, resolution)
+        guide_sentence = self.guide_text and not (full_name or scoped_name)
+        clues = english_clues(normalized) if guide_sentence else ()
+        descriptive = bool(clues) or (not scoped_name and self._is_description(normalized, decision, resolution))
+        if guide_sentence and not mentions and chinese_question(normalized):
+            descriptive = True
         if not full_name and self.mention_resolver is not None and (
             re.search(r'有关|相关|用来|用于|抵抗|释放|恢复|轻一点|死亡|黑焰', normalized)
             or requested_effects(description_text(normalized))
@@ -574,7 +581,10 @@ class QueryPlanner:
             if not explicit_types:
                 final_types = ()
             combined_filters = explicit_filters
-            if decision.intent in {QueryIntent.EXACT_ENTITY, QueryIntent.ACQUISITION, QueryIntent.STRUCTURED_FILTER, QueryIntent.MULTI_KEYWORD, QueryIntent.GENERIC}:
+            if clues or decision.intent in {
+                QueryIntent.EXACT_ENTITY, QueryIntent.ACQUISITION, QueryIntent.STRUCTURED_FILTER,
+                QueryIntent.MULTI_KEYWORD, QueryIntent.GENERIC,
+            }:
                 decision = IntentDecision(
                     QueryIntent.ENTITY_DETAIL, normalized,
                     (*decision.matched_rules, "descriptive_context"),
@@ -702,6 +712,13 @@ class QueryPlanner:
                     replace_phrases(retrieval_query, (*categories, *_DESCRIPTION_GENERIC)),
                 ) if len(term) > 1
             )
+            if guide_sentence:
+                diagnostics["guide_description"] = True
+                if kind := preferred_kind(normalized):
+                    diagnostics["guide_preferred_kind"] = kind
+            if clues:
+                terms = clues
+                diagnostics["guide_english_clues"] = clues
             diagnostics["description_match_terms"] = terms
             if not mentions:
                 diagnostics["description_subject_terms"] = terms

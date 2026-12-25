@@ -10,6 +10,7 @@ import re
 from typing import Any
 import unicodedata
 
+from elden_rag.retrieval.guide_text import english_hits, supports_chinese, supports_english
 from elden_rag.retrieval.query import description_text
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects, supports_effects
 from elden_rag.retrieval.combat_effects import COMBAT_PATTERNS, negated_action
@@ -213,6 +214,18 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
     matched = set()
     required = min(2, len(terms))
     supported_texts = _description_texts(candidate, rows, entity)
+    if getattr(plan, "diagnostics", {}).get("guide_description"):
+        if candidate.entity_id in plan.entity_anchor_ids or candidate.entity_id in plan.identity_anchor_ids:
+            return True
+        if clues := plan.diagnostics.get("guide_english_clues"):
+            return any(supports_english(clues, text) for text in supported_texts)
+        channels = candidate.diagnostics.get("channel_diagnostics", {})
+        semantic = channels.get("vector", ())
+        vectors = (semantic,) if isinstance(semantic, Mapping) else semantic
+        similarity = max((float(v["vector_score"]) for v in vectors if v.get("vector_score") is not None),
+                         default=None)
+        clues = plan.diagnostics.get("description_match_terms", ())
+        return any(supports_chinese(clues, text, semantic=similarity) for text in supported_texts)
     purpose_query = description_text(str(getattr(plan, 'request', None).query if getattr(plan, 'request', None) else plan.normalized_query))
     # An item that mentions a destination or ailment does not necessarily
     # transport the player or cure it. Require the action in its own prose.
@@ -296,6 +309,8 @@ def description_matches(plan: Any, candidate: Any, rows: Mapping[str, Mapping[st
     if not terms:
         return 0
     texts = _description_texts(candidate, rows, entity)
+    if getattr(plan, "diagnostics", {}).get("guide_english_clues"):
+        return max((len(english_hits(terms, text)) for text in texts), default=0)
     return sum(any(term in text for text in texts) for term in terms)
 
 
@@ -320,12 +335,18 @@ def description_coverage_scores(
             if '\u3400' <= character <= '\u9fff' and character not in stop:
                 features.setdefault(character, 1.0)
     passages = {}
+
+    def hits(text: str) -> frozenset[str]:
+        if plan.diagnostics.get("guide_english_clues"):
+            return english_hits(terms, text)
+        return frozenset(term for term in features if term in text)
+
     for candidate in candidates:
         entity = entities.get(candidate.entity_id)
         direct = set(_description_texts(candidate, rows, entity, include_dialogue=False))
         all_texts = set(_description_texts(candidate, rows, entity))
         passages[candidate.entity_id] = tuple(
-            (frozenset(term for term in features if term in text), 1.0 if text in direct else 0.25)
+            (hits(text), 1.0 if text in direct else 0.25)
             for text in all_texts
         )
     documents = {frozenset(term for matched, _ in texts for term in matched) for texts in passages.values()}

@@ -11,6 +11,7 @@ from elden_rag.application.condition_candidates import condition_candidates
 from elden_rag.application.search_planning import PreparedQuery
 from elden_rag.application.search_timing import SearchTiming
 from elden_rag.retrieval.base import Candidate, SearchRequest
+from elden_rag.retrieval.guide_text import lexical_query
 from elden_rag.retrieval.hybrid import HybridEngine, vector_route_allowed
 from elden_rag.retrieval.planner import QueryPlan
 from elden_rag.storage import ReadOnlyRepository
@@ -211,6 +212,8 @@ class PrimaryChannels:
             if accepts_keyword(retrieve, "association_only"):
                 kwargs["association_only"] = True
             request = replace(request, limit=max(request.limit, self.hybrid_engine.config.vector_search_k))
+        if channel == "bm25" and (clues := plan.diagnostics.get("guide_english_clues")):
+            request = replace(request, query=lexical_query(clues))
         candidates = self.annotate(retrieve(request, **kwargs), plan, channel=channel)
         if channel == "bm25" and (plan.intent.value == "exact_entity" or literal):
             candidates = _mark_weak_name_matches(candidates)

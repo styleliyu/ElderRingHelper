@@ -155,3 +155,31 @@ def test_guide_search_treats_descriptive_terms_as_prose_and_honors_manual_catego
         assert tuple(service.search(request).ordered_result_ids) == ("er:weapon:tidal-guide-bell-mace",)
         assert request.automatic_conditions
         assert not service.search(SearchRequest(query="潮钟锤", entity_types=("skill",))).ordered_result_ids
+
+
+def test_guide_english_description_uses_own_body_without_a_vector_service(tmp_path):
+    source = _save(tmp_path / "src", [
+        _entry(summary_en="The ferryman gives a cobalt compass for recovering a lost journal."),
+        _entry(slug="echo", zh="夜响", en="Night Echo", aliases=["Echo Bell"],
+               summary_en="Strike a bell for a buff to heavy attacks after each dodge."),
+        _entry(slug="lake", zh="大湖", en="The Silent Lake", aliases=["Quiet Bay"],
+               summary_en="Visit the submerged town by the lake at night."),
+    ])
+    package = tmp_path / "package"
+    build_guide(source, package)
+    with ReadOnlyRepository.open_current(package / "rag") as repo, SearchService(repo) as service:
+        question = "Where can I get the cobalt compass from a ferryman?"
+        request = SearchRequest(query=question, limit=5)
+        plan = service.planner.plan(request)
+        assert plan.diagnostics["guide_english_clues"] == ("cobalt", "compass", "ferryman")
+        assert plan.request.query == question.casefold()
+        assert list(service.search(request).ordered_result_ids) == ["er:mechanic:tidal-guide-moon-tide"]
+        for name in ("Night Echo", "Quiet Bay", "The Silent Lake"):
+            assert "guide_english_clues" not in service.planner.plan(name).diagnostics
+        for missing in (
+            "Which beast steals a cobalt lamp in the underwater forest?",
+            "Which halberd can smash stone with heavy attacks?",
+            "How do I equip an invisible dragon in my courtyard?",
+        ):
+            result = service.search(SearchRequest(query=missing))
+            assert not result.ordered_result_ids and not result.weak_results

@@ -208,7 +208,8 @@ def rank_candidates(
     hybrid_hydration = (
         hybrid and engine is not None and engine.config.evidence_hydration and evidence_hydrator is not None
     )
-    if hybrid_hydration or semantic_conditions or (routes is not None and evidence_contract is not None):
+    if (hybrid_hydration or semantic_conditions or plan.diagnostics.get("guide_description")
+            or (routes is not None and evidence_contract is not None)):
         candidates_to_hydrate = (*main_candidates, *weak_candidates)
         hydration = _hydrate(
             primary, prepared, evidence_contract,

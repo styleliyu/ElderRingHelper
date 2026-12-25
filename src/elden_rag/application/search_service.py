@@ -176,7 +176,10 @@ class SearchService:
 
     @cached_property
     def planner(self) -> QueryPlanner:
-        return QueryPlanner(mention_resolver=MentionResolver(self.repository))
+        return QueryPlanner(
+            mention_resolver=MentionResolver(self.repository),
+            guide_text=getattr(self.repository, "is_mod_guide", False),
+        )
 
     @cached_property
     def retrievers(self) -> dict[str, Any]:
@@ -489,6 +492,9 @@ class SearchService:
                 if hydration is not None and plan.diagnostics.get('descriptive_context'):
                     description_score += 0.15 * description_relation_matches(plan, candidate, hydration.evidence_rows_by_id, entity=entity)
                     description_score += description_purpose_adjustment(plan, candidate, hydration.evidence_rows_by_id, entity=entity)
+                    preferred = plan.diagnostics.get("guide_preferred_kind")
+                    if preferred and entity.get("entity_type") == preferred:
+                        description_score += 0.10
                 return replace(candidate, diagnostics={
                     **candidate.diagnostics, "player_name_tier": tier,
                     "player_description_matches": matches,
