@@ -2,7 +2,7 @@ import type { ApiClient } from "../api/client";
 import type { DiagnosticsResponse, SearchRequest, PlayerSearchResponse } from "../api/types";
 
 type SearchApi = Pick<ApiClient, "search" | "diagnostics"> & { datasetId?: string };
-interface Cached { response: PlayerSearchResponse; expires: number; bytes: number }
+interface Cached { response: PlayerSearchResponse; expires: number; bytes: number; firstCursor?: string | null }
 interface Pending { promise: Promise<PlayerSearchResponse>; controller: AbortController; users: number }
 
 function canonical(value: unknown): unknown {
@@ -25,7 +25,7 @@ function versionKey(value: DiagnosticsResponse): string | null {
 /** Page-lifetime only. No text, results or profile state enters browser storage. */
 export class SearchCache {
   private entries = new Map<string, Cached>();
-  private views = new Map<string, Cached & { firstCursor: string | null }>();
+  private usedBytes = 0;
   private pending = new Map<string, Pending>();
   private version: string | null = null;
   private nextCheck = 0;
@@ -47,31 +47,58 @@ export class SearchCache {
   private invalidate(version: string | null): void {
     this.version = version;
     this.entries.clear();
-    this.views.clear();
+    this.usedBytes = 0;
     for (const request of this.pending.values()) request.controller.abort();
     this.pending.clear();
   }
 
   saveView(key: string, response: PlayerSearchResponse, firstCursor: string | null): void {
-    const bytes = new TextEncoder().encode(JSON.stringify(response)).byteLength;
-    if (bytes > this.maxBytes) return;
-    this.views.delete(key);
-    this.views.set(key, { response, expires: this.now() + this.ttlMs, bytes, firstCursor });
-    this.trim();
+    this.store(`view:${key}`, response, firstCursor);
+  }
+
+  clearView(key: string): void {
+    this.remove(`view:${key}`);
   }
 
   readView(key: string, first: PlayerSearchResponse): PlayerSearchResponse | undefined {
-    const view = this.views.get(key);
-    if (!view || view.expires <= this.now() || view.response.build_id !== first.build_id
-      || view.firstCursor !== (first.next_cursor ?? null)) { this.views.delete(key); return; }
+    const view = this.lookup(`view:${key}`);
+    if (!view) return;
+    if (view.response.build_id !== first.build_id || view.firstCursor !== (first.next_cursor ?? null)) {
+      this.clearView(key);
+      return;
+    }
     return view.response;
   }
 
-  private trim(): void {
-    while (this.entries.size + this.views.size > this.maxEntries
-      || [...this.entries.values(), ...this.views.values()].reduce((sum, item) => sum + item.bytes, 0) > this.maxBytes) {
-      if (this.entries.size) this.entries.delete(this.entries.keys().next().value!);
-      else this.views.delete(this.views.keys().next().value!);
+  private remove(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.entries.delete(key);
+    this.usedBytes -= entry.bytes;
+  }
+
+  private lookup(key: string): Cached | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    if (entry.expires <= this.now()) {
+      this.remove(key);
+      return;
+    }
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry;
+  }
+
+  private store(key: string, response: PlayerSearchResponse, firstCursor?: string | null): void {
+    this.remove(key);
+    const bytes = new TextEncoder().encode(key + (firstCursor ?? "") + JSON.stringify(response)).byteLength;
+    if (bytes > this.maxBytes || this.maxEntries < 1) return;
+    const now = this.now();
+    for (const [id, entry] of this.entries) if (entry.expires <= now) this.remove(id);
+    this.entries.set(key, { response, expires: now + this.ttlMs, bytes, firstCursor });
+    this.usedBytes += bytes;
+    while (this.entries.size > this.maxEntries || this.usedBytes > this.maxBytes) {
+      this.remove(this.entries.keys().next().value!);
     }
   }
 
@@ -102,13 +129,8 @@ export class SearchCache {
       ...request, query: request.query.normalize("NFKC").trim(),
       entity_types: [...new Set(request.entity_types ?? [])].sort(),
     })]);
-    for (const [id, entry] of this.entries) if (entry.expires <= this.now()) this.entries.delete(id);
-    const hit = this.entries.get(key);
-    if (hit && !refresh) {
-      this.entries.delete(key);
-      this.entries.set(key, hit);
-      return hit.response;
-    }
+    const hit = !refresh && this.lookup(key);
+    if (hit) return hit.response;
     let pending = this.pending.get(key);
     if (!pending) {
       const controller = new AbortController();
@@ -116,14 +138,7 @@ export class SearchCache {
         if (controller.signal.aborted || dataset !== (api.datasetId ?? "eldenring")) {
           throw new DOMException("Cancelled", "AbortError");
         }
-        if (response.build_id === diagnostics?.build_id) {
-          const bytes = new TextEncoder().encode(key + JSON.stringify(response)).byteLength;
-          if (bytes <= this.maxBytes) {
-            this.entries.delete(key);
-            this.entries.set(key, { response, expires: this.now() + this.ttlMs, bytes });
-            this.trim();
-          }
-        }
+        if (response.build_id === diagnostics?.build_id) this.store(key, response);
         return response;
       }).finally(() => { if (this.pending.get(key)?.promise === promise) this.pending.delete(key); });
       pending = { controller, users: 0, promise };

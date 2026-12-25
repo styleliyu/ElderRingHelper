@@ -658,10 +658,12 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           focus.focus({ preventScroll: true });
         }
         displayed = merged;
+        options.cache?.saveView(viewKey, merged, firstCursor);
         results.setAttribute("aria-busy", "false");
       } else {
         firstCursor = response.next_cursor ?? null;
         if (restore && !refresh) response = options.cache?.readView(viewKey, response) ?? response;
+        else options.cache?.clearView(viewKey);
         displayed = response;
         renderResponse(results, response, nextPage, actions, nextState.query, dataset);
         if (!response.groups.length) {
@@ -742,7 +744,6 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         for (const notice of conditions?.notices ?? []) automatic.append(element("p", undefined, notice));
         if (automatic.childElementCount) results.prepend(automatic);
       }
-      options.cache?.saveView(viewKey, displayed, firstCursor);
       results.querySelector("[data-action=refresh-search]")?.remove();
       const refreshButton = element("button", "button button--quiet results-refresh", t("重新搜索", "Refresh"));
       refreshButton.dataset.action = "refresh-search";

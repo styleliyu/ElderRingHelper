@@ -150,6 +150,37 @@ describe("bounded search memory", () => {
     expect(small.search).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps recent first pages hot after twenty searches with appended views", async () => {
+    const s = setup();
+    for (let i = 0; i < 20; i++) {
+      const first = await s.run("query-" + i);
+      s.cache.saveView("eldenring|" + i, { ...first, next_cursor: "third" }, first.next_cursor ?? null);
+    }
+    for (let i = 0; i < 3; i++) {
+      const page = await s.run("query-19");
+      expect(s.cache.readView("eldenring|19", page)?.next_cursor).toBe("third");
+    }
+    expect(s.search).toHaveBeenCalledTimes(20);
+    expect(s.cache.readView("eldenring|0", await s.run("query-0"))).toBeUndefined();
+    expect(s.search).toHaveBeenCalledTimes(21);
+  });
+
+  it("shares one byte budget across first pages and appended views, dropping stale oversized replacements", async () => {
+    const first = fixtureSearchResponse({ query: "moon" });
+    const budget = new TextEncoder().encode(JSON.stringify(first)).byteLength + 512;
+    const s = setup(20, budget);
+    await s.run();
+    s.cache.saveView("moon", first, first.next_cursor ?? null);
+    expect(s.cache.readView("moon", first)).toBe(first);
+    const next = await s.run();
+    expect(s.cache.readView("moon", first)).toBeUndefined();
+    expect(await s.run()).toBe(next);
+    expect(s.search).toHaveBeenCalledTimes(2);
+    s.cache.saveView("moon", first, first.next_cursor ?? null);
+    s.cache.saveView("moon", { ...first, next_cursor: "x".repeat(budget) }, first.next_cursor ?? null);
+    expect(s.cache.readView("moon", first)).toBeUndefined();
+  });
+
   it("shares requests and one subscriber cancellation does not cancel another", async () => {
     const s = setup();
     let resolve!: (value: SearchResponse) => void;

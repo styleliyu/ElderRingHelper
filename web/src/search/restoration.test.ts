@@ -1,9 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { fixtureSearchResponse } from "../api/fixtures";
+import { ApiClientError } from "../api/client";
+import { fixtureDiagnostics, fixtureSearchResponse } from "../api/fixtures";
 import type { ScopeCapability, SearchRequest } from "../api/types";
 import { SavedLibrary, savedSearch } from "../saved";
 import type { CatalogResponse } from "./catalog";
+import { SearchCache } from "./cache";
 import { mountSearchPage } from "./page";
 
 const unsupported: ScopeCapability = { supported: false, status: "unsupported", supported_scopes: ["all"] };
@@ -13,6 +15,45 @@ const page: CatalogResponse = {
 };
 
 afterEach(() => { localStorage.clear(); document.body.replaceChildren(); });
+
+it("snapshots only appended rows, resumes the next cursor on return and resets on a successful refresh", async () => {
+  const root = document.createElement("div"); document.body.append(root);
+  const cache = new SearchCache();
+  const save = vi.spyOn(cache, "saveView");
+  const search = vi.fn(async (body: SearchRequest) => {
+    const page = fixtureSearchResponse(body);
+    const id = body.cursor ?? "first";
+    const row = { ...page.groups[0]!.results[0]!, entity_id: id, group_id: id, article_entity_id: id };
+    return { ...page, total: 3, groups: [{ name: row.entity_type, total: 3, results: [row] }],
+      ordered_result_ids: [id], weak_results: [], weak_total: 0,
+      next_cursor: id === "first" ? "second" : id === "second" ? "third" : null };
+  });
+  const mount = () => mountSearchPage(root, {
+    api: { search, diagnostics: async () => fixtureDiagnostics }, cache,
+    query: new URLSearchParams("q=blade"), navigate: vi.fn(), currentUrl: () => "",
+  });
+  const loaded = (n: number) => vi.waitFor(() => expect(root.querySelectorAll(".result-groups .result-link")).toHaveLength(n));
+  const click = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click();
+  let dispose = mount();
+  try {
+    await loaded(1);
+    expect(save).not.toHaveBeenCalled();
+    click(".pagination button"); await loaded(2);
+    expect(save).toHaveBeenCalledOnce();
+    dispose(); dispose = mount(); await loaded(2);
+    expect(search).toHaveBeenCalledTimes(2);
+    click(".pagination button"); await loaded(3);
+    expect(search.mock.calls.at(-1)?.[0].cursor).toBe("third");
+    search.mockRejectedValueOnce(new ApiClientError("timeout", "timeout"));
+    click("[data-action=refresh-search]");
+    await vi.waitFor(() => expect(root.textContent).toContain("检索超时"));
+    dispose(); dispose = mount(); await loaded(3);
+    click("[data-action=refresh-search]"); await loaded(1);
+    dispose(); dispose = mount(); await loaded(1);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenCalledTimes(5);
+  } finally { dispose(); }
+});
 
 it("normalizes known unsupported scopes in the URL before restoring saved filters", async () => {
   const root = document.createElement("div");
