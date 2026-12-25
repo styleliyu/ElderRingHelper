@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from elden_rag.answering import (
     EvidenceBundleBuilder,
     EvidenceCandidate,
@@ -106,6 +108,45 @@ def test_duplicate_content_is_removed_only_inside_same_identity_and_version() ->
         and row["evidence_id"] == "evidence:duplicate-copy"
         for row in bundle.diagnostics["audit"]
     )
+
+
+def test_deduplication_accounts_for_extra_source_cost_without_exceeding_the_budget() -> None:
+    items = [_evidence("a"), _evidence("b")]
+    small = estimate_evidence_tokens(items[0])
+    for limit in (small, 500):
+        bundle = build_evidence_bundle(items, query="q", token_budget=limit)
+        assert bundle.evidence_ids == ("a",)
+        cost = estimate_evidence_tokens(bundle.evidence[0])
+        assert cost == bundle.diagnostics["token_budget"]["used_tokens"] <= limit
+        assert cost == bundle.diagnostics["selected_audit"][0]["token_count"]
+        assert len(bundle.evidence[0].source_refs) == (1 if limit == small else 2)
+
+
+def test_truncation_marker_alone_is_not_an_answerable_excerpt() -> None:
+    item = _evidence("long", text="这是一段完整的材料" * 12)
+    marker = item.model_copy(update={"text": " [...truncated]"})
+    bundle = build_evidence_bundle([item], query="q", token_budget=estimate_evidence_tokens(marker))
+    assert not bundle.is_generatable
+    assert bundle.evidence == ()
+
+
+@pytest.mark.parametrize("text", ["", "   ", "火焰 +25", "A/B_r42", "ＡＡ📚\n値 ", "ภาษาไทย", "1\r\n2"])
+def test_fast_token_estimate_is_equivalent_to_unicode_runs(text: str) -> None:
+    import unicodedata
+
+    from elden_rag.answering.token_budget import estimate_text_tokens
+
+    markers = ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "LAO", "KHMER")
+    count = 0
+    run = 0
+    for char in text:
+        single = any(marker in unicodedata.name(char, "") for marker in markers)
+        if char.isspace() or single:
+            count += (run + 3) // 4 + int(single)
+            run = 0
+        else:
+            run += 1
+    assert estimate_text_tokens(text) == max(count + (run + 3) // 4, int(bool(text)))
 
 
 def test_direct_structured_evidence_precedes_weak_and_conflicts_are_retained() -> None:

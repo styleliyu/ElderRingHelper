@@ -245,6 +245,12 @@ class EvidenceBundleBuilder:
         remote: bool | None = None,
         allow_proprietary_text: bool | None = None,
     ) -> EvidenceBundle:
+        # A SearchResponse can contain many result groups. Take one snapshot
+        # for selection and diagnostics instead of projecting it for every key.
+        if not isinstance(source, (EvidenceBundle, Evidence, Mapping)):
+            mapped = _as_mapping(source)
+            if mapped is not None:
+                source = mapped
         resolved_query = (query or _query_from_source(source) or "unknown-query").strip()
         if not resolved_query:
             raise ValueError("bundle query must not be empty")

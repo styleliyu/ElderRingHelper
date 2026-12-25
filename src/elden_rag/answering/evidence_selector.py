@@ -21,9 +21,11 @@ from elden_rag.domain.answer import Evidence, EvidenceBundle
 
 from .token_budget import (
     TOKEN_ESTIMATOR_VERSION,
+    TRUNCATION_MARKER,
     TokenBudget,
     TokenUsage,
     estimate_evidence_tokens,
+    estimate_text_tokens,
     truncate_text_to_budget,
 )
 
@@ -675,39 +677,20 @@ def _audit_entry(
 
 
 def _fit_evidence_to_budget(evidence: Evidence, remaining_tokens: int) -> tuple[Evidence | None, bool, int]:
+    if remaining_tokens <= 0:
+        return None, False, 0
     full_count = estimate_evidence_tokens(evidence)
     if full_count <= remaining_tokens:
         return evidence, False, full_count
     if not evidence.text:
         return None, False, full_count
 
-    # First use the text-only helper, then tighten against the complete
-    # provider-visible Evidence representation so metadata is counted too.
-    text, _ = truncate_text_to_budget(evidence.text, max(remaining_tokens, 0))
-    low = 0
-    high = len(text)
-    best: Evidence | None = None
-    best_count = 0
-    while low <= high:
-        middle = (low + high) // 2
-        prefix = text[:middle]
-        if middle < len(text):
-            prefix = prefix.rstrip() + " [...truncated]"
-        try:
-            candidate = evidence.model_copy(update={"text": prefix})
-            count = estimate_evidence_tokens(candidate)
-        except (TypeError, ValueError):
-            count = remaining_tokens + 1
-            candidate = None
-        if candidate is not None and count <= remaining_tokens:
-            best = candidate
-            best_count = count
-            low = middle + 1
-        else:
-            high = middle - 1
-    if best is None or not best.text:
+    # The estimator charges text independently from the immutable metadata.
+    metadata_tokens = full_count - estimate_text_tokens(evidence.text)
+    text, _ = truncate_text_to_budget(evidence.text, max(remaining_tokens - metadata_tokens, 0))
+    if not text.endswith(TRUNCATION_MARKER) or not text.removesuffix(TRUNCATION_MARKER).strip():
         return None, False, full_count
-    return best, True, best_count
+    return evidence.model_copy(update={"text": text}), True, metadata_tokens + estimate_text_tokens(text)
 
 
 class EvidenceSelector:
@@ -901,10 +884,19 @@ class EvidenceSelector:
                 reason = "duplicate_content_same_identity_and_version"
                 audits.append(_audit_entry(candidate, decision="discarded", reason=reason))
                 selected_index = selected_content_indexes[content_key]
-                selected[selected_index] = _merge_evidence_provenance(
-                    selected[selected_index],
-                    evidence,
-                )
+                primary = selected[selected_index]
+                merged = _merge_evidence_provenance(primary, evidence)
+                entry = selected_audits[selected_index]
+                merged_tokens = estimate_evidence_tokens(merged)
+                extra = merged_tokens - entry["token_count"]
+                if extra <= budget.remaining(selected_tokens):
+                    selected[selected_index] = merged
+                    selected_tokens += extra
+                    entry["token_count"] = merged_tokens
+                else:
+                    audits[-1]["provenance_omitted"] = "token_budget"
+                    if primary.publicly_releasable and not merged.publicly_releasable:
+                        selected[selected_index] = primary.model_copy(update={"publicly_releasable": False})
                 if conflict_group in conflicts:
                     conflicts[conflict_group]["discarded_evidence_ids"].append(candidate.evidence_id)
                 continue

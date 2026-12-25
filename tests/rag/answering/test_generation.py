@@ -273,6 +273,18 @@ def test_legacy_provider_signature_remains_replaceable() -> None:
     assert result.claims[0].evidence_ids == ("evidence:fixture:one",)
 
 
+def test_success_does_not_serialize_and_discard_a_structured_fallback(monkeypatch) -> None:
+    service = AnswerService(FakeProvider())
+
+    def unexpected_fallback(*args, **kwargs):
+        raise AssertionError("successful generation attempted fallback projection")
+
+    monkeypatch.setattr(service, "_fallback_payload", unexpected_fallback)
+    response = service.answer(_bundle(_evidence()))
+    assert response.status == "ok"
+    assert response.fallback is None
+
+
 def test_ineligible_bundle_short_circuits_before_provider_call() -> None:
     class ExplodingProvider(BaseAnswerProvider):
         metadata = ModelMetadata(

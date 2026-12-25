@@ -52,6 +52,8 @@ def estimate_text_tokens(value: str) -> int:
         raise TypeError("token estimation expects text")
     if not value:
         return 0
+    if value.isascii():
+        return max(sum((len(run) + 3) // 4 for run in value.split()), 1)
     tokens = 0
     ascii_run = 0
     for character in value:
@@ -60,7 +62,7 @@ def estimate_text_tokens(value: str) -> int:
                 tokens += math.ceil(ascii_run / 4)
                 ascii_run = 0
             continue
-        if _is_cjk_like(character):
+        if not character.isascii() and _is_cjk_like(character):
             if ascii_run:
                 tokens += math.ceil(ascii_run / 4)
                 ascii_run = 0

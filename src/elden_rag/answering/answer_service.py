@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import math
 import time
@@ -145,7 +145,7 @@ def _response_from_generation(
     bundle: EvidenceBundle,
     result: GenerationResult,
     *,
-    fallback: dict[str, Any] | None = None,
+    fallback_for: Callable[[str], dict[str, Any]],
     citation_policy: CitationAuditPolicy | None = None,
 ) -> AnswerResponse:
     output = result.output
@@ -175,11 +175,11 @@ def _response_from_generation(
                 "retryable": False,
                 "stage": "generation",
             },
-            fallback=fallback,
+            fallback=fallback_for("citation_audit_failed"),
         )
-    if output.status != "ok" and fallback is not None:
+    if output.status != "ok":
         generation_diagnostics["structured_fallback"] = True
-    visible_fallback = fallback if output.status != "ok" else None
+    visible_fallback = fallback_for(output.status) if output.status != "ok" else None
     return AnswerResponse(
         build_id=bundle.build_id,
         query=bundle.query,
@@ -528,21 +528,16 @@ class AnswerService:
         timeout_seconds: float | None,
     ) -> AnswerResponse:
         bundle = prepared.bundle
-        fallback = (
-            self._fallback_payload(
-                bundle,
-                prepared.retrieval_response,
-                reason=bundle.status,
-            )
-            if not bundle.is_generatable
-            else None
-        )
+
+        def fallback_for(reason: str) -> dict[str, Any]:
+            return self._fallback_payload(bundle, prepared.retrieval_response, reason=reason)
+
         timeout = request.timeout_seconds if timeout_seconds is None else timeout_seconds
         if not bundle.is_generatable:
             return _response_from_generation(
                 bundle,
                 self.generator.run(bundle, timeout_seconds=timeout),
-                fallback=fallback,
+                fallback_for=fallback_for,
                 citation_policy=self.citation_policy,
             )
         try:
@@ -566,15 +561,7 @@ class AnswerService:
         return _response_from_generation(
             bundle,
             result,
-            fallback=self._fallback_payload(
-                bundle,
-                prepared.retrieval_response,
-                reason=(
-                    result.output.status
-                    if result.output.status != "ok"
-                    else "citation_audit_failed"
-                ),
-            ),
+            fallback_for=fallback_for,
             citation_policy=self.citation_policy,
         )
 
