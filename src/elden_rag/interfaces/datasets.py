@@ -20,6 +20,8 @@ def _dataset_capabilities(app: FastAPI) -> dict[str, Any]:
         "catalog": getattr(app.state, "catalog_service", None) is not None,
         "detail": bool(getattr(app.state, "detail_enabled", False) or getattr(app.state, "detail_projection_service", None) is not None),
     }
+    if getattr(app.state, "visual_search", None) is not None:
+        caps["visual_search"] = True
     if scope_cap is not None and hasattr(scope_cap, "to_dict"):
         caps["content_scope"] = scope_cap.to_dict()
     return caps

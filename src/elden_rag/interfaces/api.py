@@ -38,6 +38,8 @@ from elden_rag.application import (
     EntryDetailService,
     RelationGraphService,
 )
+from elden_rag.application.visual_search_service import VisualSearchService
+from elden_rag.storage.visual_store import VisualStore
 from elden_rag.config import (
     ConfigurationError,
     DetailConfig,
@@ -768,6 +770,18 @@ def create_app(
     app.state.ui_available = ui_available
     app.state.ui_answering_enabled = effective_ui_answering_enabled
     app.state.entry_images = image_store
+    app.state.visual_search = None
+    visual_root = os.environ.get("ELDEN_RAG_VISUAL_ROOT")
+    encoder_root = os.environ.get("ELDEN_RAG_VISUAL_ENCODER_ROOT")
+    if visual_root and encoder_root and image_store is not None and catalog_service is not None:
+        try:
+            encoder_path = Path(encoder_root).resolve(strict=True)
+            if not all((encoder_path / name).is_file() for name in ("int8.onnx", "tokens.json")):
+                raise ValueError("missing visual encoder")
+            store = VisualStore.open(Path(visual_root), image_store, catalog_service.build_id)
+            app.state.visual_search = VisualSearchService(store, image_store, encoder_path)
+        except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
+            logging.getLogger(__name__).warning("Visual search disabled for %s", dataset_id)
     app.state.ui_default_active = ui_available and effective_ui_default_entry
     if app.state.ui_default_active:
 
@@ -1080,6 +1094,26 @@ def create_app(
         422: {"model": ErrorResponse, "description": "Invalid request"},
         503: {"model": ErrorResponse, "description": "Index not ready"},
     }
+
+    @app.post("/v1/visual-search")
+    def visual_search(body: CatalogBody) -> dict[str, Any]:
+        visual = app.state.visual_search
+        if visual is None or catalog_service is None:
+            raise HTTPException(status_code=503, detail="外观检索暂不可用")
+        query = body.query.strip()
+        if not query or body.offset or body.require_all_terms:
+            raise HTTPException(status_code=422, detail="请输入外观描述，外观检索不支持分页或全部词命中")
+        scope = resolve_scope_request(body.scope, scope_capability, strict=body.strict_scope)
+        filters = CatalogQuery.model_validate({
+            **body.model_dump(exclude={"strict_scope"}), "query": "", "scope": scope.effective_scope,
+        })
+        allowed = catalog_service.eligible_entity_ids(_normalize_catalog_query(filters, dataset_id=dataset_id))
+        try:
+            cards = visual.search(query, allowed, min(30, body.limit))
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Visual encoder unavailable for %s", dataset_id)
+            raise HTTPException(status_code=503, detail="外观检索暂不可用") from exc
+        return {"dataset_id": dataset_id, "build_id": catalog_service.build_id, "cards": cards}
 
     @app.post("/v1/catalog")
     def catalog(body: CatalogBody) -> dict[str, Any]:

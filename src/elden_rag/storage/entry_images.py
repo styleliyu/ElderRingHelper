@@ -47,6 +47,8 @@ class EntryImageStore:
         self.rag_build_id = rag_build_id
         self.version: str | None = None
         self.manifest_sha256: str | None = None
+        self.mapping_sha256: str | None = None
+        self._mapping_source: EntryImageStore | None = None
         self.native_build_ids: frozenset[str] = frozenset()
         self.mapping_build_ids: frozenset[str] = frozenset()
         self.build_ids: frozenset[str] = frozenset()
@@ -163,7 +165,8 @@ class EntryImageStore:
         dataset_id: str,
         source_stores: Mapping[str, EntryImageStore],
     ) -> None:
-        raw = json.loads(mapping_path.read_text(encoding="utf-8"))
+        mapping_bytes = mapping_path.read_bytes()
+        raw = json.loads(mapping_bytes.decode("utf-8"))
         if raw.get("schema_version") != 1:
             raise ValueError("unsupported image mapping schema_version")
         if raw.get("target_dataset") != dataset_id:
@@ -256,6 +259,8 @@ class EntryImageStore:
             )
 
         self.mapped_images = resolved
+        self._mapping_source = src_store
+        self.mapping_sha256 = sha256(mapping_bytes).hexdigest()
         self.mapping_build_ids = frozenset([rag_build_id, *raw.get("target_detail_build_ids", [])])
         self.mapping_meta = {
             "rules_version": raw.get("rules_version"),
@@ -276,6 +281,13 @@ class EntryImageStore:
             if mapped is not None:
                 return mapped
         return None
+
+    def detail_path(self, image: EntryImage | EntryImageVariant) -> Path | None:
+        version, kind, filename = image.detail.url.split("/")[-3:]
+        if kind != "detail":
+            return None
+        store = self if version == self.version else self._mapping_source
+        return store.file(version, kind, filename) if store else None
 
     def file(self, version: str, kind: str, filename: str) -> Path | None:
         if not self.version or version != self.version:
