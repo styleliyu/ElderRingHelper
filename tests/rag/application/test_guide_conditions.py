@@ -75,3 +75,60 @@ def test_explicit_scope_restrictions_are_not_ordinary_guide_prose(guide, query):
         assert not plain.query_conditions.get("issues")
     prose = guide.search(SearchRequest("DLC changes", supports_content_scope=False))
     assert not prose.query_conditions.get("issues")
+
+
+@pytest.mark.parametrize("query", [
+    "焰星短刃不消耗专注值吗", "焰星短刃耗蓝低于十二吗", "焰星短刃的战技耗蓝吗",
+    "焰星短刃伤害提升20%吗", "焰星短刃提升攻击力两成吗", "焰星短刃的力量需求是多少",
+    "焰星短刃满级什么补正", "Emberstar Blade 满级伤害多少", "焰星短刃售价是多少",
+    "焰星短刃要多少力量", "焰星短刃二十四点灵巧够吗", "焰星短刃要几秒冷却",
+    "Does Emberstar Blade require 14 dexterity?", "How much STR is needed for Emberstar Blade?",
+    "How much does Emberstar Blade weigh?", "Does Emberstar Blade deal twenty percent more damage?",
+    "Does Emberstar Blade cost twenty runes?", "Does Emberstar Blade need any FP?",
+    "Is Emberstar Blade free to cast?", "How long does Emberstar Blade last?",
+])
+def test_named_guide_value_questions_retain_the_entry_with_a_bilingual_caveat(guide, query):
+    result = guide.search(SearchRequest(query))
+    assert result.status == "ok" and result.total == 1
+    entry, = result.groups[0].results
+    assert entry.entity_id == "demo:weapon:ember-blade"
+    assert not entry.matching_configurations
+    conditions = result.query_conditions
+    assert not conditions["issues"] and not conditions["branches"]
+    assert len(conditions["notices"]) == len(conditions["notices_en"]) == 1
+    assert "核对" in conditions["notices"][0] and "指南" in conditions["notices"][0]
+    assert "guide" in conditions["notices_en"][0] and "check" in conditions["notices_en"][0]
+
+
+@pytest.mark.parametrize("query", [
+    "焰星短刃", "焰星", "Emberstar Blade", "焰星短刃怎么获得", "焰星短刃的战技是什么", "焰星短刃有什么用",
+    "焰星短刃v2.1有改动吗", "焰星短刃在2.0版伤害改了吗", "满级角色如何使用焰星短刃", "焰星短刃会有多重攻击吗",
+    "焰星短刃适合力量流派吗", "焰星短刃是消耗品吗", "What type of damage does Emberstar Blade do?",
+    "Does Emberstar Blade do fire damage?", "What is the skill of Emberstar Blade?",
+    "有哪些能提高20%伤害的短刀", "How much does Unlisted Foil weigh?",
+])
+def test_lookup_prose_patch_numbers_and_missing_guide_entries_do_not_claim_a_stat_check(guide, query):
+    conditions = guide.search(SearchRequest(query)).query_conditions
+    assert not conditions.get("notices") and not conditions.get("notices_en")
+
+
+def test_guide_caveat_respects_retractions_and_active_equipment_filters(guide):
+    query = "焰星短刃伤害提升20%吗"
+    result = guide.search(SearchRequest(query))
+    assert result.query_conditions["question"]["kind"] == "subject"
+    for options in ({"ignored_conditions": ("question",)}, {"allowed_entity_ids": frozenset()}):
+        retry = guide.search(SearchRequest(query, **options))
+        assert not retry.query_conditions.get("notices")
+    blocked = guide.search(SearchRequest("焰星短刃重量低于5吗"))
+    assert blocked.status == "ambiguous" and "数值表" in blocked.query_conditions["issues"][0]
+    assert not blocked.query_conditions["notices"]
+    retry = guide.search(SearchRequest("焰星短刃重量低于5吗", ignored_conditions=("condition:1",)))
+    assert not retry.query_conditions["issues"] and not retry.query_conditions["notices"]
+
+
+def test_game_entries_do_not_inherit_guide_caveats():
+    fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+    with ReadOnlyRepository.open_manifest(fixture) as repo, SearchService(repo) as service:
+        result = service.search(SearchRequest("How much does Emberstar Blade weigh?"))
+    assert result.status == "ok" and result.query_conditions["question"]["kind"] == "subject"
+    assert not result.query_conditions.get("notices")

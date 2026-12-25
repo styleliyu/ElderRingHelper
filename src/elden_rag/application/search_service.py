@@ -20,7 +20,7 @@ from elden_rag.application.configuration_evidence import attach_configuration_ev
 from elden_rag.application.configuration_search import display_configuration_rows
 from elden_rag.application.intent_routing import configured_classifier
 from elden_rag.application.search_channels import PrimaryChannels
-from elden_rag.application.guide_conditions import guide_search_request
+from elden_rag.application.guide_conditions import add_guide_value_notice, guide_search_request
 from elden_rag.application.search_planning import PreparedQuery, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.related_candidates import formal_relation_candidates, quest_projection_candidates
@@ -331,7 +331,8 @@ class SearchService:
         evidence_contract: EvidenceContract | None = None,
         trace_sink: list[dict[str, Any]] | None = None,
     ) -> SearchResponse:
-        if getattr(self.repository, "is_mod_guide", False):
+        guide = getattr(self.repository, "is_mod_guide", False)
+        if guide:
             request = guide_search_request(request, scope_table=self.planner.rules.table("content_scope"))
         if request.cursor and request.retain_results and self.player_results_enabled and evidence_contract is None:
             response = self._resume_search(request)
@@ -664,6 +665,8 @@ class SearchService:
             for item in folded.groups
             for eid in (item.entity_id, *item.variant_entity_ids)
         )
+        if guide and status == "ok":
+            add_guide_value_notice(plan, response.query_conditions, response._strong_entity_ids)
         if matching_configurations:
             for group in response.groups:
                 for result in group.results:
