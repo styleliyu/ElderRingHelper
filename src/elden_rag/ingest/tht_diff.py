@@ -13,7 +13,7 @@ Enforces DATASET-CONTRACT rules:
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -328,7 +328,7 @@ def _delta_str(left: Any, right: Any, unit: str | None = None) -> str | None:
     return "变更"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _SparseRow:
     record_id: str
     explicit: dict[str, Any]
@@ -383,25 +383,40 @@ def _load_param_optional(root: Path, table_name: str) -> _SparseParamTable | Non
     path = root / f"{table_name}.param.xml"
     if not path.is_file():
         return None
-    tree = ET.parse(path).getroot()
     types: dict[str, str | None] = {}
     defaults: dict[str, Any] = {}
-    for node in tree.findall("./fields/field"):
-        fname = node.attrib["name"]
-        ftype = node.attrib.get("type")
-        types[fname] = ftype
-        defaults[fname] = _parse_scalar(node.attrib.get("defaultValue"), ftype)
+    # Definitions may follow the rows. Retain only attribute dictionaries until all types are known.
+    pending: deque[dict[str, str]] = deque()
+    parents: list[ET.Element] = []
+    with path.open("rb") as stream:
+        for event, node in ET.iterparse(stream, events=("start", "end")):
+            if event == "start":
+                parents.append(node)
+                continue
+            parents.pop()
+            if len(parents) == 2:
+                if parents[-1].tag == "fields" and node.tag == "field":
+                    fname = node.attrib["name"]
+                    ftype = node.attrib.get("type")
+                    types[fname] = ftype
+                    defaults[fname] = _parse_scalar(node.attrib.get("defaultValue"), ftype)
+                elif parents[-1].tag == "rows" and node.tag == "row":
+                    pending.append(node.attrib)
+            if parents:
+                parents[-1].remove(node)
+
     rows: dict[str, _SparseRow] = {}
     duplicates: set[str] = set()
-    for node in tree.findall("./rows/row"):
-        key = node.attrib["id"]
+    while pending:
+        attrs = pending.popleft()
+        key = attrs["id"]
         if key in rows or key in duplicates:
             duplicates.add(key)
             rows.pop(key, None)
             continue
         explicit = {
             k: _parse_scalar(v, types.get(k))
-            for k, v in node.attrib.items()
+            for k, v in attrs.items()
             if k not in {"id", "name"}
         }
         rows[key] = _SparseRow(key, explicit, defaults)

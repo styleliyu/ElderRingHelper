@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping
-from contextlib import closing
+from contextlib import ExitStack, closing
 import json
 from pathlib import Path
 import sqlite3
@@ -46,6 +46,7 @@ from elden_rag.ingest.tht_diff import DIFF_RULES_VERSION, compare_tht_against_va
 from elden_rag.ingest.tht_icons import audit_tht_icons, bind_tht_icons
 from elden_rag.ingest.route_identity import attach_enemy_providers, attach_reviewed_places, same_route_origin
 from elden_rag.evaluation.build.derived import encode_chunks
+from elden_rag.evaluation.build.overlay_batches import configuration_groups, mechanics_groups, runtime_detail_groups
 from elden_rag.ingest.tht_snapshot import (
     inject_mechanics_into_snapshot,
     load_standard_snapshot,
@@ -126,36 +127,32 @@ def _load_base_vector_text_hashes(
     sidecar_rel = str((manifest.get("paths") or {}).get("sidecar") or "sidecar.json")
     sidecar_path = (base_vec_manifest_path.parent / sidecar_rel).resolve()
     sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
-    chunk_ids: list[str] = list(sidecar.get("chunk_ids") or ())
+    chunk_ids: list[str] = sidecar.get("chunk_ids") or []
+    del sidecar
     diag["base_vector_rows"] = len(chunk_ids)
 
     uri = f"file:{quote(base_rag_db_path.resolve().as_posix(), safe='/:%')}?mode=ro"
-    chunk_texts: dict[str, tuple[str, str]] = {}
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        db.row_factory = sqlite3.Row
-        for row in db.execute(
-            "SELECT chunk_id, title, text FROM chunks WHERE build_id = ?",
-            (base_build_id,),
-        ):
-            chunk_texts[str(row["chunk_id"])] = (str(row["title"] or ""), str(row["text"] or ""))
-
     by_sha: dict[str, dict[str, Any]] = {}
     ws_norm_set: set[str] = set()
-    for idx, cid in enumerate(chunk_ids):
-        pair = chunk_texts.get(cid)
-        if pair is None:
-            continue
-        doc_text = expected_protocol.document_text({"title": pair[0], "text": pair[1]})
-        tsha = sha256_text(doc_text)
-        by_sha.setdefault(
-            tsha,
-            {
-                "base_index": idx,
-                "base_chunk_id": cid,
-                "text_sha256": tsha,
-            },
-        )
-        ws_norm_set.add(sha256_text(" ".join(doc_text.split())))
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        for start in range(0, len(chunk_ids), 512):
+            batch = chunk_ids[start:start + 512]
+            marks = ",".join("?" for _ in batch)
+            chunk_texts = {
+                str(cid): (str(title or ""), str(text or ""))
+                for cid, title, text in db.execute(
+                    f"SELECT chunk_id, title, text FROM chunks WHERE build_id=? AND chunk_id IN ({marks})",
+                    (base_build_id, *batch),
+                )
+            }
+            for idx, cid in enumerate(batch, start):
+                pair = chunk_texts.get(cid)
+                if pair is None:
+                    continue
+                doc_text = expected_protocol.document_text({"title": pair[0], "text": pair[1]})
+                tsha = sha256_text(doc_text)
+                by_sha.setdefault(tsha, {"base_index": idx, "base_chunk_id": cid, "text_sha256": tsha})
+                ws_norm_set.add(sha256_text(" ".join(doc_text.split())))
 
     diag["unique_exact_text_sha256"] = len(by_sha)
     diag["ws_norm_text_sha256_set"] = ws_norm_set
@@ -748,24 +745,6 @@ def _load_base_runtime_maps(base_det_db: Path, base_det_bid: str) -> dict[str, A
                 "affinity": d["affinity"],
             }
 
-        dr_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
-        for r in db.execute("SELECT * FROM detail_records WHERE build_id=?", (base_det_bid,)):
-            d = dict(r)
-            dr_by_key[(str(d["entity_id"]), str(d["context"]), str(d["detail_kind"]))] = {
-                "detail_record_id": str(d["detail_record_id"]),
-                "entity_id": str(d["entity_id"]),
-                "detail_kind": str(d["detail_kind"]),
-                "context": str(d["context"]),
-                "upgrade_level": d["upgrade_level"],
-                "affinity": d["affinity"],
-                "base": json.loads(d["base_json"]),
-                "multipliers": json.loads(d["multipliers_json"]),
-                "scaling": json.loads(d["scaling_json"]),
-                "computed": json.loads(d["computed_json"]) if d["computed_json"] else None,
-                "effects": json.loads(d["effects_json"]),
-            }
-
-        acq_by_biz_key: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         acq_by_ent: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in db.execute("SELECT * FROM acquisitions WHERE build_id=?", (base_det_bid,)):
             d = dict(r)
@@ -786,8 +765,6 @@ def _load_base_runtime_maps(base_det_db: Path, base_det_bid: str) -> dict[str, A
                 "source_tags": json.loads(d["source_tags_json"]),
                 "verification_status": str(d["verification_status"]),
             }
-            biz = (item["entity_id"], item["acquisition_type"], item["local_param_row_id"], item["source_record_id"])
-            acq_by_biz_key[biz] = item
             acq_by_ent[item["entity_id"]].append(item)
 
         wsr_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -860,8 +837,6 @@ def _load_base_runtime_maps(base_det_db: Path, base_det_bid: str) -> dict[str, A
         "entities": entities,
         "aliases_by_ent": aliases_by_ent,
         "stats_by_key": stats_by_key,
-        "dr_by_key": dr_by_key,
-        "acq_by_biz_key": acq_by_biz_key,
         "acq_by_ent": acq_by_ent,
         "wsr_by_key": wsr_by_key,
         "recipes_by_id": recipes_by_id,
@@ -914,46 +889,36 @@ def _compute_standard_deltas(
                 if (r["role"], r["language"], r["value"], r["normalized"]) not in b_set:
                     names_local.append(r)
 
-        # Configurations + measurements delta (precise per-configuration_id deduplication!)
-        base_meas_by_cfg: dict[str, list[tuple[str, str, float, str]]] = defaultdict(list)
-        for r in bdb.execute("SELECT configuration, category, attribute, magnitude, unit FROM measurements WHERE release=? ORDER BY configuration, category, attribute", (base_rel_key,)):
-            base_meas_by_cfg[str(r["configuration"])].append((str(r["category"]), str(r["attribute"]), float(r["magnitude"]), str(r["unit"])))
-        base_cfgs_by_ent: dict[str, dict[tuple, tuple[str, tuple]]] = defaultdict(dict)
-        for r in bdb.execute("SELECT entity, context, form, affinity, level, id, weight, fp_cost, stamina_cost FROM configurations WHERE release=? ORDER BY entity, context, COALESCE(affinity,''), COALESCE(level,-1), id", (base_rel_key,)):
-            ckey = (str(r["context"]), r["form"], r["affinity"], r["level"])
-            csig = (r["weight"], r["fp_cost"], r["stamina_cost"], tuple(base_meas_by_cfg.get(str(r["id"]), ())))
-            base_cfgs_by_ent[str(r["entity"])][ckey] = (str(r["id"]), csig)
+        del base_names, mod_names
 
-        mod_meas_by_cfg: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for r in staging_db.execute("SELECT configuration, category, attribute, magnitude, unit FROM measurements WHERE release=? ORDER BY configuration, category, attribute", (mod_rel_key,)):
-            mod_meas_by_cfg[str(r["configuration"])].append(dict(r))
-        mod_cfgs_by_ent: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for r in staging_db.execute("SELECT * FROM configurations WHERE release=? ORDER BY entity, context, COALESCE(affinity,''), COALESCE(level,-1), id", (mod_rel_key,)):
-            mod_cfgs_by_ent[str(r["entity"])].append(dict(r))
+        def _configuration_sig(row: dict[str, Any], measurements: list[dict[str, Any]]) -> tuple:
+            return (
+                row["weight"], row["fp_cost"], row["stamina_cost"],
+                tuple((m["category"], m["attribute"], float(m["magnitude"]), m["unit"]) for m in measurements),
+            )
 
         configurations_excluded: list[str] = []
         configurations_excluded_ids: list[str] = []
         configurations_local: list[dict[str, Any]] = []
         measurements_local: list[dict[str, Any]] = []
-        for eid, plan in sorted(member_plans.items()):
-            if plan["storage_mode"] == "tombstone":
-                continue
-            m_cfgs = mod_cfgs_by_ent.get(eid, [])
+        for eid, b_cfgs, m_cfgs, base_meas, mod_meas in configuration_groups(
+            bdb, staging_db, base_rel_key, mod_rel_key, member_plans, inheritable_eids,
+        ):
             if eid not in inheritable_eids:
                 configurations_local.extend(m_cfgs)
                 for c in m_cfgs:
-                    measurements_local.extend(mod_meas_by_cfg.get(str(c["id"]), ()))
+                    measurements_local.extend(mod_meas.get(str(c["id"]), ()))
                 continue
-            beid = str(plan["base_entity_id"])
-            b_map = base_cfgs_by_ent.get(beid, {})
+            b_map = {}
+            for r in b_cfgs:
+                ckey = (str(r["context"]), r["form"], r["affinity"], r["level"])
+                cid = str(r["id"])
+                b_map[ckey] = (cid, _configuration_sig(r, base_meas.get(cid, [])))
             matched_base_keys: set[tuple] = set()
             for r in m_cfgs:
                 ckey = (str(r["context"]), r["form"], r["affinity"], r["level"])
-                m_meas = mod_meas_by_cfg.get(str(r["id"]), ())
-                msig = (
-                    r["weight"], r["fp_cost"], r["stamina_cost"],
-                    tuple((m["category"], m["attribute"], float(m["magnitude"]), m["unit"]) for m in m_meas),
-                )
+                m_meas = mod_meas.get(str(r["id"]), [])
+                msig = _configuration_sig(r, m_meas)
                 b_hit = b_map.get(ckey)
                 if b_hit is not None and b_hit[1] == msig:
                     matched_base_keys.add(ckey)
@@ -982,25 +947,15 @@ def _compute_standard_deltas(
                 "effects": json.loads(row["effects"]),
             })
 
-        base_mech_by_ent: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for r in bdb.execute("SELECT * FROM mechanics WHERE release=? ORDER BY entity, id", (base_rel_key,)):
-            base_mech_by_ent[str(r["entity"])].append(dict(r))
-        mod_mech_by_ent: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for r in staging_db.execute("SELECT * FROM mechanics WHERE release=? ORDER BY entity, id", (mod_rel_key,)):
-            mod_mech_by_ent[str(r["entity"])].append(dict(r))
-
         mechanics_excluded: list[str] = []
         mechanics_patches: list[dict[str, Any]] = []
         mechanics_local: list[dict[str, Any]] = []
-        for eid, plan in sorted(member_plans.items()):
-            if plan["storage_mode"] == "tombstone":
-                continue
-            m_mechs = mod_mech_by_ent.get(eid, [])
-            if eid not in inheritable_eids:
+        for eid, beid, b_mechs, m_mechs in mechanics_groups(
+            bdb, staging_db, base_rel_key, mod_rel_key, member_plans, inheritable_eids,
+        ):
+            if beid is None:
                 mechanics_local.extend(m_mechs)
                 continue
-            beid = str(plan["base_entity_id"])
-            b_mechs = base_mech_by_ent.get(beid, [])
             if [_mech_sig(r) for r in m_mechs] != [_mech_sig(r) for r in b_mechs]:
                 mechanics_excluded.append(eid)
                 b_by_ck = {(r["context"], r["kind"]): r for r in b_mechs}
@@ -1310,11 +1265,14 @@ def build_tht_overlay_release(
         staging_std_path = Path(stage_tmp) / "staging.sqlite3"
         with (
             closing(sqlite3.connect(van_detail_db.resolve().as_uri() + "?mode=ro", uri=True)) as van_src,
+            closing(sqlite3.connect(base_det_path.as_uri() + "?mode=ro", uri=True)) as base_details,
             create_store(staging_std_path) as sdb,
+            ExitStack() as streams,
         ):
             sdb.execute("PRAGMA cache_size=-65536")
-            sdb.execute("PRAGMA temp_store=MEMORY")
+            sdb.execute("PRAGMA temp_store=FILE")
             van_src.row_factory = sqlite3.Row
+            base_details.row_factory = sqlite3.Row
 
             base_writer = Writer(
                 sdb,
@@ -1359,7 +1317,7 @@ def build_tht_overlay_release(
                 solo_dds_dir,
                 vanilla_param_dir=vanilla_param_dir,
             )
-            icon_bind = bind_tht_icons(
+            bind_tht_icons(
                 mod_writer,
                 icon_audit,
                 solo_dds_dir,
@@ -1376,9 +1334,16 @@ def build_tht_overlay_release(
                 review["placeholder_dispositions_summary"] = {
                     k: v for k, v in import_report["placeholder_dispositions"].items() if k != "records"
                 }
-            review_path.write_text(json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            with review_path.open("w", encoding="utf-8") as output:
+                json.dump(review, output, ensure_ascii=False, indent=2)
+                output.write("\n")
+            del icon_audit, import_report
 
-            mod_snapshot = load_standard_snapshot(None, review, release_version, standard_db=sdb)
+            mod_snapshot = load_standard_snapshot(
+                None, review, release_version, standard_db=sdb, stream_detail_records=True,
+            )
+            # A failed comparison may leave SQLite's sorted mechanics cursor suspended on Windows.
+            streams.enter_context(closing(mod_snapshot["detail_records"]))
             default_mech_path = PROJECT_ROOT / "data/sources/tht-manual/declarations.jsonl"
             resolved_mech_path = mechanics_declarations_path if mechanics_declarations_path is not None else (
                 default_mech_path if default_mech_path.is_file() else None
@@ -1424,7 +1389,7 @@ def build_tht_overlay_release(
                     expected_candidate=candidate_cfg,
                     expected_protocol=protocol,
                 )
-                base_ws_norm_shas = set(base_vec_diag.pop("ws_norm_text_sha256_set", set()))
+                base_ws_norm_shas = base_vec_diag.pop("ws_norm_text_sha256_set", set())
 
             delta_vector_chunk_ids: set[str] = set()
             vector_reuse_by_mode: Counter[str] = Counter()
@@ -1441,14 +1406,13 @@ def build_tht_overlay_release(
             attach_enemy_providers(mod_snapshot["acquisitions"], base_maps["acq_by_ent"], review_entities)
             if reviewed_routes:
                 attach_reviewed_places(mod_snapshot["acquisitions"], reviewed_routes, review_entities)
-            mod_ents_by_id = {e["entity_id"]: e for e in mod_snapshot["entities"]}
+            mod_ent_id_set = set(mod_snapshot["entity_map"])
             aliases_by_entity = mod_snapshot["aliases_by_entity"]
             stats_by_ent = {st["entity_id"]: st for st in mod_snapshot["stats_rows"]}
             default_skill_map = mod_snapshot["default_skill_name_by_weapon"]
 
             # Index mod sub-tables by entity for exact per-entity comparison
             mod_stats_by_key = {(st["entity_id"], st["context"]): st for st in mod_snapshot["stats_rows"]}
-            mod_dr_by_key = {(dr["entity_id"], dr["context"], dr["detail_kind"]): dr for dr in mod_snapshot["detail_records"]}
             mod_acqs_by_ent: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for acq in mod_snapshot["acquisitions"]:
                 mod_acqs_by_ent[acq["entity_id"]].append(acq)
@@ -1500,7 +1464,10 @@ def build_tht_overlay_release(
                 mode_counts["tombstone"] += 1
 
             # 4b. Evaluate every live Mod entity
-            for ent in mod_snapshot["entities"]:
+            for ent, mod_ent_drs, base_ent_drs in runtime_detail_groups(
+                base_details, bm["files"]["detail_base"]["build_id"],
+                mod_snapshot["entities"], review_entities, mod_snapshot["detail_records"],
+            ):
                 eid = ent["entity_id"]
                 rmeta = review_entities.get(eid) or {}
                 m_status = str(rmeta.get("mapping_status") or "unknown")
@@ -1580,17 +1547,11 @@ def build_tht_overlay_release(
                             has_stat_diff = True
                             break
 
-                    has_dr_diff = False
-                    mod_dr_keys = [k for k in mod_dr_by_key if k[0] == eid]
-                    base_dr_keys = [k for k in base_maps["dr_by_key"] if k[0] == orig_eid]
-                    if len(mod_dr_keys) != len(base_dr_keys):
-                        has_dr_diff = True
-                    else:
-                        for _, ctx, dk in mod_dr_keys:
-                            bdr = base_maps["dr_by_key"].get((orig_eid, ctx, dk))
-                            if bdr is None or _detail_record_value_sig(mod_dr_by_key[(eid, ctx, dk)]) != _detail_record_value_sig(bdr):
-                                has_dr_diff = True
-                                break
+                    changed_details = {
+                        key for key in mod_ent_drs if key in base_ent_drs
+                        and _detail_record_value_sig(mod_ent_drs[key]) != _detail_record_value_sig(base_ent_drs[key])
+                    }
+                    has_dr_diff = bool(changed_details) or mod_ent_drs.keys() != base_ent_drs.keys()
 
                     has_field_diff = bool(overrides)
                     is_pure_desc_ref_only = (
@@ -1708,9 +1669,8 @@ def build_tht_overlay_release(
                         if (eid, ctx) in mod_stats_by_key:
                             stats_local.append(mod_stats_by_key[(eid, ctx)])
                     # Local detail_records
-                    for (me, ctx, dk), dr in mod_dr_by_key.items():
-                        if me == eid:
-                            dr_overrides[eid].append(dr)
+                    if mod_ent_drs:
+                        dr_overrides[eid].extend(mod_ent_drs.values())
                     # Local acquisitions (unverified/added/replaced entities stay strictly local, never inherit)
                     emitted_local_acq_ids: set[str] = set()
                     local_decision = "local_only" if smode == "local_full" else "unresolved"
@@ -1764,13 +1724,11 @@ def build_tht_overlay_release(
                             stats_local.append(mst)
 
                     # Detail records deltas (row-level sparse equipment patching against deployed vanilla!)
-                    mod_ent_drs = {(ctx, dk): mod_dr_by_key[(eid, ctx, dk)] for (me, ctx, dk) in mod_dr_by_key if me == eid}
-                    base_ent_drs = {(ctx, dk): base_maps["dr_by_key"][(orig_eid, ctx, dk)] for (be, ctx, dk) in base_maps["dr_by_key"] if be == orig_eid}
                     for (ctx, dk), bdr in sorted(base_ent_drs.items()):
                         mdr = mod_ent_drs.get((ctx, dk))
                         if mdr is None:
                             dr_excluded.append({"entity_id": eid, "context": ctx, "detail_kind": dk})
-                        elif _detail_record_value_sig(mdr) != _detail_record_value_sig(bdr):
+                        elif (ctx, dk) in changed_details:
                             patch_res = _build_equipment_row_patch(mdr.get("computed"), bdr.get("computed"))
                             if patch_res is not None:
                                 cmeta, rov, rrm, inh_c, ov_c, rm_c = patch_res
@@ -1813,7 +1771,6 @@ def build_tht_overlay_release(
                     }
                     matched_b_acq_ids: set[str] = set()
                     emitted_mod_acq_ids: set[str] = set()
-                    mod_ent_id_set = mod_ents_by_id.keys()
                     for macq in mod_acqs_by_ent.get(eid, ()):
                         maid = str(macq["acquisition_id"])
                         if maid in emitted_mod_acq_ids:
@@ -1978,6 +1935,9 @@ def build_tht_overlay_release(
                             else:
                                 vector_input_intersection[f"{d_status}:no_base_chunk_for_entity"] += 1
 
+            del mod_ent_id_set, mod_acqs_by_ent, mod_stats_by_key, stats_by_ent, aliases_by_entity, default_skill_map
+            del base_text_hashes, base_vec_by_text_sha, base_ws_norm_shas, std_base_entities, review_entities, review
+
             # 4d. WSR, Recipes, Recipe Ingredients & Drops deltas
             inh_eids = {m["entity_id"] for m in members_list if m["storage_mode"] in ("inherited_full", "field_override")}
             inh_or_part_eids = {m["entity_id"] for m in members_list if m["storage_mode"] in ("inherited_full", "field_override", "standalone_unverified")}
@@ -2062,6 +2022,8 @@ def build_tht_overlay_release(
                 "enrichments": mod_snapshot["enrichments"],
             }
 
+            del base_maps, mod_snapshot, mod_wsr_by_key, mod_rec_by_id, mod_ing_by_key, mod_drop_by_key
+
             # Changes in verified routes can leave the manual and source release unchanged.
             build_salt = sha256_text(canonical_json({
                 "caller": extra_build_salt,
@@ -2093,6 +2055,33 @@ def build_tht_overlay_release(
             )
             print(f"[overlay-build] sparse RAG & Detail DBs built in {perf_counter()-t0:.1f}s", flush=True)
 
+            delta_counts = {
+                "local_entities": len(local_entities),
+                "patched_entities": len(entity_field_overrides),
+                "alias_added": len(alias_added),
+                "alias_removed": len(alias_removed),
+                "stats_local": len(stats_local),
+                "stats_excluded": len(stats_excluded),
+                "detail_records_patched": len(dr_patches),
+                "detail_records_patch_rows": dict(dr_patch_row_stats),
+                "detail_records_local": sum(len(v) for v in dr_overrides.values()),
+                "detail_records_excluded": len(dr_excluded),
+                "acquisitions_linked": len(acq_linked),
+                "acquisitions_added": len(acq_added),
+                "acquisitions_removed": len(acq_removed_ids),
+                "wsr_added": len(wsr_added),
+                "wsr_removed": len(wsr_removed),
+                "recipes_added": len(rec_added),
+                "recipes_removed": len(rec_removed_ids),
+                "drops_added": len(drop_added),
+                "drops_removed": len(drop_removed),
+            }
+            # Runtime databases own these rows now. Keep only counts and the offline standard plan.
+            del overlay_spec, members_list, entity_field_overrides, local_entities, alias_removed, alias_added
+            del stats_excluded, stats_local, dr_excluded, dr_patches, dr_overrides
+            del acq_removed_ids, acq_linked, acq_added, acq_decisions, inherited_chunks, local_chunks
+            del wsr_removed, wsr_added, drop_removed, drop_added, rec_removed_ids, rec_added, ing_removed_ids, ing_added
+
             # 6. Build sparse standard.sqlite3 (NO vanilla copy!) bound to exact rag & detail SHA-256
             std_deltas = _compute_standard_deltas(
                 staging_db=sdb,
@@ -2118,6 +2107,7 @@ def build_tht_overlay_release(
                 entity_field_overrides=entity_field_overrides_std,
                 delta_tables=std_deltas,
             )
+            del std_deltas, member_plans_std, entity_field_overrides_std
             pub = mod_writer.bind(rag_pointer["database_sha256"], detail_pointer["database_sha256"])
             print(f"[overlay-build] sparse standard.sqlite3 built in {perf_counter()-t0:.1f}s", flush=True)
 
@@ -2285,27 +2275,7 @@ def build_tht_overlay_release(
         "vector_reuse_by_mode": dict(sorted(vector_reuse_by_mode.items())),
         "vector_input_intersection": dict(sorted(vector_input_intersection.items())),
         "base_vector_verification": base_vec_diag,
-        "delta_counts": {
-            "local_entities": len(local_entities),
-            "patched_entities": len(entity_field_overrides),
-            "alias_added": len(alias_added),
-            "alias_removed": len(alias_removed),
-            "stats_local": len(stats_local),
-            "stats_excluded": len(stats_excluded),
-            "detail_records_patched": len(dr_patches),
-            "detail_records_patch_rows": dict(dr_patch_row_stats),
-            "detail_records_local": sum(len(v) for v in dr_overrides.values()),
-            "detail_records_excluded": len(dr_excluded),
-            "acquisitions_linked": len(acq_linked),
-            "acquisitions_added": len(acq_added),
-            "acquisitions_removed": len(acq_removed_ids),
-            "wsr_added": len(wsr_added),
-            "wsr_removed": len(wsr_removed),
-            "recipes_added": len(rec_added),
-            "recipes_removed": len(rec_removed_ids),
-            "drops_added": len(drop_added),
-            "drops_removed": len(drop_removed),
-        },
+        "delta_counts": delta_counts,
     }
     (output_dir / "overlay-manifest.json").write_text(
         json.dumps(overlay_manifest, ensure_ascii=False, indent=2) + "\n",

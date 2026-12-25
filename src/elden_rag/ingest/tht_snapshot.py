@@ -11,6 +11,7 @@ knowledge store and Stage-3 reviewed diff/inheritance manifest:
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
 from contextlib import closing
 from hashlib import sha256
 import json
@@ -116,13 +117,88 @@ def _dedup_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _iter_detail_records(
+    db: sqlite3.Connection,
+    rel_key: str,
+    release_version: str,
+    entity_map: dict[str, dict[str, Any]],
+    bundles: dict[str, list[dict[str, Any]]],
+) -> Iterator[dict[str, Any]]:
+    for row in db.execute(
+        "SELECT id, entity, context, level, affinity, kind, base, multipliers, scaling, computed, effects, proof "
+        "FROM mechanics WHERE release=? ORDER BY entity, id",
+        (rel_key,),
+    ):
+        eid = str(row["entity"])
+        dkind = str(row["kind"])
+        if eid not in entity_map or dkind not in _VALID_DETAIL_KINDS:
+            continue
+        base_obj = json.loads(str(row["base"]))
+        comp_obj = json.loads(str(row["computed"])) if row["computed"] else None
+
+        # Normalize weapon_type to numeric Param code & populate computed.inputs.infusion_enabled
+        if dkind in {"weapon", "shield", "ammo"}:
+            cats = dict(base_obj.get("categories") or {})
+            wep_code = cats.get("wep_type_code")
+            if wep_code is not None:
+                try:
+                    cats["weapon_type"] = int(wep_code)
+                except (TypeError, ValueError):
+                    pass
+            base_obj["categories"] = cats
+            gm = base_obj.get("gem_mount_type")
+            da = base_obj.get("disable_gem_attr")
+            infusion_enabled = bool(dkind != "ammo" and gm in (1, 2) and da == 0)
+            if comp_obj is None:
+                comp_obj = {}
+            if "inputs" not in comp_obj:
+                rec_tail = str(entity_map[eid]["game_id"] or eid).rsplit(":", 1)[-1]
+                comp_obj["inputs"] = {
+                    "context": str(row["context"]),
+                    "infusion_enabled": infusion_enabled,
+                    "parameter_configuration": rec_tail,
+                }
+        elif dkind == "armor":
+            # detail_repository.iter_catalog_armor_slots expects $.slots.{head,body,arms,legs}
+            raw_slots = base_obj.get("armor_slots") or {}
+            if raw_slots and "slots" not in base_obj:
+                base_obj["slots"] = {
+                    "head": bool(raw_slots.get("head")),
+                    "body": bool(raw_slots.get("chest") or raw_slots.get("body")),
+                    "arms": bool(raw_slots.get("arms")),
+                    "legs": bool(raw_slots.get("legs")),
+                }
+
+        raw_refs = bundles.get(str(row["proof"])) or [{"source_id": f"tht:mech:{eid}"}]
+        norm_refs = [_normalize_runtime_source_ref(r, release_version) for r in raw_refs]
+        yield {
+            "detail_record_id": str(row["id"]),
+            "entity_id": eid,
+            "detail_kind": dkind,
+            "game_version": release_version,
+            "context": str(row["context"]),
+            "upgrade_level": row["level"],
+            "affinity": row["affinity"],
+            "base": base_obj,
+            "multipliers": json.loads(str(row["multipliers"])),
+            "scaling": json.loads(str(row["scaling"])),
+            "computed": comp_obj,
+            "effects": json.loads(str(row["effects"])),
+            "source_refs": norm_refs,
+        }
+
+
 def load_standard_snapshot(
     standard_store_path: Path | None,
     review_manifest: dict[str, Any],
     release_version: str,
     *,
     standard_db: sqlite3.Connection | None = None,
+    stream_detail_records: bool = False,
 ) -> dict[str, Any]:
+    """Keep the default materialized snapshot. Streaming requires a caller-owned open connection."""
+    if stream_detail_records and standard_db is None:
+        raise ValueError("streaming detail records requires an open standard_db")
     owner = Release(game="eldenring", dataset=DATASET_ID, release=release_version)
     rel_key = release_id(owner)
 
@@ -224,32 +300,34 @@ def load_standard_snapshot(
             entities.append(ent)
             entity_map[eid] = ent
 
-        # Measurements grouped by configuration id
-        meas_by_cfg: dict[str, dict[str, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
+        # Pick exactly one canonical configuration per entity/context before loading its measurements.
+        cfg_rows: dict[str, sqlite3.Row] = {}
+        previous: tuple[str, str] | None = None
         for row in db.execute(
-            "SELECT configuration, category, attribute, magnitude FROM measurements WHERE release=?",
-            (rel_key,),
-        ):
-            meas_by_cfg[str(row["configuration"])][str(row["category"])][str(row["attribute"])] = float(row["magnitude"])
-
-        # Select one canonical base stat row per (entity, context) for runtime `stats` table
-        # (full 0..25 upgrade & all-affinity matrix lives inside detail_records.computed_json).
-        stats_rows: list[dict[str, Any]] = []
-        seen_stat_keys: set[tuple[str, str]] = set()
-        cfg_rows = db.execute(
             "SELECT id, entity, context, form, affinity, level, weight, fp_cost, stamina_cost, proof "
             "FROM configurations WHERE release=? "
             "ORDER BY entity, context, CASE WHEN affinity='standard' THEN 0 WHEN affinity IS NULL THEN 1 ELSE 2 END, "
             "COALESCE(level, 0), id",
             (rel_key,),
-        ).fetchall()
-        for row in cfg_rows:
+        ):
+            key = (str(row["entity"]), str(row["context"]))
+            if key != previous and key[0] in entity_map:
+                cfg_rows[str(row["id"])] = row
+            previous = key
+
+        meas_by_cfg: dict[str, dict[str, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
+        for row in db.execute(
+            "SELECT configuration, category, attribute, magnitude FROM measurements WHERE release=?",
+            (rel_key,),
+        ):
+            cfg_id = str(row["configuration"])
+            if cfg_id in cfg_rows:
+                meas_by_cfg[cfg_id][str(row["category"])][str(row["attribute"])] = float(row["magnitude"])
+
+        stats_rows: list[dict[str, Any]] = []
+        for cfg_id, row in cfg_rows.items():
             eid = str(row["entity"])
             ctx = str(row["context"])
-            if eid not in entity_map or (eid, ctx) in seen_stat_keys:
-                continue
-            seen_stat_keys.add((eid, ctx))
-            cfg_id = str(row["id"])
             groups = meas_by_cfg.get(cfg_id, {})
             raw_refs = bundles.get(str(row["proof"])) or [{"source_id": f"tht:stat:{eid}"}]
             norm_refs = [_normalize_runtime_source_ref(r, release_version) for r in raw_refs]
@@ -272,72 +350,11 @@ def load_standard_snapshot(
                 }
             )
 
-        # Detail records from mechanics
-        detail_records: list[dict[str, Any]] = []
-        for row in db.execute(
-            "SELECT id, entity, context, level, affinity, kind, base, multipliers, scaling, computed, effects, proof "
-            "FROM mechanics WHERE release=? ORDER BY entity, id",
-            (rel_key,),
-        ):
-            eid = str(row["entity"])
-            dkind = str(row["kind"])
-            if eid not in entity_map or dkind not in _VALID_DETAIL_KINDS:
-                continue
-            base_obj = json.loads(str(row["base"]))
-            comp_obj = json.loads(str(row["computed"])) if row["computed"] else None
-
-            # Normalize weapon_type to numeric Param code & populate computed.inputs.infusion_enabled
-            if dkind in {"weapon", "shield", "ammo"}:
-                cats = dict(base_obj.get("categories") or {})
-                wep_code = cats.get("wep_type_code")
-                if wep_code is not None:
-                    try:
-                        cats["weapon_type"] = int(wep_code)
-                    except (TypeError, ValueError):
-                        pass
-                base_obj["categories"] = cats
-                gm = base_obj.get("gem_mount_type")
-                da = base_obj.get("disable_gem_attr")
-                infusion_enabled = bool(dkind != "ammo" and gm in (1, 2) and da == 0)
-                if comp_obj is None:
-                    comp_obj = {}
-                if "inputs" not in comp_obj:
-                    rec_tail = str(entity_map[eid]["game_id"] or eid).rsplit(":", 1)[-1]
-                    comp_obj["inputs"] = {
-                        "context": str(row["context"]),
-                        "infusion_enabled": infusion_enabled,
-                        "parameter_configuration": rec_tail,
-                    }
-            elif dkind == "armor":
-                # detail_repository.iter_catalog_armor_slots expects $.slots.{head,body,arms,legs}
-                raw_slots = base_obj.get("armor_slots") or {}
-                if raw_slots and "slots" not in base_obj:
-                    base_obj["slots"] = {
-                        "head": bool(raw_slots.get("head")),
-                        "body": bool(raw_slots.get("chest") or raw_slots.get("body")),
-                        "arms": bool(raw_slots.get("arms")),
-                        "legs": bool(raw_slots.get("legs")),
-                    }
-
-            raw_refs = bundles.get(str(row["proof"])) or [{"source_id": f"tht:mech:{eid}"}]
-            norm_refs = [_normalize_runtime_source_ref(r, release_version) for r in raw_refs]
-            detail_records.append(
-                {
-                    "detail_record_id": str(row["id"]),
-                    "entity_id": eid,
-                    "detail_kind": dkind,
-                    "game_version": release_version,
-                    "context": str(row["context"]),
-                    "upgrade_level": row["level"],
-                    "affinity": row["affinity"],
-                    "base": base_obj,
-                    "multipliers": json.loads(str(row["multipliers"])),
-                    "scaling": json.loads(str(row["scaling"])),
-                    "computed": comp_obj,
-                    "effects": json.loads(str(row["effects"])),
-                    "source_refs": norm_refs,
-                }
-            )
+        del cfg_rows, meas_by_cfg
+        # The overlay builder appends manual entities after projection. Keep the original membership.
+        projected = entity_map.copy() if stream_detail_records else entity_map
+        records = _iter_detail_records(db, rel_key, release_version, projected, bundles)
+        detail_records = records if stream_detail_records else list(records)
 
         # Weapon skill relations: defaults + compatible_ashes -> ashes -> skill
         wsr_rows: list[dict[str, Any]] = []
