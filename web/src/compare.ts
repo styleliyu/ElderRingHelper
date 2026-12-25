@@ -939,6 +939,11 @@ export function mountComparison(
         if (dropdown.childElementCount) dropdown.hidden = false;
         else if (searchTimers[side] === null) void runSearch();
       });
+      inputEl.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !event.isComposing && (!dropdown.hidden || searchTimers[side] !== null)) {
+          event.preventDefault();
+        }
+      });
       dsSelect.addEventListener("change", () => {
         const wasOpen = !dropdown.hidden;
         cancelPicker(side);
@@ -1360,7 +1365,7 @@ export function mountComparison(
     closeAllDropdowns();
   };
   const onDocumentKeydown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape") closeAllDropdowns();
+    if (event.key === "Escape" && !event.isComposing) closeAllDropdowns();
   };
   if (typeof document !== "undefined") {
     document.addEventListener("click", onDocumentClick);

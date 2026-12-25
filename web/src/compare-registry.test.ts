@@ -21,6 +21,12 @@ function visit(hash: string): void {
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
+function escapePicker(input: HTMLInputElement, isComposing = false): boolean {
+  const key = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing });
+  input.dispatchEvent(key);
+  return key.defaultPrevented;
+}
+
 afterEach(() => {
   dispose?.();
   vi.useRealTimers();
@@ -134,7 +140,6 @@ it("reuses visible candidates but searches the new dataset once when refocusing 
   const input = root.querySelector<HTMLInputElement>(".compare-picker__input")!;
   const select = root.querySelector<HTMLSelectElement>(".compare-slot-card__dataset")!;
   const list = root.querySelector<HTMLUListElement>(".compare-picker__results")!;
-  const escape = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   vi.useFakeTimers();
   input.focus();
   input.value = "blade"; input.dispatchEvent(new Event("input"));
@@ -144,11 +149,15 @@ it("reuses visible candidates but searches the new dataset once when refocusing 
   await vi.advanceTimersByTimeAsync(1);
   expect(original).toHaveBeenCalledOnce();
   expect(list.querySelector(".compare-picker__option")).not.toBeNull();
-  escape();
+  expect(escapePicker(input, true)).toBe(false);
+  expect(list.hidden).toBe(false);
+  expect(escapePicker(input)).toBe(true);
+  expect(list.hidden).toBe(true);
+  expect(escapePicker(input)).toBe(false);
   select.focus(); input.focus();
   expect(list.hidden).toBe(false);
   expect(original).toHaveBeenCalledOnce();
-  escape();
+  expect(escapePicker(input)).toBe(true);
   select.focus(); select.value = mod.id; select.dispatchEvent(new Event("change"));
   expect(input.value).toBe("blade");
   expect(switched).not.toHaveBeenCalled();
@@ -169,17 +178,18 @@ it("keeps suggestions closed after Escape during a debounce or an in-flight sear
   await vi.waitFor(() => expect(root.querySelector(".compare-picker__input")).not.toBeNull());
   const input = root.querySelector<HTMLInputElement>(".compare-picker__input")!;
   const list = root.querySelector<HTMLUListElement>(".compare-picker__results")!;
-  const escape = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   vi.useFakeTimers();
   input.focus();
   input.value = "blade"; input.dispatchEvent(new Event("input"));
-  escape();
+  expect(escapePicker(input)).toBe(true);
   await vi.advanceTimersByTimeAsync(250);
   expect(search).not.toHaveBeenCalled();
   expect(list.hidden).toBe(true);
+  expect(escapePicker(input)).toBe(false);
   input.blur(); input.focus();
   expect(search).toHaveBeenCalledOnce();
-  escape(); finish();
+  expect(escapePicker(input)).toBe(true);
+  finish();
   await vi.advanceTimersByTimeAsync(0);
   expect(list.hidden).toBe(true);
   input.blur(); input.focus();
