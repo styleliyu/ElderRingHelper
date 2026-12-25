@@ -5,13 +5,15 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from elden_rag.application.acquisition_search import RouteMatches
-from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery
+from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery, configuration_issue
 from elden_rag.application.search_projection import directional_place_lookup
 from elden_rag.application.search_subjects import focus_question
 from elden_rag.application.search_timing import SearchTiming
 from elden_rag.application.skill_search import SkillMatches, focus_skill, skill_scope
+from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_rows
 from elden_rag.retrieval.base import SearchRequest
 from elden_rag.retrieval.conditions import only_condition_target
+from elden_rag.retrieval.equipment_language import equipment_terms
 from elden_rag.retrieval.planner import QueryPlan, QueryPlanner
 from elden_rag.retrieval.route_query import RouteQuery
 
@@ -41,6 +43,17 @@ class PreparedQuery:
             and not (plan.entity_anchor_ids or plan.form_anchor_ids or plan.identity_anchor_ids)
             and not (plan.filters.theme or plan.filters.relation or plan.filters.subtype)
         )
+
+
+def guide_search_request(request: SearchRequest) -> SearchRequest:
+    """Guide prose can describe an effect or route without a corresponding game table."""
+    if not request.automatic_conditions:
+        return request
+    equipment = equipment_terms(request.query, request.ignored_conditions)
+    # A grade or maximum level specifically requires per-weapon evidence.
+    if requires_source_rows(equipment.selected):
+        return request
+    return replace(request, automatic_conditions=False)
 
 
 def _plan_query(request: SearchRequest, planner: QueryPlanner, detail: Any) -> QueryPlan:
@@ -133,6 +146,9 @@ def prepare_query(
         timing.end("configuration_filtering", configurations_started)
         return PreparedQuery(plan, conditions, request.limit, stopped="conditions")
     configuration_query = None
+    if planner.guide_text and requires_source_rows(conditions.get("equipment")) and not conditions.get("issues"):
+        zh, en = configuration_issue(ScalingUnavailable("no_equipment_source"))
+        conditions.update(issues=[zh], issues_en=[en])
     numeric_skill = plan.skill is not None and (request.filters.stat_min is not None or request.filters.stat_max is not None)
     if (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions or numeric_skill
             or request.condition_branches) and plan.request is not None:
@@ -166,7 +182,14 @@ def prepare_query(
         # Armor stats live in the structured rows. The separate equipment
         # projection covers only weapons, shields and ammunition.
         matched = ConfigurationMatches(configuration_query, None if plan.entity_types == ("armor",) else detail)
-        matched.find(plan.request, retrievers["structured"])
+        try:
+            matched.find(plan.request, retrievers["structured"])
+        except ScalingUnavailable as error:
+            zh, en = configuration_issue(error)
+            conditions.update(issues=[zh], issues_en=[en])
+            plan = replace(plan, diagnostics={**plan.diagnostics, "query_conditions": conditions})
+            timing.end("configuration_filtering", configurations_started)
+            return PreparedQuery(plan, conditions, request.limit, stopped="conditions")
         eligible = frozenset(matched.rows)
         plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
                        diagnostics={**plan.diagnostics, "numeric_eligible_count": len(eligible)})

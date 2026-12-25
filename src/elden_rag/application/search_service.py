@@ -18,7 +18,7 @@ from elden_rag import __version__
 from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
 from elden_rag.application.configuration_evidence import attach_configuration_evidence
 from elden_rag.application.search_channels import PrimaryChannels
-from elden_rag.application.search_planning import PreparedQuery, prepare_query
+from elden_rag.application.search_planning import PreparedQuery, guide_search_request, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.related_candidates import formal_relation_candidates, quest_projection_candidates
 from elden_rag.application.search_projection import (
@@ -324,10 +324,8 @@ class SearchService:
         evidence_contract: EvidenceContract | None = None,
         trace_sink: list[dict[str, Any]] | None = None,
     ) -> SearchResponse:
-        # Guide prose can mention a skill or an acquisition route without a
-        # separate skill record or route table. Keep explicit user filters.
-        if request.automatic_conditions and getattr(self.repository, "is_mod_guide", False):
-            request = replace(request, automatic_conditions=False)
+        if getattr(self.repository, "is_mod_guide", False):
+            request = guide_search_request(request)
         if request.cursor and request.retain_results and self.player_results_enabled and evidence_contract is None:
             response = self._resume_search(request)
             if request.include_configuration_sources:

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
+from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_rows
 from elden_rag.retrieval.base import SearchRequest, allowed_stat_contexts
 from elden_rag.retrieval.conditions import conditions_conflict
 from elden_rag.retrieval.structured import StructuredRetriever
@@ -13,6 +14,28 @@ from elden_rag.retrieval.structured import StructuredRetriever
 
 _Rows = tuple[dict[str, Any], ...]
 _Branches = tuple[tuple[NumericPredicate, ...], ...]
+
+
+def configuration_issue(error: ScalingUnavailable) -> tuple[str, str]:
+    if str(error) == "unsupported_scaling_grade":
+        return (
+            "当前库的补正分级表没有该等级，请更换等级或撤销补正条件。",
+            "This grade is absent from the selected library’s scaling table. Choose another grade or remove the filter.",
+        )
+    if str(error) == "unverified_equipment_rows":
+        return (
+            "当前范围缺少可核实的完整装备配置，无法确认符合条件的武器。",
+            "The selected scope lacks verified equipment configurations for this filter.",
+        )
+    if str(error) == "no_equipment_source":
+        return (
+            "当前库没有可核验的逐件强化数据，可以撤销装备条件后查找相关说明。",
+            "This library has no verified upgrade data for individual weapons. Remove the filter to search the text.",
+        )
+    return (
+        "无法核对当前版本的补正分级表，请撤销补正条件或切换资料库。",
+        "The scaling table could not be verified for this version. Remove the scaling filter or switch libraries.",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +90,18 @@ class ConfigurationMatches:
 
     def find(self, request: SearchRequest, structured: StructuredRetriever) -> None:
         query = self.query
+        if requires_source_rows(query.selected):
+            # Aggregate stats have neither the grade table nor the complete upgrade series.
+            if not callable(getattr(self.detail, "matching_equipment_configurations", None)):
+                raise ScalingUnavailable("no_equipment_source")
+            allowed = structured.eligible_entity_ids(request)
+            equipment, _ = self._equipment(allowed, True)
+            self.rows = {
+                eid: query.label_rows(selected)
+                for eid, rows in equipment.items()
+                if eid in allowed and (selected := tuple(row for row in rows if matches_selection(row, query.selected)))
+            }
+            return
         matches = structured.matching_configurations(request, query.branches)
         if query.selected:
             matches = {eid: selected for eid, rows in matches.items()
