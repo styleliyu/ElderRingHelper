@@ -114,23 +114,34 @@ def supports_effects(query: str, passages: tuple[str, ...]) -> bool:
     return True
 
 
+_DIGITS = dict(zip('零〇一二两三四五六七八九', (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
+_UNITS = {'十': 10, '百': 100, '千': 1000}
+_CN_NUMBER = r'[零〇一二两三四五六七八九十百千]+(?:点[零〇一二两三四五六七八九]+)?'
+_CN_RANGE = re.compile(rf'(介于|在)\s*({_CN_NUMBER})\s*(到|至|和|与|~|～|-)\s*({_CN_NUMBER})')
+_CN_SUFFIX = re.compile(rf'({_CN_NUMBER})(以下|以内|以上)')
+_CN_BOUND = re.compile(
+    rf'(超过|低于|高于|小于|大于|等于|至少|最多|最少|至多|不到|不足|少于|多于|[<>≤≥=])\s*({_CN_NUMBER})'
+)
+
+
+def _decimal(text: str) -> str:
+    integer, _, decimal = text.partition('点')
+    total = current = 0
+    for char in integer:
+        if char in _DIGITS:
+            current = _DIGITS[char]
+        else:
+            total += (current or 1) * _UNITS[char]
+            current = 0
+    whole = str(total + current) if any(unit in integer for unit in _UNITS) else ''.join(str(_DIGITS[c]) for c in integer)
+    return whole + ('.' + ''.join(str(_DIGITS[c]) for c in decimal) if decimal else '')
+
+
 def chinese_numbers(text: str) -> str:
-    """Normalize integer words only beside a numeric comparator, never names."""
-    digits = dict(zip('零〇一二两三四五六七八九', (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9)))
-    def number(match):
-        integer, _, decimal = match[2].partition('点')
-        value, total, current = integer, 0, 0
-        for char in value:
-            if char in digits:
-                current = digits[char]
-            else:
-                total += (current or 1) * {'十': 10, '百': 100, '千': 1000}[char]
-                current = 0
-        whole = str(total + current) if any(unit in integer for unit in '十百千') else ''.join(str(digits[c]) for c in integer)
-        return match[1] + whole + ('.'+''.join(str(digits[c]) for c in decimal) if decimal else '')
-    text = re.sub(r'([零〇一二两三四五六七八九十百千]+(?:点[零〇一二两三四五六七八九]+)?)(以下|以内|以上)',
-                  lambda m: chinese_numbers('等于'+m[1])[2:] + m[2], text)
-    return re.sub(r'(超过|低于|高于|小于|大于|等于|至少|最多|最少|至多|[<>≤≥=])\s*([零〇一二两三四五六七八九十百千]+(?:点[零〇一二两三四五六七八九]+)?)', number, text)
+    """Normalize Chinese numbers adjacent to comparison words."""
+    text = _CN_RANGE.sub(lambda m: m[1] + _decimal(m[2]) + m[3] + _decimal(m[4]), text)
+    text = _CN_SUFFIX.sub(lambda m: _decimal(m[1]) + m[2], text)
+    return _CN_BOUND.sub(lambda m: m[1] + _decimal(m[2]), text)
 
 
 def grouped_branches(text: str, spans: list[tuple[int, int, dict[str, Any]]], *, or_first: bool = False):

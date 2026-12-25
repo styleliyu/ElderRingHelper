@@ -5,22 +5,32 @@ import re
 from collections.abc import Collection
 
 
-_ENGLISH_STATS = {
-    "weight": "重量", "weighing": "重量", "weighs": "重量",
-    "stamina cost": "精力消耗", "fp cost": "专注值消耗",
+_ATTRIBUTES = {
     "strength": "力量", "dexterity": "灵巧", "intelligence": "智力",
     "faith": "信仰", "arcane": "感应", "str": "力量", "dex": "灵巧",
     "int": "智力", "fai": "信仰", "arc": "感应",
-    "blood loss": "出血", "bleed": "出血", "hemorrhage": "出血",
+}
+_COSTS = {"stamina": "精力消耗", "fp": "专注值消耗", "focus points": "专注值消耗"}
+ENGLISH_STATUSES = {
+    "blood loss": "出血", "bleed": "出血", "hemorrhage": "出血", "haemorrhage": "出血",
     "frostbite": "冻伤", "frost": "冻伤", "poison": "中毒",
     "scarlet rot": "猩红腐败", "sleep": "催眠", "madness": "发狂", "death blight": "死诞",
+}
+_ENGLISH_STATS = {
+    **_ATTRIBUTES, **ENGLISH_STATUSES,
+    "weight": "重量", "weigh": "重量", "weighing": "重量", "weighs": "重量",
+    "stamina cost": "精力消耗", "fp cost": "专注值消耗",
 }
 _ENGLISH_BOUNDS = {
     "less than": "<", "under": "<", "below": "<", "lower than": "<",
     "more than": ">", "over": ">", "above": ">", "greater than": ">",
     "higher than": ">", "at most": "<=", "no more than": "<=", "up to": "<=",
     "at least": ">=", "no less than": ">=", "equal to": "=", "exactly": "=",
-    "between": "介于",
+    "fewer than": "<", "no fewer than": ">=", "no higher than": "<=", "no lower than": ">=",
+    "less than or equal to": "<=", "greater than or equal to": ">=",
+    "at or below": "<=", "at or above": ">=",
+    "between": "介于", "lighter than": "重量<", "heavier than": "重量>",
+    "no heavier than": "重量<=", "no lighter than": "重量>=",
 }
 _ENGLISH_NOUNS = {
     "weapon": "武器", "shield": "盾牌", "talisman": "护符", "armor": "防具",
@@ -36,6 +46,10 @@ _ENGLISH_NOUNS = {
     "greatshield": "大盾", "torch": "火把", "hand-to-hand": "格斗术", "perfume bottle": "调香瓶",
     "thrusting shield": "突刺盾", "throwing blade": "投掷剑", "backhand blade": "反手剑",
     "light greatsword": "轻大剑", "great katana": "大刀", "beast claw": "兽爪",
+    "great bow": "大弓", "long bow": "长弓", "cross-bow": "弩", "cross bow": "弩",
+    "great shield": "大盾", "great sword": "大剑", "light great sword": "轻大剑",
+    "curved great sword": "大曲剑", "great axe": "大斧", "hand-to-hand art": "格斗术",
+    "staff": "法杖", "staves": "法杖", "glintstone staves": "法杖",
 }
 
 
@@ -49,10 +63,36 @@ _EN_STAT = re.compile(
     r"(?=\s*(?:[<>≤≥=]|介于|\d))", re.IGNORECASE,
 )
 _EN_BOUND = re.compile(rf"\b({_alternatives(_ENGLISH_BOUNDS)})\s+(?=-?\d)", re.IGNORECASE)
+_NUMBER = r"-?[0-9]+(?:\.[0-9]+)?"
+_BOUND = rf"(?:介于\s*{_NUMBER}\s+and\s+{_NUMBER}|(?:[<>]=?|[≤≥=])\s*{_NUMBER})"
+_TRAILING_BOUND = re.compile(
+    rf"(?<![\d.<>≤≥=])({_NUMBER})(\s+(?:{_alternatives(_COSTS)}|{_alternatives(_ATTRIBUTES)}))?"
+    r"\s+or\s+(less|fewer|more)\b", re.I,
+)
+_POST_ATTRIBUTE = re.compile(
+    rf"(?:\b(?:needs?|needing|requires?|requiring)\s+)?({_BOUND})\s*({_alternatives(_ATTRIBUTES)})\b"
+    r"(?!\s*(?:[<>≤≥=]|介于)|\s+(?:scaling|bonus|damage|gain|resistance|recovery)\b)", re.I,
+)
+_POST_COST = re.compile(
+    rf"\b(?:costs?|costing|consumes?|consuming)\s+({_BOUND})\s*({_alternatives(_COSTS)})\b"
+    r"(?!\s+(?:recovery|regeneration|reduction)\b)", re.I,
+)
+_POST_STATUS = re.compile(
+    rf"\b(?:inflicts?|causes?|applies|apply)\s+({_BOUND})\s+({_alternatives(ENGLISH_STATUSES)})"
+    r"\s+build[ -]?up\b", re.I,
+)
 _EN_NOUN = re.compile(rf"\b({_alternatives(_ENGLISH_NOUNS)})(s|es)?\b", re.IGNORECASE)
 _CN_BUILDUP = re.compile(r"(流血|出血|冰冻|冻伤|中毒|猩红腐败|催眠|睡眠|发狂|癫狂|死诞)(?:积累|累积|累计)")
+_EN_REQUEST = re.compile(
+    r"^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+(?:please\s+)?"
+    r"(?:show|recommend|list|find|suggest)|(?:i(?:\s+am|['’]m)\s+)?looking\s+for|"
+    r"i\s+(?:want|need|would like)(?:\s+to\s+(?:find|see))?|recommend|suggest)\b", re.I,
+)
 _FILLER = re.compile(
-    r"^\s*(?:请)?(?:帮我|给我|我想|麻烦)?(?:查找|寻找|找|推荐|搜索|查)(?:一)?[把柄面件套个根张支]?"
+    r"^\s*(?:请|麻烦)?(?:能|可以)?\s*(?:帮我|给我|我想|想)?(?:查找|寻找|找|推荐|搜索|列出|查)"
+    r"(?:一些|几个|几种|[几一]?[把柄面件套个根张支款]|些)?"
+    r"|^\s*(?:都?有哪些|哪些|哪几[把柄面件套个根张支款种])"
+    r"|[吧呢吗嘛](?=[?？。 ]*$)"
     r"|(?:本体|原版|黄金树幽影|(?<![a-z])(?:dlc|pve|pvp)(?![a-z])|默认数值|共享数值)"
     r"|\b(?:please|show|list|find|me|any|all|which|what|are|the|with|on|that|have|has|at|in|for|a|an)\b",
     re.IGNORECASE,
@@ -61,7 +101,8 @@ _FILLER = re.compile(
 
 def plural_class_spans(text: str) -> tuple[tuple[int, int], ...]:
     """A plural noun such as 'Great Katanas' is not a singular proper name."""
-    return tuple(m.span() for m in _EN_NOUN.finditer(text) if m[2])
+    return tuple(m.span() for m in _EN_NOUN.finditer(text)
+                 if m[2] or m[1].casefold() in {"staves", "glintstone staves", "sorceries", "spirit ashes"})
 
 
 def has_english_target(text: str, targets: Collection[str]) -> bool:
@@ -77,10 +118,18 @@ def normalize_comparisons(text: str) -> str:
         lambda m: {"流血": "出血", "冰冻": "冻伤"}.get(m[1], m[1]) + "积累", text,
     )
     text = re.sub(r"(?<!不)(?<!别)(?<!不要)(?<!不能)超过(?=\s*\d)", "大于", text)
-    text = re.sub(r"不到(?=\s*\d)", "小于", text)
+    text = re.sub(r"(?:不到|少于|不足)(?=\s*\d)", "小于", text)
+    text = re.sub(r"多于(?=\s*\d)", "大于", text)
+    text = re.sub(r"(大|高|小|低)于或?等于(?=\s*\d)", lambda m: ">=" if m[1] in "大高" else "<=", text)
     if not re.search(r"[a-zA-Z]", text):
         return text
     text = _EN_BOUND.sub(lambda m: _ENGLISH_BOUNDS[m[1].casefold()], text)
+    text = _TRAILING_BOUND.sub(
+        lambda m: (">=" if m[3].casefold() == "more" else "<=") + m[1] + (m[2] or ""), text,
+    )
+    text = _POST_ATTRIBUTE.sub(lambda m: _ATTRIBUTES[m[2].casefold()] + m[1], text)
+    text = _POST_COST.sub(lambda m: _COSTS[m[2].casefold()] + m[1], text)
+    text = _POST_STATUS.sub(lambda m: ENGLISH_STATUSES[m[2].casefold()] + "积累" + m[1], text)
     text = _EN_STAT.sub(lambda m: _ENGLISH_STATS[m[1].casefold()], text)
     if re.search(r"\d", text):
         text = re.sub(r"\b(and|or)\b", lambda m: "和" if m[1].casefold() == "and" else "或", text, flags=re.I)
@@ -90,5 +139,6 @@ def normalize_comparisons(text: str) -> str:
 def condition_residue(text: str) -> str:
     """Remove only the question frame from an already recognized filter."""
     text = _EN_NOUN.sub(lambda m: _ENGLISH_NOUNS[m[1].casefold()], text)
+    text = _EN_REQUEST.sub(" ", text)
     text = _FILLER.sub(" ", text)
     return re.sub(r"类(?:武器|盾牌)", "", text).strip(" ，,、。；;?？")

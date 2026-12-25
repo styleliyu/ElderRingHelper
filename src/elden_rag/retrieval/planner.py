@@ -15,7 +15,7 @@ from typing import Any
 
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters, content_scope_allows
 from elden_rag.retrieval.base import normalize_query
-from elden_rag.retrieval.acquisition_language import route_qualifier_spans
+from elden_rag.retrieval.acquisition_language import route_conflict, route_qualifier_spans
 from elden_rag.retrieval.combat_effects import combat_spans
 from elden_rag.retrieval.equipment_language import equipment_spans
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
@@ -530,6 +530,14 @@ class QueryPlanner:
         if conditions.entity_types:
             final_types = tuple(sorted(set(explicit_types) & set(conditions.entity_types))) if explicit_types else conditions.entity_types
         condition_issues = list(conditions.issues)
+        if conditions.route:
+            conflict = route_conflict(
+                conditions.route, region=explicit_filters.region, method=explicit_filters.acquisition_type,
+                catalog_regions=request.catalog_regions if isinstance(request, SearchRequest) else (),
+                catalog_methods=request.catalog_acquisition_types if isinstance(request, SearchRequest) else (),
+            )
+            if conflict:
+                condition_issues.append(conflict)
         if parsed_scope and explicit_scope not in (None, 'all', parsed_scope):
             condition_issues.append('输入中的本体／DLC条件与手动范围冲突，请调整其中一项。')
         if parsed_context and explicit_context not in (None, 'any', parsed_context):

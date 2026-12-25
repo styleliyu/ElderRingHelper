@@ -27,13 +27,21 @@ _ALIASES["status_buildup.sleep"] += ("睡眠", "睡眠积累")
 _ALIASES["status_buildup.madness"] += ("癫狂", "癫狂积累")
 _FIELD_BY_ALIAS = {alias: field for field, aliases in _ALIASES.items() for alias in aliases}
 _FIELDS = "|".join(map(re.escape, sorted(_FIELD_BY_ALIAS, key=len, reverse=True)))
-_NUMBER = r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?"
+_NUMBER = r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?!\d|[.,]\d)"
+_OPERATOR = r"别超过|不要超过|不能超过|不超过|最多|不低于|不小于|不高于|不大于|至少|最少|至多|<=|>=|≤|≥|小于|低于|大于|高于|等于|<|>|="
 _COMPARISON = re.compile(
     rf"(?:自带)?(?P<field>{_FIELDS})\s*(?:为|是)?\s*(?:"
     rf"(?P<between>介于|在)\s*(?P<low>{_NUMBER})\s*(?:到|至|和|与|~|～|-)\s*(?P<high>{_NUMBER})(?:之间)?|"
-    rf"(?P<op>别超过|不要超过|不能超过|不超过|最多|不低于|不小于|不高于|不大于|至少|最少|至多|<=|>=|≤|≥|小于|低于|大于|高于|等于|<|>|=)\s*(?P<value>{_NUMBER}))"
+    rf"(?P<op>{_OPERATOR})\s*(?P<value>{_NUMBER}))"
 )
-_EXCLUSION = re.compile(r"(?:不要|排除|不会造成|不造成|不引发|不施加|不带|不含|没有|无|不)(?:带|含|自带|附带)?(?:有)?(?:的)?(出血|冻伤|中毒|猩红腐败|催眠|睡眠|发狂|癫狂|死诞)(?:积累)?")
+_FOLLOWING_BOUND = re.compile(
+    r"\s*(?:(并且|同时|但是|或者|或是|且|和|与|及|但|或|but)\s*|(?=[\u4e00-\u9fff]))"
+    rf"((?:{_OPERATOR})\s*{_NUMBER})(?!\s*[a-z])", re.I,
+)
+_EXCLUSION = re.compile(
+    r"(?:不要|排除|不会造成|不造成|不引发|不施加|不带|不含|没有|无|不)(?:带|含|自带|附带)?(?:有)?(?:的)?"
+    r"(出血|冻伤|中毒|猩红腐败|催眠|睡眠|发狂|癫狂|死诞)(?!(?:积累)?(?:抗性|耐性|伤害|免疫))(?:积累)?"
+)
 _TARGETS = {
     "武器": ("weapon",), "盾牌": ("shield",), "大盾": ("shield",), "护符": ("talisman",),
     "祷告": ("incantation",), "魔法": ("sorcery",), "骨灰": ("spirit_ash",),
@@ -92,13 +100,26 @@ def only_condition_target(description: str) -> bool:
                       + r'|哪些|什么|有哪些|的|并|且|或|和|与|及|[\s?？，,、。]', '', description)
 
 
+def _repeat_bound_field(text: str) -> str:
+    """Give a second explicit bound its subject, preserving AND versus OR."""
+    chunks = []
+    previous = 0
+    for comparison in _COMPARISON.finditer(text):
+        at = comparison.end()
+        while follow := _FOLLOWING_BOUND.match(text, at):
+            join = "或" if (follow[1] or "").startswith("或") else "且"
+            chunks.extend((text[previous:at], join, comparison["field"], follow[2]))
+            previous = at = follow.end()
+    return "".join((*chunks, text[previous:])) if chunks else text
+
+
 def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool = True) -> QueryConditions:
     """Explain natural condition groups; unsupported requirements stay visible."""
     if not enabled:
         return QueryConditions(description=query)
     # A correction retracts a proposed interpretation, not an absolute effect.
     text = chinese_numbers(re.sub(r"(?:不是|并非).*?而是", "", query))
-    route = acquisition_terms(text, ignored)
+    route = acquisition_terms(text, ignored, weapon_targets=_WEAPON_TARGETS)
     equipment = equipment_terms(route.text, ignored, weapon_targets=_WEAPON_TARGETS)
     text = normalize_combat_effects(normalize_comparisons(equipment.text))
     if any(label in text for label in COMBAT_EFFECTS.values()):
@@ -109,6 +130,7 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
     text = re.sub(rf'({_FIELDS})\s*({_NUMBER})\s*(以下|以内|以上)',
                   lambda m: m[1] + ('不低于' if m[3]=='以上' else '不超过') + m[2], text)
     text = text.replace('不能大于', '不大于').replace('不能小于', '不小于')
+    text = _repeat_bound_field(text)
     # A-not-A questions ask whether something exists/can happen; their middle
     # negative syllable is not an exclusion. Keep offsets for condition spans.
     for question, affirmative in (("有没有", "有"), ("能不能", "能"), ("可不可以", "可以"),
@@ -179,7 +201,9 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
         issues.append("攻击力条件不在本轮支持范围内。")
     if re.search(r"(?:小于|大于|等于|介于|至少|不超过|[<>=≤≥])\s*-?\d", remainder):
         issues.append("有数值条件未能识别字段或比较方式，请明确字段和数值。")
-    if matches and re.search(r"\b(?:not|never|without|except|exclude|excluding)\b", remainder, re.I):
+    if (matches or route.selected or equipment.selected) and re.search(
+        r"\b(?:not|never|without|except|exclude|excluding)\b", remainder, re.I,
+    ):
         issues.append("无法核对否定或排除条件，请改用明确的数值范围。")
     if re.search(rf'(?:{_FIELDS})\s*{_NUMBER}|(?:小于|大于|等于|介于|至少|不超过)\s*[一二三四五六七八九十百]', remainder):
         issues.append('数值条件尚未识别，请使用明确字段、大于／小于／等于／介于及阿拉伯数字。')
