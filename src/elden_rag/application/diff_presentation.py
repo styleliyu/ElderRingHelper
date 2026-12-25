@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import re
 from typing import Any, Literal
 
+from elden_rag.application.comparison_coverage import coverage_kind, coverage_text
 from elden_rag.domain.entry_detail import DatasetDiffData, DatasetDiffItem, DatasetDiffSection
 
 EntityNameLookup = Callable[[str], Mapping[str, Any] | None]
@@ -674,7 +675,7 @@ def public_coverage_note(status: str, public_item_count: int) -> str:
     if status == "added":
         return "此词条为该 Mod 新增内容。"
     if status == "modified":
-        return "已确认存在 Mod 机制或底层参数调整，暂无可简明列出的单表数值变化。"
+        return "已确认该词条有改动，尚无可逐项对照的差异。"
     if status == "unchanged":
         return "已核对核心基础参数，未发现与原版的直接数值差异。"
     return "仅完成部分基础参数核对。"
@@ -688,6 +689,8 @@ def project_public_dataset_diff_dict(
     """Project a raw DatasetDiffData mapping into a player-safe dict (for SSR & legacy data)."""
     status = str(data.get("status") or "partial")
     items = project_public_diff_items(data.get("diff_items"), entity_lookup=entity_lookup)
+    kind = coverage_kind(status, data.get("compared_dimensions", ()), data.get("diff_items", ()),
+                         data.get("coverage_kind"), visible=bool(items))
     return {
         "dataset_id": data.get("dataset_id"),
         "paired_dataset_id": data.get("paired_dataset_id"),
@@ -697,7 +700,8 @@ def project_public_dataset_diff_dict(
         "status": status,
         "compared_dimensions": (),
         "diff_items": [item.model_dump(mode="json") for item in items],
-        "coverage_note": public_coverage_note(status, len(items)),
+        "coverage_kind": kind,
+        "coverage_note": coverage_text(kind) or public_coverage_note(status, len(items)),
     }
 
 
@@ -711,6 +715,8 @@ def project_public_dataset_diff_section(
         return section
     data = section.data
     public_items = project_public_diff_items(data.diff_items, entity_lookup=entity_lookup)
+    kind = coverage_kind(data.status, data.compared_dimensions, data.diff_items, data.coverage_kind,
+                         visible=bool(public_items))
     new_data = DatasetDiffData(
         dataset_id=data.dataset_id,
         paired_dataset_id=data.paired_dataset_id,
@@ -720,6 +726,7 @@ def project_public_dataset_diff_section(
         status=data.status,
         compared_dimensions=(),
         diff_items=public_items,
-        coverage_note=public_coverage_note(data.status, len(public_items)),
+        coverage_kind=kind,
+        coverage_note=coverage_text(kind) or public_coverage_note(data.status, len(public_items)),
     )
     return section.model_copy(update={"data": new_data})

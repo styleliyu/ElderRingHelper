@@ -44,11 +44,13 @@ def player_mechanic_text(value: str | None) -> str | None:
 def _rule(rule: MechanicRuleItem) -> MechanicRuleItem | None:
     title = player_mechanic_text(rule.title)
     description = player_mechanic_text(rule.description)
-    if not title or not description:
+    trigger = player_mechanic_text(rule.trigger)
+    exceptions = tuple(player_mechanic_text(text) for text in rule.exceptions)
+    if not title or not description or (rule.trigger and not trigger) or not all(exceptions):
         return None
     return MechanicRuleItem(
         title=title, description=description,
-        trigger=player_mechanic_text(rule.trigger), effect=player_mechanic_text(rule.effect),
+        trigger=trigger, effect=player_mechanic_text(rule.effect), exceptions=exceptions,
     )
 
 

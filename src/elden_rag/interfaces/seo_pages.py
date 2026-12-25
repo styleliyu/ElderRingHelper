@@ -27,6 +27,7 @@ from elden_rag.application.acquisition_presentation import (
     needs_location_placeholder,
     sanitize_acquisition_dict,
 )
+from elden_rag.application.comparison_coverage import coverage_text
 from elden_rag.application.diff_presentation import (
     localized_diff_field_label,
     project_public_dataset_diff_dict,
@@ -772,6 +773,11 @@ def _render_mechanic_section(data: dict[str, Any], dataset_id: str, lang: str = 
             trig = str(rule.get("trigger") or "").strip()
             eff = str(rule.get("effect") or "").strip()
             detail_bits = [bit for bit in (trig, desc, eff) if bit]
+            exceptions = rule.get("exceptions")
+            if isinstance(exceptions, list):
+                label = "Exceptions" if is_en else "例外"
+                detail_bits.extend(f"{label} · {value.strip()}" for value in exceptions
+                                   if isinstance(value, str) and value.strip())
             if title or detail_bits:
                 head = f"<strong>{_escape(title)}</strong>" if title else ""
                 body = _escape(" · ".join(detail_bits)) if detail_bits else ""
@@ -865,6 +871,7 @@ def _render_entry_html(
         if en_desc:
             raw_desc = en_desc
     paired_link_html = ""
+    diff_summary_html = ""
     diff_count = 0
     mod_diff_status: str | None = None
     for sec in sections:
@@ -877,6 +884,9 @@ def _render_entry_html(
             projected_diff = project_public_dataset_diff_dict(sec["data"])
             diff_items = projected_diff.get("diff_items") or []
             diff_count = len(diff_items)
+            diff_summary = coverage_text(projected_diff.get("coverage_kind"), is_en=is_en)
+            if diff_summary:
+                diff_summary_html = f'<p class="coverage">{_escape(diff_summary)}</p>'
             status_val = projected_diff.get("status")
             mod_diff_status = str(status_val) if isinstance(status_val, str) else None
             p_ds = projected_diff.get("paired_dataset_id")
@@ -952,6 +962,7 @@ def _render_entry_html(
         f'<div class="badges">{"".join(badges)}</div>'
         f"<h1>{_escape(primary_name)}</h1>"
         f'{f"<p class=en>{_escape(secondary_name)}</p>" if secondary_name else ""}'
+        f"{diff_summary_html}"
         '<div class="actions">'
         f'<a class="btn" href="{_escape(_spa_entry_url(dataset_id, entity_id, lang))}">{"Open in Interactive App" if is_en else "在交互检索界面中打开"}</a>'
         f"{paired_link_html}"

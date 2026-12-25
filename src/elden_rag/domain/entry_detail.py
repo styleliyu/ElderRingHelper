@@ -784,6 +784,7 @@ class DatasetDiffItem(DetailModel):
 
 
 DatasetId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")]
+DiffCoverage = Literal["description", "description_and_parameters", "mechanic", "parameters", "text_checked"]
 
 
 class DatasetDiffData(DetailModel):
@@ -796,6 +797,7 @@ class DatasetDiffData(DetailModel):
     compared_dimensions: tuple[str, ...] = ()
     diff_items: tuple[DatasetDiffItem, ...] = ()
     coverage_note: str = Field(min_length=1)
+    coverage_kind: DiffCoverage | None = None
 
 
 class DatasetDiffSection(DetailSectionBase):
@@ -855,6 +857,7 @@ class MechanicRuleItem(DetailModel):
     description: str = Field(min_length=1)
     trigger: str | None = None
     effect: str | None = None
+    exceptions: tuple[Annotated[str, Field(pattern=r"\S")], ...] = ()
 
 
 class MechanicThresholdRow(DetailModel):

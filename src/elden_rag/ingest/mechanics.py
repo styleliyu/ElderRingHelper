@@ -57,13 +57,8 @@ class MechanicSourceRef(BaseModel):
     url: str | None = None
 
 
-class MechanicRuleDecl(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    title: str = Field(min_length=1)
-    description: str = Field(min_length=1)
-    trigger: str | None = None
-    effect: str | None = None
+class MechanicRuleDecl(MechanicRuleItem):
+    """Keep each effect and its exceptions attached to the original trigger."""
 
 
 class MechanicThresholdDecl(BaseModel):
@@ -252,15 +247,7 @@ def declaration_to_entity_and_enrichment(
             mode=decl.mode,
             summary=decl.summary_zh,
             applies_to=decl.applies_to,
-            rules=tuple(
-                MechanicRuleItem(
-                    title=r.title,
-                    description=r.description,
-                    trigger=r.trigger,
-                    effect=r.effect,
-                )
-                for r in decl.rules
-            ),
+            rules=decl.rules,
             thresholds=tuple(
                 MechanicThresholdRow(
                     label=t.label,
@@ -368,6 +355,7 @@ def build_mechanic_search_text(decl: MechanicDeclaration) -> str:
         parts.append(rule.description)
         if rule.effect:
             parts.append(f"效果：{rule.effect}")
+        parts.extend(f"例外：{exception}" for exception in rule.exceptions)
         lines.append("；".join(parts))
     for th in decl.thresholds[:24]:
         bits = [th.label, th.range_display]
