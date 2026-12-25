@@ -21,6 +21,7 @@ class Snapshot:
     articles: frozenset[str]
     entities: frozenset[str]
     hints: dict[str, dict]
+    root: Path | None = None
 
 
 def _snapshot(root: Path, pub: Publication) -> Snapshot:
@@ -40,7 +41,7 @@ def _snapshot(root: Path, pub: Publication) -> Snapshot:
                                  status=data["status"], visibility=visibility,
                                  source_sha256=sha256(raw.encode()).hexdigest(),
                                  differences=len(data.get("diff_items") or ()))
-    return Snapshot(pub, articles, entities, hints)
+    return Snapshot(pub, articles, entities, hints, root)
 
 
 def snapshots(registry: Path, original: Path) -> dict[str, Snapshot]:

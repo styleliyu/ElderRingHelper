@@ -8,6 +8,7 @@ import sqlite3
 
 from elden_rag.evaluation.baseline.inputs import write
 from elden_rag.evaluation.build.comparisons import build_comparisons
+from elden_rag.evaluation.comparison_audit import comparison_audit
 from elden_rag.evaluation.comparison_inventory import inventory, snapshots
 from elden_rag.evaluation.player_coverage import require_ignored
 from elden_rag.ingest.comparison_review import ComparisonReview
@@ -25,8 +26,9 @@ def run(args: argparse.Namespace) -> dict:
     if destination.exists():
         raise FileExistsError("choose a new output path")
     stores = snapshots(args.registry, args.base_detail)
-    if args.command == "discover":
-        report = inventory(stores)
+    if args.command in ("discover", "audit"):
+        report = (inventory(stores) if args.command == "discover"
+                  else comparison_audit(stores, base_npc=args.base_npcs, mod_npc=args.mod_npcs))
         destination.parent.mkdir(exist_ok=True, parents=True)
         write(destination, report)
         return report["summary"]
@@ -38,11 +40,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("schema")
-    for name in ("discover", "build"):
+    for name in ("discover", "audit", "build"):
         action = commands.add_parser(name)
         action.add_argument("--registry", required=True, type=Path)
         action.add_argument("--base-detail", required=True, type=Path)
         action.add_argument("--output", required=True, type=Path)
+        if name == "audit":
+            action.add_argument("--base-npcs", required=True, type=Path)
+            action.add_argument("--mod-npcs", required=True, type=Path)
         if name == "build":
             action.add_argument("--review", required=True, type=Path)
             action.add_argument("--approval", required=True)
