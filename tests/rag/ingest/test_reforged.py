@@ -173,3 +173,47 @@ def test_transfer_digest_duplicate_keys_and_diagnostics(tmp_path):
     path.write_text('{"purpose": "release",' + path.read_text()[1:])
     with pytest.raises(ValueError, match="duplicate"):
         load_transfer(folder, base=BASE)
+
+
+def test_candidate_rejects_evaluation_corrupt_and_unapproved_packages(tmp_path):
+    from elden_rag.evaluation.build.registration import check_package
+
+    source = _save(tmp_path / "transfer", *_extract())
+    package = tmp_path / "package"
+    build_reforged(source, package, base=BASE)
+    digest = sha256((package / "report.json").read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="approval"):
+        check_package(package, source, base=BASE, approval="0" * 64)
+    with pytest.raises(ValueError, match="evaluation"):
+        check_package(package, source, base=BASE, approval=digest)
+    result = check_package(package, source, base=BASE)
+    assert not result.report["hybrid"]
+    assert result.publication.identity.dataset == "reforged"
+    (package / "standard.sqlite3").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="integrity"):
+        check_package(package, source, base=BASE)
+
+
+def test_withdraw_does_not_need_the_damaged_package_or_rebase_other_datasets(tmp_path):
+    from elden_rag.evaluation.build.registration import withdraw
+
+    source, target = tmp_path / "before/registry.json", tmp_path / "after/registry.json"
+    source.parent.mkdir()
+    target.parent.mkdir()
+    data = dict(schema_version=2, base=BASE.model_dump(), datasets=[
+        dict(id="convergence", label="Mod", rag_root="one/rag", detail_root="one/detail",
+             image_mapping_manifest="one/mapping.json", feedback_root="../feedback/one"),
+        dict(id="reforged", rag_root="missing/rag", detail_root="missing/detail")])
+    source.write_text(json.dumps(data))
+    original = source.read_bytes()
+    withdraw(source, target)
+    result = json.loads(target.read_bytes())
+    assert source.read_bytes() == original
+    item, = result["datasets"]
+    assert item["id"] == "convergence" and item["label"] == "Mod"
+    for key in ("rag_root", "detail_root", "image_mapping_manifest", "feedback_root"):
+        assert (target.parent / item[key]).resolve() == (source.parent / data["datasets"][0][key]).resolve()
+    with pytest.raises(FileExistsError):
+        withdraw(source, target)
+    with pytest.raises(ValueError, match="not present"):
+        withdraw(target, tmp_path / "extra.json")
