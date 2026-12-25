@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+from collections.abc import Callable
 import json
 from pathlib import Path
 from urllib.error import HTTPError
@@ -15,11 +17,49 @@ from elden_rag.evaluation.catalog_release import (
 )
 
 
+def verify_visual_api(
+    request_json: Callable, row: dict, detail_build: str, mode: str,
+) -> None:
+    name = row["id"]
+    prefix = row["api_prefix"]
+    caps = row.get("capabilities") or {}
+    if not caps.get("visual_search"):
+        raise ValueError(f"{name}: visual search unavailable")
+
+    def cards(endpoint: str, body: dict) -> list[dict]:
+        response = request_json(prefix + "/v1/" + endpoint, {**body, "types": ["weapon"], "limit": 5})
+        if response["dataset_id"] != name or response["build_id"] != detail_build:
+            raise ValueError(f"{name}: visual binding mismatch")
+        result = response["cards"]
+        if any(e["type"] != "weapon" for card in result for e in card["entries"]):
+            raise ValueError(f"{name}: unexpected visual category")
+        return result
+
+    result = cards("visual-search", {"query": "石像鬼大剑"})
+    source = "er:weapon:3190000"
+    if not result or not result[0]["entries"] or result[0]["entries"][0]["id"] != source:
+        raise ValueError(f"{name}: icon name probe failed")
+    if mode in {"similar", "upload"}:
+        if not caps.get("similar_icons"):
+            raise ValueError(f"{name}: similar icons unavailable")
+        similar = cards("icon-search", {"entity_id": source})
+        if not similar or any(
+            card["thumbnail"] == result[0]["thumbnail"] or any(e["id"] == source for e in card["entries"])
+            for card in similar
+        ):
+            raise ValueError(f"{name}: similar icon probe failed")
+    if mode == "upload":
+        blank = base64.b64encode(bytes(224 * 224 * 3)).decode("ascii")
+        if not caps.get("icon_search") or cards("icon-search", {"rgb": blank}):
+            raise ValueError(f"{name}: blank icon probe failed")
+
+
 def smoke(
     base_url: str,
     *,
     catalog_version: str = "player-v3",
     check_images: bool = False,
+    check_visual: str | None = None,
 ) -> dict:
     base = base_url.rstrip("/")
 
@@ -81,6 +121,8 @@ def smoke(
                 if img_resp.status != 200 or raw[:4] != b"RIFF":
                     raise ValueError(f"{name}: invalid webp response for {img_url}")
             image_ok = True
+        if check_visual:
+            verify_visual_api(request_json, row, catalog["build_id"], check_visual)
         summary[name] = {
             "total": catalog["total"],
             "detail_build_id": catalog["build_id"],
@@ -101,6 +143,7 @@ if __name__ == "__main__":
         "--catalog-version", choices=available_versions(), default="player-v3"
     )
     parser.add_argument("--check-images", action="store_true")
+    parser.add_argument("--check-visual", choices=("text", "similar", "upload"))
     args = parser.parse_args()
     if args.registry:
         check_registry(args.registry, catalog_version=args.catalog_version)
@@ -108,4 +151,5 @@ if __name__ == "__main__":
         args.base_url,
         catalog_version=args.catalog_version,
         check_images=args.check_images,
+        check_visual=args.check_visual,
     )

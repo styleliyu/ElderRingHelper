@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -50,6 +51,38 @@ def build_serving_reads(root: Path, *, catalog_version: str = "player-v3") -> No
                         base_target = out
 
 
+def verify_visual_packages(
+    version: str, registry: Path, base_images: Path, mode: str,
+) -> dict[str, dict[str, int]]:
+    """Reuse the runtime checks against the selected release, without starting a server."""
+    from elden_rag.storage.entry_images import EntryImageStore
+    from elden_rag.storage.visual_store import VisualStore, verified_file
+
+    releases = expectations(version)
+    entries = {item["id"]: item for item in json.loads(registry.read_bytes())["datasets"]}
+    root = Path(os.environ["ELDEN_RAG_VISUAL_ROOT"])
+    encoder = Path(os.environ["ELDEN_RAG_VISUAL_ENCODER_ROOT"])
+    stores = {}
+    counts = {}
+    for name in ["eldenring", *sorted(set(releases) - {"baseline", "eldenring"})]:
+        spec = releases[name]
+        entry = {"images_root": base_images} if name == "eldenring" else entries[name]
+        images = EntryImageStore(
+            entry["images_root"], dataset_id=name, rag_build_id=spec["rag"][0],
+            mapping_manifest_path=entry.get("image_mapping_manifest"), source_stores=stores,
+        )
+        stores[name] = images
+        store = VisualStore.open(root, images, spec["detail"][0])
+        verified_file(encoder, "int8.onnx", store.manifest.encoder_sha256)
+        verified_file(encoder, "tokens.json", store.manifest.tokenizer_sha256)
+        if mode in {"similar", "upload"}:
+            manifest, _ = store.open_icons(Path(os.environ["ELDEN_RAG_ICON_ROOT"]))
+            if mode == "upload":
+                store.open_gallery(Path(os.environ["ELDEN_RAG_ICON_GALLERY_ROOT"]), manifest)
+        counts[name] = {"assets": len(store.keys), "bindings": len(store.entries)}
+    return counts
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
@@ -61,7 +94,11 @@ def main() -> int:
     )
     parser.add_argument("--verify-relocation", action="store_true")
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--check-visual", choices=("text", "similar", "upload"))
+    parser.add_argument("--visual-base-images", type=Path)
     args = parser.parse_args()
+    if args.check_visual and not (args.registry and args.visual_base_images):
+        parser.error("--check-visual requires --registry and --visual-base-images")
     root = args.root.resolve()
     if args.build_to:
         dest = args.build_to.resolve()
@@ -85,6 +122,15 @@ def main() -> int:
         catalog_version=args.catalog_version,
         execute_probes=True,
     )
+
+    if args.check_visual and report["ok"]:
+        try:
+            report["visual"] = verify_visual_packages(
+                args.catalog_version, args.registry, args.visual_base_images, args.check_visual,
+            )
+        except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, EOFError) as exc:
+            report["ok"] = False
+            report["errors"].append(f"visual/{args.check_visual}/{type(exc).__name__}")
 
     if args.verify_relocation and report["ok"]:
         with tempfile.TemporaryDirectory(
