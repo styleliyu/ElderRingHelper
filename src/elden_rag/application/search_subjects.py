@@ -107,6 +107,19 @@ def _focus_names(plan: QueryPlan, request: SearchRequest, goals: set[str]) -> Qu
         intent = QueryIntent.EXACT_ENTITY
 
     plan = question_notice(plan, "subject", subjects=names)
+    # A quoted title can be the right search result even when a guide has
+    # no structured acquisition rows. Retain explicit caller evidence contracts.
+    diagnostics = dict(plan.diagnostics)
+    conditions = dict(diagnostics["query_conditions"])
+    if not types:
+        conditions.update(
+            entity_types=[], armor_slots=[], weapon_types=[],
+            applied=[item for item in conditions["applied"] if item["id"] != "type"],
+        )
+    diagnostics["query_conditions"] = conditions
+    for key in ("guide_description", "guide_english_clues", "guide_preferred_kind",
+                "description_match_terms", "description_subject_terms"):
+        diagnostics.pop(key, None)
     return replace(
         plan, request=focused, intent=intent, fallback=False, keywords=names, anchor=target,
         entity_anchor_ids=ids, form_anchor_ids=plan.form_anchor_ids if len(names) == 1 else (),
@@ -115,7 +128,7 @@ def _focus_names(plan: QueryPlan, request: SearchRequest, goals: set[str]) -> Qu
         matched_rules=(*plan.matched_rules, "question_subject"),
         reasons=(*plan.reasons, "resolved the subject of a named question in the selected dataset"),
         diagnostics={
-            **plan.diagnostics, "descriptive_context": False, "partial_english_name": False,
+            **diagnostics, "descriptive_context": False, "partial_english_name": False,
             "description_rewrites": None, "focused_question": True,
         },
     )

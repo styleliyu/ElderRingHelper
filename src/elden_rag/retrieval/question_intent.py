@@ -79,15 +79,25 @@ def _goal(text: str, count: int, constrained: bool) -> tuple[tuple[str, ...], st
         return ("clarify",), "missing_value"
     if not count and "reference" in cues:
         return ("clarify",), "missing_context"
-    if not count and "pronoun" in cues and len(text) <= 32 and not cues & {"clue", "domain", "feature"}:
+    if (not count and "pronoun" in cues and len(text) <= 36 and not cues & {"clue", "feature"}
+            and ("domain" not in cues or "relation" in cues or re.search(r"\b(?:he|she|him|her|it)\b", text))):
         return ("clarify",), "missing_subject"
     if count and (not text or _NAME_REQUEST.fullmatch(text)):
         return ("lookup",), "name"
+    if count and re.search(r"(?:战技|技能)(?:的)?(?:名字|名称|叫|消耗|怎么|如何)|\b(?:default|innate) skill of\b", text) and not constrained:
+        return ("detail",), "named_question"
+    if count and not constrained and re.search(
+        r"(?:什么|哪些)(?:情况|条件|时机|攻击|敌人)|(?:能|可)?以?用来|"
+        r"\bwhat (?:can|do|should) i use (?:it )?for\b|\bhow (?:do i|to) use\b", text,
+    ):
+        return ("detail",), "named_question"
     if "inverse" in cues:
         return ("filter",), "compatibility"
     bound = {"number", "bound"} <= cues
     if "relation" in cues and not bound:
         return ("relation",), "relation"
+    if not count and re.search(r"\b(?:about|lore|stories|describing)\b", text) and "lookup" in cues:
+        return ("description",), "descriptive_clue"
     if "lookup" in cues and not bound and (count or "where" not in cues and "clue" not in cues):
         return ("lookup",), "name_request"
     if "where" in cues and not bound:
@@ -138,6 +148,9 @@ def analyze_question(
             continue
         parts.append(QuestionPart((start, end), subjects, goals, reason))
     if len(parts) > 1:
+        if all(not p.subjects for p in parts) and any(p.reason == "missing_subject" for p in parts):
+            if all(p.reason in {"missing_subject", "uncertain", "domain_topic", "property_question"} for p in parts):
+                return QuestionIntent((QuestionPart((0, len(query)), (), ("clarify",), "missing_subject"),))
         useful = [p for p in parts if p.reason not in {"uncertain", "named_phrase", "name", "domain_topic"}]
         if useful:
             parts = useful

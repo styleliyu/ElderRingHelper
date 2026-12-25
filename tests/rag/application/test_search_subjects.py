@@ -33,6 +33,23 @@ def test_ask_about_one_item_retrieves_that_item(query):
     assert not plan.diagnostics["query_conditions"]["branches"]
 
 
+@pytest.mark.parametrize("text", [
+    "想去银叶庭院打决斗，入口在什么地方？",
+    "搜银叶庭院这个地点，别跳到攻略",
+])
+def test_named_guide_places_do_not_require_game_acquisition_tables(text):
+    resolver = MentionResolver(entities={
+        "place": dict(entity_id="place", entity_type="location", name_zh="银叶庭院", name_en="Silverleaf Court"),
+    })
+    planner = QueryPlanner(guide_text=True, mention_resolver=resolver)
+    request = SearchRequest(text, automatic_conditions=False)
+    plan = focus_question(planner.plan(request), request)
+    assert plan.request.allowed_entity_ids == {"place"}
+    assert plan.diagnostics.get("focused_question")
+    assert not plan.diagnostics.get("guide_description")
+    assert not plan.diagnostics.get("description_match_terms")
+
+
 def test_multiple_names_in_one_lookup_keep_both_anchors():
     plan = _route("Show both entries, Cold Iron Blade and Rusted Maul")
     assert plan.request.allowed_entity_ids == frozenset({"blade", "club"})

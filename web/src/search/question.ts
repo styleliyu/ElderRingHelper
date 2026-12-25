@@ -10,6 +10,12 @@ export interface SearchPresentation {
 }
 
 function describeLookup(question: SearchQuestion): string | undefined {
+  if (question.kind === "swappable") {
+    return t("只列出至少有一条战灰兼容记录的装备。", "Showing equipment with at least one documented compatible Ash of War.");
+  }
+  if (question.kind === "innate") {
+    return t("只列出有自带战技记录的装备。", "Showing equipment with a recorded default skill.");
+  }
   if (!question.subjects?.length) return;
   const names = question.subjects.map(name => t(`「${name}」`, `“${name}”`)).join(t("、", ", "));
   switch (question.kind) {
@@ -72,7 +78,12 @@ export function prepareSearchPresentation(response: PlayerSearchResponse): Searc
       : t("暂不支持此请求", "This request is not supported");
     return { conditions: remaining, prompt: { kind: "empty", title, message: text } };
   }
-  return { conditions: remaining, notice: text };
+  const count = question.same_name_count;
+  const notice = count && count > 1 ? text + t(
+    `当前库有 ${count} 条同名记录，结果按具体绑定核对。可输入完整战灰名缩小范围。`,
+    ` This name refers to ${count} entries with this name. Try a full Ash of War name to narrow the results.`,
+  ) : text;
+  return { conditions: remaining, notice };
 }
 
 export function originalQueryButton(state: SearchState, search: (next: SearchState) => void): HTMLButtonElement {

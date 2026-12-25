@@ -623,6 +623,22 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             return None
         return self._skill_owners().find(ids, mode)
 
+    def equipment_with_skill_bindings(
+        self, *, mode: SkillOwnerMode, exclude: Sequence[str] = (),
+    ) -> frozenset[str] | None:
+        """Equipment with at least one confirmed record, independent of a named ability."""
+        if mode not in ("default", "compatible"):
+            raise ValueError("expected a specific skill binding type")
+        if self.public_only:
+            return None
+        index = self._skill_owners()
+        if mode not in index.available:
+            return None
+        return frozenset(
+            owner for hit, owners in index.owners.items()
+            if hit.mode == mode and hit.skill_id not in exclude for owner in owners
+        )
+
     def eligible_weapon_ashes(self, weapon_id: str) -> frozenset[str] | None:
         """Return the compatible ash IDs from this build's skill bindings."""
         weapon_id = self._require_text(weapon_id, "weapon_id")

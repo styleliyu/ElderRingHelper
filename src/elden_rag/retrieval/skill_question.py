@@ -18,21 +18,29 @@ _DEFAULT = re.compile(
     r"|\b(?:by default|default skills?|built[- ]in|innate skills?|comes? with|starts? with)\b"
 )
 _EQUIP = re.compile(
-    r"(?:能(?:不能)?|可(?:不可)?以?|可以)(?:装备|装上?|安上?|换上?|安装|配上?|镶嵌)"
-    r"|装在|装到|装备上|适用(?:于)?|适配|兼容|换上|配在|装得下"
+    r"(?:能(?:不能)?|可(?:不可)?以?|可以)(?:装备|装上?|安上?|更?换上?|安装|配上?|镶嵌)"
+    r"|装在|装到|装备上|支持|适用(?:于)?|适配|兼容|换上|配在|装得下"
     r"|\b(?:accepts?|takes?|supports?|compatible with|equip(?:ped)?|put|appl(?:y|ied)|slot(?:ted)?|install)\b"
 )
 _USE = re.compile(
     r"(?:能(?:不能)?|可(?:不可)?以?|可以)(?:使)?用(?:在|于)?|用得了"
-    r"|\b(?:can (?:i )?(?:use|run)|can be used|works? (?:on|with))\b"
+    r"|\b(?:can\s+(?:i\s+)?(?:use|run)|can be used|uses?|works? (?:on|with))\b"
 )
 _ASH = re.compile(r"战灰|\b(?:ash|ashes) of war\b")
+_HAS = re.compile(
+    r"(?:哪些|什么|哪把|哪种).{1,12}有(?:着|带|战技)?|\b(?:which|what)\b.{1,28}\b(?:have|has|with)\b"
+)
+_MISSING_NAME = re.compile(
+    r"(?:能|可以?)装(?!备|到|在|上身)|(?:能|可以?)换上|(?:战技|战灰)(?:为|是|叫|名)|(?:不存在的|未知的?)战灰"
+    r"|\b(?:ash |ashes )of war(?:\s*:|\s+\w+)"
+)
+_SKILL_WORD = re.compile(r"战技|技能|\b(?:weapon )?skills?\b")
 _ASK_ASHES = re.compile(
     r"(?:哪(?:些|种|个|几种)|什么)战灰|战灰(?:有)?哪些|"
     r"\b(?:what|which|list|all) (?:compatible )?ash(?:es)? of war\b"
 )
 _OWNER = re.compile(
-    r"武器|盾|兵器|哪(?:些|种|把|类)|什么装备|\b(?:weapons?|shields?|which|what)\b"
+    r"武器|盾牌|兵器|哪(?:一)?[把面]|哪(?:些|种|类)装备|什么装备|\b(?:weapons?|shields?)\b"
 )
 _NEGATIVE = re.compile(
     r"(?<!能)不能(?:用|装|换|使|配)|(?<!可)不可(?:以)?(?:用|装|换|使|配)|不(?:兼容|适用|自带|带|支持)"
@@ -40,7 +48,7 @@ _NEGATIVE = re.compile(
 )
 _FRAME = re.compile(
     r"(?:这|那)(?:枚|个|招|种)|战技|技能|战灰|兵器(?=类)|装备(?=上|有)|"
-    r"(?:哪几|哪一|哪)(?:些|种|类|把|柄|面|个)|什么|(?:可|能)以?|都|上|的|是|有|在|到|吗|呢|啊|请问|"
+    r"(?:哪几|哪一|哪)(?:些|种|类|把|柄|面|个)|什么|(?:可|能)以?|都|上|的|是|有|在|到|吗|呢|啊|请问|告诉我|帮我|出来|"
     r"还有|同时|并且|并|且|仅限|只看|只有|给|把|所有|挑出来|"
     r"\b(?:i|can|could|be|do|does|by|as|its|their|ash(?:es)? of war|skills?|using|and|to|from)\b"
     r"|[？?!。.！:：;；，,「」“”\" ]+"
@@ -59,6 +67,8 @@ class SkillQuestion:
     target: ConditionTarget = ConditionTarget()
     issue: str = ""
     return_ashes: bool = False
+    generic: bool = False
+    excluded_ids: tuple[str, ...] = ()
 
 
 def _terms(text: str) -> tuple[str, ...]:
@@ -88,7 +98,8 @@ def skill_question(
     default = _DEFAULT.search(phrase)
     equip = _EQUIP.search(phrase)
     use = _USE.search(phrase)
-    if not (default or equip or use):
+    has = _HAS.search(phrase)
+    if not (default or equip or use or has and mentions):
         return None
     skills, owners, other, classes = [], [], [], []
     for mention in mentions:
@@ -104,7 +115,10 @@ def skill_question(
         else:
             other.append(mention.normalized_text)
 
-    for term in _terms(phrase):
+    terms = _terms(phrase)
+    if len(terms) > 8:
+        return SkillQuestion("any", issue="residual") if skills and owners else None
+    for term in terms:
         if term in _CLASSES:
             if term != "装备":
                 classes.append(term)
@@ -116,8 +130,16 @@ def skill_question(
             owners.append(candidate)
         else:
             other.append(term)
+    if re.search(r"祷告|魔法|法术|\b(?:spell|sorcery|incantation)\b", phrase):
+        return None
     if not (owners or classes or _OWNER.search(phrase)):
         return None
+    target = ConditionTarget()
+    if classes and not ignore_type:
+        label = compact_target("".join(classes))
+        target = condition_target(label, filtered=True, disjunction=False)
+        if target.label != label or not target.entity_types:
+            return SkillQuestion("any", issue="target") if skills else None
     if not skills and owners and _ASK_ASHES.search(phrase) and (use or equip):
         if len(owners) != 1 or len(_ids(owners, _EQUIPMENT)) != 1 or _NEGATIVE.search(phrase):
             return SkillQuestion("compatible", issue="negative" if _NEGATIVE.search(phrase) else "target")
@@ -126,18 +148,33 @@ def skill_question(
             return SkillQuestion("compatible", issue="residual")
         return SkillQuestion("compatible", owners[0].text, owner_ids=_ids(owners, _EQUIPMENT), return_ashes=True)
     if not skills:
-        # No named ability in "Which ashes can I put on this weapon?" or
-        # "weapons with innate bleed". These have different result types.
-        if (not other or conditions.clauses or conditions.equipment
-                or not (equip or (use or default) and re.search(r"战技|技能|战灰|\bskill", phrase))):
+        # Asking about an item's skill or a play style is not a request to
+        # supply a missing skill name. Require a distinct replacement slot.
+        if re.search(r"\bhow (?:do|can|to)\b|怎么|如何", phrase):
             return None
-        if re.search(r"哪(?:些|种|个)战灰|什么战技|\b(?:which|what) (?:ashes|skills?)\b", phrase):
+        if owners and (default or not _MISSING_NAME.search(phrase)):
+            return None
+        if _ASK_ASHES.search(phrase) or conditions.clauses and not conditions.branches:
+            return None
+        if not other and classes and not owners:
+            if _NEGATIVE.search(phrase):
+                return SkillQuestion("any", issue="negative")
+            if (use or equip) and _ASH.search(phrase):
+                return SkillQuestion("compatible", target=target, generic=True)
+            if (use or default) and _SKILL_WORD.search(phrase):
+                empty = resolver.whole_name("无战技")
+                excluded = empty.entity_ids if empty else ()
+                return SkillQuestion("default", target=target, generic=True, excluded_ids=excluded)
+        if not other or not (
+            _MISSING_NAME.search(phrase) or _ASH.search(phrase) and not owners
+            or default and _SKILL_WORD.search(phrase) and not owners
+        ):
             return None
         return SkillQuestion("compatible" if equip else "default", issue="unresolved")
 
     ids = _ids(skills, _SKILLS)
     has_ash = bool(_ASH.search(text) or any(not key.startswith("er:skill:") for key in ids))
-    mode = "default" if default else "compatible" if equip or has_ash else "any"
+    mode = "default" if default or (has and not (equip or use or has_ash)) else "compatible" if equip or has_ash else "any"
     if len(skills) > 1 or len(owners) > 1 or default and (equip or has_ash):
         return SkillQuestion(mode, issue="multiple")
     if _NEGATIVE.search(phrase):
@@ -146,10 +183,4 @@ def skill_question(
         conditions.clauses and not conditions.branches
     ):
         return SkillQuestion(mode, issue="residual")
-    target = ConditionTarget()
-    if classes and not ignore_type:
-        label = compact_target("".join(classes))
-        target = condition_target(label, filtered=True, disjunction=False)
-        if target.label != label or not target.entity_types:
-            return SkillQuestion(mode, issue="target")
     return SkillQuestion(mode, skills[0].text, ids, _ids(owners, _EQUIPMENT), target)

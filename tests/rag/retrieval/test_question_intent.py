@@ -42,6 +42,11 @@ def planner() -> QueryPlanner:
     ("苍岩大剑和灰牙短刀有什么区别", ["relation"]),
     ("Is Cinder Fang related to Lord of the Moon?", ["relation"]),
     ("刚才那个怎么拿", ["clarify"]),
+    ("If she left already, did I ruin his quest?", ["clarify"]),
+    ("进门要把他先打败吗，我没见过他", ["clarify"]),
+    ("Show me entries about blind travellers who followed a trail", ["description"]),
+    ("I want weapons with S scaling in faith", ["filter"]),
+    ("Is 20 enough?", ["clarify"]),
     ("重量不要超过……", ["clarify"]),
     ("帮我把苍岩大剑写进游戏背包", ["unsupported"]),
 ])

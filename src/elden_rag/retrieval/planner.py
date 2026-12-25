@@ -728,8 +728,10 @@ class QueryPlanner:
                         "skill_ids": list(skill.skill_ids), "owner_ids": list(skill.owner_ids),
                         "issue": skill.issue,
                     }
-                    indices = tuple(range(len(mentions)))
-                    question = QuestionIntent((QuestionPart((0, len(normalized)), indices, ("filter",), "skill_binding"),))
+                    if not (len(question.parts) > 1 and "filter" in question.goals):
+                        indices = tuple(range(len(mentions)))
+                        part = QuestionPart((0, len(normalized)), indices, ("filter",), "skill_binding")
+                        question = QuestionIntent((part,))
             diagnostics["intent_analysis"] = question.as_dict()
         if descriptive:
             categories = tuple(term for terms in self.rules.table("entity_types").values() for term in terms)

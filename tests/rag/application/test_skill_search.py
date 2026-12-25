@@ -55,6 +55,9 @@ class Detail:
         data = {BLADE: (default, compatible), OTHER: (compatible,), SHIELD: (default,)}
         return {k: tuple(h for h in values if h.mode == mode or mode == "any") for k, values in data.items()}
 
+    def equipment_with_skill_bindings(self, *, mode, exclude):
+        return {BLADE, OTHER} if mode == "compatible" else {BLADE, SHIELD}
+
     def eligible_weapon_ashes(self, eid):
         return frozenset({ASH}) if eid == BLADE else frozenset()
 
@@ -79,6 +82,9 @@ def _prepare(query, *, detail=None, guide=False, **kwargs):
     ("哪些双头剑可以装飞旋这枚战灰", "compatible", {OTHER}),
     ("飞旋可以装在哪些武器上", "compatible", {BLADE, OTHER}),
     ("自带飞鸟斩的大盾", "default", {SHIELD}),
+    ("Which weapons have Bird's Leap?", "default", {BLADE}),
+    ("Can Azure Claymore use Swirl?", "any", {BLADE}),
+    ("Which weapon uses Bird’s Leap?", "any", {BLADE, OTHER}),
     ("苍岩大剑能装飞鸟斩吗", "compatible", {BLADE}),
     ("Can I put Bird's Leap on Azure Claymore?", "compatible", {BLADE}),
     ("哪些大剑能用飞鸟斩", "any", {BLADE}),
@@ -98,7 +104,7 @@ def test_match_exact_bindings_across_language_and_word_order(query, mode, owners
 
 
 @pytest.mark.parametrize("query", [
-    "哪些战灰能装在苍岩大剑上", "苍岩大剑能用哪些战灰", "Which Ashes of War can I put on Azure Claymore?",
+    "哪些战灰能装在苍岩大剑上", "苍岩大剑能用哪些战灰", "What Ashes of War can Azure Claymore use?", "Which Ashes of War can I put on Azure Claymore?",
 ])
 def test_the_same_binding_in_the_other_direction_returns_ashes(query):
     prepared = _prepare(query)
@@ -109,7 +115,9 @@ def test_the_same_binding_in_the_other_direction_returns_ashes(query):
 
 @pytest.mark.parametrize("query", [
     "飞鸟斩", "苍岩大剑的战技是什么", "战灰：飞鸟斩怎么拿", "有没有自带出血的武器",
-    "Which skill is built into Azure Claymore?", "能用魔法的武器", "能装战灰的武器",
+    "Which skill is built into Azure Claymore?", "能用魔法的武器", "哪些武器可以装备在左手", "哪些武器适用于法师",
+    "哪些武器可以用战技回血", "Which weapons can I equip in my left hand?",
+    "How do I equip an Ash of War on a weapon?",
 ])
 def test_ability_mentions_or_effects_alone_do_not_reverse_search(query):
     assert not _prepare(query).plan.skill
@@ -124,6 +132,32 @@ def test_do_not_turn_unknown_or_negative_queries_into_a_positive_lookup(query):
     assert prepared.stopped == "conditions"
     assert prepared.conditions["question"]["kind"] == "clarify"
     assert not prepared.skills
+
+
+@pytest.mark.parametrize("query", [
+    "What is the default skill of Azure Claymore?", "苍岩大剑的默认战技叫什么", "苍岩大剑的自带战技怎么用",
+    "苍岩大剑的自带战技消耗多少专注值", "哪些情况下可以用飞鸟斩", "飞鸟斩适用于哪些敌人",
+    "飞鸟斩能用来破盾吗", "What can I use Bird's Leap for?",
+])
+def test_item_and_skill_information_requests_are_not_equipment_filters(query):
+    prepared = _prepare(query)
+    assert prepared.plan.skill is None
+    assert prepared.stopped is None
+    assert prepared.conditions["question"]["kind"] == "subject"
+    assert prepared.conditions["question"]["goals"] == ["detail"]
+    assert all(chip["id"] != "type" for chip in prepared.conditions["applied"])
+
+
+@pytest.mark.parametrize(("query", "kind", "expected"), [
+    ("哪些武器能装战灰", "swappable", {BLADE, OTHER}),
+    ("Which weapons can equip ashes of war?", "swappable", {BLADE, OTHER}),
+    ("可换战灰的大剑", "swappable", {BLADE}),
+    ("哪些武器能用战技", "innate", {BLADE}),
+])
+def test_unspecified_ash_or_skill_can_select_only_equipment_with_records(query, kind, expected):
+    prepared = _prepare(query)
+    assert prepared.conditions["question"]["kind"] == kind
+    assert prepared.plan.request.allowed_entity_ids == expected
 
 
 def test_undo_bypasses_skill_inference_without_discarding_manual_constraints():

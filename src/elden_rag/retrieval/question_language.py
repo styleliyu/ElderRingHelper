@@ -16,17 +16,22 @@ _REFERENCE = re.compile(
     r"|\b(?:earlier|previous(?:ly)?|last time|the other one|that one|the one (?:from|i)|the (?:first|second|third) result)\b"
 )
 _UNBOUND = re.compile(
-    r"^(?:那|这)(?:个|把|件|条|种|款)?(?:武器|装备|东西|道具|护符|人|技能|战技|法术)?(?:呢|在哪|是什么|怎么拿|怎么用)?[?？。! ]*$"
+    r"^(?:如果|要是|假如)?(?:我|你)?(?:要|得|先|把|要不要|需不需要|已经|还没|能不能)*[他她它](?:先|已经|走|给|杀|打|拿|交|救|死)"
+    r"|^(?:if |when |should |can |has |have |did |does |do )?(?:he|she|they|him|her)\b"
+    r"|^(?:那个|这个|那件|这件).{0,16}(?:谁|[他她它]|给的|在哪)"
+    r"|^(?:(?:so )?(?:is|are) )?\d+ (?:enough|sufficient)\b"
+    r"|^(?:进|出|到).{0,8}(?:得|要|把).{0,3}(?:他|她|它)(?:先|杀|打|交|干掉)"
+    r"|^(?:那|这)(?:个|把|件|条|种|款)?(?:武器|装备|东西|道具|护符|人|技能|战技|法术)?(?:呢|在哪|是什么|怎么拿|怎么用)?[?？。! ]*$"
     r"|^(?:它|他|她|这个|那个|这件|那件|那把)(?:的)?(?:有|是|在|要|能|怎么|多少|什么|还|给|先|到底|会)"
     r"|^(?:where|what|who|how (?:much|heavy|long)) (?:is|are|was|were) (?:it|he|she|that|this|they)\b"
-    r"|^(?:can|should|do) i (?:use|wear|equip|buy|sell|upgrade) (?:it|that|this|them)\b"
+    r"|^(?:how )?(?:can|should|do) i (?:use|wear|equip|buy|sell|upgrade) (?:it|that|this|them)\b"
 )
 _INCOMPLETE = re.compile(
     r"(?:不超过|低于|高于|小于|大于|至少|最多|超过|不到|>=|<=|[<>]|\b(?:under|over|at least|at most|less than|more than))"
     r"[\s.…?？!！]*(?:$|(?:呃|忘了|记不清))"
 )
 _LOOKUP = re.compile(
-    r"查词条|找词条|打开.{0,8}(?:页面|词条|图鉴)|(?:词条|图鉴|词典|条目|页面)(?:给我|就行|$)|搜一下|按(?:这个)?名|同名词条|搜.{0,5}(?:名|条|页)"
+    r"^(?:帮我)?(?:查|搜)(?:一下)?\s*(?:这个|那个)(?:地点|武器|词条|条目|名称)|查词条|找词条|打开.{0,8}(?:页面|词条|图鉴)|(?:词条|图鉴|词典|条目|页面)(?:给我|就行|$)|搜一下|按(?:这个)?名|同名词条|搜.{0,5}(?:名|条|页)"
     r"|\b(?:look ?up|open|pull up|show|find|search|list)\b.{0,24}\b(?:entries|page|listing|entry|name|index)\b"
     r"|\b(?:exact name|exact entry|inventory search|catalog(?:ue)? entry)\b"
 )
@@ -45,7 +50,7 @@ _ACQUIRE = re.compile(
 )
 _DETAIL = re.compile(
     r"(?:多少|多[高大长重远久]|几[级点秒格个]|什么(?:用|属性|战技|技能|效果|类型|种类)|是(?:啥|什么)|有什么|有何|什么样|有什么用"
-    r"|效果|作用|数值|属性|招式|消耗|要求|需求|弱点|抗性|持续|面板|掉什么|有[没无]|会不会|是不是|是否|怎么用|如何用)"
+    r"|效果|作用|数值|属性|招式|战技(?:叫|名)|技能(?:叫|名)|消耗|要求|需求|弱点|抗性|持续|面板|掉什么|有[没无]|会不会|是不是|是否|怎么用|如何用)"
     r"|\b(?:how (?:much|long|many|heavy|fast|far)|what (?:does|damage|stats?|kind|type|skill|effect)|"
     r"requirements?|stats?|weakness(?:es)?|duration|weight|cost|scal(?:ing|es?)|effects?|damage|resistance|how (?:to|do i) use)\b"
 )
@@ -60,14 +65,15 @@ _INVERSE = re.compile(
 )
 _LIST = re.compile(
     r"哪些|有(?:什么|没有)|哪[类种]|列出|找[出一几]|筛选?|只[要收选看找]|不要|排除|不含|不带|自带|都能|所有"
-    r"|\b(?:any|list|which|what|all|find|show|only|without|exclude|excluding|filter)\b"
+    r"|\b(?:any|list|which|what|all|find|show|only|without|exclude|excluding|filter|"
+    r"i (?:want|would like|need)|i['’]d like|looking for)\b"
 )
 _FEATURE = re.compile(
-    r"可(?:以)?(?:换|装|附魔)|出血|中毒|腐败|冻伤|睡眠|自带|质变|掉落|掉的|商店|商人|购买|能买|卖的|重[量不]|属性要求|力量需求"
+    r"\b[a-es] (?:scaling|rank) (?:in|for)|可(?:以)?(?:换|装|附魔)|出血|中毒|腐败|冻伤|睡眠|自带|质变|掉落|掉的|商店|商人|购买|能买|卖的|重[量不]|属性要求|力量需求"
     r"|\b(?:infus\w+|affinit\w+|bleed|poison|frost|scal(?:e with|ing)|sold|drops?|buy|merchant|shop|weigh\w*|requir\w*)\b"
 )
 _DESCRIBE = re.compile(
-    r"(?:长得|看起来|好像|(?:像|跟).{1,10}似的|像[一只个是把]|像.{1,10}(?:的|一样|似的)|形状|颜色|外观|提到|想找那|物品故事|记得|忘了名|叫(?:啥|什么)|叫什么|类似描述|描述.{0,5}(?:像|写|提))"
+    r"(?:只看得见|看上去|外形|模样|长得|看起来|好像|(?:像|跟).{1,10}似的|像[一只个是把]|像.{1,10}(?:的|一样|似的)|形状|颜色|外观|提到|想找那|物品故事|记得|忘了名|叫(?:啥|什么)|叫什么|类似描述|描述.{0,5}(?:像|写|提))"
     r"|\b(?:looks? like|shaped|resembles?|reminds? me|remember|forgot|called|description|name of|similar to)\b"
 )
 _NUMBER = re.compile(r"\d+|[一二三四五六七八九十百零两]+|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty)\b")

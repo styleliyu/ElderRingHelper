@@ -89,12 +89,18 @@ def _guide_owners(detail: Any, skill: SkillQuestion) -> SkillMatches:
         mode = modes.get(link.kind)
         if skill.return_ashes and mode == "compatible" and link.source_id in skill.owner_ids:
             results.setdefault(link.target_id, []).append(Binding("ash", link.source_id, link.evidence_id))
-        elif mode and link.target_id in skill.skill_ids and skill.mode in ("any", mode):
+        elif mode and (skill.generic or link.target_id in skill.skill_ids) and skill.mode in ("any", mode):
             results.setdefault(link.source_id, []).append(Binding(mode, link.target_id, link.evidence_id))
     return {eid: tuple(rows) for eid, rows in results.items()}
 
 
 def _recorded_owners(detail: Any, skill: SkillQuestion) -> SkillMatches | None:
+    if skill.generic:
+        read = getattr(detail, "equipment_with_skill_bindings", None)
+        owners = read(mode=skill.mode, exclude=skill.excluded_ids) if callable(read) else None
+        if owners is None:
+            return None
+        return {owner: (Binding(skill.mode, ""),) for owner in owners}
     if skill.return_ashes:
         read = getattr(detail, "eligible_weapon_ashes", None)
         ashes = read(skill.owner_ids[0]) if callable(read) else None
@@ -116,7 +122,7 @@ def skill_scope(
 ) -> tuple[QueryPlan, SkillMatches | None]:
     assert plan.request is not None and plan.skill is not None
     skill = plan.skill
-    names = (skill.name,)
+    names = (skill.name,) if skill.name else ()
     hits = _guide_owners(detail, skill) if guide else _recorded_owners(detail, skill)
     if guide and not hits:
         return question_notice(
@@ -143,6 +149,14 @@ def skill_scope(
             plan, "partial", subjects=names, message="当前范围内没有符合全部条件的战技记录。",
             message_en="No recorded bindings match all the selected conditions.",
         ), matches
+    if skill.generic:
+        if guide:
+            return question_notice(
+                plan, "partial", message="只列出本版指南有明确记载的装备，详情可查原句和适用版本。",
+                message_en="Only documented equipment is listed. See each guide entry for wording and version.",
+            ), matches
+        kind = "swappable" if skill.mode == "compatible" else "innate"
+        return question_notice(plan, kind), matches
     if skill.return_ashes and not guide:
         return question_notice(plan, "weapon_ashes", subjects=names), matches
     if guide:
@@ -153,4 +167,7 @@ def skill_scope(
         ), matches
     modes = {hit.mode for rows in matches.values() for hit in rows}
     kind = "default_skill" if modes == {"default"} else "compatible" if modes == {"compatible"} else "skill"
-    return question_notice(plan, kind, subjects=names), matches
+    noticed = question_notice(plan, kind, subjects=names)
+    if len(skill.skill_ids) > 1:
+        noticed.diagnostics["query_conditions"]["question"]["same_name_count"] = len(skill.skill_ids)
+    return noticed, matches
