@@ -7,5 +7,5 @@
 
 1. 从[项目总指导](PROJECT.md)和[系统架构](architecture/OVERVIEW.md)确认模块分工与跨层边界门禁（`config/rag/architecture-boundaries.json`）。
 2. 三库发布门槛与图片/构建号以 [config/rag/catalog-release.json](../config/rag/catalog-release.json) 与[图鉴手册](guides/CATALOG.md)为准；脚本清单见 [scripts/README.md](../scripts/README.md)。
-3. 下一轮开发优先级与方案已拍板：**优先推进 `v0.4.0 多模态库（菜单图标 + 首页搜索框模式切换 + 优先文字搜图）`，第一步先跑 Phase 0 双轨离线效果与内存对比实验**，详见[版本路线](ROADMAP.md)与[多模态库方案与评测计划](plans/MULTIMODAL-DRAFT.md)；原审计批次 F 暂缓并登记于[项目待办](project/BACKLOG.md)。
+3. 开发分支正在本地执行 Phase 0：**优先推进 `v0.4.0 多模态库（菜单图标 + 首页搜索框模式切换 + 优先文字搜图）`，名称、别名与系列词匹配单独评测，纯视觉档案不写词条身份**，详见[版本路线](ROADMAP.md)与[多模态库方案与评测计划](plans/MULTIMODAL-DRAFT.md)；原审计批次 F 暂缓并登记于[项目待办](project/BACKLOG.md)。
 4. 普通 `main` 推送会触发 GitHub Actions 自动部署。待正式将 `player-v4` 切换上线时，须同步部署代码与配套 8 份 `serving-reads.sqlite3`（保留重回巅峰引用的原版历史基线、两份图片映射、图包与生产反馈目录），并按[部署手册](deployment-linux.md)分别核验容器与公网静态资源；纯文档同步提交使用 `[skip ci]`。
