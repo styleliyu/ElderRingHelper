@@ -2,7 +2,7 @@
 
 ## 本地候选与线上基准
 
-项目记录中的生产基准为 `1b86e56` / `player-v3` 三库，见[当前状态](project/CURRENT-STATE.md)。本轮 `player-v5` 七库属于本地验收候选，尚未完成隔离 Linux 容量与整包恢复演练，也未切换生产。候选的 14,034 个游戏目录主条中有 10,178 条绑定主图，四份文字指南另有 238 条。共享同一主图的词条分别计数。
+本轮升级前的生产基准为 `1b86e56` / `player-v3` 三库，见[当前状态](project/CURRENT-STATE.md)。`v0.7.0` 的 `player-v5` 七库正在隔离复验。候选的 14,034 个游戏目录主条中有 10,178 条绑定主图，四份文字指南另有 238 条。共享同一主图的词条分别计数。
 
 按[图鉴手册](guides/CATALOG.md)和[目录版本表](../config/rag/catalog-release.json)核对每层构建与摘要。隔离容器使用获准材料的独立只读副本和空反馈目录。预先创建只读检索卷下的 onnx-runtime 挂载点。重回巅峰的 `baseline` 在 `player-v5` 与展示原版的两层指纹一致，仍要按发布树保留基线目录。复测 `player-v4` 时使用该版声明的旧原版基线。不要单独改动基线指针或跨版拼接映射、视觉包与数据库。
 
@@ -12,7 +12,14 @@
 
 按[玩法指南的构建与撤回演练](guides/MOD-GUIDES.md)准备候选。四份指南分别使用独立目录和反馈路径，共用已核准的 BGE 运行时。每份核验文件单独保存在只读发布树外，并按获准的摘要确认。同名指南换版时先在新文件撤回旧登记。三库和七库注册表分别留存。指南仅覆盖已收录的双语摘录和带出处的文字关联，不支持图标检索、跨库对照或全量补正筛选。核对战技关联时保留原文、来源和适用版本，缺少参数证据时不借用其他库的数值。
 
-以下 Bash 示例在隔离机的仓库根目录依次执行，使用已备妥同版运行依赖的 Python 3.11。`TREE` 指向隔离候选。搬迁验证会在同级临时目录新建完整副本，请给父目录预留写权限和相应磁盘空间。源目录在验证中始终保持原位。`PINS` 是独立核验目录，`RUNTIME` 是 BGE 运行时清单，`REPORTS` 是树外新建的私有报告目录。仅保留入选指南和配套登记。纯三库复测改用留存的三库副本并将 `GUIDES` 设为 `()`。复测旧包时将 `CATALOG_VERSION` 设为 `player-v4`，同时更换对应材料与报告目录。
+### 重建与验收读取投影
+
+使用拟发布提交的代码重建本版 `serving-reads.sqlite3`。七库与重回巅峰的独立基线各有 `rag` 和 `detail` 两层，共 16 份。旧版可兼容读取，但本次验收需要生成规则、构建号和数据库摘要全部匹配，叠加层还须绑定对应基线文件。新投影可在读取装备详情前筛选质变与强化等级。旧文件缺少这两列时，运行时仍能解压逐行核对。
+
+在隔离机的仓库根目录使用 Bash 和同版依赖的 Python 3.11。`PINS` 指向独立核验目录，`RUNTIME` 是 BGE 运行时清单，`REPORTS` 是树外新建的私有报告目录。搬迁验证需要在 `TREE` 同级临时目录创建完整副本，请预留写权限和磁盘空间。
+
+- **重建**时，`SOURCE_TREE` 指向已获准的同版输入，`TREE` 指向源目录外尚不存在的新目录，`REGISTRY` 指向为新目录准备的版本 2 注册表。核验进程必须能直接读取登记的图片映射。脚本复制两层输入和基线证明，跳过旧读取投影与报告。指南原审批包和报告留在原处。
+- **复验**已建好的候选时，取消设置 `SOURCE_TREE`，让 `TREE` 指向包含 `registry.json` 的隔离候选。纯三库复测使用对应登记并将 `GUIDES` 设为 `()`。复测 `player-v4` 时同步更换目录版本、输入与报告目录。
 
 ```bash
 set -eu
@@ -26,13 +33,23 @@ for guide in "${GUIDES[@]}"
 do
   pins+=(--guide-pin "${PINS:?}/$guide.json")
 done
+if [[ -n ${SOURCE_TREE:-} ]]
+then
+  test ! -e "$TREE"
+  test ! -e "$REPORTS/build.json"
+  PYTHONPATH="$PWD/src" python -B -m scripts.check_serving_tree "$SOURCE_TREE" \
+    --build-to "$TREE" --catalog-version "$CATALOG_VERSION" \
+    --registry "${REGISTRY:?}" --runtime-manifest "$RUNTIME" "${pins[@]}" \
+    --report "$REPORTS/build.json"
+  cp -- "$REGISTRY" "$TREE/registry.json"
+fi
 PYTHONPATH="$PWD/src" python -B -m scripts.check_serving_tree "$TREE" \
   --catalog-version "$CATALOG_VERSION" \
   --registry "$TREE/registry.json" --runtime-manifest "$RUNTIME" "${pins[@]}" \
   --report "$REPORTS/tree.json" --verify-relocation
 ```
 
-确认报告中的发布身份、构建号、读取投影数及 `relocation_verified=true`。将核验通过的候选只读挂载到隔离服务，使用独立反馈目录。在同一终端将 `PORT` 设置为该实例的回环端口，再执行以下命令。启用图标检索时另按[视觉容量演练](guides/VISUAL-REHEARSAL.md)核验模型与视觉接口。
+确认 `tree.json` 中的发布身份、构建号、读取投影数及 `relocation_verified=true`。将核验通过的候选整树只读挂载到隔离服务，保留 `baseline` 相对路径。容器内路径与核验机不同时，另备运行注册表，逐库核对目录、向量清单、模型、图像映射与反馈路径。使用独立的空反馈目录。在同一终端将 `PORT` 设置为该实例的回环端口，再执行以下命令。启用图标检索时另按[视觉容量演练](guides/VISUAL-REHEARSAL.md)核验模型与视觉接口。
 
 ```bash
 [[ "${PORT:?}" =~ ^[0-9]{1,5}$ ]]
@@ -54,14 +71,14 @@ PYTHONPATH="$PWD/src" python -B -m scripts.audit_player_catalog_repair --base-ur
 | 生产 Web | [ElderRingHelper](https://rag.still-fantasy.com/ui/) |
 | API 状态 | [健康检查](https://rag.still-fantasy.com/v1/health) · [数据集](https://rag.still-fantasy.com/v1/datasets) · [诊断](https://rag.still-fantasy.com/v1/diagnostics) |
 | 代码与自动发布 | [GitHub 仓库](https://github.com/styleliyu/ElderRingHelper) · [发布工作流](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml) · [本地工作流文件](../.github/workflows/deploy.yml) |
-| 最近记录的生产发布 | **v0.3.1 三库图鉴更新版**，`1b86e56` / `player-v3`。恢复点按私有发布记录核对。见[初次三库发布记录](archive/releases/v0.3.1/EXECUTION.md)、[性能复验](archive/releases/v0.3.1/PERFORMANCE-REVIEW.md)与[当前状态](project/CURRENT-STATE.md)。 |
+| 升级前的生产基准 | **v0.3.1 三库图鉴更新版**，`1b86e56` / `player-v3`。恢复点按私有发布记录核对。见[初次三库发布记录](archive/releases/v0.3.1/EXECUTION.md)、[性能复验](archive/releases/v0.3.1/PERFORMANCE-REVIEW.md)与[当前状态](project/CURRENT-STATE.md)。 |
 | 宿主机部署入口 | 部署目录 `/opt/elder-rag`，生效组合由该目录的私有 `.env` 中的 `COMPOSE_FILE` 指定。应用回环监听 `127.0.0.1:18081`，对外由 Nginx 提供 HTTPS。 |
-| 私有资料和恢复记录 | 私有根目录为 `/opt/elder-rag-private`，实际三套资料、模型、图集和反馈路径从运行组合查。发布记录位于 `releases/current-release.json` 与 `releases/rollback-release.json`。 |
+| 私有资料和恢复记录 | 私有根目录为 `/opt/elder-rag-private`，各库资料、模型、图集和反馈路径从运行组合查。发布记录位于 `releases/current-release.json` 与 `releases/rollback-release.json`。 |
 | SSH 与账号 | 复用已获授权的部署身份和已核对的主机指纹。CI 由已有 `DEPLOY_*` secrets 提供连接参数。新接手者通过项目维护者获得对应服务器访问权限。 |
 
 日常查看先打开公开入口和对应的 Actions 运行。需要定位服务器问题时，获授权后查实际容器、当前与回滚记录及可用空间。源码发布和私有资料激活各自核验。旧站点操作和历史网络表现见[部署历史](archive/DEPLOYMENT-HISTORY.md)。
 
-现有站点按私有显式 Compose 运行原版／法魂／重回巅峰及各自资料、向量、图片、反馈挂载。下面的仓库示例不是该私有组合的完整副本。源码发布使用 `scripts/deploy_source.py` 沿用当前运行组合和已接受的系统／Python 运行时，只替换应用源码与网页资源；具体实施和真实运行结果见[部署接续记录](archive/releases/2026-10-28-search/search-serving-followup-20261028/EXECUTION.md)。私有资料与运行时升级仍需单独处理，不随源码推送更换。
+多库站点的私有 Compose 显式挂载各自的资料、向量、图片和反馈。源码发布使用 `scripts/deploy_source.py` 沿用当前组合和已接受的系统与 Python 运行时，只替换应用源码与网页资源。历史操作见[部署接续记录](archive/releases/2026-10-28-search/search-serving-followup-20261028/EXECUTION.md)。私有资料与运行时升级需单独处理。
 
 ## 部署边界
 
@@ -114,7 +131,7 @@ ss -ltnp | grep '127.0.0.1:18081'
 
 ### 七库候选、视觉与容量
 
-仓库示例默认只有原版，视觉和跨库对照均关闭。三库组合从私有只读挂载的 `ELDEN_RAG_DATASETS_CONFIG` 加载。核对 `/v1/datasets` 中原版、法魂和重回巅峰的可用状态、版本、基线和能力。版本 2 注册表的发布身份须与数据库摘要、图片映射和基线一致。额外资料库只在完成独立校验并实际挂载后出现。逐库核对健康、详情、目录和搜索，保留每套不可变的资料、模型、向量和映射。若另有整包清单，使用 `ELDEN_RAG_RELEASE_MANIFEST` 指向只读挂载内的清单。
+仓库示例默认只有原版，视觉和跨库对照均关闭。多库实例用 `ELDEN_RAG_DATASETS_CONFIG` 指向只读挂载的版本 2 注册表。七库组合包含原版、法魂、重回巅峰与四份独立指南。核对 `/v1/datasets` 的实际列表、版本、基线和能力，逐库复查健康、详情、目录和搜索。若另有整包清单，使用 `ELDEN_RAG_RELEASE_MANIFEST` 指向只读挂载内的清单。其 `files` 数组逐项记录相对清单目录的 `path` 与 `sha256`，涵盖各库、基线、向量、图像映射与模型等实际文件。
 
 | 准备启用的能力 | 私有只读输入与核对项 |
 |---|---|
@@ -123,11 +140,53 @@ ss -ltnp | grep '127.0.0.1:18081'
 | 图片上传检索 | 在相似图标基础上配置 `ELDEN_RAG_ICON_GALLERY_ROOT`，逐库核对图库摘要。停上传时只移除图库开关并重启 |
 | 跨库对照 | `ELDEN_RAG_COMPARISON_ROOT` 与已批准的 `ELDEN_RAG_COMPARISON_SHA256` 成对设置，核对清单与对照数据库摘要 |
 
+文字搜图可在独立离线环境用 [prepare_visual_encoder.py](../scripts/prepare_visual_encoder.py) 外置词表。用 `--source` 指定原目录，`--encoder-sha256` 和 `--tokenizer-sha256` 指定已批准的原始摘要，`--output` 指定源目录外的新路径。保留以下两种布局以便切换。
+
+- **外置版**将新 `int8.onnx`、原 `tokens.json`、`tokens.u8` 与 `encoder-layout.json` 放在同一个 `ELDEN_RAG_VISUAL_ENCODER_ROOT`。把独立核准的 `layout_sha256` 传给 `ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256`，保留各库原始视觉清单。编码器校验失败时对应库停用文字搜图，相似和上传按各自输入检查。
+- **恢复内嵌版**时换回包含原始 `int8.onnx` 与 `tokens.json` 的完整目录，同时移除布局摘要并重启。仅清除摘要会导致外置模型与原始摘要不匹配。
+
 按[视觉容量演练](guides/VISUAL-REHEARSAL.md)在隔离副本确认三主库连同独立基线的 8 份读取投影及每份指南新增的 2 份投影。完整七库应核对 16 份投影和 14,272 个目录主条。目录检查、接口冒烟、全目录审计与容量脚本均显式指定 `--catalog-version player-v5`。`scripts/verify_visual_capacity.py` 省略版本时默认 `player-v4`，其余三个脚本默认 `player-v3`。先确认每份报告属于同一候选，再按[公开页面检查](guides/PUBLIC-PAGES.md)复验站点地图、双语链接、出处和撤回后的目录。目录搬迁只在专用可写副本执行。
 
 旧 `scripts/verify_linux_capacity.sh` 适用 v0.3.1 旧包，依赖开发工具。当前候选镜像由 [Dockerfile](../Dockerfile) 按 [requirements-runtime.txt](../requirements-runtime.txt) 安装运行依赖，包含 FastAPI、ONNX Runtime、NumPy 和 tokenizers。模型、索引、图标和图库独立只读挂载。演练脚本和目录版本表也从外部只读挂载。服务运行无需 PyTorch、Transformers、Pillow 或 pytest。若现用镜像的 Python 或已安装包与来源镜像不同，先另行验证运行时升级，保留源码发布的版本检查。
 
 Linux 示例限制内存为 1200 MiB，内存加 Swap 总额为 2048 MiB，对应 848 MiB Swap。按 2 vCPU 检查独立 Linux cgroup 的配额、内存峰值、交换与 OOM 事件。缺少实测结果或超限时保留已验收的组合，按需撤回上传、相似或全部视觉能力。源码发布不会自动提高限额。
+
+## 检索的两个可选组件
+
+两个组件可独立启用。把只读挂载中的文件路径和独立批准的 SHA-256 摘要成对传给应用容器，摘要使用 64 位小写十六进制。停用某个组件时同时移除它的两项环境变量并重启。
+
+| 组件 | 文件路径与摘要 | 缺配或校验失败 |
+|---|---|---|
+| 意图分类器 | `ELDEN_RAG_INTENT_MODEL` 指向模型 JSON，`ELDEN_RAG_INTENT_SHA256` 对应训练输出的 `output_sha256` | 都不设置时只用规则。缺一项、文件无效或摘要不匹配会阻止搜索服务初始化。加载后若 BGE 不匹配、推理失败或置信度不足，保留规则结果 |
+| 武器补正索引 | `ELDEN_RAG_SCALING_MANIFEST` 指向 `scaling-manifest.json`，`ELDEN_RAG_SCALING_SHA256` 对应构建输出的 `manifest_sha256` | 都不设置时直接核对来源。缺一项、摘要或构建不匹配时，受影响的库记录警告并回读已核验的来源行，响应可能变慢 |
+
+### 离线训练与计分
+
+分类器只辅助规则尚未确定的单句问题。完整名称、显式筛选和已识别的战技关系继续按规则处理。以下命令分别用于训练及给已有预测计分，输入均为私有 UTF-8 JSONL，`MODEL` 指向尚不存在的文件。冻结验收题与训练数据分开保存。
+
+```bash
+PYTHONPATH="$PWD/src" python -B -m scripts.train_search_intent \
+  --train "${TRAIN:?}" --features text-bge --output "${MODEL:?}"
+PYTHONPATH="$PWD/src" python -B -m scripts.score_search_intent \
+  --gold "${GOLD:?}" --predictions "${PREDICTIONS:?}"
+```
+
+- 训练行需要唯一 `id`、问题 `q`、标签数组 `labels` 和已解析的规范化名称数组 `resolved_names`。无名称用 `[]`。开发集须覆盖[全部八类意图](../src/elden_rag/retrieval/intent_classifier.py)。
+- `--features text` 只用文本。`text-bge` 每行还须提供 `vector`，即以 `plain` 模式编码的 512 维单位查询向量。训练和服务使用同一 `BAAI/bge-small-zh-v1.5`，修订号为 `7999e1d3359715c523056ef9478215996d62a620`。训练脚本只接收预计算向量。
+- 真值行含 `id`、`dataset`、`lang`（`zh`、`en` 或 `mixed`）和 `labels`。预测行含 `id`、目标数组 `goals`，可附耗时 `ms`。两侧 ID 集合须完全一致。比较规则与分类器时分别计分，核对各库和语言的完整命中数与 F1。全部预测带耗时才报告 P50 和 P95。
+
+### 构建与校验补正索引
+
+用上文核验过的 `TREE`，将 `SCALING_OUT` 设为树外的新目录。
+
+```bash
+PYTHONPATH="$PWD/src" python -B -m scripts.prepare_scaling_indexes \
+  --tree "${TREE:?}" --catalog-version player-v5 --output "${SCALING_OUT:?}"
+```
+
+清单与三份 `<详情数据库 SHA-256>.sqlite3` 同目录保存。索引绑定各主库的详情构建、补正分级及所需基线。更换详情库或基线时重新构建和审批。四份指南不挂载补正索引。
+
+验收时按[视觉容量演练](guides/VISUAL-REHEARSAL.md)传入选用的 `--intent-sha256` 和 `--scaling-sha256`。采用外置词表时再传 `--encoder-layout-sha256`。核对七库分类器和三个主库补正索引的实际加载记录。发布快照会拒绝缺配或摘要不符的显式配置，即使应用能回读来源也须先处理。
 
 ## HTTPS、公开收录与线上裁剪
 
@@ -155,7 +214,7 @@ docker compose -f deploy/compose.local-full.yaml restart elden-rag
 2. **撤回指南。** 改用同一目录版本的独立三库副本与注册表，去掉指南核验参数。复查三库构建和能力，确认撤回的指南不再出现在服务登记、搜索入口和公开目录中。保留各自的反馈目录和只读包。
 3. **恢复完整组合。** 在独立环境装载先前留存的镜像、配置、数据库指针、基线、注册表、图像映射及所需模型与向量。按该组合原有的版本和能力复查。`player-v4` 兼容演练不能替代 `player-v3` 生产恢复点核验。恢复点以实际接受过的组合为准。
 
-发布流程在替换容器前调用 `scripts/deployment_state.py` 的 `capture`，先核对所有绑定挂载的来源、目标、读写方式及内存限制，再把健康容器的不可变镜像 ID、实际命令、环境、解析后的 Compose、配置及两个活动指针冻结到 `/opt/elder-rag-private/releases/release-*`。配置和环境仅限宿主管理员访问。镜像保留独立标签。数据库按不可变引用和 SHA256 校验。快照还核对注册表、显式发布清单所列的文件及已启用的视觉与对照输入。未列入清单的其他私有文件仍由发布者独立保留与核验。
+发布流程在替换容器前调用 `scripts/deployment_state.py` 的 `capture`，先核对所有绑定挂载的来源、目标、读写方式及内存限制，再把健康容器的不可变镜像 ID、实际命令、环境、解析后的 Compose、配置及两个活动指针冻结到 `/opt/elder-rag-private/releases/release-*`。配置和环境仅限宿主管理员访问。镜像保留独立标签。数据库按不可变引用和 SHA256 校验。快照还核对注册表、显式发布清单所列的文件及已启用的意图模型、补正索引、视觉与对照输入。未列入清单的其他私有文件仍由发布者独立保留与核验。
 
 镜像通过 `GIT_REVISION` 写入 OCI revision 标签，两个 Compose 文件通过 `ELDEN_RAG_GIT_REVISION` 传入。完成健康/profile/loopback/单 worker 门禁后，`accept --revision <SHA>` 验证运行镜像提交并记录 `current-release.json`。只有组合指纹变化才更新 `rollback-release.json`；只有镜像不同才更新旧的 `elden-rag:rollback` 标签。不要再单独依赖该 mutable 标签判断可回滚版本。
 
@@ -165,7 +224,18 @@ docker compose -f deploy/compose.local-full.yaml restart elden-rag
 
 ## GitHub Actions 自动更新
 
-仓库中的 `.github/workflows/deploy.yml` 对 `main` 分支 push 配置了自动更新。以实际 Actions 和发布结果判断成功，推送本身不等于部署。验证阶段使用仓库内可复现的公开/无本地数据测试；依赖本机忽略数据的完整离线审计仍在有数据的开发机上执行，不会把私有数据上传到 GitHub。
+按[发布工作流](../.github/workflows/deploy.yml)（`785ed03` 起），每次运行都先用仓库内可复现的输入验证，私有包另在授权环境验收。
+
+| 触发方式 | 验证通过后 |
+|---|---|
+| 推送到 `release/**` 或在非 `main` 分支手动运行 | 只验收 |
+| 推送到 `main`，最新提交消息不含 `[skip deploy]` | 自动部署源码 |
+| 推送到 `main`，最新提交消息含 `[skip deploy]` | 只验收，避免重复部署 |
+| 在 `main` 手动运行 `workflow_dispatch` | 部署源码，即使最新提交含 `[skip deploy]` |
+
+若整包已单独上线且通过公网验收，可将带 `[skip deploy]` 的同一提交快进到 `main`。合并或压缩提交时重新核对最终提交消息，工作流只检查推送后的最新提交。核对 Actions 的验证与部署作业和实际运行镜像，分别记录结果。
+
+需要部署时，完整流程如下。
 
 1. 在 GitHub runner 上运行后端测试、公开发布审计和前端验证。
 2. 在 runner 按仓库 Dockerfile 构建本次 SHA 的来源镜像，经 SSH 上传源码、已构建网页、提交与运行时签名组成的压缩包及部署助手。
@@ -205,7 +275,7 @@ Get-Content "$HOME\.ssh\elder-rag-actions.pub" |
 
 Action 在 runner 构建源码镜像，从中提取应用源码、编译后的前端文件和 Python 运行时签名，再上传压缩包。服务器先核对提交号和现有运行时签名，然后复用已上线的运行镜像和数据挂载构建源码层。
 
-配置完成后，向 `main` 推送一次提交，或在 GitHub 的 **Actions → Verify and deploy → Run workflow** 手动执行。Action 不会修改 Nginx、证书、域名或服务器上的 `data/`、`artifacts/`；它只更新应用代码和 Docker 容器。
+仅需验收时推送到 `release/**`。手动部署时，在 GitHub 的 **Actions → Verify and deploy → Run workflow** 选择 `main`。源码流程更新应用代码和 Docker 容器，保留 Nginx、证书、域名及服务器上的 `data/`、`artifacts/`。
 
 部署目录与 `/opt/elder-rag` 不同时，先修改 workflow 顶部的 `DEPLOY_PATH`。服务器可在没有 GitHub 连接与 Git 工作区的情况下处理上传的源码包。部署用户需要有该目录和私有发布目录的读写权限，并能执行离线镜像构建和 `docker compose`。首次创建站点需单独操作。源码流程要求已有健康运行的私有组合，且部署目录 `.env` 有唯一显式 `COMPOSE_FILE`。
 

@@ -1,13 +1,14 @@
 # `scripts/` 工具脚本目录说明
 
-本目录包含数据构建、三库验收、评测基准与部署恢复脚本。**请勿按修改时间批量删除脚本**；已结束早期阶段（P0 / P1 / P2.4 / P2.5 / P10 / v0.2.4–v0.2.5）且不再被当前代码、测试或 CI 引用的历史一次性脚本已统一归类至 `scripts/legacy/`。
+本目录包含数据构建、七库验收、检索评测与部署恢复脚本。已结束且不再被代码、测试或 CI 引用的早期脚本归入 `scripts/legacy/`。请勿按修改时间批量删除脚本。
 
-## 一、三库发布门禁与日常验收
+## 一、游戏数据库与可选指南的发布检查
 
 | 脚本 | 用途 |
 |---|---|
+| `prepare_scaling_indexes.py` | 从已核对的三个游戏数据库离线生成[补正索引及独立清单](../docs/deployment-linux.md#构建与校验补正索引)。使用新的树外输出目录，缺少可用索引时按原始配置核对 |
 | `check_public_pages.py` | [本地核验](../docs/guides/PUBLIC-PAGES.md)公开目录、站点地图、规范网址、双语互链、指南引文与撤回后的清单 |
-| `check_serving_tree.py` | 独立子进程核验三库 8 份或含四份指南的 16 份 `serving-reads.sqlite3`、7 类运行产物绑定与整体目录搬迁（`--verify-relocation`） |
+| `check_serving_tree.py` | 用 `--build-to` [重建读取投影](../docs/deployment-linux.md#重建与验收读取投影)。计入独立基线后，三库 8 份，七库 16 份。独立子进程核验运行产物绑定和整树搬迁（`--verify-relocation`） |
 | `smoke_catalog_release.py` | 只读端到端冒烟，挂载独立指南时逐份传入 `--guide-pin`（目录数、`content_scope` 能力与 422 严格模式、详情与 WebP 图片 200） |
 | `benchmark_serving_pair.py` | 双进程交替 HTTP A/B 性能与业务 JSON 逐字段等价校验 |
 | `audit_player_catalog_repair.py` | 玩家侧目录严格审计（schema v2，`--strict`、`--max-skipped`、空内容与错绑定校验） |
@@ -26,6 +27,7 @@
 | `import_tht_standard.py` / `build_tht_overlay.py` / `review_tht_diff.py` | 重回巅峰标准库导入、叠加层构建与差异复核 |
 | `build_player_repair_v2_candidates.py` / `rebind_detail_candidate.py` | 玩家图鉴修复候选构建与详情重绑 |
 | `build_serving_vectors.py` / `export_p23_onnx_embedding.py` | 精简共享编码器向量与 ONNX 模型导出 |
+| `prepare_visual_encoder.py` | 构建[文字搜图外置词表](../docs/deployment-linux.md#七库候选视觉与容量)所需的四份文件，输出 `layout_sha256` |
 | `prepare_serving_catalog.py` / `prepare_fuzzy_index.py` | 预建目录与纠错索引 |
 | `prepare_catalog_images.py` / `prepare_entry_images.py` / `prepare_tht_images.py` / `dedup_entry_images.py` / `extract_convergence_native_images.py` | 三库图包提取、绑定清单与硬链接去重 |
 | `audit_dataset_schema.py` / `audit_detail_compatibility.py` / `check_dataset_migration.py` / `verify_standard.py` / `describe_standard_store.py` | 离线标准库 Schema 与迁移兼容性检查 |
@@ -34,7 +36,8 @@
 
 | 脚本 | 用途 |
 |---|---|
-| `deploy_source.py` / `deployment_state.py` / `prepare_source_release.py` | 线上源码层发布、容器运行态快照与恢复点保存 |
+| `deploy_source.py` / `deployment_state.py` / `prepare_source_release.py` | [源码发布](../docs/deployment-linux.md#github-actions-自动更新)、容器运行态快照与恢复点保存 |
+| `verify_visual_capacity.py` | [隔离容量演练](../docs/guides/VISUAL-REHEARSAL.md)，按候选核验视觉、外置词表、意图分类器和补正索引 |
 | `verify_deployment_rollback.py` / `verify_linux_capacity.sh` | 隔离 Docker 回滚演练与 Linux 内存/容量检查 |
 | `backup_feedback.py` / `quest_release.py` / `workspace_fingerprint.py` | 私有反馈备份、支线激活与工作区指纹 |
 
@@ -42,6 +45,7 @@
 
 | 脚本 | 用途 |
 |---|---|
+| `train_search_intent.py` / `score_search_intent.py` | 用私有开发集训练可选的意图分类器，独立对比预测和真值。部署开关见[隔离验收说明](../docs/deployment-linux.md#检索的两个可选组件) |
 | `holdout_0210.py` / `regress_catalog.py` / `release_metrics.py` | 历史锁定评测、目录回归与指标汇总 |
 | `compare_search_responses.py` / `search_p0_knowledge.py` / `search_source_dataset.py` | 业务 JSON 等价对照与本地命令行查询 |
 
