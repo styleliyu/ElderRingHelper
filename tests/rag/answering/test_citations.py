@@ -16,7 +16,7 @@ from elden_rag.answering import (
 )
 from elden_rag.answering.citations import CitationAuditError, validate_citations
 from elden_rag.application import SearchResponse
-from elden_rag.application.search_service import EvidenceView, ResultGroup, ResultView
+from elden_rag.application.search_service import EvidenceView, ResultGroup, ResultPreview, ResultView
 from elden_rag.domain.answer import Evidence, EvidenceBundle, ModelMetadata, ProviderOutput
 from elden_rag.evaluation.answer_metrics import (
     evaluate_answer_case,
@@ -371,6 +371,81 @@ def test_remote_fallback_projects_only_allowed_public_evidence() -> None:
     assert "private fixture text" not in response.model_dump_json()
     assert "D:/private/source.jsonl" not in response.model_dump_json()
     assert payload["groups"][0]["results"][0]["evidence"][0]["evidence_id"] == "evidence:public"
+
+
+def test_remote_fallback_does_not_restore_unselected_text_via_a_shared_id_or_preview() -> None:
+    source = _search_response_with_private_and_public_evidence()
+    private, public = source.groups[0].results
+    private.evidence[0].evidence_id = public.evidence[0].evidence_id
+    public.preview = ResultPreview(text="unselected excerpt", kind="description", evidence_ids=["hidden"])
+    public.source_refs = [{"record_ids": ["unselected metadata"]}]
+    response = AnswerService(FakeProvider(FakeMode.TIMEOUT), remote=True).answer_from_search_response(source)
+    assert response.status == "provider_error"
+    fallback = response.fallback["response"]
+    assert fallback["total"] == 1
+    serialized = response.model_dump_json()
+    assert "public fixture text" in serialized
+    assert "private fixture text" not in serialized
+    assert "unselected" not in serialized
+
+
+def test_standalone_public_fallback_cannot_restore_private_rows_or_entities() -> None:
+    from elden_rag.answering.fallback import build_structured_fallback
+
+    response = _search_response_with_private_and_public_evidence()
+    private, public = response.groups[0].results
+    private.evidence[0].evidence_id = public.evidence[0].evidence_id
+    public.preview = ResultPreview(text="private preview", kind="context", evidence_ids=["hidden"])
+    result = build_structured_fallback(
+        response, reason="timeout", public_only=True, allowed_evidence_ids=["evidence:public"],
+    )
+    assert result["response"]["total"] == 1
+    assert "public fixture text" in str(result)
+    assert "private" not in str(result)
+    empty = build_structured_fallback(
+        response, reason="timeout", public_only=True, allowed_evidence_ids=[],
+    )
+    assert empty["response"]["status"] == "no_results"
+
+
+def test_weak_result_cannot_authorize_generation_even_with_a_direct_text_match() -> None:
+    source = _search_response_with_private_and_public_evidence()
+    weak = source.model_copy(update={"groups": [], "weak_results": source.groups[0].results})
+    response = AnswerService(FakeProvider()).answer_from_search_response(weak)
+    assert response.status == "no_evidence"
+    assert not response.generation_diagnostics["provider_invoked"]
+    assert {row["reason"] for row in response.retrieval_diagnostics["audit"]} == {"weak_search_match"}
+
+
+def test_frozen_and_live_retrieval_check_query_and_build_before_model_access() -> None:
+    source = _search_response_with_private_and_public_evidence()
+
+    class Service:
+        build_id = "build:other"
+        serving_dataset_id = "test"
+
+        @staticmethod
+        def search(_request):
+            return source
+
+    service = AnswerService(FakeProvider(), search_service=Service())
+    with pytest.raises(ValueError, match="build"):
+        service.answer_from_search_response(source)
+    live = service.answer("fixture query")
+    assert live.status == "retrieval_error"
+    assert not live.generation_diagnostics["provider_invoked"]
+    Service.build_id = source.build_id
+    with pytest.raises(ValueError, match="query"):
+        service.answer_from_search_response(source, query="other question")
+    assert service.answer("Fixture QUERY").status == "ok"
+
+
+@pytest.mark.parametrize(("status", "expected"), [("no_results", "no_evidence"), ("ambiguous", "insufficient_evidence")])
+def test_frozen_retrieval_status_has_precedence_over_candidate_rows(status, expected) -> None:
+    source = _search_response_with_private_and_public_evidence().model_copy(update={"status": status})
+    result = AnswerService(FakeProvider()).answer_from_search_response(source)
+    assert result.status == expected
+    assert not result.generation_diagnostics["provider_invoked"]
 
 
 def test_retrieval_failure_is_separate_from_generation_failure() -> None:

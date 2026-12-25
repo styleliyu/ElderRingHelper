@@ -20,12 +20,14 @@ from elden_rag.domain.answer import (
     SearchRequestRef,
 )
 from elden_rag.retrieval import SearchRequest, StructuredFilters
+from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 
 from .bundle import BundleDataScope, EvidenceBundleBuilder
 from .citations import CitationAuditPolicy, audit_citations
 from .fallback import build_structured_fallback
 from .generator import AnswerGenerator, GenerationConfig, GenerationResult
+from .provenance import citation_targets, verify_external_chunk
 from .providers.base import (
     ProviderConfigurationError,
     ProviderError,
@@ -180,6 +182,10 @@ def _response_from_generation(
     if output.status != "ok":
         generation_diagnostics["structured_fallback"] = True
     visible_fallback = fallback_for(output.status) if output.status != "ok" else None
+    retrieval_diagnostics = dict(bundle.diagnostics)
+    dataset_id = retrieval_diagnostics.get("dataset_id")
+    if dataset_id and output.status == "ok":
+        retrieval_diagnostics["citation_targets"] = citation_targets(bundle, dataset_id, audit.cited_evidence_ids)
     return AnswerResponse(
         build_id=bundle.build_id,
         query=bundle.query,
@@ -188,7 +194,7 @@ def _response_from_generation(
         evidence=bundle.evidence,
         claims=output.claims if output.status == "ok" else (),
         confidence=_confidence_for_output(output),
-        retrieval_diagnostics=dict(bundle.diagnostics),
+        retrieval_diagnostics=retrieval_diagnostics,
         generation_diagnostics=generation_diagnostics,
         model=result.model,
         error=None,
@@ -267,20 +273,14 @@ class AnswerService:
 
     def _prepare_existing_bundle(self, bundle: EvidenceBundle) -> EvidenceBundle:
         """Re-apply ownership and remote/public boundaries before model access."""
-        if getattr(self.search_service, "serving_dataset_id", None) is not None:
+        selected = getattr(self.search_service, "serving_dataset_id", None)
+        if selected is not None:
             repository = self.search_service.repository
-            if bundle.build_id != repository.build_id:
+            if bundle.build_id != repository.build_id or bundle.diagnostics.get("dataset_id", selected) != selected:
                 raise ValueError("evidence bundle belongs to another selected dataset/build")
             for item in bundle.evidence:
                 row = repository.get_chunk(item.chunk_id) if item.chunk_id else None
-                if row is None or item.text != row["text"] or item.structured_fact is not None:
-                    raise ValueError("external evidence must match the selected source chunk; query for structured facts")
-                if not set((*item.entity_ids, *((item.entity_id,) if item.entity_id else ()))) <= set(row.get("entity_ids", ())):
-                    raise ValueError("external evidence entity ownership mismatch")
-                sources = row["sources"]
-                if any(not any(ref.dataset == source.get("dataset") and ref.file == source.get("file")
-                               and ref.revision == source.get("revision") for source in sources) for ref in item.source_refs):
-                    raise ValueError("external evidence source ownership mismatch")
+                verify_external_chunk(item, row, bundle.build_id)
         public_scope = self.public_only
         if not self.remote and not public_scope:
             return bundle
@@ -323,6 +323,13 @@ class AnswerService:
     ) -> EvidenceBundle:
         """Build a Bundle while retaining the immutable response for fallback."""
 
+        active_build = getattr(self.search_service, "build_id", None)
+        if active_build is not None and response.build_id != active_build:
+            raise ValueError("search response does not belong to the selected build")
+        if query is not None and normalize_query(query) != normalize_query(response.request.get("query", "")):
+            raise ValueError("search response does not belong to the requested query")
+        if response.status == "no_results":
+            response = response.model_copy(update={"groups": [], "weak_results": []})
         scope_value = _profile_value(self.search_service)
         scope: BundleDataScope | None = (
             scope_value if scope_value in {"local-full"} else None
@@ -404,19 +411,16 @@ class AnswerService:
         error_category: str | None = None,
     ) -> dict[str, Any]:
         public_boundary = self.remote or self.public_only
-        allowed_ids = (
-            bundle.evidence_ids
-            if public_boundary
-            else None
-        )
+        # The original hit can also contain an unselected preview or a reused
+        # evidence ID. Only the filtered bundle may cross this boundary.
+        source = bundle if public_boundary else (retrieval_response or bundle)
         return build_structured_fallback(
-            retrieval_response or bundle,
+            source,
             reason=reason,
             error_category=error_category,
             bundle=bundle,
             query=bundle.query,
             build_id=bundle.build_id,
-            allowed_evidence_ids=allowed_ids,
             public_only=public_boundary,
         )
 
@@ -528,6 +532,13 @@ class AnswerService:
         timeout_seconds: float | None,
     ) -> AnswerResponse:
         bundle = prepared.bundle
+        diagnostics = dict(bundle.diagnostics)
+        diagnostics.pop("citation_targets", None)
+        diagnostics.pop("dataset_id", None)
+        selected = getattr(self.search_service, "serving_dataset_id", None)
+        if selected:
+            diagnostics["dataset_id"] = selected
+        bundle = bundle.model_copy(update={"diagnostics": diagnostics})
 
         def fallback_for(reason: str) -> dict[str, Any]:
             return self._fallback_payload(bundle, prepared.retrieval_response, reason=reason)
@@ -728,34 +739,7 @@ class AnswerService:
     ) -> AnswerResponse:
         """Build a Bundle from one frozen response and answer it."""
 
-        profile = _profile_value(self.search_service)
-        bundle = self.bundle_builder.build(
-            response,
-            query=query,
-            build_id=response.build_id,
-            data_scope=(profile if profile in {"local-full"} else None),
-            public_only=True if self.public_only else None,
-            remote=True if self.remote else None,
-            allow_proprietary_text=True if self.allow_proprietary_text else None,
-        )
-        bundle = _scrub_bundle_sources(
-            bundle,
-            public_boundary=self.remote or self.public_only,
-        )
-        if response.status == "ambiguous":
-            bundle = bundle.model_copy(
-                update={
-                    "status": "insufficient_evidence",
-                    "diagnostics": {
-                        **bundle.diagnostics,
-                        "answer_gate": {
-                            "status": "insufficient_evidence",
-                            "reason": "ambiguous_query",
-                            "provider_called": False,
-                        },
-                    },
-                }
-            )
+        bundle = self._bundle_from_search_response(response, query=query)
         return self._answer_prepared(
             AnswerRequest(evidence_bundle=bundle),
             _PreparedAnswerInput(bundle=bundle, retrieval_response=response),

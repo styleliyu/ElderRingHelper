@@ -10,9 +10,10 @@ from typing import Any
 from elden_rag.domain.answer import AnswerResponse, EvidenceBundle
 
 from elden_rag.answering.citations import CitationAuditResult, audit_citations
+from elden_rag.evaluation.answer_replay import verify_replay
 
 
-ANSWER_METRICS_VERSION = "p3-answer-metrics-v1"
+ANSWER_METRICS_VERSION = "p3-answer-metrics-v2"
 
 
 def _as_response(value: AnswerResponse | Mapping[str, Any]) -> AnswerResponse:
@@ -135,16 +136,23 @@ def _audit_for_response(
     bundle: EvidenceBundle | None,
     audit: CitationAuditResult | None,
 ) -> CitationAuditResult | None:
-    if audit is not None:
+    if audit is not None and not audit.passed:
         return audit
     if bundle is not None:
         return audit_citations(response, bundle)
-    payload = response.generation_diagnostics.get("citation_audit")
-    if isinstance(payload, CitationAuditResult):
-        return payload
+    payload = audit or response.generation_diagnostics.get("citation_audit")
     if isinstance(payload, Mapping):
-        return CitationAuditResult.from_mapping(payload)
-    return None
+        payload = CitationAuditResult.from_mapping(payload)
+    if not isinstance(payload, CitationAuditResult):
+        return None
+    if response.status != "ok" or not payload.passed:
+        return payload
+    # Historical traces do not replace a check against the delivered evidence.
+    visible = EvidenceBundle(
+        bundle_id="replay", build_id=response.build_id, query=response.query,
+        evidence=response.evidence, diagnostics=response.retrieval_diagnostics,
+    )
+    return audit_citations(response, visible)
 
 
 def _actual_retrieval_status(response: AnswerResponse) -> str | None:
@@ -177,24 +185,7 @@ def evaluate_answer_case(
 
     value = _as_response(response)
     case_id = str(case.get("case_id") or case.get("query_id") or "<unknown-case>")
-    if bundle is not None:
-        if value.build_id != bundle.build_id or value.query != bundle.query:
-            raise ValueError(f"{case_id}: response and evidence bundle belong to different builds or queries")
-        if any(item.build_id not in (None, bundle.build_id) for item in value.evidence):
-            raise ValueError(f"{case_id}: response contains evidence from another build")
-        # Text may be shortened for context limits and local source paths may be redacted.
-        selected = {item.evidence_id: item for item in bundle.evidence}
-        for item in value.evidence:
-            source = selected.get(item.evidence_id)
-            if source is None or (
-                source.chunk_id != item.chunk_id
-                or source.entity_id != item.entity_id
-                or source.game_version != item.game_version
-                or source.data_version != item.data_version
-                or source.structured_fact != item.structured_fact
-                or {ref.dataset for ref in source.source_refs} != {ref.dataset for ref in item.source_refs}
-            ):
-                raise ValueError(f"{case_id}: response evidence does not match the selected source")
+    verify_replay(case_id, case, value, bundle)
     expected_status = str(case.get("expected_status") or "ok")
     actual_status = str(value.status)
     status_correct = actual_status == expected_status
@@ -243,6 +234,7 @@ def evaluate_answer_case(
     )
     passed = (
         status_correct
+        and (value.status != "ok" or (result is not None and result.passed))
         and (confidence_correct is not False)
         and (retrieval_correct is not False)
         and no_evidence_statements == 0

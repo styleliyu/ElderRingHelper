@@ -19,6 +19,7 @@ from typing import Any, Literal
 
 from elden_rag.domain.answer import Evidence, EvidenceBundle
 
+from .evidence_scope import conflict_key, matches_stat_configuration
 from .token_budget import (
     TOKEN_ESTIMATOR_VERSION,
     TRUNCATION_MARKER,
@@ -192,6 +193,8 @@ def _structured_fact(raw: Mapping[str, Any], *, raw_type: str) -> dict[str, Any]
             key: raw.get(key)
             for key in (
                 "stat_id",
+                "form_id",
+                "configuration_id",
                 "game_version",
                 "context",
                 "damage_types",
@@ -211,6 +214,8 @@ def _structured_fact(raw: Mapping[str, Any], *, raw_type: str) -> dict[str, Any]
             key: raw.get(key)
             for key in (
                 "acquisition_id",
+                "route_id",
+                "source_entity_id",
                 "region",
                 "location",
                 "acquisition_type",
@@ -259,7 +264,7 @@ def coerce_evidence(
     if isinstance(value, Evidence):
         updates: dict[str, Any] = {}
         if entity_id and not value.entity_id and entity_id not in value.entity_ids:
-            updates.update({"entity_id": entity_id, "entity_ids": (entity_id,)})
+            raise ValueError("evidence does not identify the selected entity")
         if build_id and value.build_id is None:
             updates["build_id"] = build_id
         return value.model_copy(update=updates) if updates else value
@@ -358,6 +363,7 @@ class EvidenceCandidate:
     reasons: tuple[str, ...] = ()
     conflict_group_id: str | None = None
     weak_result: bool = False
+    configuration_matches: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.evidence, Evidence):
@@ -426,8 +432,11 @@ def _candidate_from_value(
     reasons: Sequence[str] = (),
     weak_result: bool = False,
     build_id: str | None = None,
+    configurations: Sequence[Mapping[str, Any]] = (),
 ) -> EvidenceCandidate:
     if isinstance(value, EvidenceCandidate):
+        if not matches_stat_configuration(value.evidence, entity_id, configurations):
+            return replace(value, configuration_matches=False)
         return value
     evidence = coerce_evidence(value, entity_id=entity_id, build_id=build_id)
     mapped = _as_mapping(value) or {}
@@ -440,7 +449,7 @@ def _candidate_from_value(
     try:
         numeric_score = float(raw_score if raw_score is not None else score)
     except (TypeError, ValueError):
-        numeric_score = float(score)
+        numeric_score = 0.0
     return EvidenceCandidate(
         evidence=evidence,
         retrieval_rank=max(rank, 0),
@@ -455,83 +464,54 @@ def _candidate_from_value(
             else None
         ),
         weak_result=weak_result,
+        configuration_matches=matches_stat_configuration(evidence, entity_id, configurations),
     )
+
+
+def _candidate_inputs(source: Any) -> Iterable[tuple[Any, dict[str, Any]]]:
+    """Keep retrieval context until validation, including for malformed records."""
+    if isinstance(source, EvidenceBundle):
+        for item in source.evidence:
+            yield item, {}
+        return
+    mapped = _as_mapping(source)
+    if mapped is not None and ("groups" in mapped or "weak_results" in mapped):
+        for key, weak in (("groups", False), ("weak_results", True)):
+            for group in _values(mapped.get(key)):
+                group_map = _as_mapping(group) or {}
+                for result in _values(group_map.get("results", group_map if weak else ())):
+                    row = _as_mapping(result) or {}
+                    context = {
+                        "entity_id": str(row["entity_id"]) if row.get("entity_id") is not None else None,
+                        "result_id": str(row.get("group_id") or group_map.get("group_id") or "") or None,
+                        "score": row.get("score") or 0.0,
+                        "channels": _tuple_strings(row.get("channels")),
+                        "reasons": _tuple_strings(row.get("reasons")),
+                        "weak_result": weak,
+                        "build_id": mapped.get("build_id"),
+                        "configurations": _values(row.get("matching_configurations")),
+                    }
+                    for value in _values(row.get("evidence")):
+                        yield value, context
+        return
+    if mapped is not None and "evidence" in mapped:
+        for value in _values(mapped.get("evidence")):
+            yield value, {"build_id": mapped.get("build_id")}
+        return
+    if isinstance(source, (Evidence, EvidenceCandidate, Mapping)) or (mapped is not None and "evidence_id" in mapped):
+        yield source, {}
+        return
+    if isinstance(source, str) or not isinstance(source, Iterable):
+        raise TypeError("evidence source must be a SearchResponse, EvidenceBundle, or iterable")
+    for item in source:
+        yield item, {}
 
 
 def iter_evidence_candidates(source: Any) -> tuple[EvidenceCandidate, ...]:
     """Extract candidates from an EvidenceBundle, SearchResponse, or sequence."""
-
-    if isinstance(source, EvidenceBundle):
-        return tuple(
-            EvidenceCandidate.from_evidence(evidence, retrieval_rank=index)
-            for index, evidence in enumerate(source.evidence)
-        )
-    mapped_source = _as_mapping(source)
-    if mapped_source is not None and (
-        "groups" in mapped_source or "weak_results" in mapped_source
-    ):
-        collections: list[tuple[Any, bool]] = [
-            (mapped_source.get("groups") or (), False),
-            (mapped_source.get("weak_results") or (), True),
-        ]
-        source_build_id = (
-            str(mapped_source.get("build_id"))
-            if mapped_source.get("build_id") is not None
-            else None
-        )
-        values: list[EvidenceCandidate] = []
-        index = 0
-        for results, weak in collections:
-            for group in _values(results):
-                group_map = _as_mapping(group) or {}
-                group_id = group_map.get("group_id")
-                for result in _values(group_map.get("results")):
-                    result_map = _as_mapping(result) or {}
-                    result_id = str(result_map.get("group_id") or group_id or "") or None
-                    result_entity_id = (
-                        str(result_map.get("entity_id"))
-                        if result_map.get("entity_id") is not None
-                        else None
-                    )
-                    score = result_map.get("score", 0.0)
-                    channels = _tuple_strings(result_map.get("channels"))
-                    reasons = _tuple_strings(result_map.get("reasons"))
-                    for evidence in _values(result_map.get("evidence")):
-                        values.append(
-                            _candidate_from_value(
-                                evidence,
-                                index=index,
-                                entity_id=result_entity_id,
-                                result_id=result_id,
-                                score=float(score or 0.0),
-                                channels=channels,
-                                reasons=reasons,
-                                weak_result=weak,
-                                build_id=source_build_id,
-                            )
-                        )
-                        index += 1
-        return tuple(values)
-    if mapped_source is not None and "evidence" in mapped_source:
-        values = _values(mapped_source.get("evidence"))
-        source_build_id = (
-            str(mapped_source.get("build_id"))
-            if mapped_source.get("build_id") is not None
-            else None
-        )
-        return tuple(
-            _candidate_from_value(value, index=index, build_id=source_build_id)
-            for index, value in enumerate(values)
-        )
-    if mapped_source is not None and "evidence_id" in mapped_source:
-        return (_candidate_from_value(source, index=0),)
-    if isinstance(source, (Evidence, EvidenceCandidate, Mapping)):
-        return (_candidate_from_value(source, index=0),)
-    if isinstance(source, str) or not isinstance(source, Iterable):
-        raise TypeError("evidence source must be a SearchResponse, EvidenceBundle, or iterable")
     return tuple(
-        _candidate_from_value(value, index=index)
-        for index, value in enumerate(source)
+        _candidate_from_value(value, index=index, **context)
+        for index, (value, context) in enumerate(_candidate_inputs(source))
     )
 
 
@@ -615,23 +595,10 @@ def _conflict_group_key(candidate: EvidenceCandidate) -> str | None:
         )
         boundary_id = hashlib.sha256(boundary.encode("utf-8")).hexdigest()[:12]
         return "explicit:" + candidate.conflict_group_id + ":" + boundary_id
-    evidence = candidate.evidence
-    fact = evidence.structured_fact
-    if not isinstance(fact, Mapping):
+    if candidate.evidence.structured_fact is None:
         return None
-    field = next(
-        (
-            fact.get(name)
-            for name in ("conflict_group_id", "fact_key", "field", "stat_field", "property", "key", "attribute")
-            if fact.get(name) is not None
-        ),
-        None,
-    )
-    # A stable fact field is the safest automatic conflict signal.  When no
-    # field is supplied, same entity/type/version structured facts are kept in
-    # one review group; exact duplicates are later removed separately.
-    identity = _canonical_json((_identity_scope(evidence), _version_scope(evidence), evidence.evidence_type))
-    return "auto:" + hashlib.sha256((identity + "\0" + str(field or "<fact>")).encode("utf-8")).hexdigest()[:16]
+    slot = _canonical_json(conflict_key(candidate.evidence))
+    return "auto:" + hashlib.sha256(slot.encode("utf-8")).hexdigest()[:16]
 
 
 def _priority_key(candidate: EvidenceCandidate) -> tuple[Any, ...]:
@@ -696,7 +663,7 @@ def _fit_evidence_to_budget(evidence: Evidence, remaining_tokens: int) -> tuple[
 class EvidenceSelector:
     """Rank, filter, deduplicate and budget evidence without I/O."""
 
-    selection_version = "p3-evidence-selector-v1"
+    selection_version = "p3-evidence-selector-v2"
 
     def __init__(
         self,
@@ -787,12 +754,21 @@ class EvidenceSelector:
             raise ValueError("build_id must not be empty when provided")
         resolved_build_id = str(build_id).strip() if build_id is not None else None
 
-        raw_values = self._safe_candidates(source)
+        raw_values = tuple(_candidate_inputs(source))
         audits: list[dict[str, Any]] = []
         candidates: list[EvidenceCandidate] = []
-        for value, index in raw_values:
+        for index, (value, context) in enumerate(raw_values):
+            if context.get("weak_result"):
+                mapped = _as_mapping(value) or {}
+                audits.append({
+                    "evidence_id": mapped.get("evidence_id") or f"weak:{index}",
+                    "decision": "discarded",
+                    "reason": "weak_search_match",
+                    "input_index": index,
+                })
+                continue
             try:
-                candidate = value if isinstance(value, EvidenceCandidate) else _candidate_from_value(value, index=index)
+                candidate = _candidate_from_value(value, index=index, **context)
             except (TypeError, ValueError):
                 mapped = _as_mapping(value) or {}
                 candidate_id = str(
@@ -814,6 +790,9 @@ class EvidenceSelector:
                 )
                 continue
             evidence = candidate.evidence
+            if not candidate.configuration_matches:
+                audits.append(_audit_entry(candidate, decision="discarded", reason="configuration_mismatch"))
+                continue
             if (
                 resolved_build_id is not None
                 and evidence.build_id is not None
@@ -862,10 +841,12 @@ class EvidenceSelector:
                 conflict_members[group].append(candidate)
         conflicts: dict[str, dict[str, Any]] = {}
         for group, members in sorted(conflict_members.items()):
-            distinct = {_content_key(candidate.evidence) for candidate in members}
+            distinct = {}
+            for member in members:
+                distinct.setdefault(_content_key(member.evidence), member.evidence_id)
             if len(distinct) > 1:
                 conflicts[group] = {
-                    "evidence_ids": [candidate.evidence_id for candidate in members],
+                    "evidence_ids": list(distinct.values()),
                     "selected_evidence_ids": [],
                     "discarded_evidence_ids": [],
                 }
@@ -937,6 +918,11 @@ class EvidenceSelector:
                 conflicts[conflict_group]["selected_evidence_ids"].append(candidate.evidence_id)
 
         direct_count = sum(item.strength == "direct" for item in selected)
+        partial_conflicts = {
+            key for key, group in conflicts.items()
+            if group["selected_evidence_ids"]
+            and not set(group["evidence_ids"]).issubset(group["selected_evidence_ids"])
+        }
         if not selected:
             status: SelectionStatus = "no_evidence"
             insufficient_reason = "no_eligible_evidence"
@@ -946,6 +932,9 @@ class EvidenceSelector:
         elif direct_count < direct_required:
             status = "insufficient_evidence"
             insufficient_reason = "minimum_direct_evidence_not_met"
+        elif partial_conflicts:
+            status = "insufficient_evidence"
+            insufficient_reason = "incomplete_conflict"
         else:
             status = "ready"
             insufficient_reason = None
@@ -997,86 +986,6 @@ class EvidenceSelector:
         }
         return EvidenceSelection(tuple(selected), status, diagnostics)
 
-    @staticmethod
-    def _safe_candidates(source: Any) -> tuple[tuple[Any, int], ...]:
-        """Return source values while preserving invalid-item auditability."""
-
-        if isinstance(source, EvidenceBundle):
-            return tuple((item, index) for index, item in enumerate(source.evidence))
-        mapped_source = _as_mapping(source)
-        if mapped_source is not None and ("groups" in mapped_source or "weak_results" in mapped_source):
-            values: list[tuple[Any, int]] = []
-            index = 0
-            source_build_id = (
-                str(mapped_source.get("build_id"))
-                if mapped_source.get("build_id") is not None
-                else None
-            )
-            for collection, weak in (
-                (mapped_source.get("groups") or (), False),
-                (mapped_source.get("weak_results") or (), True),
-            ):
-                for group in _values(collection):
-                    group_map = _as_mapping(group) or {}
-                    for result in _values(group_map.get("results")):
-                        result_map = _as_mapping(result) or {}
-                        entity_id = result_map.get("entity_id")
-                        score = result_map.get("score", 0.0)
-                        for evidence in _values(result_map.get("evidence")):
-                            # Retain the context on an internal candidate so
-                            # ranking remains equivalent to SearchResponse.
-                            if isinstance(evidence, EvidenceCandidate):
-                                values.append((evidence, index))
-                            else:
-                                try:
-                                    candidate = _candidate_from_value(
-                                        evidence,
-                                        index=index,
-                                        entity_id=str(entity_id) if entity_id is not None else None,
-                                        result_id=str(result_map.get("group_id") or group_map.get("group_id") or "") or None,
-                                        score=float(score or 0.0),
-                                        channels=_tuple_strings(result_map.get("channels")),
-                                        reasons=_tuple_strings(result_map.get("reasons")),
-                                        weak_result=weak,
-                                        build_id=source_build_id,
-                                    )
-                                except (TypeError, ValueError):
-                                    values.append((evidence, index))
-                                else:
-                                    values.append((candidate, index))
-                            index += 1
-            return tuple(values)
-        if mapped_source is not None and "evidence" in mapped_source:
-            values = _values(mapped_source.get("evidence"))
-            source_build_id = (
-                str(mapped_source.get("build_id"))
-                if mapped_source.get("build_id") is not None
-                else None
-            )
-            converted: list[tuple[Any, int]] = []
-            for index, value in enumerate(values):
-                if isinstance(value, (Evidence, EvidenceCandidate)):
-                    if isinstance(value, Evidence) and source_build_id and value.build_id is None:
-                        value = value.model_copy(update={"build_id": source_build_id})
-                    converted.append((value, index))
-                else:
-                    try:
-                        value = _candidate_from_value(
-                            value,
-                            index=index,
-                            build_id=source_build_id,
-                        )
-                    except (TypeError, ValueError):
-                        pass
-                    converted.append((value, index))
-            return tuple(converted)
-        if mapped_source is not None and "evidence_id" in mapped_source:
-            return ((source, 0),)
-        if isinstance(source, (Evidence, EvidenceCandidate, Mapping)):
-            return ((source, 0),)
-        if isinstance(source, str) or not isinstance(source, Iterable):
-            raise TypeError("evidence source must be a SearchResponse, EvidenceBundle, or iterable")
-        return tuple((item, index) for index, item in enumerate(source))
 
 
 def select_evidence(source: Any, **kwargs: Any) -> EvidenceSelection:

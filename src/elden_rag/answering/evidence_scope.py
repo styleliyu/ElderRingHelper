@@ -1,0 +1,112 @@
+"""Identify comparable facts and prevent one claim from mixing their scopes."""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from elden_rag.domain.answer import Evidence, EvidenceBundle
+
+
+def _label(fact: Mapping[str, Any], *keys: str) -> str | None:
+    return next((str(fact[k]) for k in keys if fact.get(k) is not None), None)
+
+
+def _subject(item: Evidence) -> tuple[str, ...]:
+    return tuple(sorted(set(item.entity_ids))) if item.entity_ids else (item.entity_id or "",)
+
+
+def matches_stat_configuration(
+    item: Evidence, entity_id: str | None, configurations: Sequence[Mapping[str, Any]],
+) -> bool:
+    """A filtered stat needs a matching row, never a guessed join to detail data."""
+    if not configurations or item.evidence_type != "stat":
+        return True
+    fact = item.structured_fact or {}
+    stat_id = fact.get("stat_id")
+    if not stat_id or not item.entity_id:
+        return False
+    axes = ("form_id", "configuration_id", "context", "affinity", "upgrade_level", "game_version")
+    return any(
+        isinstance(row, Mapping)
+        and row.get("stat_id") == stat_id
+        and row.get("entity_id", entity_id) == item.entity_id
+        and all(
+            row[key] == fact.get(key, item.game_version if key == "game_version" else None)
+            for key in axes if key in row
+        )
+        for row in configurations
+    )
+
+
+def _field(fact: Mapping[str, Any]) -> str | None:
+    return _label(fact, "conflict_group_id", "fact_key", "field", "stat_field", "property", "key", "attribute")
+
+
+def _configuration(item: Evidence) -> tuple[str | None, ...] | None:
+    fact = item.structured_fact or {}
+    axes = (
+        _label(fact, "form_id", "form"),
+        _label(fact, "affinity"),
+        _label(fact, "upgrade_level", "level"),
+        _label(fact, "context"),
+        _label(fact, "configuration_id"),
+    )
+    if any(axis is not None for axis in axes):
+        return axes
+    return (None,) if item.evidence_type == "stat" else None
+
+
+def _route(item: Evidence) -> str | None:
+    fact = item.structured_fact or {}
+    return _label(fact, "route_id", "route", "acquisition_id")
+
+
+def conflict_key(item: Evidence) -> tuple[Any, ...]:
+    """A different route or upgrade is an alternative, not a conflicting report."""
+    fact = item.structured_fact or {}
+    return (
+        _subject(item), item.build_id, item.game_version, item.data_version,
+        _label(fact, "dataset_id"), _label(fact, "release"),
+        item.evidence_type, _field(fact), _label(fact, "unit"), _configuration(item), _route(item),
+    )
+
+
+def claim_scope_failures(items: Sequence[Evidence], bundle: EvidenceBundle) -> list[str]:
+    """Source dataset labels describe references and need not equal a serving dataset."""
+    versions: dict[str, set[str]] = {
+        "build_id": {bundle.build_id}, "game_version": set(), "data_version": set(), "release": set(),
+    }
+    selected = bundle.diagnostics.get("dataset_id")
+    datasets = {str(selected)} if selected else set()
+    configurations = set()
+    routes = set()
+    units: dict[tuple[Any, ...], set[str]] = {}
+    for item in items:
+        fact = item.structured_fact or {}
+        for axis, known in versions.items():
+            for value in (getattr(item, axis, None), fact.get(axis)):
+                if value is not None:
+                    known.add(str(value))
+        if fact.get("dataset_id") is not None:
+            datasets.add(str(fact["dataset_id"]))
+        subject = _subject(item)
+        config = _configuration(item)
+        if config is not None:
+            configurations.add((subject, config))
+        route = _route(item)
+        if route is not None or item.evidence_type == "acquisition":
+            routes.add((subject, route or item.evidence_id))
+        if fact.get("unit") is not None:
+            units.setdefault((subject, _field(fact)), set()).add(str(fact["unit"]))
+    errors = []
+    if len(datasets) > 1:
+        errors.append("mixed_evidence_dataset")
+    if any(len(values) > 1 for values in versions.values()):
+        errors.append("mixed_evidence_version")
+    if len(configurations) > 1:
+        errors.append("mixed_equipment_configuration")
+    if len(routes) > 1:
+        errors.append("mixed_acquisition_route")
+    if any(len(values) > 1 for values in units.values()):
+        errors.append("mixed_fact_units")
+    return errors

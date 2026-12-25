@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -26,8 +27,10 @@ from elden_rag.domain.answer import (
     ProviderOutput,
 )
 
+from .evidence_scope import claim_scope_failures, conflict_key
 
-CITATION_AUDIT_VERSION = "p3-citation-audit-v1"
+
+CITATION_AUDIT_VERSION = "p3-citation-audit-v2"
 CitationAuditStatus = Literal["passed", "failed", "skipped"]
 ClaimAuditStatus = Literal["supported", "qualified", "uncertain", "failed"]
 
@@ -276,35 +279,11 @@ def _conflict_groups(bundle: EvidenceBundle) -> dict[str, frozenset[str]]:
     for evidence in bundle.evidence:
         if not isinstance(evidence.structured_fact, Mapping):
             continue
-        fact = evidence.structured_fact
-        field = next(
-            (
-                fact.get(name)
-                for name in (
-                    "conflict_group_id",
-                    "fact_key",
-                    "field",
-                    "stat_field",
-                    "property",
-                    "key",
-                    "attribute",
-                )
-                if fact.get(name) is not None
-            ),
-            "<fact>",
-        )
-        group_key = (
-            tuple(sorted(evidence.entity_ids or ((evidence.entity_id or ""),))),
-            evidence.game_version,
-            evidence.data_version,
-            evidence.evidence_type,
-            str(field),
-        )
-        grouped.setdefault(group_key, []).append(evidence)
+        grouped.setdefault(conflict_key(evidence), []).append(evidence)
     for group_key, members in grouped.items():
         distinct = {_canonical_json(item.structured_fact) for item in members}
         ids = frozenset(item.evidence_id for item in members)
-        if len(distinct) < 2 or len(ids) < 2:
+        if len(distinct) < 2 or len(ids) < 2 or ids in result.values():
             continue
         digest = hashlib.sha256(_canonical_json(group_key).encode("utf-8")).hexdigest()[:16]
         result.setdefault("inferred:" + digest, ids)
@@ -315,6 +294,8 @@ def _scalar_values(value: Any) -> tuple[str, ...]:
     values: list[str] = []
     if isinstance(value, Mapping):
         for key, item in value.items():
+            if str(key).endswith(("_id", "_version")):
+                continue
             values.extend(_scalar_values(key))
             values.extend(_scalar_values(item))
     elif isinstance(value, (list, tuple, set, frozenset)):
@@ -338,6 +319,11 @@ def _normalise_text(value: str) -> str:
     )
 
 
+def _numbers(text: str) -> set[Decimal]:
+    normalized = unicodedata.normalize("NFKC", text).replace("−", "-")
+    return {Decimal(n) for n in re.findall(r"[-+]?\d+(?:\.\d+)?", normalized)}
+
+
 def _lexically_supports(claim_text: str, evidence: Evidence) -> bool:
     """Conservative support probe used only when strict fixture mode is on."""
 
@@ -348,22 +334,18 @@ def _lexically_supports(claim_text: str, evidence: Evidence) -> bool:
     if evidence.structured_fact is not None:
         # A numeric value is an especially important boundary: a different
         # number must not pass merely because the field name was cited.
-        evidence_numbers = set(re.findall(r"[-+]?\d+(?:\.\d+)?", claim))
-        fact_numbers = set(
-            re.findall(
-                r"[-+]?\d+(?:\.\d+)?",
-                _normalise_text(_canonical_json(evidence.structured_fact)),
-            )
-        )
-        if evidence_numbers and not evidence_numbers <= fact_numbers:
+        values = " ".join(_scalar_values(evidence.structured_fact))
+        claim_numbers = _numbers(claim_text)
+        if claim_numbers and not claim_numbers <= _numbers(values):
             return False
         scalar_values = tuple(_normalise_text(item) for item in _scalar_values(evidence.structured_fact))
         scalar_values = tuple(item for item in scalar_values if item)
         if any(len(item) >= 2 and item in claim for item in scalar_values):
             return True
-        if evidence_numbers and evidence_numbers <= fact_numbers:
+        if claim_numbers:
             return True
-        values = " ".join(_scalar_values(evidence.structured_fact))
+    elif not _numbers(claim_text) <= _numbers(values):
+        return False
     evidence_text = _normalise_text(values)
     if not evidence_text:
         return False
@@ -480,6 +462,7 @@ def audit_citations(
     missing_claims: list[str] = []
     failures: list[str] = []
     review_required = False
+    seen_claims: set[str] = set()
     for claim in claims:
         claim_id = str(getattr(claim, "claim_id", "<missing-claim-id>"))
         evidence_ids = tuple(dict.fromkeys(str(item).strip() for item in getattr(claim, "evidence_ids", ()) if str(item).strip()))
@@ -490,6 +473,11 @@ def audit_citations(
         forbidden = tuple(item for item in valid_ids if item in set(selected_policy.forbidden_evidence_ids))
         forbidden_ids.update(forbidden)
         reasons: list[str] = []
+        if not bundle.is_generatable:
+            reasons.append("ineligible_bundle")
+        if claim_id in seen_claims:
+            reasons.append("duplicate_claim_id")
+        seen_claims.add(claim_id)
         if not evidence_ids:
             missing_claims.append(claim_id)
             reasons.append("missing_citation")
@@ -514,6 +502,7 @@ def audit_citations(
                 reasons.append("conflict_presented_as_supported")
 
         evidence_items = [by_id[item] for item in valid_ids]
+        reasons.extend(claim_scope_failures(evidence_items, bundle))
         if selected_policy.require_direct_for_supported and claim_confidence == "supported":
             if any(item.strength != "direct" for item in evidence_items):
                 reasons.append("weak_evidence_presented_as_supported")

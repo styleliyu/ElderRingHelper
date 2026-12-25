@@ -8,6 +8,8 @@ from typing import Any
 from elden_rag.application.search_service import SearchResponse
 from elden_rag.domain.answer import EvidenceBundle
 
+from .bundle import build_evidence_bundle
+
 
 FALLBACK_VERSION = "p3-structured-fallback-v1"
 
@@ -92,14 +94,22 @@ def _project_search_response(
     return _scrub_source_refs(raw, public_only=public_only)
 
 
-def _bundle_response(bundle: EvidenceBundle, *, public_only: bool) -> dict[str, Any]:
-    evidence = [item.model_dump(mode="json") for item in bundle.evidence]
+def _bundle_response(
+    bundle: EvidenceBundle, *, public_only: bool, allowed: set[str] | None,
+) -> dict[str, Any]:
+    evidence = [
+        item.model_dump(mode="json") for item in bundle.evidence
+        if (not public_only or item.publicly_releasable)
+        and (allowed is None or item.evidence_id in allowed)
+    ]
     evidence = _scrub_source_refs(evidence, public_only=public_only)
     search_status = {
-        "ready": "ok",
+        "ready": "ok" if evidence else "no_results",
         "insufficient_evidence": "ok" if evidence else "no_results",
         "no_evidence": "no_results",
     }[bundle.status]
+    if bundle.diagnostics.get("source", {}).get("status") == "ambiguous":
+        search_status = "ambiguous"
     return {
         "schema_version": "p1-search-response-v1",
         "build_id": bundle.build_id,
@@ -154,15 +164,16 @@ def build_structured_fallback(
 ) -> dict[str, Any]:
     """Create a structured-search payload without exposing provider output.
 
-    A real ``SearchResponse`` is preserved when available.  When an answer was
-    called with an existing bundle, a deterministic response-shaped projection
-    is produced from that bundle.  ``allowed_evidence_ids`` is mandatory for
-    callers that have re-filtered a public/remote bundle and prevents the
-    original response from reintroducing restricted evidence.
+    Local responses keep the search projection. Public responses use selected
+    evidence only, since an ID allowlist cannot validate previews or reused IDs.
     """
 
     if bundle is None and isinstance(source, EvidenceBundle):
         bundle = source
+    if public_only and isinstance(source, SearchResponse):
+        if bundle is None:
+            bundle = build_evidence_bundle(source, public_only=True)
+        source = bundle
     allowed = None if allowed_evidence_ids is None else {
         str(item) for item in allowed_evidence_ids if str(item).strip()
     }
@@ -178,7 +189,7 @@ def build_structured_fallback(
         source_kind = "search_response"
         status = str(response_payload.get("status") or "unavailable")
     elif bundle is not None:
-        response_payload = _bundle_response(bundle, public_only=public_only)
+        response_payload = _bundle_response(bundle, public_only=public_only, allowed=allowed)
         source_kind = "evidence_bundle"
         status = str(response_payload.get("status") or "unavailable")
     result: dict[str, Any] = {
