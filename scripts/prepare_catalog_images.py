@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from contextlib import closing
+from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
@@ -103,20 +104,114 @@ def _load_target_dataset_graph(
         return entities, skills, valid_ashes, relations, canonical_map, canonical_types
 
 
-def prepare_base(root: Path, source: Path, output: Path) -> tuple[EntryImageStore, dict[str, str], dict[str, Any]]:
-    rag, detail, _ = builds(root)
+def _verified_gem_rows(params: Path, manifest: Path, release: str) -> tuple[str, str, dict[str, dict[str, str]]]:
+    catalog = read(manifest)
+    origin = catalog["canonical_source"]
+    tables = [row for row in catalog["tables"] if row["name"] == "EquipParamGem"]
+    raw = (params / "EquipParamGem.param.xml").read_bytes()
+    digest = sha256(raw).hexdigest()
+    if (catalog["schema_version"] != 1 or catalog["scope"] != "structured_entry_detail_non_rag"
+            or release != "1.17.1" or str(origin["regulation_version_code"]) != "11711000"
+            or origin["sha256"] != manifest_sha256(params.parent / "regulation.bin")
+            or len(tables) != 1 or tables[0]["sha256"] != digest):
+        raise ValueError("base parameter source is not paired with this release")
+    doc = ET.fromstring(raw)
+    fields = doc.findall("./fields/field")
+    defaults = {f.attrib["name"]: f.get("defaultValue", "") for f in fields}
+    if len(defaults) != len(fields):
+        raise ValueError("base gem fields are ambiguous")
+    rows: dict[str, dict[str, str]] = {}
+    for row in doc.findall("./rows/row"):
+        rid = row.attrib["id"]
+        if rid in rows or not rid.isdecimal() or str(int(rid)) != rid:
+            raise ValueError("base gem row ID is ambiguous")
+        rows[rid] = defaults | row.attrib
+    return "sha256:" + origin["sha256"], digest, rows
+
+
+def _verified_base_entity(row: dict, game_id: str, detail: str, revision: str) -> bool:
+    sources = {r.get("revision") for r in row.get("source_refs", ())
+               if r.get("source_id") == "local_regulation" and r.get("kind") == "fact"}
+    return (row.get("build_id") == detail and row.get("game_id") == game_id
+            and row.get("verification_status") == "verified_by_game_id" and sources == {revision})
+
+
+def _base_ash_review(
+    *, params: Path, source_manifest: Path | None, release: str, detail: str,
+    entities: dict[str, dict], unresolved: dict[str, dict], images: EntryImageStore,
+) -> dict[str, Any]:
+    """Supplement unresolved skills using only one directly linked, already approved Ash image."""
+    manifest = source_manifest or params.parent.parent / "detail-structured/source_manifest.json"
+    if source_manifest is None and not manifest.is_file():
+        return {"status": "no_source_manifest", "links": {}}
+    revision, digest, rows = _verified_gem_rows(params, manifest, release)
+    candidates: dict[str, list[str]] = defaultdict(list)
+    for rid, row in rows.items():
+        ash = f"er:gem:{rid}"
+        if entities.get(ash, {}).get("entity_type") != "ash_of_war":
+            continue
+        raw = row.get("swordArtsParamId", "")
+        if not raw.removeprefix("-").isdecimal():
+            raise ValueError("base gem skill ID must be an integer")
+        if int(raw) > 0:
+            candidates[f"er:skill:{int(raw)}"].append(rid)
+
+    links: dict[str, str] = {}
+    for skill, gap in unresolved.items():
+        if gap["reason"] not in {"ambiguous_multiple_weapons", "no_relation_candidate", "unique_weapon_missing_image"}:
+            continue
+        if len(candidates[skill]) != 1:
+            continue
+        rid = candidates[skill][0]
+        ash = f"er:gem:{rid}"
+        skill_game_id = f"SwordArts:{skill.removeprefix('er:skill:')}"
+        if (not _verified_base_entity(entities[ash], f"Gem:{rid}", detail, revision)
+                or not _verified_base_entity(entities[skill], skill_game_id, detail, revision)):
+            continue
+        icon = rows[rid].get("iconId", "")
+        approved = images.images.get(ash)
+        if not icon.isdecimal() or int(icon) <= 0 or not approved or approved.alternatives:
+            continue
+        filename = f"{int(icon):05}.webp"
+        for kind, resource in (("thumb", approved.thumbnail), ("detail", approved.detail)):
+            path = images.file(images.version, kind, filename)
+            if (resource.url != f"/media/entry-images/{images.version}/{kind}/{filename}"
+                    or not path or not path.stat().st_size):
+                break
+        else:
+            links[skill] = ash
+    return {
+        "status": "verified", "release": release, "regulation_revision": revision,
+        "gem_xml_sha256": digest, "source_image_manifest_sha256": images.manifest_sha256, "links": links,
+    }
+
+
+def prepare_base(
+    root: Path, source: Path, output: Path, *, params: Path | None = None, source_manifest: Path | None = None,
+) -> tuple[EntryImageStore, dict[str, str], dict[str, Any]]:
+    rag, detail, release = builds(root)
     original = read(source / "manifest.json")
     entities_map, skills, valid_ashes, relations, canonical_map, _ = _load_target_dataset_graph(root)
     entities = {eid: ent["game_id"] for eid, ent in entities_map.items() if ent.get("game_id")}
     entries = original["entries"]
-    bindings, skill_audit = build_skill_image_bindings(
-        skill_entity_ids=skills,
-        weapon_skill_relations=relations,
-        source_entries=entries,
-        canonical_weapon_map=canonical_map,
-        valid_ash_entity_ids=valid_ashes,
-        default_source_dataset="eldenring",
-    )
+
+    def derive(direct: dict[str, str]) -> tuple[dict, dict]:
+        return build_skill_image_bindings(
+            skill_entity_ids=skills, weapon_skill_relations=relations, source_entries=entries,
+            canonical_weapon_map=canonical_map, valid_ash_entity_ids=valid_ashes,
+            direct_ash_by_skill={sid: [aid] for sid, aid in direct.items()},
+        )
+
+    bindings, skill_audit = derive({})
+    if params is not None:
+        review = _base_ash_review(
+            params=params, source_manifest=source_manifest, release=release, detail=detail,
+            entities=entities_map, unresolved=skill_audit["unresolved_by_skill"],
+            images=EntryImageStore(source, rag_build_id=original["rag_build_id"]),
+        )
+        if review["links"]:
+            bindings, skill_audit = derive(review["links"])
+        skill_audit["base_parameter_review"] = review
     extra = {eid: entries[row["source_entity_id"]] for eid, row in bindings.items()}
     rebind_image_manifest(
         source_manifest_path=source / "manifest.json",
@@ -248,11 +343,15 @@ def main() -> None:
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--convergence-native-images", type=Path, default=None)
     parser.add_argument("--tht-native-images", type=Path, default=None)
+    parser.add_argument("--base-parameter-manifest", type=Path, help="Optional explicit base detail source manifest")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
 
     base_path = args.output / "eldenring"
-    base, base_entities_gid, base_skill_audit = prepare_base(args.pair / "eldenring", args.base_images, base_path)
+    base, base_entities_gid, base_skill_audit = prepare_base(
+        args.pair / "eldenring", args.base_images, base_path,
+        params=args.base_params, source_manifest=args.base_parameter_manifest,
+    )
     base_manifest = read(base_path / "manifest.json")
     base_manifest_entries = base_manifest["entries"]
 
@@ -266,6 +365,7 @@ def main() -> None:
                 "total_skills": base_skill_audit.get("total_skills"),
                 "mapped_total": base_skill_audit.get("mapped_total"),
                 "counts": base_skill_audit.get("counts"),
+                "base_parameter_review": base_skill_audit["base_parameter_review"],
             },
         }
     }
