@@ -400,6 +400,7 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
   font-size: 0.82rem;
   font-weight: 700;
   cursor: pointer;
+  text-overflow: ellipsis;
 }
 
 .header-menu { position: relative; flex-shrink: 0; }
@@ -1984,6 +1985,7 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
 .saved-section ul { margin: 0; padding: 0; list-style: none; }
 .saved-section li {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.75rem;
   justify-content: space-between;
   align-items: center;
@@ -1993,11 +1995,13 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
 }
 .saved-item__info {
   display: flex;
+  flex: 1 1 12rem;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   min-width: 0;
 }
+.saved-section .record-actions { margin-inline-start: auto; max-width: 100%; }
 .saved-item__link {
   color: var(--color-accent-strong);
   font-weight: 650;
@@ -2461,6 +2465,15 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
    Responsive Breakpoints
    ========================================================================== */
 
+@media (min-width: 58rem) and (max-width: 70rem) {
+  .nav-link { padding-inline: .72rem; }
+  :root[data-text-size="large"] .site-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: .45rem;
+  }
+  :root[data-text-size="large"] .site-nav { grid-column: 1 / -1; grid-row: 2; }
+}
+
 /* Tablet & Mobile Filter Drawer (< 58rem / 928px) */
 @media (max-width: 57.999rem) {
   .site-header {
@@ -2538,14 +2551,16 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
   .brand { min-width: 0; max-width: 100%; flex-shrink: 0; gap: 0.35rem; }
   .brand-mark { width: 1.45rem; height: 1.45rem; }
   .brand > span:last-child {
-    white-space: nowrap;
+    white-space: normal;
+    text-wrap: balance;
+    line-height: 1.12;
     font-size: 0.92rem;
   }
   .header-controls { gap: 0.25rem; }
   .nav-link { flex: 1; text-align: center; padding: 0.38rem 0.4rem; font-size: 0.82rem; }
   .dataset-selector::before { left: 0.48rem; width: 0.36rem; height: 0.36rem; }
   .dataset-selector select {
-    max-width: 6.6rem;
+    max-width: 7.5rem;
     min-height: 1.95rem;
     padding: 0.2rem 0.35rem 0.2rem 1.1rem;
     font-size: 0.72rem;
@@ -2592,6 +2607,16 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
     max-height: calc(100dvh - 1rem);
     padding: 1rem;
   }
+}
+
+@media (max-width: 29rem) {
+  :root[data-text-size="large"] .brand > span:last-child { display: none; }
+  :root[data-text-size="large"] .dataset-selector select { max-width: min(10.8rem, 100vw - 11rem); }
+}
+
+@media (max-width: 24rem) {
+  .brand:lang(en) > span:last-child { display: none; }
+  .dataset-selector:lang(en) select { max-width: min(10.8rem, 100vw - 11rem); }
 }
 
 /* Narrow Mobile (<= 22.5rem / 360px) */
@@ -2842,8 +2867,12 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.site-footer__credit { font-size: inherit; }
+.site-footer__credit { font-size: inherit; white-space: normal; overflow-wrap: anywhere; }
 .site-footer__sep { opacity: 0.55; }
+@media (max-width: 44rem) {
+  .site-footer__sep { display: none; }
+  .site-footer__beian { display: block; margin-top: 0.2rem; }
+}
 
 /* ==========================================================================
    V3 Phase 2: Collapsible Sections, Compact Stats, Skill Filter, Long Diffs,
