@@ -507,6 +507,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         cache: searchCache,
         library,
         scopeCapability: datasetChoices.find((choice) => choice.id === dataset)?.capabilities?.content_scope ?? null,
+        visualAvailable: datasetRegistry.then(registry =>
+          registry?.datasets.some(choice => choice.id === dataset && choice.capabilities?.visual_search === true) ?? false),
         resultActions: (id, label, type) => {
           const actions = element("div", "record-actions");
           actions.append(saveEntry(id, label, type));
@@ -700,6 +702,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   }
 
   let datasetChoices: DatasetChoice[] = [];
+  const datasetRegistry = typeof api.datasets === "function" ? api.datasets().catch(() => null) : Promise.resolve(null);
   function updateDatasetSelector(host: HTMLElement): void {
     host.replaceChildren();
     const current = api.datasetId ?? "eldenring";
@@ -736,8 +739,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   };
   skip?.addEventListener("click", skipToContent);
   render();
-  if (typeof api.datasets === "function") void api.datasets().then((registry) => {
-    if (disposed) return;
+  void datasetRegistry.then((registry) => {
+    if (disposed || !registry) return;
     datasetChoices = registry.datasets;
     const host = root.querySelector<HTMLElement>(".dataset-selector-host");
     if (host) updateDatasetSelector(host);

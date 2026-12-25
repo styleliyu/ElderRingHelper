@@ -43,6 +43,7 @@ export interface StructuredSearchFilters {
 }
 
 export interface SearchState {
+  visual?: boolean;
   query: string;
   entityTypes: string[];
   contentScope: ContentScope;
@@ -113,6 +114,7 @@ export function parseSearchState(params: URLSearchParams): SearchState {
   }
   return {
     query: params.get("q")?.trim() ?? "",
+    ...(params.get("mode") === "visual" ? { visual: true } : {}),
     entityTypes,
     contentScope: oneOf(params.get("scope"), ["all", "base", "dlc"], "all"),
     statContext: oneOf(
@@ -136,6 +138,7 @@ export function serializeSearchState(state: SearchState): URLSearchParams {
   const params = new URLSearchParams();
   const query = state.query.trim();
   if (query) params.set("q", query);
+  if (state.visual) params.set("mode", "visual");
   for (const entityType of [...new Set(state.entityTypes)].sort()) params.append("type", entityType);
   if (state.contentScope !== "all") params.set("scope", state.contentScope);
   if (state.statContext !== "any") params.set("context", state.statContext);

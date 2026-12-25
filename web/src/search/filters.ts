@@ -73,6 +73,7 @@ export function stateFromForm(form: HTMLFormElement): SearchState {
   const numeric = conditionsFromForm(form, true);
   if (numeric?.length) filters.numeric_conditions = numeric;
   return { query: String(data.get("query") ?? "").trim(), entityTypes: typesFromForm(form),
+    ...(data.get("mode") === "visual" ? { visual: true } : {}),
     category: form.dataset.category, contentScope: (data.get("content_scope") ?? "all") as SearchState["contentScope"],
     statContext: "any", requireAllTerms: data.get("require_all_terms") === "on", filters: {},
     ...(Object.keys(filters).length ? { catalogFilters: filters } : {}) };
@@ -204,6 +205,21 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
   const hint = node("p", "muted search-query-hint", t("留空浏览所选范围；多个关键词用空格分开", "Leave blank to browse; separate keywords with spaces"));
   hint.id = "search-query-hint"; query.setAttribute("aria-describedby", hint.id);
   primary.append(queryLabel, submit, all, hint);
+  const defaultHint = hint.textContent;
+  const mode = select("mode", { text: t("综合搜索", "Search"), visual: t("按外观找图", "Find by appearance") },
+    state.visual ? "visual" : "text", t("搜索模式", "Search mode"));
+  mode.classList.add("search-mode");
+  function refreshMode(): void {
+    const visual = primary.contains(mode) && mode.value === "visual";
+    all.hidden = allInput.disabled = visual;
+    if (visual) allInput.checked = false;
+    hint.textContent = visual
+      ? t("可描述颜色、轮廓或材质，也可以加上系列名。仅搜索有图标的词条。", "Describe the colour, shape or material, or add a family name. Only entries with icons are included.")
+      : defaultHint;
+    query.placeholder = visual ? t("例如，金色弯曲的长剑、石像鬼大剑", "Try a curved golden sword, or Gargoyle’s Greatsword")
+      : placeholderForCategory(form.dataset.category!);
+  }
+  form.addEventListener("enablevisual", () => { primary.prepend(mode); refreshMode(); refreshSelected(); });
 
   const aside = node("aside", "search-filters"); aside.id = "search-filter-panel"; aside.setAttribute("aria-label", t("筛选词条", "Filters"));
   const heading = node("div", "filter-heading"); heading.append(node("h2", "", t("筛选词条", "Filters")));
@@ -383,7 +399,7 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
   }
   function refreshCategory(clear = false): void {
     const category = CATEGORIES.find(([id]) => id === form.dataset.category)!;
-    query.placeholder = placeholderForCategory(category[0]);
+    refreshMode();
     const previous = [...subtypes.querySelectorAll<HTMLInputElement>("input:checked")].map(input => input.value);
     subtypes.replaceChildren();
     const labels: Record<string, string> = isEn()
@@ -440,6 +456,7 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
     const target = event.target;
     if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
     if (target.name === "query") return;
+    if (target.name === "mode") refreshMode();
     if (target.name === "mod_diff") {
       writeSuspendedModDiff(datasetId, null);
       notice.hidden = true;
@@ -528,6 +545,7 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
     refreshCategory();
   });
   form.addEventListener("clearfilters", () => {
+    mode.value = "text";
     delete form.dataset.customTypes;
     delete form.dataset.modDiffAutoAdjusted;
     writeSuspendedModDiff(datasetId, null);

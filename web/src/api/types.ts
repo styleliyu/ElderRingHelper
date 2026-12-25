@@ -52,6 +52,7 @@ export interface ScopeCapability {
 }
 
 export interface DatasetCapabilities {
+  visual_search?: boolean;
   hybrid?: boolean;
   catalog?: boolean;
   detail?: boolean;

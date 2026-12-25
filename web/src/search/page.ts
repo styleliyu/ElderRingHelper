@@ -1,4 +1,5 @@
 import { createSearchForm, stateFromForm } from "./filters";
+import { renderVisualResults, type VisualResponse } from "./visual";
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { ScopeCapability, SearchResponse, SearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
@@ -15,7 +16,8 @@ import {
 } from "./state";
 
 interface SearchPageOptions {
-  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog" | "datasetId">>;
+  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog" | "datasetId" | "visualSearch">>;
+  visualAvailable?: Promise<boolean>;
   query: URLSearchParams;
   navigate: (hash: string) => void;
   replaceNavigate?: (hash: string) => void;
@@ -279,6 +281,11 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
 
   const workspace = element("div", "search-workspace");
   const form = createSearchForm(state, dataset);
+  const visualReady = options.visualAvailable?.then(available => {
+    if (!available || disposed || !options.api.visualSearch) return false;
+    form.dispatchEvent(new Event("enablevisual"));
+    return true;
+  });
   const library = options.library;
   const actions = options.resultActions ?? (library ? (id: string, label: string) =>
     savedToggle(library, dataset, () => ({ kind: "entry", id, label })) : undefined);
@@ -531,6 +538,33 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     results.querySelector<HTMLButtonElement>(".pagination button")?.setAttribute("disabled", "");
     if (!results.childElementCount) results.replaceChildren(createStatePanel({ kind: "loading", title: t("正在检索", "Loading"), message: t("正在查询词条资料。", "Fetching entries…") }));
     try {
+      if (nextState.visual) {
+        const enabled = await visualReady;
+        if (isStaleResponse(sequence, controller)) return;
+        if (!enabled || !options.api.visualSearch) {
+          nextState = state = { ...nextState, visual: undefined };
+          options.replaceNavigate?.(searchHash(state));
+          const notice = element("p", "muted search-query-hint", t("当前库未启用外观检索，已切回综合搜索。", "Appearance search is unavailable here. Using standard search."));
+          notice.setAttribute("role", "status");
+          form.querySelector(".search-primary")?.append(notice);
+        } else if (nextState.query) {
+          const response = await options.api.visualSearch<VisualResponse>({
+            ...toCatalogRequest(nextState), query: nextState.query, offset: 0,
+          }, controller.signal);
+          if (isStaleResponse(sequence, controller)) return;
+          if (response.dataset_id !== dataset) throw new Error("Unexpected visual dataset");
+          displayed = null;
+          firstCursor = null;
+          renderVisualResults(results, response, actions);
+          results.setAttribute("aria-busy", "false");
+          assignFocusIds();
+          loadFacets(false);
+          if (restore && restored?.hash === searchHash(nextState)) {
+            window.scrollTo({ top: restored.scrollY, behavior: "instant" });
+          }
+          return;
+        }
+      }
       if (!nextState.query) {
         if (!options.api.catalog) {
           results.replaceChildren(createStatePanel({
