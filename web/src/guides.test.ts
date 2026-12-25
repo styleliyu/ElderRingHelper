@@ -25,7 +25,7 @@ const entryPath = "#/entry/" + encodeURIComponent(entity);
 const root = document.createElement("div");
 let dispose: (() => void) | undefined;
 
-function createFixture(kind = "weapon") {
+function createFixture(kind = "weapon", withWidgets = false) {
   const api = new ApiClient({ mode: "fixture" });
   vi.spyOn(api, "datasets").mockResolvedValue(response);
   const detail = structuredClone(fixtureEntryDetail(entity)!);
@@ -46,6 +46,11 @@ function createFixture(kind = "weapon") {
       { language: "en", owner_entity_id: entity, text: "Autumn\n\nWatch the leaves to find the wind." },
     ] } },
   ];
+  if (withWidgets) {
+    detail.links.crafting = "#crafting";
+    detail.links.relations = "#relations";
+    detail.sections.push({ kind: "relationship_summary", availability: "available", context: {}, data: {}, source_refs: [] });
+  }
   vi.spyOn(api, "entryDetail").mockResolvedValue(detail);
   return api;
 }
@@ -144,6 +149,19 @@ it.each(["mechanic", "weapon", "skill"])("keeps %s guide text, language and publ
   expect(root.textContent).not.toMatch(/D:\/private|Do not borrow|No owner|internal_private_id/);
   expect(location.hash).toBe(entryPath);
   expect(api.datasets).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [guide.id, 0], ["eldenring", 1], ["convergence", 1], ["legacy-guide", 1],
+] as const)("loads linked crafting and relationship data only for regular entries in %s", async (dataset, requests) => {
+  const api = createFixture("npc", true);
+  const crafting = vi.spyOn(api, "crafting");
+  const relations = vi.spyOn(api, "relations");
+  mount(api, dataset, entryPath);
+  await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")).not.toBeNull());
+  expect(crafting).toHaveBeenCalledTimes(requests);
+  expect(relations).toHaveBeenCalledTimes(requests);
+  if (!requests) expect(root.querySelector('[data-widget="crafting"], [data-widget="relations"]')).toBeNull();
 });
 
 it("does not infer guide source visibility from an excerpt scope alone", async () => {

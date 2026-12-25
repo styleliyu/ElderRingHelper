@@ -251,15 +251,14 @@ const ITEM_ACQUISITION_KINDS = new Set([
     if (isCharacter && section.kind === "evidence") deferredEvidence.push(rendered);
     else sections.append(rendered);
   }
-  const hasRelations = response.sections.some((section) => section.kind === "relationship_summary");
-  if (response.links.relations && hasRelations) {
+  if (!actions.guide && response.links.relations && response.sections.some((section) => section.kind === "relationship_summary")) {
     widgets.relations = element("div", "detail-widget-root");
     widgets.relations.dataset.widget = "relations";
     const disclosure = element("details", "detail-section detail-disclosure");
     disclosure.append(element("summary", undefined, t("人物关系", "Relationships")), widgets.relations);
     sections.append(disclosure);
   }
-  if (response.links.crafting) {
+  if (!actions.guide && response.links.crafting) {
     widgets.crafting = element("div", "detail-widget-root");
     widgets.crafting.dataset.widget = "crafting";
     sections.append(widgets.crafting);
