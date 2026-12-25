@@ -275,6 +275,8 @@ def _index_row_values(row: Mapping[str, Any]) -> tuple[Any, ...]:
 _COMPATIBLE_STRUCTURED_V1_RULES = (
     '383fc292aa9e914bbe9473500b56674e71917998277f898b037b26afdee32f89',
     'def8c67f071101961351abeb9a26360a630b2d848e5d20ce3e101e855922b905',
+    # Player-v4 has the same stored rows and postings. Route constraints operate at query time.
+    '49394e83963b98d01a065151bb2b47fff1090f283464503241fc0f30fe1ca034',
 )
 
 

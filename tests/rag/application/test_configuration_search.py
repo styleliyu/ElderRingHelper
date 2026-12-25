@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from elden_rag.application import SearchService
+from elden_rag.retrieval import SearchRequest
+from elden_rag.retrieval.conditions import NumericPredicate, parse_conditions
+from elden_rag.storage import ReadOnlyRepository
+
+
+FIXTURE = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+WEAPON = "demo:weapon:ember-blade"
+
+
+def _row(affinity, level, *, weight=4, bleed=45, frost=0):
+    return {
+        "affinity": affinity, "upgrade_level": level, "weight": weight,
+        "status_buildup": {"bleed": bleed, "frost": frost},
+    }
+
+
+def _detail(standard, pvp=()):
+    records = tuple({
+        "entity_id": WEAPON, "context": context, "detail_kind": "weapon",
+        "computed": {"equipment": {"rows": rows}},
+    } for context, rows in (("shared", standard), ("pvp", pvp)))
+
+    def prefilter(**kwargs):
+        assert not kwargs["include_configurations"]
+        return {WEAPON: ()}, frozenset({WEAPON})
+
+    return SimpleNamespace(
+        get_entities_many=lambda ids: {},
+        prepared_equipment_filtering=True,
+        matching_equipment_configurations=prefilter,
+        detail_records_for_entities=lambda ids: {WEAPON: records} if WEAPON in ids else {},
+    )
+
+
+def test_selected_configuration_must_satisfy_all_bounds_before_display_cap():
+    rows = [_row("standard", i) for i in range(14)]
+    rows += [_row("blood", 11, weight=7), _row("blood", 12, weight=4, bleed=10),
+             _row("cold", 12, weight=4, frost=20), _row("cold", 13, frost=0)]
+    with ReadOnlyRepository.open_manifest(FIXTURE) as repo:
+        service = SearchService(repo)
+        service.quest_projection_repository = _detail(rows, [_row("blood", 12, weight=3, bleed=45)])
+        result = service.search(SearchRequest("血质变强化+12，重量小于5并且出血大于30的武器"))
+        assert result.total == result.weak_total == 0
+        match = service.search(SearchRequest(
+            "cold affinity +12 weapons with bleed >= 40",
+            numeric_conditions=(NumericPredicate("weight", "lt", 5),),
+            condition_branches=((NumericPredicate("status_buildup.frost", "gt", 15),),),
+        ))
+        assert match.ordered_result_ids == [WEAPON]
+        config, = match.groups[0].results[0].matching_configurations
+        assert (config["context"], config["affinity"], config["upgrade_level"]) == ("shared", "cold", 12)
+        assert config["manual_branches"] == [0]
+        assert config["values"]["weight"] == 4
+        wrong_level = service.search(SearchRequest("寒冷质变强化+13，冻伤大于15的武器"))
+        assert wrong_level.total == 0
+        pvp = service.search(SearchRequest("血质变强化+12，重量小于5并且出血大于30的武器", stat_context="pvp"))
+        assert pvp.ordered_result_ids == [WEAPON]
+
+
+@pytest.mark.parametrize("query", [
+    "血质变和寒冷质变的武器", "强化+15或强化+20的武器", "回火质变的武器",
+    "weapons with unknown affinity and weight <= 10", "强化等级至少12的武器",
+])
+def test_configuration_conflicts_and_unsupported_dimensions_require_clarification(query):
+    assert parse_conditions(query).issues
+
+
+def test_explicit_configuration_without_numbers_and_cancellation():
+    requested = parse_conditions("厚重质变且未强化的武器")
+    assert requested.as_dict()["equipment"] == {"affinity": "heavy", "upgrade_level": 0}
+    assert {item["id"] for item in requested.applied} >= {"equipment:affinity", "equipment:level"}
+    assert parse_conditions("厚重质变且未强化的武器", ignored=("equipment:affinity",)).as_dict()[
+        "equipment"
+    ] == {"upgrade_level": 0}
+    assert not parse_conditions("旧时代的护符+1").applied
+    with ReadOnlyRepository.open_manifest(FIXTURE) as repo:
+        service = SearchService(repo)
+        service.quest_projection_repository = _detail([_row("heavy", 0), _row("heavy", 1)])
+        match = service.search(SearchRequest("厚重质变且未强化的武器"))
+        assert match.ordered_result_ids == [WEAPON]
+        assert len(match.groups[0].results[0].matching_configurations) == 1
+        wrong_level = service.search(SearchRequest("厚重质变且强化+2的武器"))
+        assert wrong_level.total == 0
+
+
+def test_status_build_has_a_measurable_meaning_and_innate_does_not_use_infused_rows():
+    parsed = parse_conditions("出血流武器")
+    assert parsed.branches == ((NumericPredicate("status_buildup.bleed", "gt", 0),),)
+    assert parsed.notices
+    assert not parse_conditions("出血流适合的护符").branches
+    with ReadOnlyRepository.open_manifest(FIXTURE) as repo:
+        service = SearchService(repo)
+        service.quest_projection_repository = _detail([
+            _row("standard", 0, bleed=0), _row("blood", 0, bleed=35), _row("standard", 2, bleed=15),
+        ])
+        assert service.search(SearchRequest("自带出血的武器")).total == 0
+        service.quest_projection_repository = _detail([_row("standard", 0, bleed=30)])
+        assert service.search(SearchRequest("自带出血的武器")).ordered_result_ids == [WEAPON]

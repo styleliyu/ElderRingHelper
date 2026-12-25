@@ -7,6 +7,8 @@ import re
 from typing import Any, Mapping
 
 from elden_rag.retrieval.condition_language import EFFECT_PATTERN, EFFECTS, chinese_numbers, grouped_branches, normalize_effect_text
+from elden_rag.retrieval.condition_vocabulary import condition_residue, normalize_comparisons
+from elden_rag.retrieval.equipment_language import equipment_terms
 
 
 FIELD_LABELS = {
@@ -50,7 +52,7 @@ _TARGETS = {
 # nouns. This does not infer a type from a word inside a protected name.
 _WEAPON_TARGETS = {
     '短剑': (1,), '直剑': (3,), '大剑': (5,), '特大剑': (7,), '曲剑': (9,), '大曲剑': (11,),
-    '刀': (13,), '双头剑': (14,), '刺剑': (15,), '重刺剑': (16,), '斧': (17,), '大斧': (19,),
+    '刀': (13,), '太刀': (13,), '双头剑': (14,), '刺剑': (15,), '重刺剑': (16,), '斧': (17,), '大斧': (19,),
     '锤': (21,), '大锤': (23,), '连枷': (24,), '矛': (25,), '大矛': (28,), '戟': (29,),
     '镰刀': (31,), '徒手': (33,), '拳头': (35,), '钩爪': (37,), '软鞭': (39,), '特大武器': (41,),
     '小弓': (50,), '长弓': (51,), '大弓': (53,), '弓': (50,51,53), '弩': (55,), '弩炮': (56,),
@@ -109,6 +111,7 @@ class QueryConditions:
     choices: tuple[dict[str, str], ...] = ()
     notices: tuple[str, ...] = ()
     preferences: tuple[str, ...] = ()
+    equipment: dict[str, str | int] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"branches": [[p.as_dict() for p in branch] for branch in self.branches],
@@ -116,7 +119,8 @@ class QueryConditions:
                 "applied": list(self.applied), "issues": list(self.issues), "disjunction": self.disjunction,
                 "weapon_types": list(self.weapon_types), "clauses": self.clauses,
                 "interpretation": self.interpretation, "choices": self.choices,
-                "notices": list(self.notices), "preferences": list(self.preferences)}
+                "notices": list(self.notices), "preferences": list(self.preferences),
+                **({"equipment": self.equipment} if self.equipment else {})}
 
 
 def only_condition_target(description: str) -> bool:
@@ -130,6 +134,8 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
         return QueryConditions(description=query)
     # A correction retracts a proposed interpretation, not an absolute effect.
     text = chinese_numbers(re.sub(r"(?:不是|并非).*?而是", "", query))
+    equipment = equipment_terms(text, ignored)
+    text = normalize_comparisons(equipment.text)
     text = re.sub(r'恢复(生命值|生命|血量|hp)(\s*(?:或者|或|和|及)\s*)(专注值|专注|fp)', r'恢复\1\2恢复\3', text)
     recovery = r'(?:回血|回蓝|恢复(?:生命值|生命|血量|hp|专注值|专注|fp))'
     text = re.sub(rf'({recovery})\s*(?:和|与|及)\s*({recovery})\s*(?:都可以|均可|任选其一|任意一种|有一个就行)', r'\1或者\2', text)
@@ -142,7 +148,7 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
                                   ("会不会", "会"), ("是不是", "是")):
         text = text.replace(question, affirmative.ljust(len(question)))
     matches = sorted([*list(_COMPARISON.finditer(text)), *list(_EXCLUSION.finditer(text))], key=lambda m: m.start())
-    applied, issues, parsed = [], [], []
+    applied, issues, parsed = list(equipment.applied), list(equipment.issues), []
     masked = list(text)
     if any(left.end() > right.start() for left, right in zip(matches, matches[1:])):
         issues.append('排除要求与数值条件重叠，请分别写清条件。')
@@ -197,14 +203,18 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
     # Unsupported explicit requirements cannot be silently treated as prose.
     if re.search(r"攻击力\s*(?:小于|大于|等于|介于|[<>=]|至少|不超过)", remainder):
         issues.append("攻击力条件不在本轮支持范围内。")
-    if re.search(r"(?:小于|大于|等于|介于|至少|不超过|[<>≤≥])\s*-?\d", remainder):
+    if re.search(r"(?:小于|大于|等于|介于|至少|不超过|[<>=≤≥])\s*-?\d", remainder):
         issues.append("有数值条件未能识别字段或比较方式，请明确字段和数值。")
+    if matches and re.search(r"\b(?:not|never|without|except|exclude|excluding)\b", remainder, re.I):
+        issues.append("无法核对否定或排除条件，请改用明确的数值范围。")
     if re.search(rf'(?:{_FIELDS})\s*{_NUMBER}|(?:小于|大于|等于|介于|至少|不超过)\s*[一二三四五六七八九十百]', remainder):
         issues.append('数值条件尚未识别，请使用明确字段、大于／小于／等于／介于及阿拉伯数字。')
     if re.search(r"不要|排除|不带|不含|不需要|无需|并非|不是|没有|必须|只能|仅限"
                  r"|(?:^|(?<=[\s，,。；;]))别|别(?=带|用|要|选|加|放|出|给|推荐|显示|包含|出现|算|混)"
                  r"|避免|不会|不能|不消耗|不造成|不增加|不恢复|不具备|不附带|不属于", normalize_effect_text(remainder).strip()):
         issues.append("现有资料或规则无法可靠核对这部分要求，尚未执行；可撤销自动条件后按完整描述搜索。")
+    if matches or equipment.selected:
+        remainder = condition_residue(remainder)
     target = re.search(r"(" + _TARGET_NAMES + r")(?:是什么|叫什么|有哪些|是哪(?:一)?(?:个|种))?[?？。 ]*$", remainder)
     if not target:
         target = re.search(r"的(" + _TARGET_NAMES + r")(?=\s|[?？。]|$)", remainder)
@@ -226,7 +236,7 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
             issues.append(str(exc))
     has_or = len(clauses) > 1
     choices = ()
-    notices = []
+    notices = list(equipment.notices)
     if ambiguous:
         notices.append('这句话有两种分组方式，当前采用下方解释；可切换另一种理解。')
         choices = ({'id': 'group:and_first', 'label': grouped_branches(text, spans)[1]},
@@ -243,12 +253,16 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
     description = ''.join(masked)
     if soft:
         description = description[:soft.start()] + ' '*(soft.end()-soft.start()) + description[soft.end():]
+    if matches or equipment.selected:
+        description = condition_residue(description)
     description = re.sub(r"[()（）]", ' ', description)
     description = re.sub(r"^\s*(?:并且|同时|并|且|或|和|与|及|的)\s*", "", description).strip(' ，,、。')
     return QueryConditions(branches if parsed else (), types, description,
-                           tuple(applied), tuple(dict.fromkeys(issues)), has_or, bool(matches or (use_effects and effect_matches) or preferences),
+                           tuple(applied), tuple(dict.fromkeys(issues)), has_or,
+                           bool(matches or equipment.selected or (use_effects and effect_matches) or preferences),
                            _WEAPON_TARGETS.get(target[1], ()) if target and 'type' not in ignored else (),
-                           clauses if use_effects else (), interpretation, choices, tuple(notices), preferences)
+                           clauses if use_effects else (), interpretation, choices, tuple(notices), preferences,
+                           equipment.selected or None)
 
 
 def conditions_conflict(manual: tuple[NumericPredicate, ...], branches: tuple[tuple[NumericPredicate, ...], ...]) -> bool:

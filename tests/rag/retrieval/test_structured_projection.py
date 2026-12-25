@@ -50,6 +50,19 @@ def test_structured_projection_rejects_changed_source_or_rules(tmp_path):
             path.write_text(json.dumps(payload), encoding='utf-8')
 
 
+def test_previous_projection_remains_bound_to_its_source(tmp_path):
+    with ReadOnlyRepository.open_manifest(ROOT / 'tests/fixtures/synthetic_release/release-manifest.json') as repository:
+        repository.database_path = tmp_path / 'knowledge.sqlite3'
+        path = StructuredRetriever(repository).write_projection()
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["binding"]["rules"] = "49394e83963b98d01a065151bb2b47fff1090f283464503241fc0f30fe1ca034"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        assert StructuredRetriever(repository).prepared
+        payload["binding"]["build_id"] = "another-build"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        assert not StructuredRetriever(repository).prepared
+
+
 def test_lean_index_keeps_matches_from_own_fact_evidence(monkeypatch):
     with ReadOnlyRepository.open_manifest(ROOT / 'tests/fixtures/synthetic_release/release-manifest.json') as repository:
         monkeypatch.setattr(repository, 'iter_retrieval_facts', lambda: iter([{

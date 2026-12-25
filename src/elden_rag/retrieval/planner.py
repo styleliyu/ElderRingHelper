@@ -16,6 +16,7 @@ from typing import Any
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters, content_scope_allows
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
+from elden_rag.retrieval.condition_vocabulary import plural_class_spans
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects
 from elden_rag.retrieval.intent import (
     IntentClassifier,
@@ -371,8 +372,11 @@ class QueryPlanner:
             else None
         )
         if resolution is not None:
-            retracted = tuple(re.finditer(r'(?:不是|并非).*?而是', normalized))
-            kept = tuple(m for m in resolution.mentions if not any(m.start < span.end() and m.end > span.start() for span in retracted))
+            retracted = tuple(m.span() for m in re.finditer(r'(?:不是|并非).*?而是', normalized))
+            if (resolution.mentions and re.search(r"\d", normalized)
+                    and (not isinstance(request, SearchRequest) or request.automatic_conditions)):
+                retracted += plural_class_spans(normalized)
+            kept = tuple(m for m in resolution.mentions if not any(m.start < end and m.end > start for start, end in retracted))
             if kept != resolution.mentions:
                 resolution = replace(resolution, mentions=kept,
                     entity_anchor_ids=tuple(dict.fromkeys(eid for m in kept for eid in m.entity_ids)),
@@ -537,7 +541,7 @@ class QueryPlanner:
             final_types = explicit_types
         if conditions.disjunction and conditions.branches and not condition_issues:
             descriptive = True
-        if conditions.branches and only_condition_target(conditions.description) and not mentions:
+        if (conditions.branches or conditions.equipment) and only_condition_target(conditions.description) and not mentions:
             decision = IntentDecision(QueryIntent.STRUCTURED_FILTER, normalized, decision.matched_rules, decision.reasons)
         purpose_queries = tuple(' '.join(dict.fromkeys(
             {'hp': '恢复血量', 'fp': '恢复专注值'}[atom['effect']]
@@ -565,6 +569,8 @@ class QueryPlanner:
             scope_binding=(request.scope_binding if isinstance(request, SearchRequest) else None),
             retain_results=(request.retain_results if isinstance(request, SearchRequest) else False),
             manual_weapon_types=(request.manual_weapon_types if isinstance(request, SearchRequest) else ()),
+            catalog_regions=(request.catalog_regions if isinstance(request, SearchRequest) else ()),
+            catalog_acquisition_types=(request.catalog_acquisition_types if isinstance(request, SearchRequest) else ()),
             semantic_queries=semantic_queries if descriptive else (),
         )
         keywords, anchor = self._keywords_and_anchor(retrieval_query, decision, combined_filters)

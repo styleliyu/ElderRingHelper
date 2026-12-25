@@ -70,6 +70,9 @@ def filter_hash(value: Any) -> str:
         ):
             if hasattr(value, name):
                 payload[name] = getattr(value, name)
+        for name in ("catalog_regions", "catalog_acquisition_types"):
+            if selected := getattr(value, name, ()):
+                payload[name] = sorted(selected)
         allowed = getattr(value, "allowed_entity_ids", None)
         if allowed is not None:
             payload["allowed_entity_ids"] = sorted(allowed)

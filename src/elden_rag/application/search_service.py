@@ -19,6 +19,7 @@ from typing import Any, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from elden_rag import __version__
+from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.search_projection import (
     description_has_subject_support,
@@ -56,7 +57,7 @@ from elden_rag.retrieval import (
 )
 from elden_rag.retrieval.base import Candidate
 from elden_rag.retrieval.base import allowed_stat_contexts
-from elden_rag.retrieval.conditions import NumericPredicate, conditions_conflict, only_condition_target
+from elden_rag.retrieval.conditions import only_condition_target
 from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator, evidence_contract_for_plan
 from elden_rag.retrieval.hybrid import HybridConfig, HybridEngine, vector_route_allowed
 from elden_rag.retrieval.trace import build_stage_trace
@@ -691,12 +692,14 @@ class SearchService:
                 })
         timing.end("planning", planning_started)
         conditions = dict(plan.diagnostics.get('query_conditions') or {})
-        automatic_branches = tuple(tuple(NumericPredicate(**p) for p in branch) for branch in conditions.get('branches', ()))
-        branches = tuple((*automatic, *manual) for automatic in (automatic_branches or ((),))
-                         for manual in (request.condition_branches or ((),))) if automatic_branches or request.condition_branches else ()
-        if conditions_conflict(request.numeric_conditions, branches):
-            conditions['issues'] = [*conditions.get('issues', []), '数值或排除条件互相冲突，请调整输入或手动条件。']
-            plan = replace(plan, diagnostics={**plan.diagnostics, 'query_conditions': conditions})
+        configuration_query = None
+        if (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions
+                or request.condition_branches) and plan.request is not None:
+            try:
+                configuration_query = ConfigurationQuery.from_request(plan.request, conditions)
+            except ValueError as exc:
+                conditions["issues"] = [*conditions.get("issues", ()), str(exc)]
+        branches = configuration_query.branches if configuration_query else ()
         if conditions.get('weapon_types'):
             weapon_types = conditions['weapon_types']
             matcher = getattr(self.quest_projection_repository, 'eligible_weapon_types', None)
@@ -743,48 +746,12 @@ class SearchService:
             return response
         assert plan.request is not None
         configurations_started = timing.begin()
+        matched = None
         matching_configurations = {}
-        deferred_equipment_ids = set()
-        equipment_query = {}
-        manual_branch_count = len(request.condition_branches) or 1
-
-        def configuration_branches(rows):
-            return tuple({**row,
-                'branches': sorted({i // manual_branch_count for i in row['branches']}) if automatic_branches else [],
-                'manual_branches': sorted({i % manual_branch_count for i in row['branches']}) if request.condition_branches else [],
-            } for row in rows)
-
-        def load_equipment_configurations(entity_ids):
-            pending = frozenset(deferred_equipment_ids.intersection(entity_ids))
-            if pending:
-                loaded, _ = detail_matcher(**equipment_query, entity_ids=pending)
-                matching_configurations.update({eid:configuration_branches(rows) for eid,rows in loaded.items()})
-                deferred_equipment_ids.difference_update(pending)
-        if branches or request.numeric_conditions:
-            matching_configurations = self.retrievers['structured'].matching_configurations(plan.request, branches)
-            unknown_branches = [i for i, branch in enumerate(branches) if all(p.operator == 'not_gt' for p in branch)]
-            if unknown_branches and not request.numeric_conditions and plan.filters.stat_min is None and plan.filters.stat_max is None:
-                recorded = self.repository.entity_ids_with_stats(allowed_stat_contexts(plan.stat_context))
-                for eid in sorted(self.retrievers['structured'].eligible_entity_ids(plan.request) - recorded):
-                    matching_configurations[eid] = ({'stat_id': None, 'context': 'unknown', 'branches': unknown_branches,
-                                                    'values': {}, 'unknown': True},)
-            detail_matcher = getattr(self.quest_projection_repository, 'matching_equipment_configurations', None)
-            if callable(detail_matcher):
-                eligible_ids = self.retrievers['structured'].eligible_entity_ids(plan.request)
-                manual = list(request.numeric_conditions)
-                if plan.filters.stat_min is not None:
-                    manual.append(NumericPredicate(plan.filters.stat_field, 'between', plan.filters.stat_min, plan.filters.stat_max if plan.filters.stat_max is not None else 1e308))
-                elif plan.filters.stat_max is not None:
-                    manual.append(NumericPredicate(plan.filters.stat_field, 'between', -1e308, plan.filters.stat_max))
-                defer_equipment = bool(getattr(self.quest_projection_repository,'prepared_equipment_filtering',False))
-                equipment_query = dict(branches=branches,manual=manual,contexts=allowed_stat_contexts(plan.stat_context))
-                equipment_matches, equipment_ids = detail_matcher(**equipment_query,
-                    entity_ids=eligible_ids, include_configurations=not defer_equipment)
-                if defer_equipment:
-                    deferred_equipment_ids.update(equipment_matches)
-                matching_configurations = {eid: rows for eid, rows in matching_configurations.items() if eid not in equipment_ids}
-                matching_configurations.update(equipment_matches)
-            matching_configurations = {eid:configuration_branches(rows) for eid,rows in matching_configurations.items()}
+        if configuration_query:
+            matched = ConfigurationMatches(configuration_query, self.quest_projection_repository)
+            matched.find(plan.request, self.retrievers["structured"])
+            matching_configurations = matched.rows
             eligible = frozenset(matching_configurations)
             plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
                            diagnostics={**plan.diagnostics, 'numeric_eligible_count': len(eligible)})
@@ -812,14 +779,15 @@ class SearchService:
         )
         p1_started = timing.begin()
         raw: dict[str, list[Candidate]] = defaultdict(list)
-        numeric_only = bool(branches or request.numeric_conditions) and only_condition_target(str(conditions.get('description') or '')) and not plan.entity_anchor_ids and not plan.form_anchor_ids
+        numeric_only = bool(configuration_query) and only_condition_target(str(conditions.get('description') or '')) and not plan.entity_anchor_ids and not plan.form_anchor_ids
         if numeric_only:
             identities = defaultdict(list)
             for eid in sorted(matching_configurations):
                 metadata = self.retrievers['structured'].entity_metadata(eid)
                 identities[metadata.get('identity_id') or eid].append(eid)
             selected_members = list(identities.values())[:retained_limit]
-            load_equipment_configurations({eid for members in selected_members for eid in members})
+            assert matched is not None
+            matched.load(eid for members in selected_members for eid in members)
             for members in selected_members:
                 eid = min(members, key=lambda member: (not self.retrievers['structured'].entity_metadata(member).get('identity_primary'), member))
                 own_configs = matching_configurations[eid]
@@ -1380,14 +1348,15 @@ class SearchService:
         ):
             timing.ensure_sub("evidence_hydration", name)
         folding_started = timing.begin()
-        load_equipment_configurations({c.entity_id for c in (*main_candidates,*weak_candidates)})
+        if matched is not None:
+            matched.load(c.entity_id for c in (*main_candidates, *weak_candidates))
         clauses = conditions.get('clauses') or ()
         semantic_conditions = any(atom['kind']=='effect' for clause in clauses for atom in clause)
         if clauses and hydration is not None:
             def matching_clauses(candidate):
                 hits = description_clause_hits(clauses, candidate, hydration.evidence_rows_by_id,
                     entity=self.retrievers['structured'].entity_metadata(candidate.entity_id))
-                if automatic_branches:
+                if configuration_query and configuration_query.automatic:
                     rows = matching_configurations.get(candidate.entity_id, ())
                     rows = tuple({**row, 'branches': sorted(set(row['branches']) & hits)} for row in rows
                                  if set(row['branches']) & hits)

@@ -130,6 +130,8 @@ class SearchRequest:
     scope_binding: str | None = None
     retain_results: bool = False
     manual_weapon_types: tuple[int, ...] = ()
+    catalog_regions: tuple[str, ...] = ()
+    catalog_acquisition_types: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         normalized = normalize_query(self.query)
