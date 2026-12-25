@@ -201,7 +201,8 @@ def test_event_stream_detects_missing_or_changed_signatures():
         verify.validate_calls([{**rows[0], "ok": False}], known)
 
 
-def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypatch):
+@pytest.mark.parametrize("guides", [(), ("tidal-guide", "mist-guide", "garden-guide")])
+def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypatch, guides):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -212,7 +213,22 @@ def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypa
         ds: {"detail": ["d-" + ds, ""], "rag": ["s-" + ds, ""], "total": 4}
         for ds in ("eldenring", "convergence", "the-hollow-throne")
     }
+    for ds in guides:
+        pub = dict(identity=dict(dataset=ds, release="edition-1"), scope="excerpt", languages=["zh-CN", "en"],
+                   label_en=ds, baseline=None)
+        spec[ds] = dict(detail=["d-" + ds, ""], rag=["s-" + ds, ""], total=1, publication=pub, label=ds,
+                        entity_id=f"er:mechanic:{ds}-bell", query="潮钟" + ds)
     names = {"text": "visual_search", "similar": "similar_icons", "upload": "icon_search"}
+    from scripts import smoke_catalog_release
+
+    checked = []
+    check = smoke_catalog_release.verify_guide_api
+
+    def verify_guide(row, expected, **docs):
+        check(row, expected, **docs)
+        checked.append(row["id"])
+
+    monkeypatch.setattr(smoke_catalog_release, "verify_guide_api", verify_guide)
 
     def setup(mode):
         from fastapi.responses import JSONResponse
@@ -220,9 +236,12 @@ def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypa
         mounted = {
             ds: {"id": ds, "available": True, "api_prefix": "" if ds == "eldenring" else "/datasets/" + ds,
                  "capabilities": {"catalog": True, "detail": True, "hybrid": True,
-                                  **{names[k]: True for k in selected(mode)}}}
+                                  **{names[k]: True for k in selected(mode) if ds not in guides}}}
             for ds in spec
         }
+        for ds in guides:
+            pub = spec[ds]["publication"]
+            mounted[ds].update(pub, label=ds, version="edition-1", release=pub["identity"])
 
         @app.get("/v1/datasets")
         def datasets():
@@ -231,6 +250,24 @@ def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypa
         async def handle(path: str, request: Request):
             prefix, endpoint = path.split("v1/")
             ds = prefix.split("/")[1] if prefix else "eldenring"
+            if ds in guides:
+                expected = spec[ds]
+                eid = expected["entity_id"]
+                if endpoint == "search":
+                    assert await request.json() == {"query": expected["query"]}
+                    return dict(build_id="s-" + ds, status="ok", total=1, ordered_result_ids=[eid],
+                                groups=[dict(results=[dict(entity_id=eid)])])
+                if endpoint == "catalog":
+                    assert await request.json() == {"limit": 1}
+                    return dict(build_id="d-" + ds, total=1, items=[dict(id=eid)], mod_diff_applicable=False)
+                assert endpoint == f"entries/{eid}/detail" and request.method == "GET"
+                entry = dict(entity_id=eid, name_zh=expected["query"], name_en="Bell", description="潮汐",
+                             subcategory="mod_guide")
+                english = dict(language="en", owner_entity_id=eid, text="Turn the tide.")
+                return dict(build_id="d-" + ds, entry=entry, sections=[
+                    dict(kind="overview", source_refs=[dict(url="https://example.org/tide", revision="1")]),
+                    dict(kind="evidence", data=dict(items=[english])),
+                ])
             if endpoint == "search":
                 return {"build_id": "s-" + ds, "status": "ok", "groups": [{"results": [{"entity_id": "x"}]}],
                         "total": 1}
@@ -260,7 +297,15 @@ def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypa
         stages = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         loads = [event for event in stages if "requests" in event]
         assert [event["phase"] for event in loads] == ["first", "warm", "concurrent", "wake"]
-        assert loads[0]["requests"] == 18 and loads[-1]["requests"] == (3 + len(selected(mode))) * 3
+        assert loads[0]["requests"] == 18 + len(guides) * 3
+        assert loads[-1]["requests"] == (3 + len(selected(mode))) * 3 + len(guides) * 3
         assert all(event["errors"] == 0 for event in loads)
-        assert sample not in log.read_text(encoding="utf-8")
-    assert len(known) == 18
+        for ds in guides:
+            for event in loads:
+                assert {k for k in event["results"] if k.startswith(ds + "/")} == {
+                    f"{ds}/{kind}" for kind in ("catalog", "search", "detail")
+                }
+        assert not any(value in log.read_text(encoding="utf-8")
+                       for value in (sample, "Turn the tide", "example.org", "er:mechanic:"))
+    assert checked == list(guides) * len(verify.PLAN)
+    assert len(known) == 18 + len(guides) * 3

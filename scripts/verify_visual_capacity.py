@@ -19,9 +19,12 @@ import sys
 from time import perf_counter, sleep
 from typing import Any
 
-from scripts.visual_capacity_inputs import RELEASE, application, bind, digest, registry, sample_rgb, source_digest
+from scripts.visual_capacity_inputs import (
+    RELEASE, application, bind, control_digests, digest, guide_paths, input_digests, registry, sample_rgb,
+    source_digest,
+)
 from scripts.visual_capacity_metrics import counters, delta, isolated, measures
-from scripts.visual_capacity_probes import execute, mounted, requests_for
+from scripts.visual_capacity_probes import execute, mounted, requests_for, verify_first
 
 
 CGROUP = Path("/sys/fs/cgroup")
@@ -32,6 +35,8 @@ PLAN = (("baseline", "off"), ("candidate", "upload"), ("no-upload", "similar"),
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--guide-pin", type=Path, action="append",
+                        help="Independent approved guide pin in the read-only bundle (repeatable)")
     parser.add_argument("--run", required=True)
     parser.add_argument("--rounds", type=int, default=24)
     parser.add_argument("--concurrency", type=int, default=4)
@@ -39,6 +44,7 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--memory-mib", type=int, default=1200)
     args = parser.parse_args(argv)
+    args.guide_pin = tuple(args.guide_pin or ())
     if not args.run.isascii() or not args.run.replace("-", "").isalnum():
         parser.error("use an ASCII alphanumeric run ID with optional hyphens")
     if min(args.rounds, args.concurrency, args.memory_mib) < 1 or args.idle < 0 or args.timeout <= args.idle:
@@ -55,13 +61,18 @@ def validate_calls(rows: list[dict], known: dict[str, str]) -> None:
             raise ValueError(f"unstable result for {row['key']}")
 
 
-def _stage(client: Any, spec: dict, mode: str, sample: str, *, gate: bool, rounds: int, workers: int) -> list[dict]:
+def _stage(client: Any, spec: dict, mode: str, sample: str, *, gate: bool, rounds: int, workers: int,
+           samples: dict[str, dict]) -> list[dict]:
     probes = requests_for(mode, sample, gate=gate)
-    jobs = [(name, key, probe) for key, probe in probes.items() for name in spec]
+    per_dataset = {
+        name: requests_for(mode, sample, guide=release) if "publication" in release else probes
+        for name, release in spec.items()
+    }
+    jobs = [(name, key, group[key]) for key in probes for name, group in per_dataset.items() if key in group]
 
     def run(job: tuple) -> dict:
         name, key, probe = job
-        return execute(client, name, spec[name], key, probe)
+        return execute(client, name, spec[name], key, probe, capture=samples.get(name))
 
     if workers == 1:
         return [run(job) for _ in range(rounds) for job in jobs]
@@ -91,7 +102,8 @@ def _checkpoint(log: Path, phase: str, start: float, before: dict, rows: list[di
 
 def exercise(client: Any, spec: dict, mode: str, sample: str, args: argparse.Namespace,
              log: Path, known: dict[str, str]) -> None:
-    rows = mounted(client, set(spec), mode)
+    guides = frozenset(name for name, release in spec.items() if "publication" in release)
+    rows = mounted(client, set(spec), mode, guides=guides)
     for phase, count, workers in (
         ("first", 1, 1), ("warm", args.rounds, 1),
         ("concurrent", args.rounds, args.concurrency), ("wake", 1, 1),
@@ -103,20 +115,13 @@ def exercise(client: Any, spec: dict, mode: str, sample: str, args: argparse.Nam
             _checkpoint(log, "idle", start, before)
         before = counters(CGROUP)
         start = perf_counter()
-        results = _stage(client, spec, mode, sample, gate=phase == "first", rounds=count, workers=workers)
+        samples = {name: {} for name in guides} if phase == "first" else {}
+        results = _stage(client, spec, mode, sample, gate=phase == "first", rounds=count,
+                         workers=workers, samples=samples)
         _checkpoint(log, phase, start, before, results)
         validate_calls(results, known)
-        if phase == "first" and mode != "off":
-            from scripts.smoke_catalog_release import verify_visual_api
-
-            def api(path: str, payload: dict) -> dict:
-                response = client.post(path, json=payload, follow_redirects=False)
-                if response.status_code != 200:
-                    raise ValueError("visual smoke failed")
-                return response.json()
-
-            for row in rows:
-                verify_visual_api(api, row, spec[row["id"]]["detail"][0], mode)
+        if phase == "first" and (guides or mode != "off"):
+            verify_first(client, rows, spec, mode, samples)
 
 
 def _run(args: argparse.Namespace, out: Path, name: str, mode: str, known: dict[str, str]) -> None:
@@ -127,7 +132,7 @@ def _run(args: argparse.Namespace, out: Path, name: str, mode: str, known: dict[
     from elden_rag.evaluation.catalog_release import expectations
     from fastapi.testclient import TestClient
 
-    spec = expectations(RELEASE)
+    spec = expectations(RELEASE, guide_pins=args.guide_pin)
     spec.pop("baseline", None)
     bind(args.bundle, mode, spec)
     sample = sample_rgb(args.bundle)
@@ -185,22 +190,28 @@ def main() -> None:
     out.mkdir(exist_ok=False, parents=True)
     from elden_rag.evaluation.catalog_release import expectations
 
-    registered = registry(args.bundle, out)
-    files = ["release/registry.json", "bge/runtime-manifest.json", "sample.rgb"]
-    for key in expectations(RELEASE).keys() - {"baseline"}:
-        files.extend([f"m1/{key}/visual-manifest.json", f"m2/{key}/icon-manifest.json"])
-    inputs = {item: digest(args.bundle / item) for item in sorted(files)}
+    args.guide_pin = guide_paths(args.bundle, args.guide_pin)
+    controls = control_digests(args.bundle, args.guide_pin)
+    registered = registry(args.bundle, out, guide_pins=args.guide_pin)
+    spec = expectations(RELEASE, guide_pins=args.guide_pin)
+    inputs = input_digests(args.bundle, spec, args.guide_pin)
     code_digest, registry_digest = source_digest(Path.cwd()), digest(registered)
+    if controls:
+        controls[registered] = registry_digest
+    expected = {name: {k: v for k, v in release.items() if k in {"rag", "detail", "total", "aliases_sha256"}}
+                for name, release in spec.items()}
     _append(out / "workers.jsonl", {
         "phase": "inputs", "sha256": inputs, "registry_sha256": registry_digest,
         "source_sha256": code_digest,
         "packages": {name: version(name) for name in ("fastapi", "onnxruntime", "numpy", "tokenizers")},
-        "expected": expectations(RELEASE), "runtime": sys.version, "machine": platform.machine(),
+        "expected": expected, "runtime": sys.version, "machine": platform.machine(),
         "kernel": platform.release(), "threads": 1, "cpus": 2, "swap_mib": 848,
-        "options": {k: v for k, v in vars(args).items() if k != "bundle"},
+        "options": {k: v for k, v in vars(args).items() if k not in {"bundle", "guide_pin"}},
     })
     known = {}
     for name, mode in PLAN:
+        if any(digest(path) != expected_sha for path, expected_sha in controls.items()):
+            raise ValueError("guide pin or registry changed before worker startup")
         _start(args, out, name, mode, known)
     if (digest(registered) != registry_digest or source_digest(Path.cwd()) != code_digest
             or any(digest(args.bundle / item) != value for item, value in inputs.items())):

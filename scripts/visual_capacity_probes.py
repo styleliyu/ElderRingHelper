@@ -24,13 +24,16 @@ def selected(mode: str) -> tuple[str, ...]:
     return MODES[1:MODES.index(mode) + 1]
 
 
-def requests_for(mode: str, sample: str, *, gate: bool = False) -> dict[str, Probe]:
-    active = selected(mode)
+def requests_for(mode: str, sample: str, *, gate: bool = False, guide: dict | None = None) -> dict[str, Probe]:
+    entity = guide["entity_id"] if guide is not None else SOURCE
     requests = {
-        "search": Probe("search", {"query": "Moonveil"}, 200),
+        "search": Probe("search", {"query": guide["query"] if guide is not None else "Moonveil"}, 200),
         "catalog": Probe("catalog", {"limit": 1}, 200),
-        "detail": Probe(f"entries/{SOURCE}/detail", None, 200),
+        "detail": Probe(f"entries/{entity}/detail", None, 200),
     }
+    if guide is not None:
+        return requests
+    active = selected(mode)
     for label, query in (
         ("text", {"query": "石像鬼大剑"}),
         ("similar", {"entity_id": SOURCE}),
@@ -42,7 +45,7 @@ def requests_for(mode: str, sample: str, *, gate: bool = False) -> dict[str, Pro
     return requests
 
 
-def mounted(client: Any, names: set[str], mode: str) -> list[dict[str, Any]]:
+def mounted(client: Any, names: set[str], mode: str, *, guides: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     response = client.get("/v1/datasets", follow_redirects=False)
     if response.status_code != 200:
         raise ValueError("dataset discovery failed")
@@ -52,11 +55,32 @@ def mounted(client: Any, names: set[str], mode: str) -> list[dict[str, Any]]:
     for row in rows:
         caps = row["capabilities"]
         prefix = "" if row["id"] == "eldenring" else "/datasets/" + row["id"]
+        guide = row["id"] in guides
+        active = set() if guide else set(selected(mode))
         if (not row["available"] or prefix != row["api_prefix"]
                 or not all(caps.get(key) for key in ("catalog", "detail", "hybrid"))
-                or {key for key, cap in CAPABILITIES.items() if caps.get(cap)} != set(selected(mode))):
+                or (guide and caps.get("dataset_comparison"))
+                or {key for key, cap in CAPABILITIES.items() if caps.get(cap)} != active):
             raise ValueError(f"wrong capabilities for {row['id']}")
     return rows
+
+
+def verify_first(client: Any, rows: list[dict], spec: dict, mode: str, samples: dict[str, dict]) -> None:
+    from scripts.smoke_catalog_release import verify_guide_api, verify_visual_api
+
+    def api(path: str, payload: dict) -> dict:
+        response = client.post(path, json=payload, follow_redirects=False)
+        if response.status_code != 200:
+            raise ValueError("visual smoke failed")
+        return response.json()
+
+    for row in rows:
+        name = row["id"]
+        expected = spec[name]
+        if "publication" in expected:
+            verify_guide_api(row, expected, **samples[name])
+        elif mode != "off":
+            verify_visual_api(api, row, expected["detail"][0], mode)
 
 
 def _projection(doc: dict[str, Any], name: str, spec: dict, kind: str) -> Any:
@@ -64,21 +88,39 @@ def _projection(doc: dict[str, Any], name: str, spec: dict, kind: str) -> Any:
         raise ValueError("wrong dataset")
     if doc["build_id"] != spec["rag" if kind == "search" else "detail"][0]:
         raise ValueError("wrong build")
+    guide = "publication" in spec
     if kind == "catalog":
         if doc["total"] != spec["total"]:
             raise ValueError("catalog size mismatch")
+        if guide:
+            items = doc["items"]
+            if (doc.get("mod_diff_applicable") or len(items) != 1 or items[0].get("image") is not None
+                    or not items[0].get("id")):
+                raise ValueError("invalid guide catalog")
+            return [doc["total"], items[0]["id"]]
         return doc["total"]
     if kind == "search":
         if doc.get("degraded_reason") or doc["status"] == "no_results":
             raise ValueError("search unavailable")
-        ids = [hit["entity_id"] for group in doc["groups"] for hit in group["results"]]
+        hits = [hit for group in doc["groups"] for hit in group["results"]]
+        ids = [hit["entity_id"] for hit in hits]
         if not ids:
             raise ValueError("search returned no strong match")
+        if guide:
+            ordered = doc["ordered_result_ids"]
+            if (not isinstance(ordered, list) or spec["entity_id"] not in ids or spec["entity_id"] not in ordered[:3]
+                    or any(hit.get("image") is not None for hit in hits + doc.get("weak_results", []))):
+                raise ValueError("invalid guide search")
+            return [doc["total"], ids, ordered]
         return [doc["total"], ids]
     if kind == "detail":
-        if doc["entry"]["entity_id"] != SOURCE:
+        entity = spec["entity_id"] if guide else SOURCE
+        if doc["entry"]["entity_id"] != entity:
             raise ValueError("wrong detail")
-        return SOURCE
+        if guide and (doc.get("image") is not None
+                      or any(s["kind"] == "dataset_diff" for s in doc.get("sections", []))):
+            raise ValueError("unexpected guide images or comparison")
+        return entity
     cards = doc["cards"]
     ids = [[item["id"] for item in card["entries"]] for card in cards]
     if (doc.get("dataset_id") != name or not cards or not all(ids)
@@ -92,7 +134,8 @@ def _projection(doc: dict[str, Any], name: str, spec: dict, kind: str) -> Any:
     return ids
 
 
-def execute(client: Any, name: str, spec: dict, kind: str, probe: Probe) -> dict[str, Any]:
+def execute(client: Any, name: str, spec: dict, kind: str, probe: Probe,
+            *, capture: dict[str, dict] | None = None) -> dict[str, Any]:
     prefix = "" if name == "eldenring" else "/datasets/" + name
     row = {"key": name + "/" + kind, "bytes": 0, "ok": False, "code": 0, "signature": None}
     start = perf_counter()
@@ -104,8 +147,11 @@ def execute(client: Any, name: str, spec: dict, kind: str, probe: Probe) -> dict
         if probe.status != res.status_code:
             return row
         if probe.status == 200:
-            value = _projection(res.json(), name, spec, kind)
+            doc = res.json()
+            value = _projection(doc, name, spec, kind)
             row["signature"] = sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+            if capture is not None:
+                capture[kind] = doc
         row["ok"] = True
     except Exception as exc:
         row.setdefault("ms", round((perf_counter() - start) * 1000, 3))
