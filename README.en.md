@@ -1,90 +1,83 @@
 <div align="center">
 
-# ⚔️ ElderRingHelper
+# ElderRingHelper · Lands Between Compendium
 
-**Bilingual search and a read-only MCP server for Elden Ring, Shadow of the Erdtree, The Convergence and The Hollow Throne (standard mode).**
+**Look up gear, locations and questlines in Elden Ring. Check how a mod changes an item at a specific upgrade level or affinity.**
 
-[The updated catalog is live](docs/guides/CATALOG.md) with 3,961 base game entries, 5,772 Convergence entries and 4,332 entries for The Hollow Throne in standard mode.
+[Open the app](https://rag.still-fantasy.com/ui/?lang=en) · [Browse entries](https://rag.still-fantasy.com/entries/?lang=en) · [MCP setup](docs/guides/MCP.md) · [简体中文](README.md)
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![MCP Ready](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-6E40C9)](docs/guides/MCP.md)
-[![Datasets](https://img.shields.io/badge/Datasets-Base%2BDLC%20(3%2C961)%20%7C%20Convergence%20(5%2C772)%20%7C%20The%20Hollow%20Throne%20(4%2C332)-C8A45D)](https://rag.still-fantasy.com/ui/?lang=en)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-6E40C9)](docs/guides/MCP.md)
 
-[简体中文](README.md) · **English**
-
-[Live Web App (Base Game)](https://rag.still-fantasy.com/ui/?lang=en) · [Live Web App (Convergence Mod)](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [The Hollow Throne](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne&lang=en) · [MCP Setup](docs/guides/MCP.md)
-
-<br />
-
-<img src="docs/assets/showcase-dual-theme.png" alt="ElderRingHelper Dual-Theme UI and Vanilla vs. Convergence Mod Diff" width="100%" />
-
-<sub>Base Game gold theme search & entry details · Convergence Mod emerald theme & parameter-level diff table</sub>
+<img src="docs/assets/showcase-dual-theme.png" alt="Base game search and entry details alongside a comparison with The Convergence" width="100%" />
 
 </div>
 
----
+## Start with your dataset
 
-## ✨ Highlights
+A weapon can keep its name while its stats, skill or location change. Pick the version you play, then check the affinity, upgrade level and PvE or PvP context. Counts refer to catalog entries. Multiple weapon variants can share one entry.
 
-- **Three catalogs and equipment comparison**. Browse mechanics, item stats and acquisition routes in the base game, Convergence and The Hollow Throne standard mode. Compare equipment by upgrade level and affinity.
-- **Search by Effect, Stats, or Description**: Find weapons, talismans, spells, and items without memorizing exact names. Includes homonym disambiguation, side-by-side weapon upgrade comparison, starting-class guides, bookmarks, and random discovery.
-- **Bilingual UI (English & Chinese)**: One-click `EN` / `中文` toggle in the header (or direct `?lang=en` link) with English entry names prioritized in English mode.
-- **Drop-In Read-Only MCP Server for LLMs**: Connect Claude Desktop, Cursor, or any MCP client via `stdio` or Streamable HTTP (`/mcp`) to look up stats, acquisition clues, crafting chains, and mod differences. Check generated answers against the linked entries.
+| Dataset | Online | Deployed `player-v3` | Local candidate `player-v4` |
+|---|---|---:|---:|
+| Elden Ring and Shadow of the Erdtree | [Search](https://rag.still-fantasy.com/ui/?lang=en) · [Directory](https://rag.still-fantasy.com/entries/?lang=en) | 3,961 | 3,961 |
+| The Convergence | [Search](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/convergence/entries/?lang=en) | 5,772 | 5,772 |
+| The Hollow Throne, standard mode | [Search](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/?lang=en) | 4,332 | 4,301 |
 
----
+**The v0.7 milestone is in local testing.** Check the [live dataset registry](https://rag.still-fantasy.com/v1/datasets) for what the server actually runs. The [mod release guide](docs/guides/MOD-VERSIONS.md) tracks upstream versions separately. ELDEN RING Reforged has passed synthetic import and withdrawal tests. Its real dataset is still pending.
 
-## 🔌 Connect to Your LLM via MCP
+## What can I look up?
 
-Supports both local `stdio` and Streamable HTTP (`http://127.0.0.1:8000/mcp`). Example config for Claude Desktop / Cursor:
+| Goal | Where to start |
+|---|---|
+| Find an item by name | Search in English or Chinese. Check the location, source and prerequisites in the entry. Unconfirmed clues may require other steps |
+| Compare gear | Pick the dataset, then match the upgrade level and affinity. The comparison shows changes supported by the available records |
+| Trace a recipe or quest | Follow the links to crafting materials, related entries and NPCs. Save a local bookmark or share a link |
+
+### Features in the local candidate
+
+- **Find by appearance.** Describe color, shape or material. If you remember a family name such as “Gargoyle”, include it. Narrow results by category when several entries share an icon.
+- **Search by image.** Where enabled, crop a menu icon or open **Similar icons** from an entry. Full gameplay screenshots and character models have not been validated.
+- **Combine constraints.** Try `cold affinity +12 weapons with bleed >= 40`. Inspect the matching configuration to see which row meets every bound. [Search examples](docs/guides/SEARCH-CONDITIONS.md) cover exclusions, ambiguity and acquisition routes.
+- **Cite an entry.** The English and Chinese directories link to readable HTML pages. Include the dataset, indexed release and entry URL. For stats, specify the configuration too. See the [public page guide](docs/guides/PUBLIC-PAGES.md).
+
+Visual and semantic matches are suggestions. With appearance descriptions alone, the target appeared in the first five results for 22 of 38 positive queries in an independent test. One of 12 negative queries returned a result. A name or alias can help when the artwork is ambiguous.
+
+## Read-only MCP access
+
+The local server supports `stdio` and Streamable HTTP at `http://127.0.0.1:8000/mcp`. For clients that launch a local process, replace the project and data paths in this example.
 
 ```json
 {
   "mcpServers": {
     "elden-rag-knowledge": {
       "command": "uv",
-      "args": ["run", "--directory", "/path/to/ElderRingHelper", "elden-rag", "mcp-stdio", "--config", "config/rag/local-full.toml"],
+      "args": ["run", "--group", "onnx", "--directory", "/path/to/ElderRingHelper", "elden-rag", "mcp-stdio", "--config", "config/rag/local-full.toml"],
       "env": { "ELDEN_RAG_DATA_ROOT": "/path/to/ElderRingHelper/data" }
     }
   }
 }
 ```
 
-Exposes 6 read-only tools: `search_knowledge`, `get_entry_detail`, `get_entry_graph`, `get_crafting_links`, `answer_question`, and `get_service_status`. See [docs/guides/MCP.md](docs/guides/MCP.md) for details.
+The six read-only tools are `search_knowledge`, `get_entry_detail`, `get_entry_graph`, `get_crafting_links`, `answer_question` and `get_service_status`. Generative answers are disabled by default and require a separate provider. Verify numbers and locations against the cited entries. See the [MCP guide](docs/guides/MCP.md).
 
----
+## Run locally
 
-## 🚀 Local Setup
-
-Requires Python 3.11 (`uv`) and Node.js. This repository contains the application and web source code only; proprietary game data and built indexes must be supplied locally via `ELDEN_RAG_DATA_ROOT`:
+Use Python 3.11, uv and Node.js 22.12 or newer. Supply an authorized data directory and matching search, detail and vector indexes. Cloning the repository gives you the application code only. The server runs in `local-full` mode and requires the configured data.
 
 ```powershell
-uv sync
+uv sync --group onnx
 npm --prefix web ci
 npm --prefix web run build
 $env:ELDEN_RAG_DATA_ROOT = (Resolve-Path .\data).Path
-uv run elden-rag serve --config config/rag/local-full.toml --host 127.0.0.1 --port 8000
+uv run --group onnx elden-rag serve --config config/rag/local-full.toml --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000/ui/?lang=en` (MCP endpoint: `http://127.0.0.1:8000/mcp`).
+Open `http://127.0.0.1:8000/ui/?lang=en`. Set `ELDEN_RAG_DATASETS_CONFIG` to mount a multi-dataset registry. See [web setup](docs/guides/WEB.md), the [dataset contract](docs/plans/DATASET-CONTRACT.md) and [visual search checks](docs/guides/VISUAL-REHEARSAL.md).
 
----
+## Development and maintenance
 
-## Local evaluation and credits
+- [Roadmap](docs/ROADMAP.md) · [Current state](docs/project/CURRENT-STATE.md) · [Architecture](docs/architecture/OVERVIEW.md)
+- [Catalog maintenance](docs/guides/CATALOG.md) · [Script index](scripts/README.md) · [Deployment preparation](docs/deployment-linux.md)
+- [Search metrics](docs/METRICS.md) · [Answer and citation checks](docs/guides/ANSWER-QUALITY.md)
 
-The [metrics report in Chinese](docs/METRICS.md) covers both datasets. In local v0.2.11 checks, all 879 replayed requests matched the previous version after excluding timings. Descriptions can miss relevant items, invented names can produce unrelated results, and some English details still contain Chinese text. The [local v0.3.0 checks](docs/archive/releases/v0.3.0/STANDARD.md) cover a synthetic third dataset and rollback. The [new host limits](docs/project/SERVER-CAPACITY.md) were verified separately. No deployment or public latency test was performed.
-
-This is a personal project. The maintainer sets player use cases, release scope, and acceptance criteria. AI tools including Gemini and Codex contributed to localization, retrieval code, tests, and documentation. Game and mod content belongs to its respective rights holders. Vector search uses BAAI’s bge-small-zh-v1.5 and ONNX Runtime. Generative answers require a separately configured model and were not evaluated here.
-
-## 🗺️ Roadmap
-
-- [x] Base Game + *Shadow of the Erdtree* + Tarnished Edition catalog & details
-- [x] *The Convergence Mod* dataset, dual-theme UI & parameter-level vanilla diffs
-- [x] Bilingual EN / ZH web UI & read-only MCP integration
-- [ ] Additional major overhaul mods (e.g. *Elden Ring Reforged*) for multi-mod comparison
-- A dedicated *Nightreign* dataset is on hold. See the [version roadmap in Chinese](docs/ROADMAP.md).
-
----
-
-## 📄 Notice
-
-This repository open-sources the search engine, data pipelines, Web UI, and MCP interfaces only. It does not redistribute proprietary game text, unpacked parameter files, model weights, or credentials.
+This is an unofficial, player-maintained project. The maintainer sets the scope and acceptance criteria. Codex and Gemini have assisted with development and testing. Game and mod content belongs to its respective owners. The repository provides software, data pipelines and synthetic tests. It excludes proprietary game text, original parameters, mod archives, private indexes, model weights and credentials.
