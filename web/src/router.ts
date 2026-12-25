@@ -1,3 +1,5 @@
+import { isEn } from "./i18n";
+
 export type Route =
   | { kind: "search"; query: URLSearchParams }
   | { kind: "entry"; entityId: string; query: URLSearchParams }
@@ -5,6 +7,7 @@ export type Route =
   | { kind: "feedback"; query: URLSearchParams }
   | { kind: "saved"; query: URLSearchParams }
   | { kind: "compare"; query: URLSearchParams }
+  | { kind: "dataset-comparisons"; entityId: string; query: URLSearchParams }
   | { kind: "not-found"; path: string; query: URLSearchParams };
 
 export interface RouteResolution {
@@ -33,6 +36,17 @@ export function entryHash(entityId: string): string {
   return `#/entry/${encodeURIComponent(entityId)}`;
 }
 
+export function datasetComparisonHash(entityId: string, query?: URLSearchParams): string {
+  return `#/dataset-comparisons/${encodeURIComponent(entityId)}${query?.size ? `?${query}` : ""}`;
+}
+
+export function datasetHref(datasetId: string, hash: string): string {
+  const params = new URLSearchParams();
+  if (datasetId !== "eldenring") params.set("dataset", datasetId);
+  if (isEn()) params.set("lang", "en");
+  return `${window.location.pathname}${params.size ? `?${params}` : ""}${hash}`;
+}
+
 export function resolveRoute(hash: string): RouteResolution {
   if (!hash || hash === "#" || hash === "#/") {
     return { route: { kind: "search", query: new URLSearchParams() }, redirectTo: DEFAULT_ROUTE };
@@ -56,6 +70,11 @@ export function resolveRoute(hash: string): RouteResolution {
   if (path === "/feedback") return { route: { kind: "feedback", query } };
   if (path === "/saved") return { route: { kind: "saved", query } };
   if (path === "/compare") return { route: { kind: "compare", query } };
+  const comparison = /^\/dataset-comparisons\/([^/]+)$/.exec(path);
+  if (comparison) {
+    const entityId = decodeSegment(comparison[1] ?? "");
+    if (entityId) return { route: { kind: "dataset-comparisons", entityId, query } };
+  }
   if (path === "/settings") {
     const settingsQuery = new URLSearchParams(query);
     settingsQuery.set("settings", "1");

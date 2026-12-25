@@ -58,6 +58,7 @@ function routeTitle(route: Route): string {
       return t("反馈与建议", "Feedback");
     case "saved": return t("我的收藏", "Saved");
     case "compare": return t("词条对比", "Entry Comparison");
+    case "dataset-comparisons": return t("跨库对照", "Compare Versions");
   }
 }
 
@@ -87,6 +88,7 @@ function placeholderState(route: Route): ViewState {
       };
     case "saved":
     case "compare":
+    case "dataset-comparisons":
       return {
         kind: "empty",
         title: t("没有选中的词条", "No Entries Selected"),
@@ -474,7 +476,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       render(); root.querySelector<HTMLElement>("#main-content")?.focus();
     });
     void getCachedDiagnostics(dataset).then(diagnostics => {
-      if (disposed) return;
+      if (disposed || root.firstElementChild !== shell) return;
       const serverAllowsUiAnswering = diagnostics.answering?.ui_enabled !== false
         && (localHost || diagnostics.answering?.status !== "disabled");
       if (serverAllowsUiAnswering !== uiAnsweringEnabled) {
@@ -544,6 +546,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       let entryUrl = location.hash;
       disposePage = mountEntryDetailPage(content, {
         api,
+        comparisonAvailable: datasetRegistry.then(registry =>
+          registry?.datasets.some(choice => choice.id === dataset && choice.available
+            && choice.capabilities?.dataset_comparison === true) ?? false),
         similarAvailable: datasetRegistry.then(registry =>
           registry?.datasets.some(choice => choice.id === dataset && choice.capabilities?.similar_icons === true) ?? false),
         entityId: route.entityId,
@@ -590,6 +595,26 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
           history.pushState({ p10Navigation: ++navigationId, p10Search: lastSearchPosition }, "", `${location.pathname}${location.search}${lastSearchHash}`);
           render();
         },
+      });
+    } else if (route.kind === "dataset-comparisons") {
+      const controller = new AbortController();
+      disposePage = () => controller.abort();
+      content.append(createStatePanel({
+        kind: "loading", title: t("正在读取对照资料", "Loading comparison"),
+        message: t("正在核对可用的资料库。", "Checking available datasets."),
+      }));
+      void Promise.all([import("./dataset-comparison/page"), datasetRegistry]).then(([page, registry]) => {
+        if (controller.signal.aborted) return;
+        page.mountDatasetComparison(content, {
+          api, dataset, entityId: route.entityId, query: route.query, datasets: registry?.datasets,
+          signal: controller.signal,
+        });
+      }).catch(() => {
+        if (controller.signal.aborted) return;
+        content.replaceChildren(createStatePanel({
+          kind: "error", title: t("对照页加载失败", "Could not load the comparison page"),
+          message: t("请刷新页面后重试。", "Refresh the page and try again."),
+        }));
       });
     } else if (route.kind === "feedback") {
       const search = route.query.get("search");
@@ -682,7 +707,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     const suffix = query.size ? `?${query}` : "";
     const origin = route.kind === "entry" ? history.state?.p10EntryDataset ?? api.datasetId ?? "eldenring" : undefined;
     let hash = location.hash;
-    if (route.kind === "search") {
+    if (route.kind === "dataset-comparisons") {
+      hash = "#/search";
+    } else if (route.kind === "search") {
       const params = new URLSearchParams(route.query);
       params.delete("offset");
       params.delete("cursor");

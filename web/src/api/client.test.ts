@@ -46,6 +46,19 @@ describe("ApiClient", () => {
     );
   });
 
+  it("binds comparisons to the current dataset and encodes the whole ID as a single parameter", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => response({ items: [] }));
+    const api = new ApiClient({ fetcher });
+    await api.datasetComparisons("er:npc:100");
+    api.setDataset("convergence");
+    await api.datasetComparisons("er:npc:100/a&b#3");
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      "/v1/dataset-comparisons?entity_id=er%3Anpc%3A100",
+      "/datasets/convergence/v1/dataset-comparisons?entity_id=er%3Anpc%3A100%2Fa%26b%233",
+    ]);
+    expect(fetcher.mock.calls[1]?.[1]?.cache).toBe("no-store");
+  });
+
   it("keeps structured HTTP errors distinct from transport errors", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
       response({ code: "not_found", message: "entry not found" }, 404),

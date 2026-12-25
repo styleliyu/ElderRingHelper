@@ -12,7 +12,7 @@ import {
   renderMechanicBody,
   renderSameNameConfigurations,
 } from "./registry";
-import { entryHash } from "../router";
+import { datasetComparisonHash, datasetHref, entryHash } from "../router";
 import { isComparableType } from "../compare";
 import { entryPicture, hydrateEntryThumbnails } from "../components/entry-image";
 import { iconSearchButton } from "../search/icon-dialog";
@@ -20,7 +20,6 @@ import {
   datasetDisplayLabel,
   displayEntryNames,
   ENTITY_TYPE_LABELS_EN,
-  getLocale,
   isEn,
   localizeAffinity,
   MOD_DIFF_BADGE_LABELS_EN,
@@ -29,12 +28,14 @@ import {
 import { revealQuestStage, restoreQuestPosition, type QuestPosition } from "./quest-navigation";
 import {
   parseDetailState,
+  serializeDetailState,
   type DetailPageState,
 } from "./state";
 
 interface EntryDetailPageOptions {
   api: ApiClient;
   similarAvailable?: Promise<boolean>;
+  comparisonAvailable?: Promise<boolean>;
   entityId: string;
   query: URLSearchParams;
   navigate: (hash: string, options?: { replace?: boolean }) => void;
@@ -77,15 +78,6 @@ const MOD_DIFF_BADGE_LABELS: Record<string, string> = {
   unchanged: "沿用原版",
   partial: "部分对照",
 };
-
-function crossDatasetEntryHref(pairedDatasetId: string, pairedEntityId: string): string {
-  const basePath = typeof window !== "undefined" ? window.location.pathname : "";
-  const params = new URLSearchParams();
-  if (pairedDatasetId !== "eldenring") params.set("dataset", pairedDatasetId);
-  if (getLocale() === "en") params.set("lang", "en");
-  const search = params.size ? `?${params.toString()}` : "";
-  return `${basePath}${search}${entryHash(pairedEntityId)}`;
-}
 
 interface DetailWidgetRoots {
   relations?: HTMLElement;
@@ -146,7 +138,7 @@ function renderResponse(
       "button button--quiet dataset-jump-link",
       jumpLabel,
     );
-    jump.href = crossDatasetEntryHref(pairedDatasetId, pairedEntityId);
+    jump.href = datasetHref(pairedDatasetId, entryHash(pairedEntityId));
     navBar.append(jump);
   }
   const hero = element("header", "entry-heading");
@@ -505,6 +497,12 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
 
       const widgetRoots = renderResponse(container, response, options.api.datasetId, options);
+      const comparison = element("a", "button button--secondary dataset-comparison-link", t("跨库对照", "Compare Versions"));
+      comparison.href = datasetComparisonHash(canonicalId, serializeDetailState(next));
+      void options.comparisonAvailable?.then(available => {
+        if (!available || disposed || controller.signal.aborted || sequence !== requestSequence) return;
+        container.querySelector(".entry-nav-bar")?.append(comparison);
+      });
       if (response.image) void options.similarAvailable?.then(available => {
         if (!available || disposed || controller.signal.aborted || sequence !== requestSequence) return;
         const button = iconSearchButton(options.api.iconSearch.bind(options.api), options.api.datasetId,
@@ -556,6 +554,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         const nextParams = new URLSearchParams(pageQuery);
         if (aff && aff !== "standard") nextParams.set("affinity", aff);
         if (upg !== null && upg > 0) nextParams.set("upgrade", String(upg));
+        comparison.href = datasetComparisonHash(targetEntityId, serializeDetailState(parseDetailState(nextParams)));
         const suffix = nextParams.toString();
         window.history.replaceState(
           window.history.state,
@@ -735,6 +734,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
                 else equipSectionEl.append(nextBody);
               }
               if (typeof window !== "undefined") {
+                comparison.href = datasetComparisonHash(targetId);
                 window.history.replaceState(
                   window.history.state,
                   "",

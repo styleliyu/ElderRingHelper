@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { applyRouteRedirect, entryHash, resolveRoute } from "./router";
+import { applyRouteRedirect, datasetComparisonHash, entryHash, resolveRoute } from "./router";
 
 describe("hash router", () => {
   it.each([
@@ -9,6 +9,9 @@ describe("hash router", () => {
     ["#/characters", "not-found"],
     ["#/settings", "integrations"],
     ["#/entry/er%3Aweapon%3A9060000", "entry"],
+    ["#/dataset-comparisons/er%3Aweapon%3A9060000", "dataset-comparisons"],
+    ["#/dataset-comparisons/%", "not-found"],
+    ["#/dataset-comparisons/", "not-found"],
     ["#/missing", "not-found"],
   ])("resolves %s", (hash, kind) => {
     expect(resolveRoute(hash).route.kind).toBe(kind);
@@ -43,5 +46,13 @@ describe("hash router", () => {
 
   it("encodes entry IDs instead of interpolating unsafe fragments", () => {
     expect(entryHash("er:npc:100/a#b")).toBe("#/entry/er%3Anpc%3A100%2Fa%23b");
+  });
+
+  it("round-trips comparison entry IDs and the reviewed entry's return configuration", () => {
+    const id = "er:weapon:100/a#b?";
+    const route = resolveRoute(datasetComparisonHash(id, new URLSearchParams("upgrade=4&affinity=cold"))).route;
+    expect(route).toMatchObject({ kind: "dataset-comparisons", entityId: id });
+    expect(route.query.get("affinity")).toBe("cold");
+    expect(route.query.get("upgrade")).toBe("4");
   });
 });

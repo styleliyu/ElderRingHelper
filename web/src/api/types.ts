@@ -52,6 +52,7 @@ export interface ScopeCapability {
 }
 
 export interface DatasetCapabilities {
+  dataset_comparison?: boolean;
   visual_search?: boolean;
   similar_icons?: boolean;
   icon_search?: boolean;
@@ -66,9 +67,54 @@ export interface DatasetChoice {
   label: string;
   label_en?: string;
   version?: string | null;
+  release?: { game: string; dataset: string; release: string };
   api_prefix?: string;
   available: boolean;
   capabilities?: DatasetCapabilities;
+}
+
+export interface DatasetComparisonEntry {
+  dataset_id: string;
+  release: string;
+  entity_id: string;
+  name: string;
+  name_en: string | null;
+}
+
+type ComparedState = "known" | "absent" | "unknown" | "na" | "uncollected" | null;
+type ComparedValue = number | string | boolean | null;
+
+export interface DatasetComparisonField {
+  slot: {
+    field: string;
+    form: string;
+    affinity: string;
+    level: number;
+    context: "shared" | "pve" | "pvp";
+    unit: string;
+    route: string | null;
+  };
+  comparison: "modified" | "equal" | "inherited" | "uncompared";
+  original_state: ComparedState;
+  target_state: ComparedState;
+  original_value: ComparedValue;
+  target_value: ComparedValue;
+}
+
+export type DatasetComparisonItem = {
+  original: DatasetComparisonEntry;
+  fields: DatasetComparisonField[];
+} & (
+  | { status: "matched"; target: DatasetComparisonEntry }
+  | { status: "removed"; target: {
+    dataset_id: string; release: string; entity_id: null; name: null; name_en: null;
+  } }
+);
+
+export interface DatasetComparisonResponse {
+  dataset_id: string;
+  entity_id: string;
+  items: DatasetComparisonItem[];
 }
 
 export interface IntegrationCapabilities {

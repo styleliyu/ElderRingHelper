@@ -8,6 +8,7 @@ import type {
   AnswerResponse,
   ApiErrorPayload,
   DatasetChoice,
+  DatasetComparisonResponse,
   DiagnosticsResponse,
   EntrySummaryItem,
   EntrySummaryResponse,
@@ -92,6 +93,11 @@ export class ApiClient {
 
   datasets(signal?: AbortSignal): Promise<{ default: string; datasets: DatasetChoice[] }> {
     return this.request("/v1/datasets", { signal }, this.timeoutMs, true);
+  }
+
+  datasetComparisons(entityId: string, signal?: AbortSignal): Promise<DatasetComparisonResponse> {
+    const query = new URLSearchParams({ entity_id: entityId });
+    return this.request(`/v1/dataset-comparisons?${query}`, { signal, cache: "no-store" });
   }
 
   get healthUrl(): string {
