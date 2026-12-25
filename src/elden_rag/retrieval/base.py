@@ -133,6 +133,7 @@ class SearchRequest:
     catalog_acquisition_types: tuple[str, ...] = ()
     # Projection only. Changing the response view preserves the same result cursor.
     include_configuration_sources: bool = True
+    manual_armor_slots: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         normalized = normalize_query(self.query)

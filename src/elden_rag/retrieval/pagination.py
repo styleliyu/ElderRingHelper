@@ -70,7 +70,7 @@ def filter_hash(value: Any) -> str:
         ):
             if hasattr(value, name):
                 payload[name] = getattr(value, name)
-        for name in ("catalog_regions", "catalog_acquisition_types"):
+        for name in ("catalog_regions", "catalog_acquisition_types", "manual_armor_slots"):
             if selected := getattr(value, name, ()):
                 payload[name] = sorted(selected)
         allowed = getattr(value, "allowed_entity_ids", None)

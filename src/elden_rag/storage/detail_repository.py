@@ -360,10 +360,34 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         if self.public_only:
             return
         for row in self._connection.execute(
-            "SELECT entity_id,json_extract(base_json,'$.slots') FROM detail_records "
+            "SELECT entity_id,CASE WHEN json_type(base_json,'$.slots')='object' "
+            "THEN json_extract(base_json,'$.slots') END FROM detail_records "
             "WHERE build_id=? AND detail_kind='armor'", (self.build_id,),
         ):
             yield {'entity_id': row[0], 'slots': json.loads(row[1] or '{}')}
+
+    _armor_slot_ids: dict[str, frozenset[str]] | None = None
+
+    def eligible_armor_slots(self, slots: Sequence[str]) -> frozenset[str] | None:
+        """None denotes a mount with no usable slot evidence, distinct from an empty match."""
+        if self.public_only:
+            return None
+        if not slots:
+            return frozenset()
+        with self._conn_lock:
+            if self._closed:
+                raise RepositoryVersionError("armor slot lookup on a closed repository")
+            if self._armor_slot_ids is None:
+                groups: dict[str, set[str]] = {}
+                for row in self.iter_catalog_armor_slots():
+                    for key, equipped in row["slots"].items():
+                        if equipped is True and key in {"head", "body", "arms", "legs"}:
+                            groups.setdefault(key, set()).add(row["entity_id"])
+                self._armor_slot_ids = {key: frozenset(ids) for key, ids in groups.items()}
+            index = self._armor_slot_ids
+        if not index:
+            return None
+        return frozenset().union(*(index.get(slot, ()) for slot in slots))
 
     def _decode_row(self, table: str, row: sqlite3.Row) -> dict[str, Any]:
         values = super()._decode_row(table, row)
@@ -569,6 +593,7 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
     def close(self) -> None:
         super().close()
         self._weapon_type_ids = None
+        self._armor_slot_ids = None
 
     def counts(self) -> dict[str, int]:
         counts = super().counts()

@@ -74,12 +74,14 @@ class QueryConditions:
     preferences: tuple[str, ...] = ()
     equipment: dict[str, str | int] | None = None
     route: dict[str, Any] | None = None
+    armor_slots: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {"branches": [[p.as_dict() for p in branch] for branch in self.branches],
                 "entity_types": list(self.entity_types), "description": self.description,
                 "applied": list(self.applied), "issues": list(self.issues), "disjunction": self.disjunction,
-                "weapon_types": list(self.weapon_types), "clauses": self.clauses,
+                "weapon_types": list(self.weapon_types), "armor_slots": list(self.armor_slots),
+                "clauses": self.clauses,
                 "interpretation": self.interpretation, "choices": self.choices,
                 "notices": list(self.notices), "preferences": list(self.preferences),
                 **({"equipment": self.equipment} if self.equipment else {}),
@@ -240,7 +242,14 @@ def parse_conditions(
     description = re.sub(r"^\s*(?:并且|同时|并|且|或|和|与|及|的)\s*", "", description).strip(' ，,、。')
     if filtered:
         description = compact_target(description)
-    target = condition_target(description, filtered=filtered, disjunction=has_or)
+    gaps = ()
+    if has_or:
+        starts = (0, *(end for _, end, _ in spans))
+        ends = (*(start for start, _, _ in spans), len(text))
+        gaps = tuple(condition_residue(text[start:end]) for start, end in zip(starts, ends))
+    target = condition_target(description, filtered=filtered, disjunction=has_or, predicate_gaps=gaps)
+    if route.alternatives > target.alternatives:
+        issues.append("获取方式、价格或前置条件尚未明确，请分开查询或指定一条路线。")
     if spans and (text[:spans[0][0]] + text[spans[-1][1]:]).count('或') > target.alternatives:
         issues.append('“或者”的另一分支暂不能作为明确条件核对，尚未执行；可撤销自动条件后按完整描述搜索。')
     types = target.entity_types if 'type' not in ignored else ()
@@ -254,7 +263,8 @@ def parse_conditions(
                                 or preferences or (manual_numeric and target.label)),
                            target.weapon_types if types else (),
                            clauses if use_effects else (), interpretation, choices, tuple(notices), preferences,
-                           equipment.selected or None, route.selected or None)
+                           equipment.selected or None, route.selected or None,
+                           armor_slots=target.armor_slots if types else ())
 
 
 def conditions_conflict(manual: tuple[NumericPredicate, ...], branches: tuple[tuple[NumericPredicate, ...], ...]) -> bool:

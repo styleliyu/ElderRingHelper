@@ -59,22 +59,24 @@ def _plan_query(request: SearchRequest, planner: QueryPlanner, detail: Any) -> Q
 def _weapon_scope(
     plan: QueryPlan, conditions: dict[str, Any], request: SearchRequest, detail: Any,
 ) -> QueryPlan:
-    weapon_types = conditions.get("weapon_types")
-    if not weapon_types:
+    return _subtype_scope(plan, conditions, conditions.get("weapon_types"), request.manual_weapon_types,
+                          getattr(detail, "eligible_weapon_types", None), "武器类型")
+
+
+def _subtype_scope(
+    plan: QueryPlan, conditions: dict[str, Any], automatic: list[Any] | None,
+    manual: tuple[Any, ...], matcher: Any, label: str,
+) -> QueryPlan:
+    if not automatic or plan.request is None or conditions.get("issues"):
         return plan
-    if request.manual_weapon_types:
-        manual = set(request.manual_weapon_types)
-        weapon_types = [kind for kind in weapon_types if kind in manual]
-        if not weapon_types:
-            conditions["issues"] = [*conditions.get("issues", ()), "输入中的武器类型与手动选择冲突，请调整其中一项。"]
-            return plan
-    matcher = getattr(detail, "eligible_weapon_types", None)
-    if not callable(matcher):
-        conditions["issues"] = [*conditions.get("issues", ()), "当前资料无法可靠核对该武器类型，请撤销自动条件或改写类别。"]
+    selected = [kind for kind in automatic if kind in manual] if manual else automatic
+    if not selected:
+        conditions["issues"] = [f"输入中的{label}与手动选择冲突，请调整其中一项。"]
         return plan
-    if plan.request is None:
+    eligible = matcher(selected) if callable(matcher) else None
+    if eligible is None:
+        conditions["issues"] = [f"当前资料无法可靠核对该{label}，请撤销自动条件或改写类别。"]
         return plan
-    eligible = matcher(weapon_types)
     if plan.request.allowed_entity_ids is not None:
         eligible &= plan.request.allowed_entity_ids
     return replace(plan, request=replace(plan.request, allowed_entity_ids=eligible))
@@ -124,7 +126,12 @@ def prepare_query(
             configuration_query = ConfigurationQuery.from_request(plan.request, conditions)
         except ValueError as exc:
             conditions["issues"] = [*conditions.get("issues", ()), str(exc)]
+    if ((conditions.get("armor_slots") and request.manual_weapon_types)
+            or (conditions.get("weapon_types") and request.manual_armor_slots)):
+        conditions["issues"] = [*conditions.get("issues", ()), "防具部位与武器类型冲突，请调整其中一项。"]
     plan = _weapon_scope(plan, conditions, request, detail)
+    plan = _subtype_scope(plan, conditions, conditions.get("armor_slots"), request.manual_armor_slots,
+                          getattr(detail, "eligible_armor_slots", None), "防具部位")
     plan, routes = _route_scope(plan, conditions, request, retrievers, timing)
     if plan.is_empty or conditions.get("issues") or (
         plan.request is not None and plan.request.allowed_entity_ids == frozenset()
@@ -135,7 +142,9 @@ def prepare_query(
     assert plan.request is not None
     matched = None
     if configuration_query:
-        matched = ConfigurationMatches(configuration_query, detail)
+        # Armor stats live in the structured rows. The separate equipment
+        # projection covers only weapons, shields and ammunition.
+        matched = ConfigurationMatches(configuration_query, None if plan.entity_types == ("armor",) else detail)
         matched.find(plan.request, retrievers["structured"])
         eligible = frozenset(matched.rows)
         plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),

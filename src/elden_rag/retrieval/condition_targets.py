@@ -12,6 +12,19 @@ _TARGETS = {
     "道具": ("item", "consumable", "material"), "物品": ("item", "consumable", "material"),
     "火把": ("weapon",), "弓": ("weapon",), "盾": ("shield",), "职业": ("class",),
 }
+_GOODS = {
+    "消耗品": ("consumable",), "消耗道具": ("consumable",),
+    "材料": ("material",), "制作材料": ("material",),
+}
+_TARGETS.update(_GOODS)
+ARMOR_TARGETS = {
+    "头部": "head", "头盔": "head", "头甲": "head", "头饰": "head",
+    "身体": "body", "胸部": "body", "上身": "body", "躯干": "body", "胸甲": "body", "身甲": "body",
+    "手部": "arms", "臂部": "arms", "手臂": "arms", "臂甲": "arms", "手甲": "arms",
+    "手套": "arms", "护手": "arms", "护臂": "arms",
+    "腿部": "legs", "足部": "legs", "脚部": "legs", "腿甲": "legs", "护腿": "legs", "护胫": "legs",
+}
+_TARGETS.update({label: ("armor",) for label in ARMOR_TARGETS})
 # The existing catalogue's weapon_type values, used only for explicit result
 # nouns. This does not infer a type from a word inside a protected name.
 WEAPON_TARGETS = {
@@ -40,13 +53,17 @@ _ANNOTATION = re.compile(
     rf"[(（]\s*(?:(?:{_TARGET_NAMES})类?|pvp|pve|dlc|本体|原版|共享数值)\s*[)）]", re.I,
 )
 _LEADING_COUNT = re.compile(
-    r"^(?:[零〇一二两三四五六七八九十几\d]{1,3}\s*[把柄面件套个根张支款种]|"
+    r"^(?:[零〇一二两三四五六七八九十几\d]{1,3}\s*[把柄面件套个根张支款种顶双副]|"
     r"(?:few|some|several|one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\s+)"
     r"[\s，,、的]*", re.I,
 )
 _SPECIFIC = re.compile(
-    rf"(?:(武器|盾牌)(?:里|中)?(?:的)?)?({_TARGET_NAMES})(?:类)?(武器|盾牌|牌)?"
+    rf"(?:(武器|盾牌|防具)(?:里|中)?(?:的)?)?({_TARGET_NAMES})(?:类)?(武器|盾牌|防具|牌)?"
 )
+_SLOT_NOUN = re.compile(
+    rf"({'|'.join(ARMOR_TARGETS)})\s*的?\s*(?:防具|护甲|装备)"
+)
+_GROUPS = {"shield": "盾牌", "weapon": "武器", "armor": "防具"}
 
 
 def explicit_class_spans(text: str) -> tuple[tuple[int, int], ...]:
@@ -62,12 +79,15 @@ def ungroup_annotations(text: str) -> str:
 def compact_target(description: str) -> str:
     """Discard counters and duplicate type words only in a complete class phrase."""
     value = _LEADING_COUNT.sub("", description).strip(" ,，、的")
+    value = _SLOT_NOUN.sub(r"\1", value)
+    value = re.sub(r"\b(and|or)\b", lambda m: "和" if m[1].casefold() == "and" else "或", value, flags=re.I)
     if _CLASS_LIST.fullmatch(value):
         return value
+    value = re.sub(r"^pairs?\s+of\s+(?=手套|臂甲|护手|护腿|腿甲)", "", value, flags=re.I)
     match = _SPECIFIC.fullmatch(re.sub(r"\s+", "", value))
     if match:
         prefix, noun, suffix = match.groups()
-        group = "盾牌" if _TARGETS[noun] == ("shield",) else "武器" if _TARGETS[noun] == ("weapon",) else None
+        group = _GROUPS.get(_TARGETS[noun][0])
         if (not prefix or prefix == group) and (not suffix or suffix == group or suffix == "牌" and noun.endswith("盾")):
             return noun
     return description
@@ -84,17 +104,25 @@ class ConditionTarget:
     weapon_types: tuple[int, ...] = ()
     alternatives: int = 0
     issue: str = ""
+    armor_slots: tuple[str, ...] = ()
 
 
-def condition_target(description: str, *, filtered: bool, disjunction: bool) -> ConditionTarget:
+def condition_target(
+    description: str, *, filtered: bool, disjunction: bool, predicate_gaps: tuple[str, ...] = (),
+) -> ConditionTarget:
     """A list of result nouns is a union independent of numeric alternatives."""
     if filtered and _CLASS_LIST.fullmatch(description):
         nouns = tuple(dict.fromkeys(_TARGET_TOKEN.findall(description)))
+        if disjunction and len(nouns) > 1 and sum(bool(_TARGET_TOKEN.search(gap)) for gap in predicate_gaps) > 1:
+            return ConditionTarget(issue="不同分支中的类别不能共用，请按类别分别查询。")
         types = tuple(dict.fromkeys(kind for name in nouns for kind in _TARGETS[name]))
         codes = tuple(dict.fromkeys(code for name in nouns for code in WEAPON_TARGETS.get(name, ())))
+        slots = tuple(dict.fromkeys(ARMOR_TARGETS[name] for name in nouns if name in ARMOR_TARGETS))
+        if slots and any(name not in ARMOR_TARGETS for name in nouns):
+            return ConditionTarget(issue="请将具体防具部位和其他大类分开查询。")
         if codes and any(name not in WEAPON_TARGETS for name in nouns):
             return ConditionTarget(issue="请将具体武器类型和其他大类分开查询。")
-        return ConditionTarget("、".join(nouns), types, codes, description.count("或"))
+        return ConditionTarget("、".join(nouns), types, codes, description.count("或"), armor_slots=slots)
     if disjunction and only_condition_target(description) and len(set(_TARGET_TOKEN.findall(description))) > 1:
         return ConditionTarget(issue="不同分支中的类别不能共用，请按类别分别查询。")
 
@@ -102,8 +130,11 @@ def condition_target(description: str, *, filtered: bool, disjunction: bool) -> 
     if not target:
         return ConditionTarget()
     name = target[1]
-    if name in WEAPON_TARGETS and target.start() > 0:
+    if not filtered and (name in ARMOR_TARGETS or name in _GOODS):
+        return ConditionTarget()
+    if (name in WEAPON_TARGETS or name in ARMOR_TARGETS or name in _GOODS) and target.start() > 0:
         prefix = description[:target.start()]
-        if prefix[-1].isalnum() and prefix[-1] not in "的类" and not re.search(r"一[把面柄张]$", prefix):
+        if prefix[-1].isalnum() and prefix[-1] not in "的类" and not re.search(r"一[把面柄张件双]$", prefix):
             return ConditionTarget()
-    return ConditionTarget(name, _TARGETS[name], WEAPON_TARGETS.get(name, ()))
+    slots = (ARMOR_TARGETS[name],) if name in ARMOR_TARGETS else ()
+    return ConditionTarget(name, _TARGETS[name], WEAPON_TARGETS.get(name, ()), armor_slots=slots)

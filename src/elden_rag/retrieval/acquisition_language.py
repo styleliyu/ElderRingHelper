@@ -7,7 +7,8 @@ import re
 from typing import Any
 
 from elden_rag.retrieval.base import normalize_query
-from elden_rag.retrieval.condition_vocabulary import plural_class_spans
+from elden_rag.retrieval.condition_targets import ARMOR_TARGETS
+from elden_rag.retrieval.condition_vocabulary import has_english_target, plural_class_spans
 
 
 _REGIONS = {
@@ -31,7 +32,8 @@ _REGION = re.compile(
 )
 _METHODS = {
     "merchant": (
-        r"(?:从|向)?商人(?:处|那里|售卖|出售|贩卖)|(?:可以|能|可)?(?:在商店)?(?:买到|购买|购入)|售卖|出售|贩卖|"
+        r"(?:可以|能|可)?(?:从|向)?商人(?:处|那里|售卖|出售|贩卖)|"
+        r"(?:可以|能|可)?(?:在商店)?(?:买到|购买|购入)|售卖|出售|贩卖|"
         r"\b(?:sold(?: by (?:merchants?|vendors?))?|from (?:merchants?|vendors?)|purchasable|for sale|"
         r"(?:buy|purchased?)(?: from (?:merchants?|vendors?))?)\b"
     ),
@@ -40,7 +42,10 @@ _METHODS = {
         r"\b(?:enemy drops?|(?:dropped by|drops? from) (?:enemies|(?:an )?enemy|monsters?))\b"
     ),
     "boss_reward": r"(?:首领|头目|boss)(?:战)?奖励|\bboss rewards?\b",
-    "chest": r"(?:开|打开)?宝箱(?:里|中)?(?:获得|开出)?|\b(?:from )?chests?\b(?!\s+armou?r\b)",
+    "chest": (
+        r"(?:开|打开)?宝箱(?:里|中)?(?:获得|开出)?|"
+        r"\b(?:from )?chests?\b(?!\s+(?:(?:and|or)\s+\w+\s+)?(?:armou?r|pieces?|plates?|slots?)\b)"
+    ),
     "pickup": r"(?:可以|能)?(?:拾取|捡到|捡取)|\b(?:pickups?|pick(?:ed)? up)\b",
     "quest_reward": r"(?:任务|支线)(?:的)?奖励|\bquest rewards?\b",
     "remembrance_exchange": (
@@ -72,7 +77,7 @@ _PRICE = re.compile(
 )
 _PRICE_SUFFIXES = {"以内": "le", "以下": "le", "以上": "ge", "or less": "le", "or fewer": "le", "or more": "ge"}
 _ROUTE_FRAME = re.compile(
-    r"(?:可以|能|可)?(?:获得|获取)|(?:可以|能|可)?(?:在|从|向|通过)(?=\s)|(?<=\s)(?:里|内)(?=\s)|"
+    r"(?:可以|能|可)?(?:获得|获取)|(?:可以|能|可)?(?:在|从|向|通过|来自)(?=\s)|(?<=\s)(?:里|内)(?=\s)|"
     r"\b(?:(?:i can|can i|could i)(?: (?:get|obtain|find|acquire))?|can be|"
     r"(?:available|acquired|obtained|found|obtainable)(?: (?:as|by|from))?|from)\b", re.I,
 )
@@ -149,12 +154,14 @@ class AcquisitionTerms:
     selected: dict[str, Any]
     applied: tuple[dict[str, str], ...]
     issues: tuple[str, ...]
+    alternatives: int = 0
 
 
 def acquisition_terms(
     text: str, ignored: tuple[str, ...], *, weapon_targets: Collection[str] = (),
 ) -> AcquisitionTerms:
     selected, applied, issues = {}, [], []
+    alternatives = 0
 
     def accept(key: str, value: Any, match: re.Match[str]) -> str:
         token = "route:" + key
@@ -185,18 +192,20 @@ def acquisition_terms(
     methods = tuple(_METHOD.finditer(residual))
     regions = tuple(_REGION.finditer(residual))
     has_target = methods and (re.search(
-        r"武器|护符|盾牌|防具|道具|物品|魔法|祷告|战灰|骨灰|有哪些|\b(?:weapons?|talismans?|shields?|items?)\b",
+        r"武器|护符|盾牌|防具|道具|物品|消耗品|材料|魔法|祷告|战灰|骨灰|有哪些|"
+        r"\b(?:weapons?|talismans?|shields?|items?|armou?r|consumables?|materials?)\b",
         residual, re.I,
-    ) or plural_class_spans(residual) or any(
+    ) or plural_class_spans(residual) or has_english_target(residual, ARMOR_TARGETS) or any(
         residual.startswith(label) or f"的{label}" in residual or f"些{label}" in residual
-        for label in weapon_targets
+        for label in (*weapon_targets, *ARMOR_TARGETS)
     ))
     if (selected or residual != text or (regions and (_ROUTE_CUES.search(residual) or methods))
             or (methods and (has_target or len(methods) > 1))):
         residual = _METHOD.sub(lambda m: accept("method", m.lastgroup, m), residual)
         residual = _REGION.sub(lambda m: accept("region", canonical_region(m[0]), m), residual)
-        if re.search(r"或|掉落|才能|前置|(?:售价|价格|标价)\s*\d|\bor\b"
+        alternatives = len(re.findall(r"或|\bor\b", residual, re.I))
+        if re.search(r"掉落|才能|前置|(?:售价|价格|标价)\s*\d"
                      r"|-?\d\s*(?:卢恩|盧恩|runes?\b)", residual, re.I):
             issues.append("获取方式、价格或前置条件尚未明确，请分开查询或指定一条路线。")
         residual = _ROUTE_FRAME.sub(" ", residual)
-    return AcquisitionTerms(residual, selected, tuple(applied), tuple(issues))
+    return AcquisitionTerms(residual, selected, tuple(applied), tuple(issues), alternatives)

@@ -609,6 +609,7 @@ class QueryPlanner:
             scope_binding=(request.scope_binding if isinstance(request, SearchRequest) else None),
             retain_results=(request.retain_results if isinstance(request, SearchRequest) else False),
             manual_weapon_types=(request.manual_weapon_types if isinstance(request, SearchRequest) else ()),
+            manual_armor_slots=(request.manual_armor_slots if isinstance(request, SearchRequest) else ()),
             catalog_regions=(request.catalog_regions if isinstance(request, SearchRequest) else ()),
             catalog_acquisition_types=(request.catalog_acquisition_types if isinstance(request, SearchRequest) else ()),
             semantic_queries=semantic_queries if descriptive else (),

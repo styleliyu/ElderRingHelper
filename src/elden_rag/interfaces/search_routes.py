@@ -83,6 +83,7 @@ class SearchBody(BaseModel):
             }, sort_keys=True) if self.catalog_filters.model_fields_set else None,
             retain_results=self.retain_results,
             manual_weapon_types=tuple(int(value) for value in self.catalog_filters.weapon_types if value.isdigit()),
+            manual_armor_slots=tuple(self.catalog_filters.armor_slots),
             catalog_regions=tuple(self.catalog_filters.regions),
             catalog_acquisition_types=tuple(self.catalog_filters.acquisition_types),
         )
