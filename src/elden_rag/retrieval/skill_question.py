@@ -14,12 +14,13 @@ from elden_rag.retrieval.mention import MentionMatch, MentionResolver
 
 
 _DEFAULT = re.compile(
-    r"自带|出厂(?:自)?带|固有(?:战技|技能)|(?:默认|初始|原配|固定)(?:的)?(?:战技|技能|带有|带)"
+    r"自带|出厂(?:自)?带|固有(?:战技|技能)|战技(?:为|是|叫作?)(?!什么|哪|何|否|怎么)"
+    r"|(?:默认|初始|原配|固定)(?:的)?(?:战技|技能|带有|带)"
     r"|\b(?:by default|default skills?|built[- ]in|innate skills?|comes? with|starts? with)\b"
 )
 _EQUIP = re.compile(
-    r"(?:能(?:不能)?|可(?:不可)?以?|可以)(?:装备|装上?|安上?|更?换上?|安装|配上?|镶嵌)"
-    r"|装在|装到|装备上|支持|适用(?:于)?|适配|兼容|换上|配在|装得下"
+    r"(?:能(?:不能)?|可(?:不可)?以?|可以)(?:装备|装上?|安装|安上?|更?换(?:上|成)?|配上?|镶嵌)"
+    r"|装在|装到|装备上|换成|支持|适用(?:于)?|适配|兼容|换上|配在|装得下"
     r"|\b(?:accepts?|takes?|supports?|compatible with|equip(?:ped)?|put|appl(?:y|ied)|slot(?:ted)?|install)\b"
 )
 _USE = re.compile(
@@ -33,6 +34,18 @@ _HAS = re.compile(
 _MISSING_NAME = re.compile(
     r"(?:能|可以?)装(?!备|到|在|上身)|(?:能|可以?)换上|(?:战技|战灰)(?:为|是|叫|名)|(?:不存在的|未知的?)战灰"
     r"|\b(?:ash |ashes )of war(?:\s*:|\s+\w+)"
+)
+_ACTION_NAME = re.compile(
+    r"[\u3400-\u9fff·]{1,14}(?:斩|斩击|连刺|猛击|战吼|乱舞|突刺|咆哮|回旋|之术)"
+)
+_ENGLISH_SLOT = re.compile(
+    r"\b(?:have|has|include)\s+(.{1,48}?)\s+by default\b|"
+    r"\b(?:put|apply)\s+(.{1,48}?)\s+(?:on|to)\b|\bequip\s+(.{1,48}?)\s*[?.!]*$"
+)
+_NON_SKILL = re.compile(
+    r"\b(?:damage|bleed|poison|sleep|madness|buildup|scaling|frost(?:bite)?|rot|blight|blood loss|"
+    r"weight|defen[cs]e|attack|resistance|affinity|reach|range|stamina|fp|requirements?|"
+    r"fire|lightning|ice|magic|holy|hands?|shields?|weapons?|armou?r|skills?|my|your|the|a|an|in)\b"
 )
 _SKILL_WORD = re.compile(r"战技|技能|\b(?:weapon )?skills?\b")
 _ASK_ASHES = re.compile(
@@ -78,6 +91,18 @@ def _terms(text: str) -> tuple[str, ...]:
         text = expression.sub(" ", text)
     text = condition_residue(text.replace("兵器", "武器"))
     return tuple(_FRAME.sub(" ", text).split())
+
+
+def _named_slot(phrase: str, words: list[str]) -> bool:
+    """Only ask for clarification. An apparent move name is never evidence of a skill."""
+    if re.search(r'[「“"][^\s「」“”"]{1,32}[」”"]', phrase):
+        return True
+    if any(_ACTION_NAME.fullmatch(word) for word in words):
+        return True
+    if match := _ENGLISH_SLOT.search(phrase):
+        slot = next(group.strip() for group in match.groups() if group)
+        return bool(slot and not _NON_SKILL.search(slot) and slot in " ".join(words))
+    return False
 
 
 def _named(text: str, resolver: MentionResolver) -> MentionMatch | None:
@@ -133,6 +158,9 @@ def skill_question(
     if re.search(r"祷告|魔法|法术|\b(?:spell|sorcery|incantation)\b", phrase):
         return None
     if not (owners or classes or _OWNER.search(phrase)):
+        if (not skills and equip and _named_slot(phrase, other)
+                and re.search(r"(?:安|装|安装|装备)(?:在|到).{1,32}上|\b(?:put|apply)\b.+\b(?:on|to)\b", phrase)):
+            return SkillQuestion("compatible", issue="unresolved")
         return None
     target = ConditionTarget()
     if classes and not ignore_type:
@@ -152,8 +180,6 @@ def skill_question(
         # supply a missing skill name. Require a distinct replacement slot.
         if re.search(r"\bhow (?:do|can|to)\b|怎么|如何", phrase):
             return None
-        if owners and (default or not _MISSING_NAME.search(phrase)):
-            return None
         if _ASK_ASHES.search(phrase) or conditions.clauses and not conditions.branches:
             return None
         if not other and classes and not owners:
@@ -165,10 +191,13 @@ def skill_question(
                 empty = resolver.whole_name("无战技")
                 excluded = empty.entity_ids if empty else ()
                 return SkillQuestion("default", target=target, generic=True, excluded_ids=excluded)
-        if not other or not (
-            _MISSING_NAME.search(phrase) or _ASH.search(phrase) and not owners
-            or default and _SKILL_WORD.search(phrase) and not owners
-        ):
+        if not other:
+            return None
+        named = _named_slot(phrase, other)
+        explicit = _MISSING_NAME.search(phrase) or _ASH.search(phrase)
+        if owners and default and not (named or re.search(r"战技(?:为|是|叫)(?!什么|哪|何|否|怎么)\s*\S", phrase)):
+            return None
+        if not (explicit or default and _SKILL_WORD.search(phrase) or named and (equip or default or use)):
             return None
         return SkillQuestion("compatible" if equip else "default", issue="unresolved")
 

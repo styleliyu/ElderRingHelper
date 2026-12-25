@@ -73,6 +73,8 @@ def _prepare(query, *, detail=None, guide=False, **kwargs):
 
 @pytest.mark.parametrize(("query", "mode", "owners"), [
     ("哪些武器自带飞鸟斩", "default", {BLADE}),
+    ("战技是飞旋的武器", "default", {BLADE}),
+    ("苍岩大剑的战技是飞鸟斩吗", "default", {BLADE}),
     ("飞鸟斩是哪些武器的默认战技", "default", {BLADE}),
     ("Which weapons have Bird's Leap by default?", "default", {BLADE}),
     ("哪些武器可以装战灰：飞鸟斩", "compatible", {BLADE, OTHER}),
@@ -210,3 +212,46 @@ def test_guide_must_not_use_game_facts_or_adjacent_navigation_links():
     assert present.conditions["question"]["kind"] == "partial"
     assert present.skills[BLADE][0].evidence_id == BLADE
     assert _prepare("哪些武器能装岚", guide=True, detail=detail).stopped
+
+
+@pytest.mark.parametrize("query", [
+    "百花斩能装在苍岩大剑上吗", "苍岩大剑能换成百花斩吗", "哪些武器自带百花斩",
+    "战灰百花能装到苍岩大剑上吗", "哪些武器自带「暮色」", "苍岩大剑可以安装战灰：暮光吗",
+    "苍岩大剑能用战灰：暮光吗", "苍岩大剑自带百花斩吗", "苍岩大剑自带的战技是百花吗",
+    "Which weapons have Tornado by default?", "Can I put Ocean Glow on Azure Claymore?",
+    "苍岩大剑的战技是百花斩吗", "哪些武器能用鲜血斩击",
+    "Can Azure Claymore equip Sunfire?", "Can I apply Ash of War: Glass to Azure Claymore?",
+])
+@pytest.mark.parametrize("guide", [False, True])
+def test_an_unresolved_skill_is_not_a_successful_lookup_of_the_weapon(query, guide):
+    prepared = _prepare(query, guide=guide)
+    assert prepared.stopped
+    assert prepared.conditions["question"]["kind"] == ("unsupported" if guide else "clarify")
+    assert prepared.skills is None
+    assert not _prepare(query, guide=guide, ignored_conditions=("question",)).plan.skill
+
+
+@pytest.mark.parametrize("query", [
+    "苍岩大剑能装在左手吗", "哪些武器自带魔力伤害", "哪些武器自带出血积累",
+    "苍岩大剑能装战灰吗", "苍岩大剑的默认战技是什么", "哪些武器自带火焰特效",
+    "Which weapons have bleed by default?", "Which weapons have Fire Damage by default?",
+    "How do I put an Ash of War on Azure Claymore?", "Can I equip Azure Claymore in my left hand?",
+    "Can I put Azure Claymore on my back?", "Can I put my weapon on my back?",
+    "Which weapons have low weight by default?", "Can I put fire on Azure Claymore?",
+])
+def test_unrelated_body_slots_damage_and_skill_details_are_not_missing_skill_names(query):
+    assert _prepare(query).plan.skill is None
+
+
+@pytest.mark.parametrize("query", [
+    "苍岩大剑能换成飞旋吗", "苍岩大剑的战技能换成飞鸟斩吗", "苍岩大剑能安装飞旋吗",
+    "飞旋能安装在苍岩大剑上吗", "Can I apply Bird's Leap to Azure Claymore?",
+])
+def test_replace_or_install_requests_use_the_same_known_slot(query):
+    prepared = _prepare(query)
+    assert prepared.conditions["question"]["kind"] == "compatible"
+    assert set(prepared.skills) == {BLADE}
+
+
+def test_generic_install_does_not_leave_part_of_the_verb_as_an_unknown_skill():
+    assert _prepare("哪些武器可以安装战灰").conditions["question"]["kind"] == "swappable"
