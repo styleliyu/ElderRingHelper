@@ -3,17 +3,27 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
 from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_rows
 from elden_rag.retrieval.base import SearchRequest, allowed_stat_contexts
 from elden_rag.retrieval.conditions import conditions_conflict
+from elden_rag.retrieval.fusion import FusedCandidate
 from elden_rag.retrieval.structured import StructuredRetriever
+from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT
 
 
 _Rows = tuple[dict[str, Any], ...]
 _Branches = tuple[tuple[NumericPredicate, ...], ...]
+
+
+def display_configuration_rows(
+    owners: Iterable[str], configurations: Mapping[str, _Rows],
+) -> list[dict[str, Any]]:
+    rows = (dict(row, entity_id=eid) for eid in owners for row in configurations.get(eid, ()))
+    return list(islice(rows, DISPLAY_LIMIT))
 
 
 def restrict_equipment_subjects(
@@ -109,6 +119,53 @@ class ConfigurationMatches:
     detail: Any
     rows: dict[str, _Rows] = field(default_factory=dict)
     deferred: set[str] = field(default_factory=set)
+    siblings: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def select_members(
+        self, primary: str, members: Iterable[str], structured: StructuredRetriever,
+    ) -> None:
+        """Keep the true row owner. Only the primary competes for the ranking budget."""
+        remaining = DISPLAY_LIMIT
+        selected = []
+        for eid in dict.fromkeys((primary, *members)):
+            rows = self.rows.get(eid, ())[:remaining]
+            if not rows:
+                continue
+            name = structured.entity_metadata(eid).get("name_zh")
+            self.rows[eid] = tuple(dict(row, entity_id=eid, entity_name=name) for row in rows)
+            remaining -= len(rows)
+            if eid != primary:
+                selected.append(eid)
+            if not remaining:
+                break
+        if selected:
+            self.siblings[primary] = tuple(selected)
+
+    def display_members(
+        self, candidates: tuple[FusedCandidate, ...], entities: Mapping[str, Any],
+    ) -> tuple[FusedCandidate, ...]:
+        """Recheck group membership against this release before folding and pagination."""
+        if not self.siblings:
+            return candidates
+        displayed = {candidate.entity_id for candidate in candidates}
+        extra = []
+        for parent in candidates:
+            owner = entities.get(parent.entity_id) or {}
+            if not owner.get("identity_id") or not owner.get("entity_type") or owner.get("fold_key"):
+                continue
+            for eid in self.siblings.get(parent.entity_id, ()):
+                item = entities.get(eid) or {}
+                if (eid in displayed or item.get("fold_key") or item.get("identity_id") != owner["identity_id"]
+                        or item.get("entity_type") != owner["entity_type"] or not self.rows.get(eid)):
+                    continue
+                displayed.add(eid)
+                stat_id = self.rows[eid][0].get("stat_id")
+                extra.append(FusedCandidate(
+                    entity_id=eid, build_id=parent.build_id, score=0.0, channels=("structured",),
+                    matched_fields=("numeric_conditions",), evidence_ids=(stat_id,) if stat_id else (),
+                    diagnostics={"configuration_member": True, "player_weight_missing": True},
+                ))
+        return (*candidates, *extra)
 
     def find(self, request: SearchRequest, structured: StructuredRetriever) -> None:
         query = self.query

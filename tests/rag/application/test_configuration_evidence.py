@@ -391,3 +391,81 @@ def test_more_results_loads_only_current_page_sources_even_after_view_switch():
         assert set(calls[1]).isdisjoint(calls[0])
         cited = [item.entity_id for item in second.groups[0].results[0].evidence if item.evidence_id.startswith("equipment:")]
         assert cited == list(calls[1])
+
+
+_BLADE = "demo:weapon:ember-blade"
+_SIBLING = "demo:weapon:ember-blood"
+_SHIELD = "demo:shield:tide-shield"
+
+
+def _family_service(repo, monkeypatch, *, invalid=None):
+    _, detail, calls = _repositories()
+    detail.build_id = "demo"
+    detail.get_entities_many = lambda ids: {}
+    detail.manifest["rag_baseline"] = {"build_id": repo.build_id, "database_sha256": repo.manifest["database_sha256"]}
+    owners = frozenset((_BLADE, _SIBLING, _SHIELD))
+
+    def equipment(*, entity_ids, **kwargs):
+        return {
+            # The record's lookup key is authoritative, never a free-standing value in the body.
+            eid: (dict(_ROW, entity_id="wrong", affinity="blood" if eid == _SIBLING else "standard", branches=[0]),)
+            for eid in owners & entity_ids
+        }, owners
+
+    detail.matching_equipment_configurations = equipment
+    service = SearchService(repo, quest_projection_repository=detail)
+    index = service.retrievers["structured"]
+    current = dict(index._entities[_BLADE], identity_primary=True, identity_id="same-family")
+    sibling = dict(current, entity_id=_SIBLING, identity_primary=False, form_id="affinity:blood", name_zh="血焰短刃")
+    monkeypatch.setattr(index, "_entities", {**index._entities, _BLADE: current, _SIBLING: sibling})
+    original = repo.get_entities_many
+
+    def read(ids):
+        ids = tuple(ids)
+        values = original(ids)
+        if _BLADE in ids:
+            values[_BLADE] = current
+        if _SIBLING in ids and invalid != "absent":
+            values[_SIBLING] = dict(sibling, **(invalid or {}))
+        return values
+
+    monkeypatch.setattr(repo, "get_entities_many", read)
+    return service, calls
+
+
+def test_verified_sibling_evidence_survives_retention_and_only_uses_visible_owners(monkeypatch):
+    fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+    with ReadOnlyRepository.open_manifest(fixture) as repo:
+        service, calls = _family_service(repo, monkeypatch)
+        request = SearchRequest("重量小于5", limit_per_group=1, retain_results=True)
+        first = service.search(request)
+        assert first.total == 2 and first.next_cursor
+        second = service.search(replace(request, cursor=first.next_cursor))
+        assert len(calls) == 2 and not second.next_cursor
+        pages = [page.groups[0].results[0] for page in (first, second)]
+        assert {row.entity_id for row in pages} == {_BLADE, _SHIELD}
+        for hit, batch in zip(pages, calls, strict=True):
+            expected = [_BLADE, _SIBLING] if hit.entity_id == _BLADE else [_SHIELD]
+            assert [v["entity_id"] for v in hit.variants] == expected
+            assert [c["entity_id"] for c in hit.matching_configurations] == expected
+            assert [ev.entity_id for ev in hit.evidence if ev.evidence_id.startswith("equipment:")] == expected
+            assert list(batch) == expected
+        single = service.search(replace(request, allowed_entity_ids=frozenset({_BLADE})))
+        hit = single.groups[0].results[0]
+        assert [c["entity_id"] for c in hit.matching_configurations] == [_BLADE]
+        assert set(calls[-1]) == {_BLADE}
+
+
+@pytest.mark.parametrize("invalid", [
+    "absent", {"identity_id": None}, {"identity_id": "another"}, {"entity_type": "shield"}, {"fold_key": "separate"},
+])
+def test_stale_member_metadata_cannot_authorize_another_configuration(monkeypatch, invalid):
+    fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+    with ReadOnlyRepository.open_manifest(fixture) as repo:
+        service, calls = _family_service(repo, monkeypatch, invalid=invalid)
+        result = service.search(SearchRequest("重量小于5"))
+        assert result.total == 2 and calls and all(_SIBLING not in batch for batch in calls)
+        for group in result.groups:
+            for hit in group.results:
+                assert {v["entity_id"] for v in hit.variants} == {hit.entity_id}
+                assert {c["entity_id"] for c in hit.matching_configurations} == {hit.entity_id}

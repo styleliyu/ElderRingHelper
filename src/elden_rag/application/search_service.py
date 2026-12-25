@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 from elden_rag import __version__
 from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
 from elden_rag.application.configuration_evidence import attach_configuration_evidence
+from elden_rag.application.configuration_search import display_configuration_rows
 from elden_rag.application.intent_routing import configured_classifier
 from elden_rag.application.search_channels import PrimaryChannels
 from elden_rag.application.guide_conditions import guide_search_request
@@ -434,6 +435,11 @@ class SearchService:
             suppressed_weak_count = len(proposed) - len(weak_candidates)
         all_candidates = tuple((*main_candidates, *weak_candidates))
         entity_ids = tuple(dict.fromkeys(candidate.entity_id for candidate in all_candidates))
+        families = matched if matched and matched.siblings and not form_boundary_ids else None
+        if families:
+            entity_ids = tuple(dict.fromkeys(
+                eid for key in entity_ids for eid in (key, *families.siblings.get(key, ()))
+            ))
         get_entities_many = getattr(self.repository, "get_entities_many", None)
         if effect_entities:
             entities = {eid: effect_entities.get(eid) for eid in entity_ids}
@@ -513,6 +519,8 @@ class SearchService:
                 })
 
             main_candidates = tuple(player_rank(item) for item in main_candidates)
+        if families:
+            main_candidates = families.display_members(main_candidates, entities)
         folded = fold_candidates(
             main_candidates,
             entities,
@@ -659,9 +667,9 @@ class SearchService:
         if matching_configurations:
             for group in response.groups:
                 for result in group.results:
-                    rows = [dict(row, entity_id=row.get('entity_id') or v['entity_id']) for v in result.variants
-                            for row in matching_configurations.get(v['entity_id'], ())]
-                    result.matching_configurations = rows[:8]
+                    result.matching_configurations = display_configuration_rows(
+                        (v["entity_id"] for v in result.variants), matching_configurations,
+                    )
             if request.include_configuration_sources:
                 attach_configuration_evidence(response, self.repository, self.quest_projection_repository)
         if request.retain_results and self.player_results_enabled and evidence_contract is None and response.next_cursor:
@@ -740,8 +748,7 @@ class SearchService:
 
         def project(group):
             result = self._project_result(group, evidence_map=evidence_map, entity=entities.get(group.entity_id))
-            result.matching_configurations = [dict(row, entity_id=row.get('entity_id') or v.entity_id) for v in group.variants
-                for row in entry.configurations.get(v.entity_id, ())][:8]
+            result.matching_configurations = display_configuration_rows(group.variant_entity_ids, entry.configurations)
             return result
 
         by_type = defaultdict(list)

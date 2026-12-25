@@ -27,7 +27,8 @@ def condition_candidates(
         if skills is not None and eid not in skills:
             continue
         metadata = structured.entity_metadata(eid)
-        identities[metadata.get("identity_id") or eid].append(eid)
+        key = (metadata.get("entity_type"), metadata.get("identity_id") or eid)
+        identities[key].append(eid)
     selected = list(identities.values())[:limit]
     if configurations is not None:
         configurations.load(eid for members in selected for eid in members)
@@ -59,10 +60,9 @@ def condition_candidates(
                 evidence.append(stat_id)
             # With a route constraint, a sibling's configuration is not evidence
             # for the displayed owner's method or price.
-            member_rows[eid] = tuple(
-                dict(row, entity_id=member, entity_name=structured.entity_metadata(member).get("name_zh"))
-                for member in ([eid] if routes is not None or skills is not None else members) for row in member_rows[member]
-            )[:8]
+            configurations.select_members(
+                eid, () if routes is not None or skills is not None else members, structured,
+            )
             fields.append("numeric_conditions")
             reasons.append("同一有据配置满足本次全部条件")
         candidates.append(Candidate(
