@@ -18,6 +18,8 @@
 
 | 脚本 | 用途 |
 |---|---|
+| `check_mod_versions.py` / `mod_versions/` | [对比登记版本与上游记录](../docs/guides/MOD-VERSIONS.md)，默认离线。可按需读取法魂正式版本、汉化与重回巅峰教程 |
+| `prepare_reforged.py` | 核对法环重铸移交包、构建隔离候选、预演加入或撤回。不会激活候选 |
 | `build_p0_knowledge.py` / `build_phase1_dataset.py` / `build_convergence_dataset.py` | 原版与法魂知识库构建入口 |
 | `import_tht_standard.py` / `build_tht_overlay.py` / `review_tht_diff.py` | 重回巅峰标准库导入、叠加层构建与差异复核 |
 | `build_player_repair_v2_candidates.py` / `rebind_detail_candidate.py` | 玩家图鉴修复候选构建与详情重绑 |

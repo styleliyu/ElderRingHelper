@@ -1,0 +1,38 @@
+# Dates refer to the source observation, not to local ingestion or publication.
+schema_version = 1
+reviewed_on = 2026-12-25
+
+[eldenring]
+version = "1.17.2"
+regulation = "1.17.3"
+source = "https://en.bandainamcoent.eu/elden-ring/news/elden-ring-patch-notes-version-1172"
+channel = "patch_notes"
+
+[convergence]
+version = "3.0.4.2"
+source = "https://github.com/The-Convergence-Team/ConvergenceER-Public/commit/9b5040736a9f2dc5c808c6260b85715bc7eec7ef"
+channel = "installer_stable"
+manifest_sha256 = "8eaa6b7e3eecaba9c1235153f969e27b62fb50b266b16eec4366c4adeb980e55"
+translation = "3.0.4.1"
+translation_source = "https://github.com/soarqin/ConvergenceER_CN/releases/tag/v3.0.4.1_zhoCN-20261030"
+translation_sha256 = "3a605a066cfc0a48c2c94bbe9bb4330fb635e936af083b005caf797fbd1d6bd2"
+
+[convergence.files]
+regulation = "548bf324d608fb7b48f28b3657fcd2ad41b08b251858847d6ce89663676dd226"
+engus_item = "b2b41d53fc4504a2b9ecb9e518a9c67f16d0b501f97fdcd70be089abbf0319cb"
+engus_menu = "6df9ca43248af3c268c79ee021f9bf78323624b7eda9d920813c7ba664efae0f"
+zhocn_item = "b2b41d53fc4504a2b9ecb9e518a9c67f16d0b501f97fdcd70be089abbf0319cb"
+zhocn_menu = "6df9ca43248af3c268c79ee021f9bf78323624b7eda9d920813c7ba664efae0f"
+
+[the-hollow-throne]
+version = "1.17.2"
+edition_date = 2026-10-21
+source = "https://thehollowthrone.top/"
+channel = "author_guide"
+
+[reforged]
+version = "2.3.11.4"
+source = "https://www.nexusmods.com/eldenring/mods/541?tab=files"
+channel = "main_file"
+app = "1.17.2"
+regulation = "1.17.3"
