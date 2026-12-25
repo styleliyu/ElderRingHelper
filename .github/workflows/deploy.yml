@@ -129,6 +129,7 @@ jobs:
             tests/rag/application/test_configuration_evidence.py \
             tests/rag/application/test_configuration_search.py \
             tests/rag/application/test_equipment_subjects.py \
+            tests/rag/application/test_guide_conditions.py \
             tests/rag/application/test_intent_routing.py \
             tests/rag/application/test_related_candidates.py \
             tests/rag/application/test_scaling_search.py \
@@ -185,6 +186,7 @@ jobs:
             tests/rag/retrieval/test_condition_composition.py \
             tests/rag/retrieval/test_condition_frames.py \
             tests/rag/retrieval/test_condition_paraphrases.py \
+            tests/rag/retrieval/test_condition_labels.py \
             tests/rag/retrieval/test_condition_subjects.py \
             tests/rag/retrieval/test_equipment_paraphrases.py \
             tests/rag/retrieval/test_guide_evidence.py \

@@ -19,7 +19,8 @@ from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
 from elden_rag.application.configuration_evidence import attach_configuration_evidence
 from elden_rag.application.intent_routing import configured_classifier
 from elden_rag.application.search_channels import PrimaryChannels
-from elden_rag.application.search_planning import PreparedQuery, guide_search_request, prepare_query
+from elden_rag.application.guide_conditions import guide_search_request
+from elden_rag.application.search_planning import PreparedQuery, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.related_candidates import formal_relation_candidates, quest_projection_candidates
 from elden_rag.application.search_projection import (

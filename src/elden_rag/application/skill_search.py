@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from elden_rag.application.search_subjects import question_notice
+from elden_rag.retrieval.condition_labels import target_chip
 from elden_rag.retrieval.base import SearchRequest
 from elden_rag.retrieval.intent import QueryIntent
 from elden_rag.retrieval.planner import QueryPlan
@@ -64,7 +65,7 @@ def focus_skill(plan: QueryPlan, request: SearchRequest, *, guide: bool) -> Quer
                       filters=request.filters, semantic_queries=())
     applied = [item for item in conditions["applied"] if item["id"] != "type"]
     if target.label:
-        applied.append({"id": "type", "label": target.label})
+        applied.append(target_chip(target))
     conditions.update(applied=applied, entity_types=list(types), weapon_types=list(target.weapon_types))
     return replace(
         plan, request=focused, intent=QueryIntent.STRUCTURED_FILTER, fallback=False, keywords=(), anchor=None,
@@ -163,7 +164,7 @@ def skill_scope(
         return question_notice(
             plan, "partial", subjects=names,
             message=f"仅列出本版指南明确记载的「{skill.name}」相关组合，请在详情查看原句和适用版本。",
-            message_en=f"Only bindings documented for “{skill.name}” in this guide is shown. See each entry for wording and version.",
+            message_en=f"Only bindings documented for “{skill.name}” in this guide are shown. See each entry for wording and version.",
         ), matches
     modes = {hit.mode for rows in matches.values() for hit in rows}
     kind = "default_skill" if modes == {"default"} else "compatible" if modes == {"compatible"} else "skill"

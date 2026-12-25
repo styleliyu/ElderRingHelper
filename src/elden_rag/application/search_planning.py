@@ -8,15 +8,15 @@ from elden_rag.application.acquisition_search import RouteMatches
 from elden_rag.application.configuration_search import (
     ConfigurationMatches, ConfigurationQuery, configuration_issue, restrict_equipment_subjects,
 )
+from elden_rag.application.guide_conditions import guide_configuration_issue
 from elden_rag.application.intent_routing import assist_question
 from elden_rag.application.search_projection import directional_place_lookup
 from elden_rag.application.search_subjects import focus_question
 from elden_rag.application.search_timing import SearchTiming
 from elden_rag.application.skill_search import SkillMatches, focus_skill, skill_scope
-from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_rows
+from elden_rag.domain.weapon_scaling import ScalingUnavailable
 from elden_rag.retrieval.base import SearchRequest
 from elden_rag.retrieval.conditions import only_condition_target
-from elden_rag.retrieval.equipment_language import equipment_terms
 from elden_rag.retrieval.intent_classifier import IntentClassifier
 from elden_rag.retrieval.planner import QueryPlan, QueryPlanner
 from elden_rag.retrieval.route_query import RouteQuery
@@ -50,17 +50,6 @@ class PreparedQuery:
             ))
             and not (plan.filters.theme or plan.filters.relation or plan.filters.subtype)
         )
-
-
-def guide_search_request(request: SearchRequest) -> SearchRequest:
-    """Guide prose can describe an effect or route without a corresponding game table."""
-    if not request.automatic_conditions:
-        return request
-    equipment = equipment_terms(request.query, request.ignored_conditions)
-    # A grade or maximum level specifically requires per-weapon evidence.
-    if requires_source_rows(equipment.selected):
-        return request
-    return replace(request, automatic_conditions=False)
 
 
 def _plan_query(
@@ -185,9 +174,9 @@ def prepare_query(
         timing.end("configuration_filtering", configurations_started)
         return PreparedQuery(plan, conditions, request.limit, stopped="conditions")
     configuration_query = None
-    if planner.guide_text and requires_source_rows(conditions.get("equipment")) and not conditions.get("issues"):
-        zh, en = configuration_issue(ScalingUnavailable("no_equipment_source"))
-        conditions.update(issues=[zh], issues_en=[en])
+    if planner.guide_text and not conditions.get("issues"):
+        if issue := guide_configuration_issue(request, conditions):
+            conditions.update(issues=[issue[0]], issues_en=[issue[1]])
     subjects = tuple(plan.diagnostics.get("condition_subject_ids") or ())
     numeric_subject = bool(plan.skill or subjects) and (
         request.filters.stat_min is not None or request.filters.stat_max is not None
