@@ -2,9 +2,38 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from itertools import chain
 from typing import Any
 
+from elden_rag.application.search_service import SearchResponse
 from elden_rag.domain.answer import Evidence, EvidenceBundle, EvidenceSourceRef
+
+
+def verify_search_scope(response: SearchResponse, dataset_id: str | None) -> None:
+    """Check serving identifiers before either generation or local fallback."""
+    def check(scope: Mapping[str, Any]) -> None:
+        nonlocal dataset_id
+        if scope.get("build_id") not in (None, response.build_id):
+            raise ValueError("search evidence belongs to another build")
+        if scope.get("dataset_id") is not None:
+            if dataset_id is not None and scope["dataset_id"] != dataset_id:
+                raise ValueError("search evidence belongs to another dataset")
+            dataset_id = scope["dataset_id"]
+
+    check(response.request)
+    check(response.query_plan)
+    diagnostics = response.query_plan.get("diagnostics")
+    if isinstance(diagnostics, Mapping):
+        check(diagnostics)
+    matches = (result for group in response.groups for result in group.results)
+    for result in chain(matches, response.weak_results):
+        for item in result.evidence:
+            fact = item.structured_fact
+            if fact is None:
+                continue
+            check(fact)
+            if item.game_version is not None and fact.get("game_version") not in (None, item.game_version):
+                raise ValueError("search evidence has inconsistent game versions")
 
 
 def _matches_reference(ref: EvidenceSourceRef, stored: Mapping[str, Any]) -> bool:

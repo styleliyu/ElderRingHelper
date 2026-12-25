@@ -31,9 +31,9 @@ class _Scenario(BaseModel):
     max_evidence: int = Field(default=24, ge=1)
     strict_text: bool = False
     claim: AnswerClaim | None = None
-    expected_status: Literal["ok", "provider_error", "no_evidence", "insufficient_evidence"]
+    expected_status: Literal["ok", "provider_error", "retrieval_error", "no_evidence", "insufficient_evidence"]
     expected_citations: list[str] = Field(default_factory=list)
-    expected_error: Literal["citation_unsupported", "forged_citation"] | None = None
+    expected_error: Literal["citation_unsupported", "forged_citation", "retrieval_invalid"] | None = None
     expected_failure: str | None = None
     expected_gate: str | None = None
 

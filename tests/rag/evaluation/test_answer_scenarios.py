@@ -21,7 +21,7 @@ def test_synthetic_scenarios_separate_answer_claims_blocks_and_no_call_fallbacks
     for language in ("zh", "en"):
         rows = [row for row in result["cases"] if row["language"] == language]
         assert {row["status"] for row in rows} == {
-            "ok", "provider_error", "insufficient_evidence", "no_evidence",
+            "ok", "provider_error", "retrieval_error", "insufficient_evidence", "no_evidence",
         }
         for row in rows:
             if row["status"] == "ok":
@@ -29,7 +29,9 @@ def test_synthetic_scenarios_separate_answer_claims_blocks_and_no_call_fallbacks
                 assert row["citation_coverage"] == 1.0
             if row["status"] == "provider_error":
                 assert row["error_category"] in {"citation_unsupported", "forged_citation"}
-            if row["status"] in {"insufficient_evidence", "no_evidence"}:
+            if row["status"] == "retrieval_error":
+                assert row["error_category"] == "retrieval_invalid"
+            if row["status"] in {"retrieval_error", "insufficient_evidence", "no_evidence"}:
                 assert row["provider_calls"] == 0
             assert row["elapsed_ms"] >= 0
     encoded = json.dumps(result, ensure_ascii=False)

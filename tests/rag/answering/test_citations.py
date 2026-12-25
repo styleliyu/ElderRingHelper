@@ -417,6 +417,64 @@ def test_weak_result_cannot_authorize_generation_even_with_a_direct_text_match()
     assert {row["reason"] for row in response.retrieval_diagnostics["audit"]} == {"weak_search_match"}
 
 
+@pytest.mark.parametrize("status", ["no_evidence", "insufficient_evidence", "refused"])
+def test_unverified_provider_prose_cannot_escape_in_non_answer_statuses(status) -> None:
+    class RefusingProvider(FakeProvider):
+        def generate(self, bundle, *, timeout_seconds=None):
+            return {
+                "status": status, "claims": [], "answer": "unverified claim from provider",
+                "refusal_reason": "private provider detail",
+            }
+
+    result = AnswerService(RefusingProvider()).answer(_bundle(_evidence()))
+    assert result.status == status
+    assert result.answer is None
+    assert result.generation_diagnostics["refusal_present"]
+    assert result.fallback["reason"] == status
+    assert "unverified claim" not in result.model_dump_json()
+    assert "private provider detail" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize(("part", "key"), [
+    ("request", "dataset_id"), ("plan", "build_id"), ("plan-diagnostics", "dataset_id"),
+    ("fact", "dataset_id"), ("fact", "build_id"), ("fact", "game_version"),
+    ("weak", "dataset_id"),
+])
+def test_foreign_response_metadata_or_facts_fail_before_provider_or_fallback(part, key) -> None:
+    source = _search_response_with_private_and_public_evidence()
+    item = source.groups[0].results[0].evidence[0]
+    item.game_version = "active"
+    if part == "request":
+        source.request[key] = "foreign"
+    elif part == "plan":
+        source.query_plan[key] = "foreign"
+    elif part == "plan-diagnostics":
+        source.query_plan.setdefault("diagnostics", {})[key] = "foreign"
+    else:
+        item.structured_fact = {key: "foreign"}
+        if part == "weak":
+            source.weak_results.append(source.groups[0].results.pop(0))
+
+    class SelectedSearch:
+        serving_dataset_id = "selected"
+        build_id = source.build_id
+
+        @staticmethod
+        def search(request):
+            return source
+
+    service = AnswerService(FakeProvider(), search_service=SelectedSearch())
+    result = service.answer("fixture query")
+    assert result.status == "retrieval_error"
+    assert result.error.category == "retrieval_invalid"
+    assert result.retrieval_diagnostics["dataset_id"] == "selected"
+    assert not result.generation_diagnostics["provider_invoked"]
+    assert result.fallback["response"] is None
+    assert "private fixture text" not in result.model_dump_json()
+    with pytest.raises(ValueError):
+        service.answer_from_search_response(source)
+
+
 def test_frozen_and_live_retrieval_check_query_and_build_before_model_access() -> None:
     source = _search_response_with_private_and_public_evidence()
 
@@ -446,6 +504,8 @@ def test_frozen_retrieval_status_has_precedence_over_candidate_rows(status, expe
     result = AnswerService(FakeProvider()).answer_from_search_response(source)
     assert result.status == expected
     assert not result.generation_diagnostics["provider_invoked"]
+    if status == "no_results":
+        assert result.fallback["response"]["groups"] == []
 
 
 def test_retrieval_failure_is_separate_from_generation_failure() -> None:

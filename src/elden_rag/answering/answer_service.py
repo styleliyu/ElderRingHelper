@@ -27,7 +27,7 @@ from .bundle import BundleDataScope, EvidenceBundleBuilder
 from .citations import CitationAuditPolicy, audit_citations
 from .fallback import build_structured_fallback
 from .generator import AnswerGenerator, GenerationConfig, GenerationResult
-from .provenance import citation_targets, verify_external_chunk
+from .provenance import citation_targets, verify_external_chunk, verify_search_scope
 from .providers.base import (
     ProviderConfigurationError,
     ProviderError,
@@ -190,7 +190,7 @@ def _response_from_generation(
         build_id=bundle.build_id,
         query=bundle.query,
         status=output.status,
-        answer=output.answer,
+        answer=output.answer if output.status == "ok" else None,
         evidence=bundle.evidence,
         claims=output.claims if output.status == "ok" else (),
         confidence=_confidence_for_output(output),
@@ -330,6 +330,7 @@ class AnswerService:
             raise ValueError("search response does not belong to the requested query")
         if response.status == "no_results":
             response = response.model_copy(update={"groups": [], "weak_results": []})
+        verify_search_scope(response, getattr(self.search_service, "serving_dataset_id", None))
         scope_value = _profile_value(self.search_service)
         scope: BundleDataScope | None = (
             scope_value if scope_value in {"local-full"} else None
@@ -413,7 +414,11 @@ class AnswerService:
         public_boundary = self.remote or self.public_only
         # The original hit can also contain an unselected preview or a reused
         # evidence ID. Only the filtered bundle may cross this boundary.
-        source = bundle if public_boundary else (retrieval_response or bundle)
+        source = (
+            retrieval_response
+            if not public_boundary and retrieval_response is not None and retrieval_response.status != "no_results"
+            else bundle
+        )
         return build_structured_fallback(
             source,
             reason=reason,
@@ -499,6 +504,9 @@ class AnswerService:
             "provider_called": False,
             "fallback": "structured_search_unavailable",
         }
+        selected = getattr(self.search_service, "serving_dataset_id", None)
+        if selected:
+            retrieval_diagnostics["dataset_id"] = selected
         generation_diagnostics = {
             "stage": "retrieval",
             "provider_invoked": False,
