@@ -194,6 +194,7 @@ export function iconSearchButton(
       if (closeCurrent !== dismiss) return;
       closeCurrent = undefined;
       pageSignal?.removeEventListener("abort", dismiss);
+      window.removeEventListener("pagehide", dismiss);
       dialog.removeEventListener("close", dismiss);
       clear();
       disposeCrop?.();
@@ -203,6 +204,7 @@ export function iconSearchButton(
     closeCurrent = dismiss;
     close.onclick = dismiss;
     pageSignal?.addEventListener("abort", dismiss, { once: true });
+    window.addEventListener("pagehide", dismiss, { once: true });
     dialog.addEventListener("close", dismiss, { once: true });
     results.onclick = event => { if ((event.target as Element).closest("a")) dismiss(); };
     trigger.after(dialog);

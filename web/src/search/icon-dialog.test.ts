@@ -152,6 +152,35 @@ describe("upload dialog lifetime", () => {
     } finally { view.remove(); }
   });
 
+  it("keeps the preview across viewport changes and clears it when the document enters the back-forward cache", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    const view = await setup();
+    try {
+      const bitmap = image(512);
+      view.decode.mockResolvedValue(bitmap);
+      const first = view.open();
+      drop(first.dialog);
+      await vi.waitFor(() => expect(first.send.disabled).toBe(false));
+      window.dispatchEvent(new Event("resize"));
+      document.dispatchEvent(new Event("fullscreenchange"));
+      expect(first.canvas.width).toBe(512);
+      expect(bitmap.close).not.toHaveBeenCalled();
+      first.send.click();
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      expect(view.search.mock.calls[0]?.[1]?.aborted).toBe(true);
+      expect(first.dialog.isConnected).toBe(false);
+      expect(bitmap.close).toHaveBeenCalledOnce();
+      expect(first.canvas.width).toBe(0);
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      const second = view.open();
+      expect(second.dialog).not.toBe(first.dialog);
+      expect(second.canvas.hidden).toBe(true);
+      expect(second.send.disabled).toBe(true);
+      second.dialog.dispatchEvent(new Event("close"));
+      expect(bitmap.close).toHaveBeenCalledOnce();
+    } finally { view.remove(); }
+  });
+
   it("releases a failed preview, allows retrying the selection and retries matching without decoding again", async () => {
     const view = await setup();
     try {
