@@ -7,8 +7,8 @@ Performs:
      location tails, moving audit notes into internal source_tags_json.
   3. Injects dataset-scoped, evidence-verified mechanic declarations (entities, aliases,
      searchable chunks, mechanic enrichments, and verified Mod dataset_diff enrichments).
-  4. Rebuilds FTS5, serving-reads, fuzzy index, catalog projection, and reuses existing
-     verified vectors (encoding ONLY the newly added mechanic chunks via ONNX).
+  4. Optionally replaces verified original-game title placeholders using the paired local messages.
+  5. Rebuilds FTS5, serving reads, fuzzy and catalog projections, reusing vectors for unchanged text.
 """
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from elden_rag.application.acquisition_presentation import (
     sanitize_public_text,
 )
 from elden_rag.application.serving_projection import prepare_catalog, prepare_search
+from elden_rag.ingest import original_skill_names, original_title_repair
 from elden_rag.ingest.content_projection import digest
 from elden_rag.ingest.mechanics import (
     MechanicDeclaration,
@@ -64,6 +65,51 @@ def _normalize_text(value: str | None) -> str | None:
         return None
     cleaned = " ".join(value.split()).casefold()
     return cleaned or None
+
+
+def _title_seed(repairs: list[original_title_repair.TitleRepair]) -> dict[str, Any]:
+    return {
+        "rule": original_title_repair.RULE,
+        "rules_sha256": digest([content_builder.file_hash(Path(path)) for path in (
+            __file__, content_builder.__file__, original_skill_names.__file__, original_title_repair.__file__,
+        )]),
+        "inputs_sha256": digest([r.source_digest for r in repairs]),
+        "count": len(repairs),
+    }
+
+
+def _apply_title_repair(db: sqlite3.Connection, build_id: str, repair: original_title_repair.TitleRepair) -> None:
+    """Only called on an unpublished copy. Match the complete legacy evidence before replacing it."""
+    eid, prior, title = repair.entity_id, repair.previous, repair.title
+    old_name = _normalize_text(prior.title)
+    new_name = _normalize_text(title.title)
+    owner = db.execute(
+        "SELECT game_id,entity_type,verification_status,name_zh,name_en,name_en_normalized,source_refs_json "
+        "FROM entities WHERE build_id=? AND entity_id=?", (build_id, eid),
+    ).fetchone()
+    expected = (f"SwordArts:{eid.removeprefix('er:skill:')}", "skill", "verified_by_game_id",
+                repair.name_zh, prior.title, old_name)
+    if not owner or tuple(owner[:-1]) != expected or json.loads(owner[-1]) != repair.original_refs:
+        raise ValueError("skill title source or identity mismatch")
+    aliases = db.execute(
+        "SELECT alias,normalized_alias FROM aliases WHERE build_id=? AND entity_id=? AND alias_type='name_en'",
+        (build_id, eid),
+    ).fetchall()
+    if len(aliases) != 2 or set(map(tuple, aliases)) != {(prior.title, old_name), (title.title, new_name)}:
+        raise ValueError("missing or conflicting approved English skill alias")
+    old = db.execute("SELECT * FROM chunks WHERE chunk_id=?", (prior.chunk_id,)).fetchone()
+    links = db.execute("SELECT * FROM chunk_entities WHERE chunk_id=?", (prior.chunk_id,)).fetchall()
+    if (not old or list(old) != content_builder.chunk_row(prior, build_id)
+            or list(map(tuple, links)) != [(build_id, prior.chunk_id, eid, "explicit_entry_owner", eid, 1.0)]):
+        raise ValueError("skill title evidence has changed or is shared")
+    values = content_builder.chunk_row(title, build_id)
+    db.execute("INSERT INTO chunks VALUES(" + ",".join("?" for _ in values) + ")", values)
+    db.execute("UPDATE chunk_entities SET chunk_id=? WHERE chunk_id=?", (title.chunk_id, prior.chunk_id))
+    db.execute("DELETE FROM chunks WHERE chunk_id=?", (prior.chunk_id,))
+    db.execute("DELETE FROM aliases WHERE build_id=? AND entity_id=? AND alias_type='name_en' AND alias=?",
+               (build_id, eid, prior.title))
+    db.execute("UPDATE entities SET name_en=?,name_en_normalized=?,source_refs_json=? WHERE build_id=? AND entity_id=?",
+               (title.title, new_name, json.dumps(repair.revised_refs, ensure_ascii=False), build_id, eid))
 
 
 def _upgrade_enrichments_table(db: sqlite3.Connection) -> None:
@@ -354,7 +400,10 @@ def project_dataset(
     output_dir: Path,
     runtime_manifest: Path,
     tag: str,
+    reviewed_skill_sources: Path | None = None,
 ) -> dict[str, Any]:
+    if reviewed_skill_sources is not None and output_dir.exists():
+        raise FileExistsError("choose a new candidate directory for reviewed skill titles")
     mech_digest = content_builder.file_hash(mechanics_path)
 
     with (
@@ -378,6 +427,18 @@ def project_dataset(
             "mechanics_sha256": mech_digest,
             "sanitize_acquisitions": True,
         }
+        repairs = []
+        if reviewed_skill_sources is not None:
+            paired = detail.manifest["rag_baseline"]
+            if (paired["database_sha256"] != rag.manifest["database_sha256"] or paired["build_id"] != rag.build_id
+                    or paired["manifest_sha256"] != rag.manifest["manifest_sha256"]
+                    or paired["build_manifest_sha256"] != content_builder.file_hash(
+                        rag.database_path.parent / "build-manifest.json")):
+                raise ValueError("reviewed titles require the same retrieval and detail pair")
+            repairs = original_title_repair.review_original_titles(
+                reviewed_skill_sources, dataset=dataset_id, release=release_version, lookup=detail.get_entity,
+            )
+            seed["reviewed_skill_titles"] = _title_seed(repairs)
         rag_id = "p1-" + digest(seed)[:16]
         detail_id = "p5-" + digest({**seed, "kind": "detail"})[:16]
         manifests: list[dict[str, Any]] = []
@@ -389,7 +450,7 @@ def project_dataset(
             ("detail", detail, detail_id, DetailSQLiteBuildManifest),
         ):
             directory = output_dir / kind / build_id
-            directory.mkdir(parents=True, exist_ok=True)
+            directory.mkdir(parents=True, exist_ok=reviewed_skill_sources is None)
             database = directory / "knowledge.sqlite3"
             if database.exists():
                 database.unlink()
@@ -405,6 +466,8 @@ def project_dataset(
                 for table in content_builder.tables(db):
                     if "build_id" in content_builder.columns(db, table):
                         db.execute(f'UPDATE "{table}" SET build_id=?', (build_id,))
+                for repair in repairs:
+                    _apply_title_repair(db, build_id, repair)
                 sanitize_stats[kind] = _sanitize_acquisitions_table(db)
                 mech_count = _insert_mechanics(
                     db,
@@ -513,11 +576,13 @@ def main() -> None:
     parser.add_argument("--vanilla-mechanics", type=Path, default=ROOT / "data/sources/mechanics/eldenring-1.17.1.jsonl")
     parser.add_argument("--convergence-mechanics", type=Path, default=ROOT / "data/sources/mechanics/convergence-3.0.2.0.jsonl")
     parser.add_argument("--runtime-manifest", type=Path, required=True)
+    parser.add_argument("--reviewed-skill-sources", type=Path,
+                        help="Opt into verified original skill title corrections using a local data/sources directory")
     parser.add_argument("--tag", type=str, default="player-repair-v2")
     args = parser.parse_args()
 
     out = args.output_pair.resolve()
-    out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=args.reviewed_skill_sources is None)
     results = {}
     for ds, mech_path in (
         ("eldenring", args.vanilla_mechanics),
@@ -531,6 +596,7 @@ def main() -> None:
             output_dir=out / ds,
             runtime_manifest=args.runtime_manifest.resolve(),
             tag=args.tag,
+            reviewed_skill_sources=args.reviewed_skill_sources if ds == "eldenring" else None,
         )
         print(json.dumps(results[ds], ensure_ascii=False), flush=True)
     (out / "projection-summary.json").write_text(

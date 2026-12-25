@@ -62,6 +62,8 @@ if ($LASTEXITCODE -ne 0) { throw '比较引用审核未完成' }
 ## 下次生成后的专项复验
 
 1. 原版技能只在同一授权消息包、记录和参数引用下恢复被纯占位层遮挡的有效名称。有效新名称优先，显式空文本表示删除。冲突、真实改名、无授权或无基础行均不得从旧层补写。重回巅峰需同时通过标准模式、同版消息及字段级继承审核。地点目录后缀保留在审计差异里，不能由名称相同推导出完整沿用。
+
+   直接从 P0 重建与复制历史候选库是两条路径。使用 `scripts/build_player_repair_v2_candidates.py` 复制历史候选时，显式追加 `--reviewed-skill-sources data/sources`，并指定全新的 `--output-pair` 目录。工具会核验原版检索和详情库中的同源别名、原始证据、参数与中英文消息。仅名称证据使用 `other` 类型，不补写简介和效果。复验两份构建清单中的 `options.player_repair_v2.reviewed_skill_titles`、英文别名、全文索引及目录。省略开关可复现旧构建行为。重回巅峰应绑定对应的原版基线重新生成。
 2. 按[图鉴维护手册](CATALOG.md)在新目录生成图包后检查 `image-audit-report.json` 中原版 `skill_derivation.base_parameter_review`。原版参数目录默认查找同一来源根下的 `detail-structured/source_manifest.json`，也可传 `--base-parameter-manifest`。找不到默认清单时跳过直接补图，清单与版本或参数摘要不符时停止。只允许唯一直接战灰且已有审核通过、编号一致的缩略图和大图，保留既有图片和冲突未决状态。
 3. 本轮只读复核发现 40 处地点目录注记、原版与重回巅峰各 1 处同源英文占位，以及原版 13 个可复用已审战灰图的技能。以上属于后续生成时的复核目标。现有包的缺口与图标覆盖量仍以上表为准。再次跑两份报告，检查新旧差异对应的证据和实际词条，避免直接按总量推定修复成功。
 
@@ -71,5 +73,6 @@ if ($LASTEXITCODE -ne 0) { throw '比较引用审核未完成' }
 & $python -m pytest -q tests/rag/application/test_acquisition_clues.py `
     tests/rag/evaluation/test_catalog_gaps.py tests/rag/evaluation/test_comparison_inventory.py `
     tests/rag/ingest/test_tht_place_names.py tests/rag/ingest/test_original_skill_names.py `
-    tests/rag/ingest/test_original_native_text.py tests/rag/ingest/test_prepare_catalog_images.py
+    tests/rag/ingest/test_original_native_text.py tests/rag/ingest/test_prepare_catalog_images.py `
+    tests/rag/ingest/test_original_title_repair.py
 ~~~
