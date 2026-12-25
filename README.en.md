@@ -23,7 +23,19 @@ A weapon can keep its name while its stats, skill or location change. Pick the v
 | The Convergence | [Search](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/convergence/entries/?lang=en) | 5,772 | 5,772 |
 | The Hollow Throne, standard mode | [Search](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/?lang=en) | 4,332 | 4,301 |
 
-**The v0.7 milestone is in local testing.** Check the [live dataset registry](https://rag.still-fantasy.com/v1/datasets) for what the server actually runs. The [mod release guide](docs/guides/MOD-VERSIONS.md) tracks upstream versions separately. ELDEN RING Reforged has passed synthetic import and withdrawal tests. Its real dataset is still pending.
+**The v0.7 milestone is in local testing.** Check the [live dataset registry](https://rag.still-fantasy.com/v1/datasets) for what the server actually runs. The [mod release guide](docs/guides/MOD-VERSIONS.md) tracks upstream versions separately.
+
+### Three searchable mod guides in the local candidate
+
+Choose a dataset under **Gameplay guides**, search for a name, alias or description in English or Chinese, then open an entry for its sources and edition.
+
+| Guide | Bilingual entries | Try searching for |
+|---|---:|---|
+| ELDEN RING Reforged | 71 | Perfect Deflect |
+| GRACEBORNE | 51 | Man Catcher |
+| Clever’s Moveset Modpack | 62 | Silverfang |
+
+The 184 [independently written entries](docs/guides/MOD-GUIDES.md) are searchable separately from the three game datasets. Coverage depends on the cited editions. Full mod data, equipment stats, icons and base-game comparisons still need separate verification.
 
 ## What can I look up?
 

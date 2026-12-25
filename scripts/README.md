@@ -6,8 +6,8 @@
 
 | 脚本 | 用途 |
 |---|---|
-| `check_serving_tree.py` | 独立子进程核验 8 份 `serving-reads.sqlite3`、7 类运行产物绑定与整体目录搬迁（`--verify-relocation`） |
-| `smoke_catalog_release.py` | 只读端到端三库冒烟（目录数、`content_scope` 能力与 422 严格模式、详情与 WebP 图片 200） |
+| `check_serving_tree.py` | 独立子进程核验三库 8 份或含三份指南的 14 份 `serving-reads.sqlite3`、7 类运行产物绑定与整体目录搬迁（`--verify-relocation`） |
+| `smoke_catalog_release.py` | 只读端到端冒烟，挂载独立指南时逐份传入 `--guide-pin`（目录数、`content_scope` 能力与 422 严格模式、详情与 WebP 图片 200） |
 | `benchmark_serving_pair.py` | 双进程交替 HTTP A/B 性能与业务 JSON 逐字段等价校验 |
 | `audit_player_catalog_repair.py` | 玩家侧目录严格审计（schema v2，`--strict`、`--max-skipped`、空内容与错绑定校验） |
 | `check_tht_release.py` / `verify_tht_integration.py` / `verify_tht_special_checks.py` | 重回巅峰（THT）三库发布门槛、集成与专项校验（由 `config/rag/catalog-release.json` 驱动） |
@@ -19,6 +19,7 @@
 | 脚本 | 用途 |
 |---|---|
 | `check_mod_versions.py` / `mod_versions/` | [对比登记版本与上游记录](../docs/guides/MOD-VERSIONS.md)，默认离线。可按需读取法魂正式版本、汉化与重回巅峰教程 |
+| `prepare_mod_guide.py` | 检查[双语玩法指南](../docs/guides/MOD-GUIDES.md)，生成独立索引、核验文件和可撤回的候选注册表 |
 | `prepare_reforged.py` | 核对法环重铸移交包、构建隔离候选、预演加入或撤回。不会激活候选 |
 | `build_p0_knowledge.py` / `build_phase1_dataset.py` / `build_convergence_dataset.py` | 原版与法魂知识库构建入口 |
 | `import_tht_standard.py` / `build_tht_overlay.py` / `review_tht_diff.py` | 重回巅峰标准库导入、叠加层构建与差异复核 |

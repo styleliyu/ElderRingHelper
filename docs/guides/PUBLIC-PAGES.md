@@ -9,12 +9,14 @@
 3. 引用数值时写清 PvE 或 PvP、质变和强化等级。引用地点时保留前置、路线与待确认提示。相似的菜单图标只能用于寻找候选。
 4. 优先复制正文页的规范链接。只提供检索词或带片段的交互地址，可能无法复现当时选择的资料与配置。未列出版本时写明版本未知。
 
+如果页面标明[玩法指南](MOD-GUIDES.md)，一并记录指南版次与该条引用的资料修订日期。指南详情只展示当前语言的摘要，来源链接可供读者回查。结构化数据使用 [Schema.org 的 citation](https://schema.org/citation) 和 `CreativeWork` 标明出处。引文的存在不代表作者认证本站，也不代表内容覆盖最新主包。
+
 ## 可读页面和公共接口
 
 | 入口 | 用途 |
 |---|---|
 | `/entries/`、`/entries/?lang=en` | 原版中英文目录，无需运行 JavaScript |
-| `/datasets/{id}/entries/` | 当前挂载的 Mod 目录，可加 `?lang=en`。库标识见 `/v1/datasets` |
+| `/datasets/{id}/entries/` | 当前挂载的 Mod 或独立指南目录，可加 `?lang=en`。库标识见 `/v1/datasets` |
 | `/entries/{id}`、`/datasets/{id}/entries/{entry_id}` | 词条正文。沿目录链接进入，实体标识按 URL 路径编码 |
 | `/ui/` | 交互查找、收藏、对比和分享。不同查询状态共用首页规范链接 |
 | `/v1/datasets` | 当前注册的资料库及实际可用能力。上游发布记录另见 [Mod 版本核对](MOD-VERSIONS.md) |

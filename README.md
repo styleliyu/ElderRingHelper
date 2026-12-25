@@ -23,7 +23,19 @@
 | 法魂 The Convergence | [搜索](https://rag.still-fantasy.com/ui/?dataset=convergence) · [目录](https://rag.still-fantasy.com/datasets/convergence/entries/) | 5,772 | 5,772 |
 | 重回巅峰 The Hollow Throne 标准模式 | [搜索](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne) · [目录](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/) | 4,332 | 4,301 |
 
-**v0.7 正在本地验收。** 线上可用版本请看[当前资料库](https://rag.still-fantasy.com/v1/datasets)。作者已发布的新版与本站收录版本分开记录，见 [Mod 版本核对](docs/guides/MOD-VERSIONS.md)。法环重铸（ELDEN RING Reforged）已用合成数据验证接入和撤回流程，真实库尚未开放。
+**v0.7 正在本地验收。** 线上可用版本请看[当前资料库](https://rag.still-fantasy.com/v1/datasets)。作者已发布的新版与本站收录版本分开记录，见 [Mod 版本核对](docs/guides/MOD-VERSIONS.md)。
+
+### 三份可检索的 Mod 指南（本地候选）
+
+在资料库下拉框的“玩法指南”组选库，搜索中英文名称、别名或描述。打开词条可查看出处和资料版次。
+
+| 指南 | 中英双语词条 | 试搜 |
+|---|---:|---|
+| 法环重铸 · ELDEN RING Reforged | 71 | 完美格挡、主命运与副命运 |
+| GRACEBORNE | 51 | 捕人斧、枪反 |
+| Clever’s Moveset Modpack | 62 | 银牙、Silverfang |
+
+这 184 条[独立整理的指南](docs/guides/MOD-GUIDES.md)与前三库分开检索。只收录有出处的内容，覆盖范围随资料版次变化。完整 Mod 的装备参数、图标和原版差异仍待单独核验。
 
 ## 从一个问题开始
 
