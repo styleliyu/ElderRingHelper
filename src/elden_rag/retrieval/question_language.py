@@ -17,8 +17,9 @@ _REFERENCE = re.compile(
 )
 _UNBOUND = re.compile(
     r"^(?:那|这)(?:个|把|件|条|种|款)?(?:武器|装备|东西|道具|护符|人|技能|战技|法术)?(?:呢|在哪|是什么|怎么拿|怎么用)?[?？。! ]*$"
-    r"|(?:它|他|她|这个|那个)(?:有|是|在|要|能|怎么|多少|什么|还|给)|(?:他|她|它)(?:先|还|到底|要|会)|^(?:这个|那个|这件|那件|那把)(?:的)?"
-    r"|\b(?:it|that|this|they|them|he|she|his|her|its|those|these)\b"
+    r"|^(?:它|他|她|这个|那个|这件|那件|那把)(?:的)?(?:有|是|在|要|能|怎么|多少|什么|还|给|先|到底|会)"
+    r"|^(?:where|what|who|how (?:much|heavy|long)) (?:is|are|was|were) (?:it|he|she|that|this|they)\b"
+    r"|^(?:can|should|do) i (?:use|wear|equip|buy|sell|upgrade) (?:it|that|this|them)\b"
 )
 _INCOMPLETE = re.compile(
     r"(?:不超过|低于|高于|小于|大于|至少|最多|超过|不到|>=|<=|[<>]|\b(?:under|over|at least|at most|less than|more than))"

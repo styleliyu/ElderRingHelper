@@ -55,6 +55,7 @@ def test_question_goals_preserve_the_direction_of_the_request(planner, query, go
     ("苍岩大剑在哪里， 要多少灵巧？", [[0], [0]]),
     ("Where is Azure Claymore and how heavy is it?", [[0], [0]]),
     ("苍岩大剑在哪里；  灰牙短刀的战技是什么？", [[0], [1]]),
+    ("苍岩大剑在哪里，还有 灰牙短刀的战技是什么？", [[0], [1]]),
 ])
 def test_independent_questions_reuse_only_an_unambiguous_subject(planner, query, subjects):
     plan = planner.plan(query)

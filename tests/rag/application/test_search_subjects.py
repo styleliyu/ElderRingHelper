@@ -91,3 +91,12 @@ def test_reversing_question_focus_preserves_manual_scope():
     plan = _route("寒铁大剑怎么拿", entity_types=("weapon",), ignored_conditions=("question",))
     assert not plan.diagnostics.get("focused_question")
     assert plan.request.entity_types == ("weapon",)
+
+
+@pytest.mark.parametrize("text", [
+    "Which axe gains fire damage when its blade turns red?",
+    "What's that skill where you leap, turn and hit the ground?",
+    "戴着它能让我跳得更高，那件护符叫什么？",
+])
+def test_pronouns_with_descriptive_evidence_can_still_identify_an_item(text):
+    assert not _route(text).diagnostics.get("question_stopped")

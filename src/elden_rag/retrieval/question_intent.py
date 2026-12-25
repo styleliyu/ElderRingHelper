@@ -11,7 +11,8 @@ from elden_rag.retrieval.question_language import question_cues
 
 
 _BREAK = re.compile(
-    r"[，,?？;；。!！]+|还有|还想知道|再说说|顺便|以及(?=哪|怎|它|能|需|是)|"
+    r"[，,?？;；。!！]+\s*(?:还有|还想知道|再说说|顺便|以及|(?:and|also|plus)\s+)?|"
+    r"还有|还想知道|再说说|顺便|以及(?=哪|怎|它|能|需|是)|"
     r"\b(?:and|also|plus)\s+(?=what|which|where|who|why|how|when|do(?:es)?|is|are|can|will|compare)\b"
 )
 _NAME_REQUEST = re.compile(r"^(?:(?:查[一]?下|帮我|搜(?:索)?|找|看看|请问|这个|名称|名字|词条|给我|的|[.?! ]|"
@@ -42,10 +43,14 @@ class QuestionIntent:
         return dict(goals=list(self.goals), parts=[part.as_dict() for part in self.parts])
 
 
+# Preserve name boundaries when a conjunction consumes trailing whitespace.
+_SUBJECT = "\ufffc"
+
+
 def _mask(query: str, mentions: Sequence[MentionMatch]) -> str:
     chars = list(query)
     for m in mentions:
-        chars[m.start:m.end] = " " * (m.end - m.start)
+        chars[m.start:m.end] = _SUBJECT * (m.end - m.start)
     return "".join(chars)
 
 
@@ -72,8 +77,10 @@ def _goal(text: str, count: int, constrained: bool) -> tuple[tuple[str, ...], st
         return ("unsupported",), "game_action"
     if "incomplete" in cues:
         return ("clarify",), "missing_value"
-    if not count and ("reference" in cues or "pronoun" in cues and "where" in cues and "domain" not in cues):
+    if not count and "reference" in cues:
         return ("clarify",), "missing_context"
+    if not count and "pronoun" in cues and len(text) <= 32 and not cues & {"clue", "domain", "feature"}:
+        return ("clarify",), "missing_subject"
     if count and (not text or _NAME_REQUEST.fullmatch(text)):
         return ("lookup",), "name"
     if "inverse" in cues:
@@ -95,8 +102,6 @@ def _goal(text: str, count: int, constrained: bool) -> tuple[tuple[str, ...], st
         if "attribute" in cues or _QUERY.search(text):
             return ("detail",), "named_question"
         return ("lookup",), "named_phrase"
-    if "pronoun" in cues and _QUERY.search(text) and "attribute" not in cues:
-        return ("clarify",), "missing_subject"
     if "attribute" in cues and re.search(r"几[点格秒]|要多少|花几", text):
         return ("detail",), "property_question"
     if cues & {"domain", "feature"}:
@@ -124,7 +129,7 @@ def analyze_question(
     previous: tuple[int, ...] = ()
     for start, end in spans:
         indices = tuple(i for i, m in enumerate(mentions) if start <= m.start and m.end <= end)
-        fragment = " ".join(masked[start:end].split())
+        fragment = " ".join(masked[start:end].replace(_SUBJECT, " ").split())
         subjects = indices or (previous if len(previous) == 1 else ())
         goals, reason = _goal(fragment, len(subjects), constrained and len(spans) == 1)
         if indices:
