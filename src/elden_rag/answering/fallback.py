@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from elden_rag.application.search_service import SearchResponse
+from elden_rag.domain.search import SearchResponse
 from elden_rag.domain.answer import EvidenceBundle
 
 from .bundle import build_evidence_bundle

@@ -16,15 +16,24 @@ def test_answer_guard_dependencies_are_included_in_the_code_binding() -> None:
         "src/elden_rag/answering/provenance.py",
         "src/elden_rag/application/acquisition_presentation.py",
         "src/elden_rag/application/acquisition_search.py",
+        "src/elden_rag/domain/acquisition.py",
+        "src/elden_rag/domain/search.py",
         "src/elden_rag/domain/equipment.py",
+        "src/elden_rag/retrieval/route_query.py",
         "src/elden_rag/domain/search_scope.py",
         "src/elden_rag/retrieval/acquisition_language.py",
         "src/elden_rag/retrieval/base.py",
     } <= set(final_audit.P3_CODE_PATHS)
 
 
-def test_a_change_to_acquisition_cleaning_invalidates_the_answer_binding(tmp_path, monkeypatch) -> None:
-    source = tmp_path / "src/elden_rag/application/acquisition_presentation.py"
+@pytest.mark.parametrize("relative", [
+    "application/acquisition_presentation.py",
+    "domain/acquisition.py",
+    "domain/search.py",
+    "retrieval/route_query.py",
+])
+def test_a_change_to_shared_contracts_invalidates_the_answer_binding(tmp_path, monkeypatch, relative) -> None:
+    source = tmp_path / "src/elden_rag" / relative
     fingerprint = "a" * 64
     monkeypatch.setattr(final_audit, "_sha256", lambda path: fingerprint if path == source else "0" * 64)
     report = {"bindings": {"code": final_audit._code_binding(tmp_path)}}

@@ -5,7 +5,7 @@ from collections.abc import Iterable, Mapping
 from itertools import chain
 from typing import Any
 
-from elden_rag.application.search_service import SearchResponse
+from elden_rag.domain.search import SearchResponse
 from elden_rag.domain.answer import Evidence, EvidenceBundle, EvidenceSourceRef
 
 from .evidence_scope import chunk_evidence_type

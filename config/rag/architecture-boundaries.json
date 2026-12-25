@@ -19,7 +19,7 @@
     "storage": ["domain", "config"],
     "retrieval": ["domain", "config"],
     "application": ["domain", "config", "storage", "retrieval"],
-    "answering": ["domain", "config", "storage", "retrieval", "application"],
+    "answering": ["domain", "config", "storage", "retrieval"],
     "evaluation": ["domain", "config", "ingest", "storage", "retrieval", "application", "answering"],
     "interfaces": ["domain", "config", "storage", "retrieval", "application", "answering", "evaluation"]
   },

@@ -1,8 +1,8 @@
 """Check explicit search requirements against evidence that survived selection."""
 from __future__ import annotations
 
-from elden_rag.application.acquisition_search import RouteQuery
-from elden_rag.application.search_service import SearchResponse
+from elden_rag.retrieval.route_query import RouteQuery
+from elden_rag.domain.search import SearchResponse
 from elden_rag.domain.answer import Evidence, EvidenceBundle
 from elden_rag.domain.equipment import NumericPredicate, matches_selection
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters, numeric_bounds_allow

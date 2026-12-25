@@ -8,7 +8,7 @@ import math
 import time
 from typing import Any, Protocol
 
-from elden_rag.application.search_service import SearchResponse
+from elden_rag.domain.search import SearchResponse
 from elden_rag.domain.answer import (
     AnswerRequest,
     AnswerResponse,

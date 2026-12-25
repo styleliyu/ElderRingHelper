@@ -16,7 +16,7 @@ import time
 import unicodedata
 from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict
 
 from elden_rag import __version__
 from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
@@ -45,7 +45,15 @@ from elden_rag.application.search_projection import (
 from elden_rag.application.search_timing import SearchTiming as _SearchTiming
 from elden_rag.application.search_results import SearchResults, player_sort_key, annotate_same_names
 from elden_rag.config import Profile, load_config, resolve_data_access
-from elden_rag.domain.entry_images import EntryImage
+from elden_rag.domain.search import (
+    API_SCHEMA_VERSION,
+    EntityResponse,
+    EvidenceView,
+    ResultGroup,
+    ResultPreview,
+    ResultView,
+    SearchResponse,
+)
 from elden_rag.retrieval import (
     BM25Retriever,
     ExactRetriever,
@@ -82,9 +90,6 @@ from elden_rag.storage import (
 from elden_rag.storage.vector_store import OverlayNumpyVectorStore, open_vector_store
 
 
-API_SCHEMA_VERSION = "p1-search-v1"
-
-
 _QUEST_SEARCH_CANDIDATE_CAP = 200
 _QUEST_EVIDENCE_LABELS = {
     "guide": "攻略提示",
@@ -109,107 +114,9 @@ class IndexNotReady(RuntimeError):
     """Raised when no validated immutable build can serve a request."""
 
 
-class _Model(BaseModel):
+class HealthResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-
-class EvidenceView(_Model):
-    evidence_id: str
-    chunk_id: str | None = None
-    entity_id: str | None = None
-    evidence_type: str
-    evidence_kind: str | None = None
-    text: str | None = None
-    structured_fact: dict[str, Any] | None = None
-    source_refs: list[dict[str, Any]] = Field(default_factory=list)
-    game_version: str | None = None
-    strength: str | None = None
-    publicly_releasable: bool | None = None
-
-
-class ResultPreview(_Model):
-    text: str
-    evidence_ids: list[str]
-    kind: Literal["description", "effect", "context"]
-
-
-class ResultView(_Model):
-    group_id: str
-    entity_id: str
-    entity_type: str
-    display_name: str
-    name_en: str | None = None
-    score: float
-    channels: list[str]
-    matched_fields: list[str]
-    reasons: list[str]
-    variants: list[dict[str, Any]]
-    evidence: list[EvidenceView]
-    canonical_key: str | None = None
-    hit_channels: list[str] = Field(default_factory=list)
-    source_refs: list[dict[str, Any]] = Field(default_factory=list)
-    preview: ResultPreview | None = None
-    image: EntryImage | None = None
-    equipment_hint: dict[str, int | float | dict[str, float] | None] | None = None
-    article_entity_id: str | None = None
-    article_name: str | None = None
-    matching_configurations: list[dict[str, Any]] = Field(default_factory=list)
-    same_name_hint: str | None = None
-    disambiguation_hint: str | None = None
-    disambiguation_hint_en: str | None = None
-    mod_diff: str | None = None
-
-
-class ResultGroup(_Model):
-    name: str
-    total: int
-    results: list[ResultView]
-
-
-class SearchResponse(_Model):
-    schema_version: str = API_SCHEMA_VERSION
-    build_id: str
-    status: Literal["ok", "no_results", "ambiguous"]
-    request: dict[str, Any]
-    query_plan: dict[str, Any]
-    total: int
-    group_totals: dict[str, int]
-    groups: list[ResultGroup]
-    weak_total: int
-    weak_results: list[ResultView]
-    next_cursor: str | None = None
-    retrieval_profile: str | None = None
-    backend: str | None = None
-    channel_latency_ms: dict[str, float] = Field(default_factory=dict)
-    degraded_reason: str | None = None
-    ordered_result_ids: list[str] | None = None
-    query_conditions: dict[str, Any] = Field(default_factory=dict)
-    result_scope: str = "搜索结果"
-    facets: dict[str, list[dict[str, Any]]] | None = None
-    facet_scope: Literal["strong_matches", "unavailable"] | None = None
-    requested_scope: Literal["all", "base", "dlc"] | None = None
-    effective_scope: Literal["all", "base", "dlc"] | None = None
-    scope_adjusted: bool = False
-    scope_adjusted_reason: str | None = None
-    scope_capability: dict[str, Any] | None = None
-    _strong_entity_ids: frozenset[str] = PrivateAttr(default_factory=frozenset)
-
-
-class EntityResponse(_Model):
-    schema_version: str = API_SCHEMA_VERSION
-    build_id: str
-    status: Literal["found", "unknown_entity"]
-    entity: dict[str, Any] | None
-    aliases: list[dict[str, Any]] = Field(default_factory=list)
-    facts: list[dict[str, Any]] = Field(default_factory=list)
-    stats: list[dict[str, Any]] = Field(default_factory=list)
-    acquisitions: list[dict[str, Any]] = Field(default_factory=list)
-    evidence: list[EvidenceView] = Field(default_factory=list)
-    relations: list[dict[str, Any]] = Field(default_factory=list)
-    related_entities: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class HealthResponse(_Model):
     schema_version: str = API_SCHEMA_VERSION
     build_id: str | None
     status: Literal["ready", "not_ready"]
@@ -222,7 +129,9 @@ class HealthResponse(_Model):
     answering_provider: str | None = None
 
 
-class VersionResponse(_Model):
+class VersionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     schema_version: str = API_SCHEMA_VERSION
     build_id: str | None
     application_version: str = __version__
