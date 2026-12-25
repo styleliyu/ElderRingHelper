@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -526,7 +527,9 @@ def _canonical_map(entities: Sequence[EntityRecord]) -> tuple[dict[str, EntityRe
 
 
 def load_entities_from_sqlite(database_path: Path) -> list[EntityRecord]:
-    with sqlite3.connect(database_path) as connection:
+    uri = Path(database_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as connection:
+        connection.execute("PRAGMA query_only=ON")
         rows = connection.execute(
             "SELECT entity_id, entity_type, name_zh, name_en, description, identity_id, identity_primary, game_id "
             "FROM entities ORDER BY entity_id"

@@ -7,6 +7,7 @@ has verified its meaning or that the UI displays it. No raw game text is read.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -90,7 +91,7 @@ def freeze_coverage(*, project: Path, data_root: Path, detail_root: Path, destin
         if row["entity_id"] in entities:
             raise ValueError("duplicate catalog entity")
         entities[row["entity_id"]] = row
-    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
         for row in db.execute("SELECT * FROM entities"):

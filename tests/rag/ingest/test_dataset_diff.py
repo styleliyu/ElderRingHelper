@@ -1,20 +1,64 @@
 """Unit tests for offline Vanilla <-> Convergence cross-dataset diff."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from pathlib import Path
 import runpy
+import sqlite3
+
+import pytest
 
 from elden_rag.application import SearchService
 from elden_rag.application.catalog import CatalogQuery, CatalogService
 from elden_rag.application.entry_detail_service import EntryDetailService
-from elden_rag.ingest.dataset_diff import EntityRecord, compare_datasets
+from elden_rag.ingest.dataset_diff import EntityRecord, compare_datasets, load_entities_from_sqlite
 from elden_rag.ingest.entry_enrichment import load_enrichments
 from elden_rag.storage import DetailReadOnlyRepository
 
 
 HELPERS = runpy.run_path(str(Path(__file__).with_name("test_convergence.py")))
 param_file, text_file, source_tree = (HELPERS[name] for name in ("param_file", "text_file", "source_tree"))
+
+
+def test_missing_diff_source_does_not_create_a_database(tmp_path: Path):
+    path = tmp_path / "missing.sqlite3"
+    with pytest.raises(sqlite3.OperationalError):
+        load_entities_from_sqlite(path)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_diff_reader_requires_read_only_access_and_releases_the_file(tmp_path, monkeypatch, valid):
+    path = tmp_path / "数据 #%1.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        if valid:
+            db.execute(
+                "CREATE TABLE entities (entity_id, entity_type, name_zh, name_en, description, "
+                "identity_id, identity_primary, game_id)"
+            )
+            db.execute("INSERT INTO entities VALUES ('er:weapon:1','weapon','剑',NULL,NULL,NULL,1,'1')")
+    original = path.read_bytes()
+    connect = sqlite3.connect
+    handles = []
+
+    def tracked(*args, **kwargs):
+        assert kwargs.get("uri") and "mode=ro" in str(args[0])
+        opened = connect(*args, **kwargs)
+        handles.append(opened)
+        return opened
+
+    monkeypatch.setattr(sqlite3, "connect", tracked)
+    if valid:
+        rows = load_entities_from_sqlite(path)
+        assert len(rows) == 1 and rows[0].entity_id == "er:weapon:1" and rows[0].identity_primary
+    else:
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            load_entities_from_sqlite(path)
+    assert len(handles) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        handles[0].execute("SELECT 1")
+    assert path.replace(tmp_path / "moved.sqlite3").read_bytes() == original
 
 
 def test_compare_datasets_classifies_unchanged_modified_added_partial_and_missing_vs_zero():

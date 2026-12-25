@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import sqlite3
 
@@ -21,7 +22,7 @@ def test_freeze_keeps_zero_missing_isolated_characters_and_fixed_denominator(tmp
     root = tmp_path / "detail"
     root.mkdir()
     database = root / "db.sqlite3"
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.executescript("""
             CREATE TABLE entities (entity_id TEXT);
             CREATE TABLE detail_records (detail_record_id TEXT, entity_id TEXT,
@@ -36,8 +37,21 @@ def test_freeze_keeps_zero_missing_isolated_characters_and_fixed_denominator(tmp
     pointer = dict(active_build_id="b1", database_path="db.sqlite3", database_sha256=sha256(database))
     (root / "current-manifest.json").write_text(json.dumps(pointer))
     kwargs = dict(project=tmp_path, data_root=data, detail_root=root)
+    handles = []
+    connect = sqlite3.connect
+
+    def tracked(*args, **options):
+        handle = connect(*args, **options)
+        handles.append(handle)
+        return handle
+
+    monkeypatch.setattr(sqlite3, "connect", tracked)
     first = freeze_coverage(**kwargs, destination=tmp_path / "freeze1")
     second = freeze_coverage(**kwargs, destination=tmp_path / "freeze2")
+    assert len(handles) == 2
+    for handle in handles:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            handle.execute("SELECT 1")
     assert first == second
     assert first["characters"] == first["characters_without_edges"] == 1
     assert first["relation_directory_candidates"] == 2
@@ -53,3 +67,11 @@ def test_freeze_keeps_zero_missing_isolated_characters_and_fixed_denominator(tmp
     database.write_bytes(b"changed")
     with pytest.raises(ValueError, match="match pointer"):
         freeze_coverage(**kwargs, destination=tmp_path / "freeze3")
+    pointer["database_sha256"] = sha256(database)
+    (root / "current-manifest.json").write_text(json.dumps(pointer))
+    with pytest.raises(sqlite3.DatabaseError):
+        freeze_coverage(**kwargs, destination=tmp_path / "freeze3")
+    assert len(handles) == 3
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        handles[-1].execute("SELECT 1")
+    database.replace(tmp_path / "damaged.sqlite3")

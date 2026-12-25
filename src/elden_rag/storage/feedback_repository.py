@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 import hashlib
 import hmac
 import json
@@ -25,6 +25,39 @@ class FeedbackError(Exception):
         self.code = code
 
 
+def _close_reserved_file(fd: int) -> os.stat_result:
+    try:
+        return os.fstat(fd)
+    finally:
+        os.close(fd)
+
+
+def _discard_created_file(path: Path, created: os.stat_result) -> None:
+    with suppress(FileNotFoundError):
+        if created.st_ino and os.path.samestat(created, path.lstat()):
+            path.unlink()
+
+
+@contextmanager
+def _copy_target(path: Path, fd: int) -> Iterator[sqlite3.Connection]:
+    """Use only the exclusively created file and roll back an interrupted copy."""
+    created = _close_reserved_file(fd)
+
+    def verify_identity() -> None:
+        if not os.path.samestat(created, path.lstat()):
+            raise OSError("feedback copy destination was replaced")
+
+    try:
+        verify_identity()
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+            verify_identity()
+            yield db
+        verify_identity()
+    except BaseException:
+        _discard_created_file(path, created)
+        raise
+
+
 def create_private_file(path: Path) -> int:
     """Create exclusively and restrict the file before writing private content."""
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -39,7 +72,7 @@ def create_private_file(path: Path) -> int:
             if result.returncode:
                 raise OSError("cannot restrict private output permissions")
         except (OSError, subprocess.SubprocessError):
-            os.close(fd)
+            _discard_created_file(path, _close_reserved_file(fd))
             raise OSError("cannot restrict private output permissions") from None
     return fd
 
@@ -244,23 +277,24 @@ class FeedbackRepository:
             raise ValueError("backup must use a separate private directory")
         with self._connect() as db:
             fd = create_private_file(destination)
-            os.close(fd)
-            with sqlite3.connect(destination) as backup:
+            with _copy_target(destination, fd) as backup:
                 db.backup(backup)
                 if backup.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise ValueError("backup verification failed")
 
     def restore(self, source: Path) -> None:
-        if self.path.exists():
-            raise ValueError("restore requires an empty destination inbox")
-        with sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True) as db:
-            if (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
-                    or db.execute("PRAGMA user_version").fetchone()[0] != 1):
-                raise ValueError("invalid feedback backup")
-            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if os.name == "nt":
-                self._check_windows_permissions(created=True)
-            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            os.close(fd)
-            with sqlite3.connect(self.path) as target:
-                db.backup(target)
+        with self._lock:
+            if self.path.exists():
+                raise ValueError("restore requires an empty destination inbox")
+            source_uri = source.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(source_uri, uri=True)) as db:
+                db.execute("PRAGMA query_only=ON")
+                if (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
+                        or db.execute("PRAGMA user_version").fetchone()[0] != 1):
+                    raise ValueError("invalid feedback backup")
+                self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if os.name == "nt":
+                    self._check_windows_permissions(created=True)
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with _copy_target(self.path, fd) as target:
+                    db.backup(target)

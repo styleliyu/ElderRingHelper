@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -76,7 +77,9 @@ def test_disk_failure_rolls_back_receipt_and_quota(tmp_path, monkeypatch):
 
     class FullConnection(sqlite3.Connection):
         def commit(self):
-            raise sqlite3.OperationalError("database or disk is full")
+            if self.total_changes:
+                raise sqlite3.OperationalError("database or disk is full")
+            super().commit()
 
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: real_connect(*a, **kw, factory=FullConnection))
     with pytest.raises(FeedbackError) as caught:
@@ -84,8 +87,9 @@ def test_disk_failure_rolls_back_receipt_and_quota(tmp_path, monkeypatch):
     assert caught.value.status == 503
     monkeypatch.setattr(sqlite3, "connect", real_connect)
     assert len(inbox.rows()) == 1
-    with real_connect(inbox.path) as db:
+    with closing(real_connect(inbox.path)) as db:
         assert db.execute("SELECT count FROM daily").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM quota").fetchone()[0] == 1
     assert inbox.submit(payload(), "b" * 24, "client", "local-full", now=1002)[1]
 
 
@@ -98,7 +102,7 @@ def test_unwritable_storage_returns_503_without_replacing_records(tmp_path, monk
     assert caught.value.status == 503
 
 
-def test_offline_review_prune_backup_restore(tmp_path):
+def test_offline_review_prune_backup_restore(tmp_path, monkeypatch):
     inbox = FeedbackRepository(tmp_path / "inbox")
     old, _ = inbox.submit(payload(), "a" * 24, "client", "local-full", now=1000)
     now = 1000 + 91 * 86400
@@ -106,16 +110,103 @@ def test_offline_review_prune_backup_restore(tmp_path):
     inbox.review(old["receipt_id"], "accepted")
     assert inbox.rows()[0]["status"] == "accepted"
     assert inbox.rows()[0]["payload"] == inbox.rows()[1]["payload"]
-    backup = tmp_path / "backup.sqlite3"
+    handles = []
+    connect = sqlite3.connect
+
+    def tracked(*args, **options):
+        db = connect(*args, **options)
+        handles.append(db)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", tracked)
+    backup = tmp_path / "backup #1.sqlite3"
     inbox.backup(backup)
+    backup = backup.replace(tmp_path / "backup #2.sqlite3")
     restored = FeedbackRepository(tmp_path / "restored")
     restored.restore(backup)
+    assert len(handles) == 4
+    for handle in handles:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            handle.execute("SELECT 1")
+    backup = backup.replace(tmp_path / "verified.sqlite3")
     assert restored.rows() == inbox.rows()
     with pytest.raises(ValueError):
         restored.restore(backup)
     assert inbox.prune(now=now) == 1
     assert inbox.rows()[0]["receipt_id"] == current["receipt_id"]
     assert len(restored.rows()) == 2
+
+
+def test_invalid_feedback_backup_is_closed_without_publishing_an_inbox(tmp_path, monkeypatch):
+    backup = tmp_path / "invalid.sqlite3"
+    backup.write_bytes(b"not a database")
+    handle = sqlite3.connect(backup.resolve().as_uri() + "?mode=ro", uri=True)
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: handle)
+    restored = FeedbackRepository(tmp_path / "inbox")
+    with pytest.raises(sqlite3.DatabaseError):
+        restored.restore(backup)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        handle.execute("SELECT 1")
+    assert not restored.path.exists()
+    backup.replace(tmp_path / "rejected.sqlite3")
+
+
+@pytest.mark.parametrize("operation", ["backup", "restore"])
+@pytest.mark.parametrize("swapped", [False, True])
+def test_failed_copy_rolls_back_only_its_own_file(tmp_path, monkeypatch, operation, swapped):
+    inbox = FeedbackRepository(tmp_path / "inbox")
+    inbox.submit(payload(), "a" * 24, "client", "local-full")
+    snapshot = tmp_path / "snapshot.sqlite3"
+    restored = FeedbackRepository(tmp_path / "restored")
+    if operation == "restore":
+        inbox.backup(snapshot)
+        target = restored.path
+        copy = restored.restore
+        copy_error = OSError if swapped else sqlite3.OperationalError
+        exists_error = ValueError
+    else:
+        target = snapshot
+        copy = inbox.backup
+        copy_error = exists_error = FeedbackError
+
+    replacement = tmp_path / "other.sqlite3"
+    replacement.write_bytes(b"another owner's file")
+    connect = sqlite3.connect
+    handles = []
+
+    class InterruptedCopy(sqlite3.Connection):
+        def backup(self, destination, *args, **kwargs):
+            assert not swapped, "must reject a replaced destination before copying"
+            destination.execute("BEGIN")
+            destination.execute("CREATE TABLE incomplete (id INTEGER)")
+            raise sqlite3.OperationalError("interrupted backup")
+
+    def interrupted(database, *args, **kwargs):
+        if swapped and database == target.as_uri() + "?mode=rw":
+            replacement.replace(target)
+        db = connect(database, *args, **kwargs, factory=InterruptedCopy)
+        handles.append(db)
+        return db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", interrupted)
+        with pytest.raises(copy_error):
+            copy(snapshot)
+    for db in handles:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            db.execute("SELECT 1")
+    assert len(inbox.rows()) == 1
+    if swapped:
+        assert target.read_bytes() == b"another owner's file"
+        with pytest.raises(exists_error):
+            copy(snapshot)
+        assert target.read_bytes() == b"another owner's file"
+    else:
+        assert not target.exists()
+        copy(snapshot)
+        if operation == "backup":
+            restored.restore(snapshot)
+        assert restored.rows() == inbox.rows()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode check; Windows uses private directory ACL")
