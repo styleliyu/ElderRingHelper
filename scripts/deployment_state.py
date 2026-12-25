@@ -107,6 +107,18 @@ def verify_selection(service, container):
 
 
 _UNPINNED = object()
+_TOKEN_TABLE_BYTES = 196608000
+
+
+def _is_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def _unique_object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate release metadata key")
+    return value
 
 
 class _ReleaseFiles:
@@ -117,7 +129,7 @@ class _ReleaseFiles:
         self.checked = {}
         self.assets = []
 
-    def file(self, target, expected=_UNPINNED):
+    def file(self, target, expected=_UNPINNED, *, max_bytes=None, exact_bytes=None):
         target = PurePosixPath(target)
         if not target.is_absolute() or ".." in target.parts:
             raise ValueError("Invalid release asset path")
@@ -131,6 +143,9 @@ class _ReleaseFiles:
             path = source.joinpath(*target.relative_to(destination).parts)
             if path.is_symlink() or (path != source and source.resolve() not in path.resolve().parents):
                 raise ValueError("Invalid release asset path")
+            if ((max_bytes is not None and path.stat().st_size > max_bytes)
+                    or (exact_bytes is not None and path.stat().st_size != exact_bytes)):
+                raise ValueError("Invalid release asset size")
             if path not in self.checked:
                 self.checked[path] = digest(path)
                 # The config bind is copied into the snapshot and verified there.
@@ -144,6 +159,20 @@ class _ReleaseFiles:
     def metadata(self, target, expected=_UNPINNED):
         return json.loads(self.file(target, expected).read_text(encoding="utf-8"))
 
+    def pinned_metadata(self, target, expected, limit):
+        if not _is_digest(expected):
+            raise ValueError("Invalid release metadata digest")
+        path = self.file(target, expected, max_bytes=limit)
+        with path.open("rb") as stream:
+            data = stream.read(limit + 1)
+        # Resolve dependent files only from the exact bytes bound by the pin.
+        if len(data) > limit or hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError("Release metadata integrity check failed")
+        try:
+            return json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
+        except (ValueError, RecursionError):
+            raise ValueError("Invalid release metadata") from None
+
     def bundle(self, manifest):
         target = PurePosixPath(manifest)
         seen = set()
@@ -155,6 +184,47 @@ class _ReleaseFiles:
             self.file(target.parent / relative, entry["sha256"])
 
 
+def _search_files(files, env):
+    model = env.get("ELDEN_RAG_INTENT_MODEL")
+    model_pin = env.get("ELDEN_RAG_INTENT_SHA256")
+    manifest = env.get("ELDEN_RAG_SCALING_MANIFEST")
+    scaling_pin = env.get("ELDEN_RAG_SCALING_SHA256")
+    if bool(model) != bool(model_pin) or bool(manifest) != bool(scaling_pin):
+        raise ValueError("Incomplete optional feature configuration")
+    if model:
+        if not _is_digest(model_pin):
+            raise ValueError("Invalid intent model digest")
+        files.file(model, model_pin, max_bytes=8 * 1024 * 1024)
+    if manifest:
+        target = PurePosixPath(manifest)
+        bundle = files.pinned_metadata(target, scaling_pin, 64 * 1024)
+        if (not isinstance(bundle, dict) or set(bundle) != {"format", "indexes"}
+                or bundle["format"] != "weapon-scaling-indexes-v1"
+                or not isinstance(bundle["indexes"], dict) or len(bundle["indexes"]) != 3
+                or any(not _is_digest(key) or not _is_digest(value) for key, value in bundle["indexes"].items())):
+            raise ValueError("Invalid three-library scaling manifest")
+        for source, pin in sorted(bundle["indexes"].items()):
+            files.file(target.parent / (source + ".sqlite3"), pin)
+
+
+def _encoder_files(files, env, visual):
+    encoder = PurePosixPath(env["ELDEN_RAG_VISUAL_ENCODER_ROOT"])
+    graph_pin = visual["encoder_sha256"]
+    layout_pin = env.get("ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256")
+    if layout_pin is not None:
+        layout = files.pinned_metadata(encoder / "encoder-layout.json", layout_pin, 4096)
+        digests = {"source_sha256", "tokenizer_sha256", "graph_sha256", "table_sha256"}
+        if (not isinstance(layout, dict) or set(layout) != digests | {"schema"}
+                or layout["schema"] != "m1-external-token-v1"
+                or any(not _is_digest(layout[key]) for key in digests)
+                or layout["source_sha256"] != graph_pin or layout["tokenizer_sha256"] != visual["tokenizer_sha256"]):
+            raise ValueError("Invalid visual encoder layout")
+        graph_pin = layout["graph_sha256"]
+        files.file(encoder / "tokens.u8", layout["table_sha256"], exact_bytes=_TOKEN_TABLE_BYTES)
+    files.file(encoder / "int8.onnx", graph_pin)
+    files.file(encoder / "tokens.json", visual["tokenizer_sha256"])
+
+
 def _visual_files(files, env, dataset, features):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", dataset):
         raise ValueError("Invalid visual dataset identifier")
@@ -163,9 +233,7 @@ def _visual_files(files, env, dataset, features):
     files.file(root / "entries.json", visual["entries_sha256"])
     files.file(root / "vectors.npy", visual["vectors_sha256"])
     if features.get("visual_search"):
-        encoder = PurePosixPath(env["ELDEN_RAG_VISUAL_ENCODER_ROOT"])
-        files.file(encoder / "int8.onnx", visual["encoder_sha256"])
-        files.file(encoder / "tokens.json", visual["tokenizer_sha256"])
+        _encoder_files(files, env, visual)
     if features.get("similar_icons"):
         icons = PurePosixPath(env["ELDEN_RAG_ICON_ROOT"]) / dataset
         icon = files.metadata(icons / "icon-manifest.json")
@@ -223,6 +291,7 @@ def release_assets(container, selected=None):
         "dataset_comparison": bool(env.get("ELDEN_RAG_COMPARISON_ROOT")),
     }
     if (bool(env.get("ELDEN_RAG_VISUAL_ROOT")) != (requested["visual_search"] or requested["similar_icons"])
+            or ("ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256" in env and not requested["visual_search"])
             or (requested["icon_search"] and not requested["similar_icons"])
             or bool(env.get("ELDEN_RAG_COMPARISON_SHA256")) != requested["dataset_comparison"]):
         raise ValueError("Incomplete optional feature configuration")
@@ -243,6 +312,7 @@ def release_assets(container, selected=None):
         root = PurePosixPath(env["ELDEN_RAG_COMPARISON_ROOT"])
         metadata = files.metadata(root / "manifest.json", env["ELDEN_RAG_COMPARISON_SHA256"])
         files.file(root / "comparisons.sqlite3", metadata["database_sha256"])
+    _search_files(files, env)
     return files.assets
 
 

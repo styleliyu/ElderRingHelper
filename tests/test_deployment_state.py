@@ -197,6 +197,233 @@ def _enable_visual(tmp_path, runtime, *, text=True, upload=False):
     return root
 
 
+def _set_env(runtime, name, value):
+    env = runtime[1]["Config"]["Env"]
+    env[:] = [setting for setting in env if not setting.startswith(name + "=")]
+    env.append(name + "=" + value)
+
+
+def _external_encoder(tmp_path, runtime, monkeypatch):
+    root = _enable_visual(tmp_path, runtime)
+    encoder = root / "encoder"
+    graph = encoder / "int8.onnx"
+    source = state.digest(graph)
+    graph.write_bytes(b"external encoder graph")
+    table = encoder / "tokens.u8"
+    table.write_bytes(b"test table")
+    assert state._TOKEN_TABLE_BYTES == 196608000
+    monkeypatch.setattr(state, "_TOKEN_TABLE_BYTES", table.stat().st_size)
+    layout = encoder / "encoder-layout.json"
+    metadata = {
+        "schema": "m1-external-token-v1", "source_sha256": source,
+        "tokenizer_sha256": state.digest(encoder / "tokens.json"),
+        "graph_sha256": state.digest(graph), "table_sha256": state.digest(table),
+    }
+    layout.write_bytes(json.dumps(metadata).encode().ljust(4096))
+    _set_env(runtime, "ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256", state.digest(layout))
+    return encoder
+
+
+def _scaling_bundle(tmp_path, runtime):
+    root = tmp_path / "scaling"
+    root.mkdir()
+    add_bind(runtime, root, "/app/scaling")
+    databases = []
+    for name in ("base", "mod-a", "mod-b"):
+        database = root / (hashlib.sha256(name.encode()).hexdigest() + ".sqlite3")
+        database.write_bytes(b"synthetic scaling " + name.encode())
+        databases.append(database)
+    manifest = root / "scaling-manifest.json"
+    manifest.write_text(json.dumps({
+        "format": "weapon-scaling-indexes-v1",
+        "indexes": {path.stem: state.digest(path) for path in databases},
+    }))
+    _set_env(runtime, "ELDEN_RAG_SCALING_MANIFEST", "/app/scaling/" + manifest.name)
+    _set_env(runtime, "ELDEN_RAG_SCALING_SHA256", state.digest(manifest))
+    return manifest, *databases
+
+
+def _intent_model(tmp_path, runtime):
+    model = tmp_path / "intent.json"
+    model.write_bytes(b"synthetic intent classifier")
+    add_bind(runtime, model, "/app/models/intent.json")
+    _set_env(runtime, "ELDEN_RAG_INTENT_MODEL", "/app/models/intent.json")
+    _set_env(runtime, "ELDEN_RAG_INTENT_SHA256", state.digest(model))
+    return model
+
+
+@pytest.mark.parametrize("feature", ["intent", "scaling"])
+def test_search_inputs_can_be_selected_separately(tmp_path, runtime, feature):
+    if feature == "intent":
+        paths = (_intent_model(tmp_path, runtime),)
+    else:
+        paths = _scaling_bundle(tmp_path, runtime)
+    assets = state.release_assets(runtime[1], {"eldenring": {}})
+    assert {Path(row["path"]) for row in assets} == set(paths)
+
+
+def test_intent_model_must_fit_runtime_limit_before_hashing(tmp_path, runtime):
+    model = _intent_model(tmp_path, runtime)
+    with model.open("wb") as stream:
+        stream.truncate(8 * 1024 * 1024 + 1)
+    with pytest.raises(ValueError, match="size"):
+        state.release_assets(runtime[1])
+
+
+@pytest.mark.parametrize("index", range(5))
+def test_search_model_manifest_and_three_indexes_are_frozen_and_rechecked(tmp_path, runtime, monkeypatch, index):
+    paths = (_intent_model(tmp_path, runtime), *_scaling_bundle(tmp_path, runtime))
+    snapshot = freeze(tmp_path, runtime)
+    assets = state.validate_snapshot(snapshot)["identity"]["release_assets"]
+    assert len(assets) == len(paths)
+    assert {row["path"]: row["sha256"] for row in assets} == {str(path): state.digest(path) for path in paths}
+    paths[index].write_bytes(b"changed")
+    with pytest.raises(ValueError, match="integrity"):
+        state.release_assets(runtime[1])
+    monkeypatch.setattr(state, "command", lambda *args: pytest.fail("must reject before issuing any command"))
+    with pytest.raises(ValueError, match="release asset integrity"):
+        state.restore(snapshot)
+
+
+@pytest.mark.parametrize("change", [
+    "wrong-format", "extra-key", "two-indexes", "four-indexes", "bad-name", "bad-pin",
+    "duplicate-key", "oversized", "bad-encoding",
+])
+def test_scaling_manifest_pin_cannot_authorize_an_invalid_index_list(tmp_path, runtime, change):
+    manifest, first, *_ = _scaling_bundle(tmp_path, runtime)
+    metadata = json.loads(manifest.read_bytes())
+    indexes = metadata["indexes"]
+    if change == "wrong-format":
+        metadata["format"] = "other"
+    elif change == "extra-key":
+        metadata["path"] = "/other"
+    elif change == "two-indexes":
+        indexes.pop(first.stem)
+    elif change == "four-indexes":
+        indexes["0" * 64] = indexes[first.stem]
+    elif change == "bad-name":
+        indexes["../outside"] = indexes.pop(first.stem)
+    elif change == "bad-pin":
+        indexes[first.stem] = None
+    raw = json.dumps(metadata).encode()
+    if change == "duplicate-key":
+        key = json.dumps(first.stem).encode()
+        raw = raw.replace(key, key + b': null, ' + key)
+    elif change == "oversized":
+        raw = raw.ljust(64 * 1024 + 1)
+    elif change == "bad-encoding":
+        raw = raw.decode().encode("utf-16")
+    manifest.write_bytes(raw)
+    _set_env(runtime, "ELDEN_RAG_SCALING_SHA256", state.digest(manifest))
+    with pytest.raises(ValueError):
+        state.release_assets(runtime[1])
+
+
+@pytest.mark.parametrize("name", ["encoder-layout.json", "tokens.u8", "int8.onnx", "tokens.json"])
+def test_external_encoder_assets_are_bound_to_rollback(tmp_path, runtime, monkeypatch, name):
+    encoder = _external_encoder(tmp_path, runtime, monkeypatch)
+    snapshot = freeze(tmp_path, runtime)
+    assets = state.validate_snapshot(snapshot)["identity"]["release_assets"]
+    assert {Path(row["path"]) for row in assets if Path(row["path"]).parent == encoder} == set(encoder.iterdir())
+    path = encoder / name
+    path.write_bytes(b"x" * path.stat().st_size)
+    with pytest.raises(ValueError, match="integrity"):
+        state.release_assets(runtime[1])
+    monkeypatch.setattr(state, "command", lambda *args: pytest.fail("must reject before issuing any command"))
+    with pytest.raises(ValueError, match="release asset integrity"):
+        state.restore(snapshot)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("schema", "different"), ("source_sha256", "1" * 64), ("tokenizer_sha256", "2" * 64),
+    ("graph_sha256", "3" * 64), ("table_sha256", "4" * 64), ("source_sha256", None),
+    ("graph_sha256", "A" * 64), ("table_sha256", 1), ("other", "ignored"),
+])
+def test_pinned_external_layout_still_requires_matching_source_graph_table_and_tokenizer(
+    tmp_path, runtime, monkeypatch, key, value,
+):
+    layout = _external_encoder(tmp_path, runtime, monkeypatch) / "encoder-layout.json"
+    metadata = json.loads(layout.read_bytes())
+    metadata[key] = value
+    layout.write_text(json.dumps(metadata))
+    _set_env(runtime, "ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256", state.digest(layout))
+    with pytest.raises(ValueError):
+        state.release_assets(runtime[1])
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate", "encoding", "oversize", "table-size"])
+def test_external_layout_is_strict_even_with_updated_pins(tmp_path, runtime, monkeypatch, change):
+    encoder = _external_encoder(tmp_path, runtime, monkeypatch)
+    layout = encoder / "encoder-layout.json"
+    metadata = json.loads(layout.read_bytes())
+    if change == "missing":
+        del metadata["graph_sha256"]
+    if change == "table-size":
+        table = encoder / "tokens.u8"
+        table.write_bytes(b"short")
+        metadata["table_sha256"] = state.digest(table)
+    raw = json.dumps(metadata).encode()
+    if change == "duplicate":
+        raw = b'{"schema": "ignored",' + raw[1:]
+    elif change == "encoding":
+        raw = raw.decode().encode("utf-16")
+    elif change == "oversize":
+        raw = raw.ljust(4097)
+    layout.write_bytes(raw)
+    _set_env(runtime, "ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256", state.digest(layout))
+    with pytest.raises(ValueError):
+        state.release_assets(runtime[1])
+
+
+def test_external_encoder_is_shared_but_must_match_each_active_dataset(tmp_path, runtime, monkeypatch):
+    encoder = _external_encoder(tmp_path, runtime, monkeypatch)
+    root = encoder.parent
+    for folder in ("m1", "m2"):
+        shutil.copytree(root / folder / "eldenring", root / folder / "convergence")
+    _registry(tmp_path, runtime, [{"id": "convergence"}])
+    assets = state.release_assets(runtime[1])
+    assert sum(Path(item["path"]).parent == encoder for item in assets) == 4
+    manifest = root / "m1/eldenring/visual-manifest.json"
+    metadata = json.loads(manifest.read_bytes())
+    metadata["encoder_sha256"] = "0" * 64
+    manifest.write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="layout"):
+        state.release_assets(runtime[1])
+
+
+@pytest.mark.parametrize("asset", ["model", "sqlite", "table"])
+def test_optional_search_files_require_readonly_mounts(tmp_path, runtime, monkeypatch, asset):
+    if asset == "model":
+        _intent_model(tmp_path, runtime)
+        runtime[1]["Mounts"][-1]["RW"] = True
+    elif asset == "sqlite":
+        _, database, *_ = _scaling_bundle(tmp_path, runtime)
+        add_bind(runtime, database, "/app/scaling/" + database.name, readonly=False)
+    else:
+        table = _external_encoder(tmp_path, runtime, monkeypatch) / "tokens.u8"
+        add_bind(runtime, table, "/app/visual/encoder/tokens.u8", readonly=False)
+    with pytest.raises(ValueError, match="read-only"):
+        state.release_assets(runtime[1])
+
+
+@pytest.mark.parametrize("pin", ["", "invalid", "A" * 64])
+def test_malformed_pin_cannot_silently_select_a_legacy_encoder(tmp_path, runtime, pin):
+    _enable_visual(tmp_path, runtime)
+    _set_env(runtime, "ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256", pin)
+    with pytest.raises(ValueError, match="digest"):
+        state.release_assets(runtime[1])
+
+
+def test_legacy_encoder_does_not_auto_select_unpinned_layout_files(tmp_path, runtime):
+    encoder = _enable_visual(tmp_path, runtime) / "encoder"
+    (encoder / "tokens.u8").write_bytes(b"not selected")
+    (encoder / "encoder-layout.json").write_text("invalid")
+    assets = state.release_assets(runtime[1])
+    assert {Path(row["path"]).name for row in assets if Path(row["path"]).parent == encoder} == {
+        "int8.onnx", "tokens.json",
+    }
+
+
 @pytest.mark.parametrize("asset", [
     "m1/eldenring/visual-manifest.json", "m1/eldenring/entries.json", "m1/eldenring/vectors.npy",
     "m2/eldenring/icon-manifest.json", "m2/eldenring/vectors.npy", "gallery/eldenring/gallery.npy",
@@ -309,6 +536,9 @@ def test_snapshot_refuses_active_guide_features_even_when_other_libraries_also_u
 @pytest.mark.parametrize("setting", [
     "ELDEN_RAG_ICON_GALLERY_ROOT=/app/gallery", "ELDEN_RAG_VISUAL_ENCODER_ROOT=/app/encoder",
     "ELDEN_RAG_COMPARISON_ROOT=/app/comparison", "ELDEN_RAG_COMPARISON_SHA256=unpaired",
+    "ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256=" + "a" * 64,
+    "ELDEN_RAG_INTENT_MODEL=/app/model.json", "ELDEN_RAG_INTENT_SHA256=" + "b" * 64,
+    "ELDEN_RAG_SCALING_MANIFEST=/app/scaling.json", "ELDEN_RAG_SCALING_SHA256=" + "c" * 64,
 ])
 def test_partial_feature_configuration_cannot_be_accepted_as_verified(tmp_path, runtime, setting):
     runtime[1]["Config"]["Env"].append(setting)
