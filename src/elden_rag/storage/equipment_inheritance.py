@@ -12,6 +12,9 @@ from elden_rag.domain.equipment_evidence import valid_axes
 from elden_rag.storage.repository import ReadOnlyRepository
 
 
+_INHERITANCE_BATCH = 64
+
+
 @dataclass(frozen=True, slots=True)
 class InheritedConfiguration:
     """Internal binding created after resolving the mounted record and its exact axes."""
@@ -101,24 +104,45 @@ def inherited_rows(
     contexts: tuple[str, ...], version: str, required_schema: str | None,
 ) -> Iterator[tuple[InheritedConfiguration, dict[str, Any]]]:
     """Read the original rows, bypassing the overlay's record-level source substitution."""
-    params = ",".join("?" for _ in batch)
+    for owners in repository._batches(tuple(dict.fromkeys(batch)), size=_INHERITANCE_BATCH):
+        yield from _inherited_batch(repository, base, owners, contexts, version, required_schema)
+
+
+def _inherited_batch(
+    repository: ReadOnlyRepository, base: Mapping[str, Any], batch: tuple[str, ...],
+    contexts: tuple[str, ...], version: str, required_schema: str | None,
+) -> Iterator[tuple[InheritedConfiguration, dict[str, Any]]]:
+    # SQLite 3.45 scans all three branches of the live view for a large IN.
+    # Paired lookups use their primary keys. Pad to a power of two to bound
+    # both the compiled UNION size and the number of cached query shapes.
+    width = 1 << max(1, (len(batch) - 1).bit_length())
+    owners = batch + (None,) * (width - len(batch))
+    keys = ",".join("(?)" for _ in owners)
+    live = " UNION ALL ".join(
+        "SELECT entity_id,entity_type,build_id FROM temp.entities WHERE entity_id IN (?,?)"
+        for _ in range(width // 2)
+    )
     scopes = ",".join("?" for _ in contexts)
     release = base["release"]
+    # Keep the requested owners outside the baseline lookup. Reordering these
+    # joins can visit every baseline detail record for each small page.
     sql = f"""
+        WITH requested(entity_id) AS (VALUES {keys})
         SELECT m.entity_id, m.base_entity_id, link.dataset_id, b.context, b.computed_json,
                b.affinity, b.upgrade_level, p.affinity, p.upgrade_level,
                p.detail_record_id, p.computed_meta_json, p.row_overrides_json, p.row_removed_json,
                p.inherited_row_count, p.overridden_row_count, p.removed_row_count
-        FROM main.ov_members m
-        JOIN main.ov_binding link ON link.base_build_id=? AND link.release_version=?
+        FROM requested
+        CROSS JOIN main.ov_members m ON m.entity_id=requested.entity_id
+        CROSS JOIN main.ov_binding link ON link.base_build_id=? AND link.release_version=?
              AND link.base_database_sha256=? AND link.baseline_manifest_sha256=?
-        JOIN base.detail_records b ON b.entity_id=m.base_entity_id AND b.build_id=link.base_build_id
-        JOIN base.entities e ON e.entity_id=b.entity_id AND e.build_id=b.build_id AND e.entity_type=b.detail_kind
+        CROSS JOIN base.detail_records b ON b.entity_id=m.base_entity_id AND b.build_id=link.base_build_id
+        CROSS JOIN base.entities e ON e.entity_id=b.entity_id AND e.build_id=b.build_id AND e.entity_type=b.detail_kind
         LEFT JOIN main.ov_detail_record_patches p ON p.entity_id=m.entity_id
              AND p.context=b.context AND p.detail_kind=b.detail_kind
         LEFT JOIN main.ov_detail_records_excluded x ON x.entity_id=m.entity_id
              AND x.context=b.context AND x.detail_kind=b.detail_kind
-        WHERE m.entity_id IN ({params}) AND b.context IN ({scopes})
+        WHERE b.context IN ({scopes})
           AND b.game_version=? AND b.visibility='local_only' AND b.detail_kind IN ('weapon','shield','ammo')
           AND m.storage_mode IN ('inherited_full','field_override') AND m.mapping_status='matched'
           AND m.diff_status IN ('modified','unchanged')
@@ -130,8 +154,7 @@ def inherited_rows(
           AND NOT EXISTS (SELECT 1 FROM main.ov_detail_record_patches other
                           WHERE other.entity_id=m.entity_id AND other.context=b.context
                             AND other.detail_record_id<>p.detail_record_id)
-          AND EXISTS (SELECT 1 FROM temp.entities current
-                      WHERE current.entity_id=m.entity_id AND current.build_id=? AND current.entity_type=b.detail_kind)
+          AND (m.entity_id,b.detail_kind,?) IN ({live})
           AND NOT EXISTS (SELECT 1 FROM main.ov_detail_records_local l
                           WHERE l.entity_id=m.entity_id AND l.context=b.context)
           AND ((p.detail_record_id IS NULL AND x.entity_id IS NULL)
@@ -140,8 +163,8 @@ def inherited_rows(
     """
     try:
         records = repository._ro_conn().execute(sql, (
-            base["build_id"], version, base["database_sha256"], base["baseline_manifest_sha256"],
-            *batch, *contexts, release["release"], repository.build_id,
+            *owners, base["build_id"], version, base["database_sha256"], base["baseline_manifest_sha256"],
+            *contexts, release["release"], repository.build_id, *owners,
         ))
     except sqlite3.OperationalError as exc:
         # Earlier overlays can lack the sparse-patch tables.

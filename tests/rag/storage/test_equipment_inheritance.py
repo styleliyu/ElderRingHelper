@@ -191,3 +191,69 @@ def test_replacement_conflicting_with_patch_is_ambiguous_but_legacy_local_rows_s
     assert overlay.configuration_sources({"mod:7": [_hit()]}) == {"mod:7": ((),)}
     overlay._connection.execute("DROP TABLE ov_detail_record_patches")
     assert overlay.configuration_sources({"mod:7": [_hit()]}) == {"mod:7": ((native,),)}
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 21, 63, 64, 65, 128, 129, 400, 401])
+def test_source_owners_survive_padding_and_batch_boundaries(overlay, count):
+    ids = [f"absent:{n}" for n in range(count - 1)] + ["mod:7"]
+    queries = []
+    overlay._connection.set_trace_callback(queries.append)
+    rows = list(iter_equipment_source_rows(overlay, [*ids, "mod:7"], ["shared"]))
+    assert [key for key, _, _ in rows] == [
+        ("mod:7", "shared", "standard", 0), ("mod:7", "shared", "heavy", 0),
+    ]
+    assert all(refs[0]["_inheritance"].owner == "mod:7" for _, _, refs in rows)
+    # One native lookup per 400 owners, with bounded groups for the union view.
+    assert len(queries) <= 2 * ((count + 399) // 400) + (count - 1) // 64
+
+
+def test_live_build_id_type_and_owner_form_one_tuple(overlay):
+    overlay._connection.executescript("""
+        UPDATE temp.entities SET entity_type='shield';
+        INSERT INTO temp.entities VALUES ('stale','mod:7','weapon'), ('p5-current','mod:8','weapon');
+    """)
+    assert not list(iter_equipment_source_rows(overlay, ["mod:7", "mod:8"], ["shared"]))
+    overlay._connection.executemany("INSERT INTO temp.entities VALUES ('p5-current','mod:7','weapon')", [(), ()])
+    assert not list(iter_equipment_source_rows(overlay, ["mod:7\x00other", "mod:7'"], ["shared"]))
+    assert len(list(iter_equipment_source_rows(overlay, ["mod:7", "mod:8"], ["shared"]))) == 2
+
+
+def test_inheritance_work_is_bounded_by_requested_owners_not_baseline_size(overlay):
+    db = overlay._connection
+    db.executescript("""
+        CREATE UNIQUE INDEX member_id ON ov_members(entity_id);
+        CREATE INDEX member_mode ON ov_members(storage_mode,base_entity_id);
+        CREATE INDEX member_base ON ov_members(base_entity_id);
+        CREATE INDEX base.detail_owner ON detail_records(build_id,entity_id,game_version,context);
+        CREATE UNIQUE INDEX base.entity_owner ON entities(build_id,entity_id);
+        DROP TABLE temp.entities;
+        CREATE TEMP VIEW entities AS
+            SELECT 'p5-current' AS build_id, m.entity_id, e.entity_type
+            FROM main.ov_members m JOIN base.entities e ON e.entity_id=m.base_entity_id AND e.build_id='p5-original'
+            WHERE m.storage_mode='inherited_full'
+            UNION ALL
+            SELECT 'p5-current', m.entity_id, e.entity_type
+            FROM main.ov_members m JOIN base.entities e ON e.entity_id=m.base_entity_id AND e.build_id='p5-original'
+            WHERE m.storage_mode='field_override';
+    """)
+    unrelated = [(f"noise:{i}",) for i in range(4096)]
+    db.executemany("INSERT INTO base.entities VALUES ('p5-original',?,'weapon')", unrelated)
+    db.executemany("INSERT INTO ov_members VALUES (?1,?1,'inherited_full','matched','unchanged')", unrelated)
+    db.executemany("INSERT INTO base.detail_records VALUES "
+                   "('p5-original',?,'weapon','shared','1.0','local_only',NULL,NULL,'{}')", unrelated)
+    ticks = 0
+
+    def measure() -> int:
+        nonlocal ticks
+        ticks += 1
+        return 0
+
+    db.set_progress_handler(measure, 100)
+    try:
+        request = ["mod:7", *(f"missing:{i}" for i in range(20))]
+        rows = list(iter_equipment_source_rows(overlay, request, ["shared"]))
+    finally:
+        db.set_progress_handler(None, 0)
+    assert len(rows) == 2
+    # An accidental build-wide scan visits at least 4096 unrelated records.
+    assert ticks < 40
