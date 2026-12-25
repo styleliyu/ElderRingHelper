@@ -9,10 +9,29 @@ from types import SimpleNamespace
 import pytest
 
 from elden_rag.storage import ReadOnlyRepository
-from elden_rag.storage.serving_reads import ServingReads, prepare
+from elden_rag.storage.serving_contract import _generation_rules, _RULES
+from elden_rag.storage.serving_reads import ServingReads, prepare, prepare_overlay
 
 
 RELEASE = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+
+
+def test_generation_identity_tracks_materialization_and_excludes_query_code(monkeypatch) -> None:
+    monkeypatch.setattr(ReadOnlyRepository, "get_entity", lambda *_: {})
+    monkeypatch.setattr(ServingReads, "ranked_evidence", lambda *_: ({}, {}))
+    assert _generation_rules() == _RULES
+    monkeypatch.setattr(ReadOnlyRepository, "iter_chunks", lambda *_: ())
+    assert _generation_rules() != _RULES
+
+
+def test_overlay_cannot_publish_over_the_file_it_inherits(tmp_path: Path) -> None:
+    with ReadOnlyRepository.open_manifest(RELEASE) as repo:
+        repo.database_path = tmp_path / "index.sqlite3"
+        path = prepare(repo)
+        saved = path.read_bytes()
+        with pytest.raises(ValueError, match="own base"):
+            prepare_overlay(repo, base_serving_path=path)
+        assert path.read_bytes() == saved
 
 
 @pytest.mark.parametrize(("field", "value"), [
