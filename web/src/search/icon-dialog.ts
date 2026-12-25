@@ -36,11 +36,22 @@ function encodeSelection(source: ImageBitmap, box: Box): string {
   return btoa(bytes);
 }
 
+export function matchesImageHeader(type: string, header: Uint8Array): boolean {
+  const starts = (bytes: number[], offset = 0): boolean =>
+    bytes.every((value, index) => header[offset + index] === value);
+  switch (type) {
+    case "image/png": return starts([137, 80, 78, 71, 13, 10, 26, 10]);
+    case "image/jpeg": return starts([255, 216, 255]);
+    case "image/webp": return starts([82, 73, 70, 70]) && starts([87, 69, 66, 80], 8);
+    default: return false;
+  }
+}
+
 function cropControls(dialog: HTMLDialogElement, submit: (rgb: string) => void, reset: () => void): void {
   const instructions = document.createElement("p");
   instructions.textContent = t(
-    "选择、粘贴或拖入 PNG、JPEG 或 WebP（最多 8 MB）。拖动框选单个图标，方向键移动，＋／－调整大小。确认后仅向当前服务发送 224 × 224 的选区像素。",
-    "Choose, paste or drop a PNG, JPEG or WebP (8 MB max). Drag to select one icon, move with arrow keys and resize with +/−. Only the 224 × 224 selection is sent to this service on confirmation.",
+    "选择、粘贴或拖入 PNG、JPEG 或 WebP（最多 2 MiB）。拖动框选单个图标，方向键移动，＋／－调整大小。确认后仅向当前服务发送 224 × 224 的选区像素。",
+    "Choose, paste or drop a PNG, JPEG or WebP (2 MiB max). Drag to select one icon, move with arrow keys and resize with +/−. Only the 224 × 224 selection is sent to this service on confirmation.",
   );
   const input = document.createElement("input");
   input.type = "file";
@@ -81,7 +92,10 @@ function cropControls(dialog: HTMLDialogElement, submit: (rgb: string) => void, 
     send.disabled = canvas.hidden = true;
     status.textContent = "";
     try {
-      if (!input.accept.split(",").includes(file.type) || file.size > 8 * 1024 * 1024) throw new Error();
+      if (!input.accept.split(",").includes(file.type) || file.size > 2 * 1024 * 1024) throw new Error();
+      const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+      if (current !== generation || !dialog.isConnected) return;
+      if (!matchesImageHeader(file.type, header)) throw new Error();
       const image = await createImageBitmap(file);
       if (current !== generation || !dialog.isConnected) { image.close(); return; }
       const { width, height } = image;
