@@ -60,14 +60,10 @@
       ]
     },
     "storage->retrieval": {
-      "rationale": "SQLite, FTS and serving-read builders share text segmentation and evidence projection.",
-      "removal_condition": "Move pure text segmentation and projection logic into domain/.",
+      "rationale": "Serving reads reuse the evidence ranking helpers.",
+      "removal_condition": "Move pure ranking logic into domain/.",
       "edges": [
-        "storage/detail_builder.py -> elden_rag.retrieval.tokenization",
-        "storage/fts_builder.py -> elden_rag.retrieval.tokenization",
-        "storage/serving_reads.py -> elden_rag.retrieval.evidence_hydrator",
-        "storage/serving_reads.py -> elden_rag.retrieval.tokenization",
-        "storage/sqlite_builder.py -> elden_rag.retrieval.tokenization"
+        "storage/serving_reads.py -> elden_rag.retrieval.evidence_hydrator"
       ]
     }
   }

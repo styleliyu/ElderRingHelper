@@ -26,7 +26,7 @@ _RULES = hashlib.sha256((''.join(path.read_text(encoding='utf-8') for path in (
     Path(__file__),Path(__file__).with_name('repository.py'),Path(__file__).with_name('detail_repository.py'),
     Path(__file__).with_name('equipment_filtering.py'),
     Path(__file__).parents[1]/'retrieval'/'evidence_hydrator.py',
-    Path(__file__).parents[1]/'retrieval'/'tokenization.py'))
+    Path(__file__).parents[1]/'domain'/'tokenization.py'))
     + json.dumps(_FIELDS)).encode('utf-8')).hexdigest()
 # The 2026-10-28 projection contains the same v1 payloads and selection
 # metadata. The v0.2 reader changes only how those rows are queried.
@@ -99,7 +99,7 @@ def prepare(repository: Any, *, detail: bool = False) -> Path:
             db.execute('CREATE TABLE evidence_selection(chunk_id TEXT PRIMARY KEY,evidence_id TEXT,title TEXT,'
                        'search_text TEXT,content_type TEXT,public INTEGER,sourced INTEGER,owners TEXT) WITHOUT ROWID')
             db.execute('CREATE INDEX selection_evidence ON evidence_selection(evidence_id)')
-            from elden_rag.retrieval.tokenization import normalize_text
+            from elden_rag.domain.tokenization import normalize_text
             for value in repository.iter_chunks():
                 db.execute('INSERT INTO chunk_payloads VALUES(?,?,?)',(value['chunk_id'],value['evidence_id'],_pack(value)))
                 db.execute('INSERT INTO evidence_selection VALUES(?,?,?,?,?,?,?,?)',
@@ -325,7 +325,7 @@ def prepare_overlay(
             db.execute('CREATE TABLE ov_evidence_selection_local(chunk_id TEXT PRIMARY KEY,evidence_id TEXT,title TEXT,'
                        'search_text TEXT,content_type TEXT,public INTEGER,sourced INTEGER,owners TEXT) WITHOUT ROWID')
             db.execute('CREATE INDEX ov_sel_ev ON ov_evidence_selection_local(evidence_id)')
-            from elden_rag.retrieval.tokenization import normalize_text
+            from elden_rag.domain.tokenization import normalize_text
             for row in repository._connection.execute(
                 "SELECT c.chunk_id, ? AS build_id, c.evidence_id, c.content_type, c.category, c.subcategory, "
                 "c.title, c.text, c.language, c.document_ids_json, c.document_spans_json, c.overlap_document_ids_json, "

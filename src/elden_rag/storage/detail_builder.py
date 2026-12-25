@@ -1553,7 +1553,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
     @staticmethod
     def _lexicon_from_rows(rows: list[tuple[Any, ...]]) -> tuple[str, ...]:
         # The v1 builder uses lexicon_from_aliases(row[3] for row in aliases).
-        from elden_rag.retrieval.tokenization import lexicon_from_aliases
+        from elden_rag.domain.tokenization import lexicon_from_aliases
 
         return lexicon_from_aliases(row[3] for row in rows)
 

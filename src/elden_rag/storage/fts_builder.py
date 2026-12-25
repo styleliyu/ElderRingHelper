@@ -14,7 +14,7 @@ from pathlib import Path
 import sqlite3
 import tomllib
 
-from elden_rag.retrieval.tokenization import CANDIDATES, LexicalCandidate, get_candidate, lexicon_from_aliases
+from elden_rag.domain.tokenization import CANDIDATES, LexicalCandidate, get_candidate, lexicon_from_aliases
 
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")

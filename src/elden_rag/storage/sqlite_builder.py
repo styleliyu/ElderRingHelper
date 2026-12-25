@@ -40,7 +40,7 @@ from elden_rag.ingest.entity_linking import (
     LinkQualityReport,
 )
 from elden_rag.ingest.relation_candidates import RelationCandidate
-from elden_rag.retrieval.tokenization import lexicon_from_aliases
+from elden_rag.domain.tokenization import lexicon_from_aliases
 from elden_rag.storage.fts_builder import build_fts_index, load_lexical_config
 
 
