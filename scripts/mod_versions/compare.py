@@ -20,12 +20,13 @@ LIVE = {"convergence": inspect_convergence, "the-hollow-throne": inspect_guide}
 _NUMBER = r"(?:0|[1-9][0-9]{0,3})"
 _GAME = rf"{_NUMBER}(?:\.{_NUMBER}){{2}}"
 _MOD = rf"{_GAME}\.{_NUMBER}"
-_MANUAL_MAIN_FILES = {"graceborne", "clever"}
+_MANUAL_REFERENCES = {"graceborne", "clever", "onimusha"}
 _GUIDE_DATE = r"(?P<day>[0-9]{4}-[0-9]{2}-[0-9]{2})(?:\.[1-9][0-9]{0,3})?"
 _GUIDE_EDITIONS = {
     "reforged-guide": re.compile(rf"guide-{_GUIDE_DATE}"),
     "graceborne-guide": re.compile(rf"alpha-guide-{_GUIDE_DATE}"),
     "clever-guide": re.compile(rf"{_NUMBER}\.{_NUMBER}-guide-{_GUIDE_DATE}"),
+    "onimusha-guide": re.compile(rf"{_NUMBER}-guide-{_GUIDE_DATE}"),
 }
 _EDITION = {
     "eldenring": re.compile(rf"(?P<version>{_GAME})"),
@@ -158,13 +159,13 @@ def version_report(
         raise ValueError("invalid live channel selection")
     local, guides = _registrations(registry)
     pins = tomllib.loads(PINS.read_text(encoding="utf-8"))
-    if pins.pop("schema_version") != 1 or pins.keys() - {"reviewed_on"} != _EDITION.keys() | _MANUAL_MAIN_FILES:
+    if pins.pop("schema_version") != 1 or pins.keys() - {"reviewed_on"} != _EDITION.keys() | _MANUAL_REFERENCES:
         raise ValueError("reviewed reference file is incomplete")
     checked = pins.pop("reviewed_on").isoformat()
     records = {}
     failures = []
     for key, reviewed in pins.items():
-        for field in ("edition_date", "uploaded_on"):
+        for field in ("edition_date", "uploaded_on", "released_on"):
             if field in reviewed:
                 reviewed[field] = reviewed[field].isoformat()
         current = reviewed

@@ -192,7 +192,8 @@ def _register(path, *entries, replace=False):
     path.write_text(json.dumps(registry), encoding="utf-8")
 
 
-def test_six_registered_libraries_report_three_guides_separately(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("with_onimusha", [False, True])
+def test_registered_libraries_report_each_guide_separately(tmp_path, capsys, monkeypatch, with_onimusha):
     path = _write(tmp_path)
     original = compare.version_report(path)
     editions = {
@@ -200,6 +201,8 @@ def test_six_registered_libraries_report_three_guides_separately(tmp_path, capsy
         "graceborne-guide": "alpha-guide-2026-12-21.1",
         "clever-guide": "17.8-guide-2026-12-22.1",
     }
+    if with_onimusha:
+        editions["onimusha-guide"] = "10-guide-2026-12-25.1"
     _register(path, *(_guide(key, edition) for key, edition in editions.items()))
     registered = path.read_bytes()
     monkeypatch.setattr(http.request, "build_opener", lambda *_: pytest.fail("unexpected network"))
@@ -211,7 +214,7 @@ def test_six_registered_libraries_report_three_guides_separately(tmp_path, capsy
     assert report["datasets"] == original["datasets"]
     assert report["guides"] == {k: {"edition": v, "scope": "excerpt"} for k, v in editions.items()}
     assert not report["untracked_registrations"]
-    for key in ("reforged", "graceborne", "clever"):
+    for key in ("reforged", "graceborne", "clever", "onimusha"):
         assert report["datasets"][key]["comparison"] == "unregistered"
         assert report["datasets"][key]["registry"] is None
     grace = report["datasets"]["graceborne"]["reference"]
@@ -223,6 +226,28 @@ def test_six_registered_libraries_report_three_guides_separately(tmp_path, capsy
     for reference in (grace, clever):
         assert reference["uploaded_on"] <= report["reviewed_on"]
         assert reference["source"].endswith("?tab=files")
+    onimusha = report["datasets"]["onimusha"]
+    assert onimusha["source_status"] == "reviewed"
+    assert onimusha["reference"] == {
+        "version": "10", "released_on": "2025-12-21", "channel": "author_release_page",
+        "source": "https://www.nexusmods.com/eldenring/mods/4757?tab=description",
+        "changelog": "https://eronimusha.wiki.gg/wiki/Changelog",
+    }
+
+
+def test_onimusha_guide_prefix_cannot_set_the_public_release_or_hide_an_unverified_package(tmp_path):
+    pins = tomllib.loads(compare.PINS.read_text(encoding="utf-8"))
+    path = _write(tmp_path, base=pins["eldenring"]["version"])
+    _register(path, _guide("onimusha-guide", "9-guide-2026-01-02.1"), replace=True)
+    report = compare.version_report(path)
+    assert not compare.needs_review(report)
+    assert report["guides"]["onimusha-guide"] == {"scope": "excerpt", "edition": "9-guide-2026-01-02.1"}
+    assert report["datasets"]["onimusha"]["reference"]["version"] == "10"
+    assert report["datasets"]["onimusha"]["comparison"] == "unregistered"
+    _register(path, {"id": "onimusha", "publication": _publication("onimusha", "10")})
+    report = compare.version_report(path)
+    assert report["untracked_registrations"] == 1 and compare.needs_review(report)
+    assert report["datasets"]["onimusha"]["comparison"] == "unrecognized_label"
 
 
 def test_current_base_and_recognized_guide_need_no_binary_or_release_review(tmp_path, capsys):
@@ -248,6 +273,10 @@ def test_current_base_and_recognized_guide_need_no_binary_or_release_review(tmp_
     ("reforged-guide", "guide-2026-01-01", {"scope": "snapshot"}),
     ("graceborne-guide", "alpha-guide-2026-01-01", {"baseline": "base"}),
     ("clever-guide", "26.2-guide-2026-01-01.2/private-marker", {}),
+    ("onimusha-guide", "10", {}),
+    ("onimusha-guide", "10-guide-2026-02-30.1", {}),
+    ("onimusha-guide", "10-guide-2026-12-25.1", {"scope": "snapshot"}),
+    ("onimusha-guide", "10-guide-2026-12-25.1", {"baseline": "base"}),
     ("graceborne", "0.2.7.5", {}),
     ("clever", "26.2", {}),
 ])

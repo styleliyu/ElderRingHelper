@@ -14,18 +14,20 @@
 | 法环重铸 | 未注册 | [作者文件页](https://www.nexusmods.com/eldenring/mods/541?tab=files)主文件 2.3.11.4，兼容 App 1.17.2 与 Calibrations 1.17.3 | 主包、升级补丁和汉化分开复核。指南登记不会改变主包状态 |
 | GRACEBORNE | 未注册 | [作者文件页](https://www.nexusmods.com/eldenring/mods/5207?tab=files)于 2026-12-09 列出 `Graceborne Alpha Build - 0.2.7.5`，页面与文件的版本标签均为 `a0.2.7` | 保留 Alpha 主文件标题中的四段编号及标签原貌，不能按标签省略末位 |
 | Clever’s Moveset Modpack | 未注册 | [作者文件页](https://www.nexusmods.com/eldenring/mods/1928?tab=files)于 2026-08-29 列出 `moveset_modpack 26.2`，页面标签与更新说明均为 `26.2`，主文件独立版本栏未显示值 | 主文件说明列出游戏 1.17 和 1.17.1。不要推断对后续游戏版本的兼容性 |
+| 艾尔登法环 × 鬼武者 | 未注册 | [作者发布页](https://www.nexusmods.com/eldenring/mods/4757?tab=description)标注 Version 10，[官方 Wiki 更新记录](https://eronimusha.wiki.gg/wiki/Changelog)列出发布日期 2025-12-21 | Version 11 的日期仍为 TBD。仅人工核对发布记录，尚未核验主文件本体 |
 
 ## 独立玩法指南
 
-本地六库候选由原有三库和[三份双语指南](MOD-GUIDES.md)组成。指南按资料版次收录可溯源的玩法摘录，覆盖范围以具体条目的说明和证据日期为准。登记指南不能证明已安装对应 Mod、已导入完整参数或已核实所有现行机制。
+首批六库候选由原有三库和[三份双语指南](MOD-GUIDES.md)组成，第四份《艾尔登法环 × 鬼武者》指南为新增候选。指南按资料版次收录可溯源的玩法摘录，覆盖范围以具体条目的说明和证据日期为准。登记指南不能证明已安装对应 Mod、已导入完整参数或已核实所有现行机制。
 
 | 指南 ID | 候选资料版次 | 摘录范围 |
 |---|---|---|
 | `reforged-guide` | `guide-2026-12-25.2` | 法环重铸玩法指南 |
 | `graceborne-guide` | `alpha-guide-2026-12-25.1` | GRACEBORNE Alpha 玩法指南 |
 | `clever-guide` | `26.2-guide-2026-12-25.1` | Clever’s 招式指南 |
+| `onimusha-guide` | `10-guide-2026-12-25.1` | 艾尔登法环 × 鬼武者玩法指南（新增候选） |
 
-程序只将已登记的这三种指南列入 `guides`，要求身份一致、范围为 `excerpt`、无原版基线、语言为简中与英语，并核对各自的日期版次格式。即使版次带有 `26.2` 等前缀，程序也不会据此生成主包版本。指南清单、实物摘要、内容范围和装载结果仍需单独验收。
+程序只将注册表中实际登记且符合上表格式的指南列入 `guides`，要求身份一致、范围为 `excerpt`、无原版基线、语言为简中与英语，并核对各自的日期版次格式。即使版次带有 `26.2` 或 `10` 等前缀，程序也不会据此生成主包版本。指南清单、实物摘要、内容范围和装载结果仍需单独验收。
 
 ## 手动执行
 
@@ -40,6 +42,7 @@ uv run python scripts/check_mod_versions.py --registry "$env:ELDEN_RAG_DATASETS_
 - 法魂先固定作者公开仓库的正式分支提交，按同一提交核对版本文件、安装清单和 Git 文件摘要，再检查分支是否变化。简中包另读首个正式发布接口。只输出版本、必要的文件校验信息和来源链接。名称相同而文件替换时会单独报告。
 - 重回巅峰要求教程标题与日期表格中的版本一致。作者页面结构变化、网络错误或内容缺失会显示 `live_check_failed`。参考栏此时保留上次人工核对值，不能当作刚查询到的结果。
 - 官方游戏补丁、法环重铸、GRACEBORNE 和 Clever’s 保留人工核对链接。后两者的 `main_file` 是作者文件页展示名，`version` 取该名称中的编号。`page_version` 单独记录页面标签，只有明确显示文件版本标签时才记 `file_version`。`uploaded_on` 记录主文件上传日期。任何一次检查都不会自动更新版本表。
+- 鬼武者使用人工核对的 `author_release_page` 通道。`released_on` 记录已发布版本的日期，`changelog` 用于区分已发布和待定的改动。工具不会因此报告主文件名、上传时间或文件摘要。
 
 | 输出 | 含义 |
 |---|---|
@@ -50,7 +53,7 @@ uv run python scripts/check_mod_versions.py --registry "$env:ELDEN_RAG_DATASETS_
 | `comparison` | `upstream_newer` 或 `registry_newer` 表示版本或同版日期的先后。其余状态包括版本标签一致、版本无法识别、缺少日期、未注册 |
 | `changes_since_review` | 成功联网时与上次人工核对的**上游记录**比较。空数组表示本次观察未变，仍可能与本机旧版有差距 |
 | `translation_label_matches`、`base_app_label_matches` | 只比较标签。需另验实际汉化内容、原版规则、游戏模式及相同基线 |
-| `untracked_registrations` | 缺少核对规则的已登记库数量。未知指南、版次或范围不符的条目仍计入。GRACEBORNE 和 Clever’s 尚无已核准的本地主包命名规则，出现此类主包登记时也要复核 |
+| `untracked_registrations` | 缺少核对规则的已登记库数量。未知指南、版次或范围不符的条目仍计入。GRACEBORNE、Clever’s 和鬼武者尚无已核准的本地主包命名规则，出现此类主包登记时也要复核 |
 | `needs_review` | 提醒维护者检查差异。未注册的主包和单独登记的合规指南不会触发安装或更新提醒 |
 
 正常读完退出码为 0。加 `--fail-on-change` 后需要复核时返回 1。输入无效或要求的联网核对失败时返回 2。某个通道失败不会抹掉另一个通道的结果。工具既不授予素材复用权限，也不代替发布验收。

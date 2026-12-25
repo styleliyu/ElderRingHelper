@@ -54,3 +54,10 @@ uploaded_on = 2026-08-29
 source = "https://www.nexusmods.com/eldenring/mods/1928?tab=files"
 channel = "main_file"
 compatible_apps = ["1.17", "1.17.1"]
+
+[onimusha]
+version = "10"
+released_on = 2025-12-21
+source = "https://www.nexusmods.com/eldenring/mods/4757?tab=description"
+changelog = "https://eronimusha.wiki.gg/wiki/Changelog"
+channel = "author_release_page"
