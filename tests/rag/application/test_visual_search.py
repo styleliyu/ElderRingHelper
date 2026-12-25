@@ -140,7 +140,98 @@ def test_model_replacement_during_initialization_cannot_publish_a_session(tmp_pa
     assert pool._encoder is None
 
 
-@pytest.mark.parametrize("problem", ["no_setting", "missing", "corrupt", "none"])
+def _external_layout(folder, manifest, monkeypatch, **overrides):
+    from elden_rag.storage import visual_encoder
+
+    graph, table = b"external graph", b"tokens"
+    monkeypatch.setattr(visual_encoder, "_TABLE_BYTES", len(table))
+    (folder / "int8.onnx").write_bytes(graph)
+    (folder / "tokens.u8").write_bytes(table)
+    data = {
+        "schema": "m1-external-token-v1", "source_sha256": manifest.encoder_sha256,
+        "tokenizer_sha256": manifest.tokenizer_sha256, "graph_sha256": sha256(graph).hexdigest(),
+        "table_sha256": sha256(table).hexdigest(), **overrides,
+    }
+    raw = json.dumps(data).encode()
+    (folder / "encoder-layout.json").write_bytes(raw)
+    return sha256(raw).hexdigest()
+
+
+def test_external_layout_shares_exactly_one_lazy_encoder_and_checks_each_catalog(tmp_path, monkeypatch):
+    _, manifest = _encoder_files(tmp_path)
+    pin = _external_layout(tmp_path, manifest, monkeypatch)
+    loaded = []
+    monkeypatch.setattr(service, "VisualEncoder", lambda *args: loaded.append(args) or object())
+    pool = service.VisualEncoderPool(layout_sha256=pin)
+    for _ in range(3):
+        pool.verify(tmp_path, manifest)
+    assert not loaded
+    with ThreadPoolExecutor(max_workers=4) as threads:
+        towers = list(threads.map(lambda _: pool.get(tmp_path, manifest), range(8)))
+    assert len(set(towers)) == 1
+    assert loaded == [(tmp_path / "int8.onnx", tmp_path / "tokens.json")]
+    for key in ("encoder_sha256", "tokenizer_sha256"):
+        with pytest.raises(ValueError):
+            pool.get(tmp_path, manifest.model_copy(update={key: "b" * 64}))
+    with pytest.raises(ValueError):
+        service.VisualEncoderPool().get(tmp_path, manifest)
+    with pytest.raises(ValueError):
+        service.VisualEncoderPool(layout_sha256="").get(tmp_path, manifest)
+    assert len(loaded) == 1
+
+
+@pytest.mark.parametrize("override", [
+    {"schema": "unknown"}, {"extra": ""}, {"source_sha256": "e" * 64},
+    {"tokenizer_sha256": "d" * 64}, {"graph_sha256": "e" * 64}, {"table_sha256": "b" * 64},
+    {"graph_sha256": "f" * 65}, {"table_sha256": ["invalid"]},
+])
+def test_external_layout_rejects_invalid_or_mismatched_metadata(tmp_path, monkeypatch, override):
+    _, manifest = _encoder_files(tmp_path)
+    pin = _external_layout(tmp_path, manifest, monkeypatch, **override)
+    with pytest.raises(ValueError):
+        service.VisualEncoderPool(layout_sha256=pin).verify(tmp_path, manifest)
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "oversize", "wrong_pin", "wrong_table_size", "missing_table"])
+def test_external_tower_needs_a_bounded_pinned_layout_and_full_table(tmp_path, monkeypatch, fault):
+    _, manifest = _encoder_files(tmp_path)
+    pin = _external_layout(tmp_path, manifest, monkeypatch)
+    target = tmp_path / "encoder-layout.json"
+    if fault in {"duplicate", "oversize"}:
+        raw = target.read_bytes()
+        raw = b'{"schema":"m1-external-token-v1",' + raw[1:] if fault == "duplicate" else raw + b" " * 4096
+        target.write_bytes(raw)
+        pin = sha256(raw).hexdigest()
+    elif fault == "wrong_pin":
+        pin = "f" * 64
+    elif fault == "missing_table":
+        (tmp_path / "tokens.u8").unlink()
+    else:
+        from elden_rag.storage import visual_encoder
+        monkeypatch.setattr(visual_encoder, "_TABLE_BYTES", 7)
+    with pytest.raises((OSError, ValueError)):
+        service.VisualEncoderPool(layout_sha256=pin).verify(tmp_path, manifest)
+
+
+@pytest.mark.parametrize("name", ["encoder-layout.json", "int8.onnx", "tokens.u8", "tokens.json"])
+def test_external_files_replaced_during_loading_cannot_publish_the_model(tmp_path, monkeypatch, name):
+    _, manifest = _encoder_files(tmp_path)
+    pool = service.VisualEncoderPool(layout_sha256=_external_layout(tmp_path, manifest, monkeypatch))
+
+    def replace(*_args):
+        path = tmp_path / name
+        other = tmp_path / "replacement"
+        other.write_bytes(b"x" * path.stat().st_size)
+        other.replace(path)
+        return object()
+
+    monkeypatch.setattr(service, "VisualEncoder", replace)
+    with pytest.raises(ValueError):
+        pool.get(tmp_path, manifest)
+    assert pool._encoder is None
+
+
+@pytest.mark.parametrize("problem", ["no_setting", "missing", "corrupt", "none", "external", "bad_layout", "bad_table"])
 def test_model_fault_disables_only_text_search(tmp_path, monkeypatch, problem):
     from fastapi import FastAPI
     from elden_rag.interfaces.catalog_routes import install_catalog_routes
@@ -158,6 +249,12 @@ def test_model_fault_disables_only_text_search(tmp_path, monkeypatch, problem):
     (folder / "icon-manifest.json").write_text(icons.model_dump_json())
     for setting in ("VISUAL_ROOT", "VISUAL_ENCODER_ROOT", "ICON_ROOT", "ICON_GALLERY_ROOT"):
         monkeypatch.setenv("ELDEN_RAG_" + setting, str(tmp_path))
+    monkeypatch.delenv("ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256", raising=False)
+    if problem in {"external", "bad_layout", "bad_table"}:
+        pin = _external_layout(tmp_path, manifest, monkeypatch)
+        monkeypatch.setenv("ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256", "x" if problem == "bad_layout" else pin)
+        if problem == "bad_table":
+            (tmp_path / "tokens.u8").write_bytes(b"broken")
     if problem == "no_setting":
         monkeypatch.delenv("ELDEN_RAG_VISUAL_ENCODER_ROOT")
     elif problem == "missing":
@@ -171,7 +268,9 @@ def test_model_fault_disables_only_text_search(tmp_path, monkeypatch, problem):
     monkeypatch.setattr(service, "VisualEncoder", lambda *args: pytest.fail("tower initialization was not lazy"))
     install_catalog_routes(app)
     caps = _dataset_capabilities(app)
-    assert caps.get("visual_search", False) is (problem == "none")
+    assert caps.get("visual_search", False) is (problem in {"none", "external"})
+    if problem == "external":
+        assert app.state.visual_search.encoders.layout_sha256 == pin
     assert caps.get("similar_icons") and caps.get("icon_search")
 
 

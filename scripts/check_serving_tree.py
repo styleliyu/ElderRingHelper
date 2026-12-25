@@ -100,12 +100,15 @@ def verify_visual_packages(
 ) -> dict[str, dict[str, int]]:
     """Reuse the runtime checks against the selected release, without starting a server."""
     from elden_rag.storage.entry_images import EntryImageStore
-    from elden_rag.storage.visual_store import VisualStore, verified_file
+    from elden_rag.storage.visual_encoder import verify_encoder
+    from elden_rag.storage.visual_store import VisualFileVerifier, VisualStore
 
     releases = expectations(version)
     entries = {item["id"]: item for item in json.loads(registry.read_bytes())["datasets"]}
     root = Path(os.environ["ELDEN_RAG_VISUAL_ROOT"])
     encoder = Path(os.environ["ELDEN_RAG_VISUAL_ENCODER_ROOT"])
+    layout = os.environ.get("ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256")
+    files = VisualFileVerifier()
     stores = {}
     counts = {}
     for name in ["eldenring", *sorted(set(releases) - {"baseline", "eldenring"})]:
@@ -117,8 +120,7 @@ def verify_visual_packages(
         )
         stores[name] = images
         store = VisualStore.open(root, images, spec["detail"][0])
-        verified_file(encoder, "int8.onnx", store.manifest.encoder_sha256)
-        verified_file(encoder, "tokens.json", store.manifest.tokenizer_sha256)
+        verify_encoder(encoder, store.manifest, files, layout)
         if mode in {"similar", "upload"}:
             manifest, _ = store.open_icons(Path(os.environ["ELDEN_RAG_ICON_ROOT"]))
             if mode == "upload":
@@ -227,6 +229,8 @@ def main() -> int:
             report["visual"] = verify_visual_packages(
                 args.catalog_version, args.registry, args.visual_base_images, args.check_visual,
             )
+            if layout := os.environ.get("ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256"):
+                report["visual_encoder_layout_sha256"] = layout
         except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, EOFError) as exc:
             report["ok"] = False
             report["errors"].append(f"visual/{args.check_visual}/{type(exc).__name__}")

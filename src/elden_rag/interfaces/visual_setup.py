@@ -17,7 +17,9 @@ _LOG = logging.getLogger(__name__)
 
 def install_visual_services(app: FastAPI, encoders: VisualEncoderPool | None = None) -> None:
     state = app.state
-    state.visual_encoders = encoders or VisualEncoderPool()
+    state.visual_encoders = encoders or VisualEncoderPool(
+        layout_sha256=os.environ.get("ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256"),
+    )
     state.visual_search = None
     state.icon_search = None
     visual_root = os.environ.get("ELDEN_RAG_VISUAL_ROOT")

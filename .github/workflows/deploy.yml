@@ -178,6 +178,7 @@ jobs:
             tests/rag/release/test_serving_copy.py \
             tests/rag/release/test_visual_capacity.py \
             tests/rag/release/test_visual_capacity_guides.py \
+            tests/rag/release/test_visual_encoder_preparation.py \
             tests/rag/retrieval/test_acquisition_conditions.py \
             tests/rag/retrieval/test_acquisition_routes.py \
             tests/rag/retrieval/test_advanced_conditions.py \

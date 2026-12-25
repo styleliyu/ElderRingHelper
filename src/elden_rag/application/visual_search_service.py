@@ -9,22 +9,22 @@ from elden_rag.domain.multimodal import IconCatalog, IconHit
 from elden_rag.retrieval.icon_match import IconMatcher
 from elden_rag.retrieval.visual import IconNames, VisualEncoder, rank_icons
 from elden_rag.storage.entry_images import EntryImageStore
-from elden_rag.storage.visual_store import VisualEntry, VisualFile, VisualFileVerifier, VisualManifest, VisualStore
+from elden_rag.storage.visual_encoder import EncoderBinding, verify_encoder
+from elden_rag.storage.visual_store import VisualEntry, VisualFileVerifier, VisualManifest, VisualStore
 
 
 class VisualEncoderPool:
     """One lazy ONNX session shared by the catalogues of a single running application."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, layout_sha256: str | None = None) -> None:
+        self.layout_sha256 = layout_sha256
         self._lock = Lock()
         self._files = VisualFileVerifier()
-        self._binding: tuple[VisualFile, VisualFile] | None = None
+        self._binding: EncoderBinding | None = None
         self._encoder: VisualEncoder | None = None
 
-    def _require(self, root: Path, manifest: VisualManifest) -> tuple[VisualFile, VisualFile]:
-        model = self._files.require(root, "int8.onnx", manifest.encoder_sha256)
-        tokens = self._files.require(root, "tokens.json", manifest.tokenizer_sha256)
-        return model, tokens
+    def _require(self, root: Path, manifest: VisualManifest) -> EncoderBinding:
+        return verify_encoder(root, manifest, self._files, self.layout_sha256)
 
     def verify(self, root: Path, manifest: VisualManifest) -> None:
         with self._lock:
@@ -34,7 +34,7 @@ class VisualEncoderPool:
         with self._lock:
             binding = self._require(root, manifest)
             if self._encoder is None or binding != self._binding:
-                encoder = VisualEncoder(binding[0].path, binding[1].path)
+                encoder = VisualEncoder(binding.model.path, binding.tokens.path)
                 if self._require(root, manifest) != binding:
                     raise ValueError("visual encoder changed during loading")
                 self._encoder = encoder
