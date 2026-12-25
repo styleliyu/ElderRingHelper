@@ -19,6 +19,7 @@ from elden_rag.retrieval.condition_targets import (
 )
 from elden_rag.retrieval.condition_vocabulary import condition_residue, normalize_comparisons
 from elden_rag.retrieval.equipment_language import equipment_terms
+from elden_rag.retrieval.scaling_language import scaling_alternatives
 
 
 _ALIASES = {
@@ -249,7 +250,12 @@ def parse_conditions(
         ends = (*(start for start, _, _ in spans), len(text))
         gaps = tuple(condition_residue(text[start:end]) for start, end in zip(starts, ends))
     target = condition_target(description, filtered=filtered, disjunction=has_or, predicate_gaps=gaps)
-    if route.alternatives > target.alternatives:
+    if any(key.startswith("scaling.") for key in equipment.selected):
+        alternatives = len(re.findall(r"或|\bor\b", description, re.I))
+        if alternatives > target.alternatives or (has_or and scaling_alternatives(route.text) > target.alternatives):
+            issues.append("补正等级必须适用于全部结果，请将其他可选条件单独括起，或分开查询。")
+    # A consumed scaling bound ("A or higher") is not another acquisition route.
+    if route.alternatives and len(re.findall(r"或|\bor\b", equipment.text, re.I)) > target.alternatives:
         issues.append("获取方式、价格或前置条件尚未明确，请分开查询或指定一条路线。")
     if spans and (text[:spans[0][0]] + text[spans[-1][1]:]).count('或') > target.alternatives:
         issues.append('“或者”的另一分支暂不能作为明确条件核对，尚未执行；可撤销自动条件后按完整描述搜索。')
@@ -260,8 +266,8 @@ def parse_conditions(
         applied.append({"id": "type", "label": target.label})
     return QueryConditions(branches if parsed else (), types, description,
                            tuple(applied), tuple(dict.fromkeys(issues)), has_or,
-                           bool(matches or equipment.selected or route.selected or (use_effects and effect_matches)
-                                or preferences or (manual_numeric and target.label)),
+                           bool(matches or equipment.selected or equipment.issues or route.selected
+                                or (use_effects and effect_matches) or preferences or (manual_numeric and target.label)),
                            target.weapon_types if types else (),
                            clauses if use_effects else (), interpretation, choices, tuple(notices), preferences,
                            equipment.selected or None, route.selected or None,

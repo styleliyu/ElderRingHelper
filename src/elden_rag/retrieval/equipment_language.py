@@ -11,6 +11,7 @@ from elden_rag.retrieval.condition_vocabulary import (
     has_english_target,
     starts_english_comparison,
 )
+from elden_rag.retrieval.scaling_language import scaling_spans, scaling_terms
 
 
 _AFFINITIES = {
@@ -28,6 +29,17 @@ _LEVEL = re.compile(
     r"(?:强化\s*(?:等级)?\s*(?:到|为|至|[:：])?\s*\+?"
     r"|\b(?:upgrade level|upgraded? to(?: level)?)\s*:?\s*\+?)\s*"
     r"(?P<n>[0-9]{1,3})(?![\d.])(?:\s*级)?|未强化|不强化|\bunupgraded\b", re.I,
+)
+_MAX_LEVEL = re.compile(
+    r"(?:在\s*)?(?:满强化|强化(?:等级)?(?:到|至|为)?(?:满级|最高级?|满|顶)|最高强化(?:等级)?+)"
+    r"(?!是多少|是几|多少|几级)(?:之后|时|后|下|的情况下)?"
+    r"|\b(?:when )?(?:fully[ -]upgraded|max(?:imum)?[ -]upgrades?(?: level)?+"
+    r"|upgraded? to max(?:imum)?(?: level)?)\b(?! of\b)", re.I,
+)
+_SCALING_LEVEL = re.compile(rf"(?:在\s*)?(?:{_LEVEL.pattern})(?:之后|时|后)?", re.I)
+_SCALING_MAX = re.compile(
+    rf"{_MAX_LEVEL.pattern}|(?:在\s*)?(?:满级|满强(?!化)|升满)(?:之后|时|后|下)?"
+    r"|\b(?:when )?(?:max(?:imum)?[ -]level|maxed(?:[ -]out)?)\b", re.I,
 )
 _PLUS = re.compile(r"(?<![\d.+])\+\s*(?P<n>[0-9]{1,3})(?![\d.])(?:\s*级)?")
 _LEVEL_RANGE = re.compile(r"\s*(?:或(?:者)?|和|到|至|~|-|or\b|to\b)\s*\+?\s*[零〇一二两三四五六七八九十百\d]", re.I)
@@ -74,8 +86,8 @@ class EquipmentTerms:
 
 
 def equipment_spans(text: str) -> tuple[tuple[int, int], ...]:
-    return tuple(match.span() for pattern in (_EN_BUILD, _EN_INNATE, _EN_EXCLUDE, _BUILD, _INNATE, _AFFINITY)
-                 for match in pattern.finditer(text))
+    patterns = (_EN_BUILD, _EN_INNATE, _EN_EXCLUDE, _BUILD, _INNATE, _AFFINITY, _MAX_LEVEL)
+    return scaling_spans(text) + tuple(match.span() for pattern in patterns for match in pattern.finditer(text))
 
 
 def _status_terms(text: str, targets: tuple[str, ...]) -> str:
@@ -105,7 +117,7 @@ def _status_terms(text: str, targets: tuple[str, ...]) -> str:
     return _BUILD.sub(build, text)
 
 
-def _upgrade_shorthand(text: str, targets: tuple[str, ...]) -> str:
+def _upgrade_shorthand(text: str, targets: tuple[str, ...], *, scaling: bool) -> str:
     """Expand an adjacent +level without consuming bonuses or explicit upgrades."""
     explicit = {match.start("n") for match in _LEVEL.finditer(text)}
 
@@ -116,6 +128,7 @@ def _upgrade_shorthand(text: str, targets: tuple[str, ...]) -> str:
         before = re.sub(r"\s+(?:at|is|are)$", "", match.string[:match.start()].rstrip(" ,，"), flags=re.I)
         noun = re.split(r"[\s,，的]", before)[-1]
         if (noun in targets or after.startswith(targets) or adjacent_english_equipment(before, after, targets)
+                or (scaling and re.search(r"(?:^|\bat|在)\s*$", match.string[:match.start()], re.I))
                 or _AFFINITY.match(after) or any(m.end() == len(before) for m in _AFFINITY.finditer(before))):
             return "强化+" + match["n"]
         return match[0]
@@ -146,12 +159,23 @@ def equipment_terms(
 
         text = _INNATE.sub(innate, text)
         notices.append("自带效果只核对普通质变且未强化的配置。")
-    if not re.search(r"质变|强化|\+|\b(?:affinity|infusion|infused|unupgraded|upgrade level|upgraded? to)\b", text, re.I):
-        return EquipmentTerms(text, selected, (), (), tuple(notices))
+    scaling = scaling_terms(text, ignored)
+    has_scaling = scaling.text != text
+    text = scaling.text
+    max_level = _SCALING_MAX if has_scaling else _MAX_LEVEL
+    exact_level = _SCALING_LEVEL if has_scaling else _LEVEL
+    selected.update(scaling.selected)
+    applied.extend(scaling.applied)
+    issues.extend(scaling.issues)
+    if not selected and not max_level.search(text) and not re.search(
+        r"质变|强化|\+|\b(?:affinity|infusion|infused|unupgraded|upgrade level|upgraded? to)\b", text, re.I,
+    ):
+        return EquipmentTerms(text, selected, (), tuple(issues), tuple(notices))
     if "+" in text:
-        text = _upgrade_shorthand(text, targets)
+        text = _upgrade_shorthand(text, targets, scaling=has_scaling)
     for pattern, key, token in ((_AFFINITY, "affinity", "equipment:affinity"),
-                                (_LEVEL, "upgrade_level", "equipment:level")):
+                                (max_level, "upgrade_level", "equipment:level"),
+                                (exact_level, "upgrade_level", "equipment:level")):
         for match in pattern.finditer(text):
             if token in ignored:
                 continue
@@ -162,19 +186,27 @@ def equipment_terms(
                 english = match["en"] or match["infused"]
                 value = english.casefold().replace(" ", "_") if english else _AFFINITIES[match["cn"] or match["after"]]
             else:
-                if _LEVEL_RANGE.match(text, match.end()):
+                if _LEVEL_RANGE.match(text, match.end()) or (
+                    pattern is max_level and re.match(r"\s*\+?\d", text[match.end():])
+                ):
                     issues.append("请指定一个强化等级，各配置分别查询。")
-                value = int(match["n"] or 0)
+                value = "max" if pattern is max_level else int(match["n"] or 0)
             if key in selected:
                 if selected[key] != value:
                     issues.append("请指定一个质变和一个强化等级，各配置分别查询。")
             else:
                 selected[key] = value
-                applied.append({"id": token, "label": match[0]})
+                if value == "max":
+                    applied.append({"id": token, "label": "已收录最高强化等级",
+                                    "label_en": "Highest recorded upgrade level"})
+                else:
+                    applied.append({"id": token, "label": match[0]})
         text = pattern.sub(" ", text)
     if re.search(r"质变(?:为|成|是)|[^可不无能]质变|强化(?:等级)?(?:到|至|为)?\s*(?:[><=+≤≥\d]|至少|不超过)"
-                 r"|\b(?:affinity|infusion|infused|upgrade level|upgraded? to)\b", text, re.I):
+                 r"|\b(?:affinity|infusion|infused|(?<!max )(?<!maximum )upgrade level|upgraded? to)\b", text, re.I):
         issues.append("无法确认质变或强化等级，请使用明确配置，如「厚重质变 强化+12」。")
     if selected:
         text = re.sub(r"在\s+(?:(?:并且|且|和|及)\s+)?(?:时|下|的情况下)", " ", text)
+        if has_scaling:
+            text = re.sub(r"\band\b", "和", text, flags=re.I)
     return EquipmentTerms(text, selected, tuple(applied), tuple(issues), tuple(notices))
