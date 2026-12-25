@@ -323,6 +323,26 @@ class ReadOnlyRepository:
 
         return open_vector_store(manifest_path, mount_context=mount_context)
 
+    def resolve_projection_base(
+        self, raw_path: str, *, sha256: str | None = None, mount_context: Any | None = None,
+    ) -> Path:
+        """Resolve a sibling projection using this build's relocation policy."""
+        from elden_rag.storage.overlay import resolve_base_path
+
+        base = resolve_base_path(raw_path, self.database_path.parent)
+        if sha256 is not None:
+            if not base.is_file():
+                raise ValueError("missing projection base")
+            actual = mount_context.verified_file_sha256(base) if mount_context is not None else _hash_file(base)
+            if actual != sha256:
+                raise ValueError("projection base digest mismatch")
+        return base
+
+    def relative_projection_base(self, path: Path) -> str:
+        from elden_rag.storage.overlay import relative_base_path
+
+        return relative_base_path(path, self.database_path.parent)
+
     @property
     def build_id(self) -> str:
         value = self._current_manifest.get("active_build_id")

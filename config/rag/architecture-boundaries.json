@@ -31,18 +31,6 @@
         "application/answer_runtime.py -> elden_rag.answering"
       ]
     },
-    "retrieval->storage": {
-      "rationale": "Lexical retrievers read from ReadOnlyRepository and shared overlay metadata.",
-      "removal_condition": "Define small read-only repository Protocols in domain/ or retrieval/ and inject implementations from application/.",
-      "edges": [
-        "retrieval/bm25.py -> elden_rag.storage.repository",
-        "retrieval/exact.py -> elden_rag.storage.repository",
-        "retrieval/fuzzy.py -> elden_rag.storage.overlay",
-        "retrieval/fuzzy.py -> elden_rag.storage.repository",
-        "retrieval/structured.py -> elden_rag.storage.overlay",
-        "retrieval/structured.py -> elden_rag.storage.repository"
-      ]
-    },
     "storage->ingest": {
       "rationale": "SQLite and detail builders invoke ingest extractors directly during single-pass builds.",
       "removal_condition": "Pass normalized ingest records into storage builders from a build orchestrator.",

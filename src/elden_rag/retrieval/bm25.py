@@ -10,7 +10,7 @@ from elden_rag.retrieval.base import Candidate, SearchRequest, coerce_request, c
 from elden_rag.retrieval.ranking import RankingConfig, load_ranking_config
 from elden_rag.retrieval.tokenization import lexicon_from_aliases
 from elden_rag.config.lexical import LexicalConfig, load_lexical_config
-from elden_rag.storage.repository import ReadOnlyRepository
+from elden_rag.retrieval.readers import BM25Reader
 
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -23,7 +23,7 @@ class BM25Retriever:
 
     def __init__(
         self,
-        repository: ReadOnlyRepository,
+        repository: BM25Reader,
         *,
         lexical_config: LexicalConfig | None = None,
         lexical_config_path: Path | str | None = None,

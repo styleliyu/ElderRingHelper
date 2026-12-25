@@ -89,6 +89,34 @@ def test_previous_projection_remains_bound_to_its_source(tmp_path):
         assert not StructuredRetriever(repository).prepared
 
 
+def test_sibling_overlay_moves_as_a_unit_and_rejects_a_changed_base(tmp_path):
+    tree = tmp_path / "first"
+    for name in ("base", "mod"):
+        (tree / name).mkdir(parents=True)
+    with ReadOnlyRepository.open_manifest(ROOT / "tests/fixtures/synthetic_release/release-manifest.json") as repo:
+        repo.database_path = tree / "base" / "knowledge.sqlite3"
+        base = StructuredRetriever(repo).write_projection()
+        repo.database_path = tree / "mod" / "knowledge.sqlite3"
+        retriever = StructuredRetriever(repo)
+        overlay = retriever.write_overlay_projection(base_projection_path=base)
+        payload = json.loads(overlay.read_bytes())
+        assert payload["base_binding"]["path"] == f"../base/{base.name}"
+        query = SearchRequest("Ember")
+        expected = retriever.retrieve(query)
+
+        moved = tree.rename(tmp_path / "second")
+        repo.database_path = moved / "mod" / "knowledge.sqlite3"
+        loaded = StructuredRetriever(repo)
+        assert loaded.prepared
+        assert loaded.retrieve(query) == expected
+
+        relocated_base = moved / "base" / base.name
+        relocated_base.write_bytes(relocated_base.read_bytes() + b" ")
+        fallback = StructuredRetriever(repo)
+        assert not fallback.prepared
+        assert fallback.retrieve(query) == expected
+
+
 def test_lean_index_keeps_matches_from_own_fact_evidence(monkeypatch):
     with ReadOnlyRepository.open_manifest(ROOT / 'tests/fixtures/synthetic_release/release-manifest.json') as repository:
         monkeypatch.setattr(repository, 'iter_retrieval_facts', lambda: iter([{

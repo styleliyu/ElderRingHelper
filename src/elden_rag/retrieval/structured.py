@@ -26,7 +26,7 @@ from elden_rag.retrieval.base import (
     numeric_bounds_allow,
 )
 from elden_rag.retrieval.ranking import RankingConfig, load_ranking_config
-from elden_rag.storage.repository import ReadOnlyRepository
+from elden_rag.retrieval.readers import StructuredReader
 from elden_rag.retrieval.conditions import NumericPredicate
 
 
@@ -294,7 +294,7 @@ class StructuredRetriever:
 
     def __init__(
         self,
-        repository: ReadOnlyRepository,
+        repository: StructuredReader,
         *,
         ranking_config: RankingConfig | None = None,
         ranking_config_path: Path | str | None = None,
@@ -473,7 +473,6 @@ class StructuredRetriever:
     def _open_overlay_prepared(self, ov_path: Path, *, mount_context: Any | None = None) -> bool:
         """Load compact disk overlay delta + shared base structured-search.json."""
         try:
-            from elden_rag.storage.overlay import resolve_base_path, sha256_file
             payload = json.loads(ov_path.read_text(encoding='utf-8'))
             expected = {**self._projection_binding(), 'version': 2, 'overlay': True}
             actual = payload.get('binding')
@@ -482,17 +481,10 @@ class StructuredRetriever:
             ):
                 return False
             base_info = payload.get('base_binding') or {}
-            base_path = resolve_base_path(str(base_info['path']), ov_path.parent)
             expected_base_sha = str(base_info['sha256'])
-            if not base_path.is_file():
-                return False
-            actual_base_sha = (
-                mount_context.verified_file_sha256(base_path)
-                if mount_context is not None
-                else sha256_file(base_path)
+            base_path = self.repository.resolve_projection_base(
+                str(base_info['path']), sha256=expected_base_sha, mount_context=mount_context,
             )
-            if actual_base_sha != expected_base_sha:
-                return False
 
             # Prefer the already-mounted immutable base StructuredRetriever (same mount & verified SHA-256)
             # to avoid re-parsing the ~15 MB base JSON into temporary Python dicts.
@@ -609,13 +601,14 @@ class StructuredRetriever:
 
     def write_overlay_projection(self, *, base_projection_path: Path) -> Path:
         """Write compact disk delta structured-overlay.json bound to base structured-base.json."""
-        from elden_rag.storage.overlay import sha256_file
         ov_path = self._overlay_projection_path()
         if ov_path is None:
             raise ValueError('overlay structured projection requires repository database_path')
         base_resolved = base_projection_path.resolve()
-        base_sha = sha256_file(base_resolved)
-        base_data = json.loads(base_resolved.read_text(encoding='utf-8'))['data']
+        base_bytes = base_resolved.read_bytes()
+        base_sha = hashlib.sha256(base_bytes).hexdigest()
+        base_data = json.loads(base_bytes)['data']
+        del base_bytes
         base_entities = base_data['_entities']
         base_anchors = {k: tuple(tuple(p) for p in v) for k, v in base_data['_anchor_values'].items()}
         base_acqs = {r['acquisition_id']: r for r in base_data['_acquisitions']}
@@ -660,10 +653,7 @@ class StructuredRetriever:
             if not (eid in reused_eid_set and base_stats.get((eid, ctx)) == r)
         ]
 
-        try:
-            rel_base = base_resolved.relative_to(ov_path.parent).as_posix()
-        except ValueError:
-            rel_base = str(base_resolved)
+        rel_base = self.repository.relative_projection_base(base_resolved)
 
         payload = {
             'binding': {**self._projection_binding(), 'version': 2, 'overlay': True},

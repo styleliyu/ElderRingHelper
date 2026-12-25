@@ -20,7 +20,7 @@ import tomllib
 import unicodedata
 
 from elden_rag.retrieval.base import SearchRequest, content_scope_allows
-from elden_rag.storage.repository import ReadOnlyRepository
+from elden_rag.retrieval.readers import AliasRows, FuzzyReader, ProjectionReader
 
 
 class FuzzyConfigError(ValueError):
@@ -257,7 +257,7 @@ class _PackedDeletionBuckets(Mapping[str, tuple[int, ...]]):
 class FuzzyAliasIndex:
     """A SymSpell-style deletion index with hard candidate and bucket bounds."""
 
-    def __init__(self, repository: ReadOnlyRepository, config: FuzzySearchConfig) -> None:
+    def __init__(self, repository: FuzzyReader, config: FuzzySearchConfig) -> None:
         self.repository = repository
         self.config = config
         self.loaded_from_cache = False
@@ -344,9 +344,11 @@ class FuzzyAliasIndex:
         for k in ("build_id", "database_sha256", "config_sha256", "records"):
             if meta.get(k) != self._cache_binding.get(k):
                 return False
-        from elden_rag.storage.overlay import resolve_base_path
 
-        base_bin = resolve_base_path(str(meta["base_bin_path"]), meta_path.parent)
+        resolve = getattr(self.repository, "resolve_projection_base", None)
+        if resolve is None:
+            return False
+        base_bin = resolve(str(meta["base_bin_path"]))
         base_binding = dict(meta["base_binding"])
         base_buckets = _PackedDeletionBuckets.read(base_bin, base_binding, int(base_binding["records"]))
 
@@ -486,10 +488,10 @@ class FuzzyAliasIndex:
 
 
 def prepare_overlay_fuzzy_index(
-    repository: ReadOnlyRepository,
+    repository: ProjectionReader,
     config: FuzzySearchConfig,
     *,
-    base_repository: ReadOnlyRepository,
+    base_repository: AliasRows,
     base_bin_path: Path,
 ) -> Path:
     """Build a compact delta fuzzy index sharing base_bin_path mmap deletions."""
@@ -548,9 +550,7 @@ def prepare_overlay_fuzzy_index(
 
     base_meta = json.loads(base_bin_path.with_suffix(".json").read_text(encoding="utf-8"))
     base_binding = {k: base_meta[k] for k in ("format", "build_id", "database_sha256", "config_sha256", "records")}
-    from elden_rag.storage.overlay import relative_base_path
-
-    rel_base_bin = relative_base_path(base_bin_path, out_dir)
+    rel_base_bin = repository.relative_projection_base(base_bin_path)
 
     meta_path = out_dir / "fuzzy-overlay.json"
     meta = {

@@ -15,7 +15,7 @@ from elden_rag.retrieval.base import (
 )
 from elden_rag.retrieval.fuzzy import FuzzyAliasIndex, FuzzySearchConfig
 from elden_rag.retrieval.ranking import RankingConfig, load_ranking_config
-from elden_rag.storage.repository import ReadOnlyRepository
+from elden_rag.retrieval.readers import ExactReader
 
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -39,7 +39,7 @@ class ExactRetriever:
 
     def __init__(
         self,
-        repository: ReadOnlyRepository,
+        repository: ExactReader,
         *,
         ranking_config: RankingConfig | None = None,
         ranking_config_path: Path | str | None = None,
