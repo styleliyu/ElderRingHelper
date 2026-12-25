@@ -2,7 +2,7 @@
 
 优先解决自己和朋友在电脑、手机上玩游戏时遇到的问题。重点是查得准、看得懂、能和朋友分享具体词条，也能由个人长期维护。用技术实验和可核验的结果记录成长。对外展示时说明个人贡献、AI 辅助、第三方数据和工具的边界，避免把测试流量写成真实用户规模。
 
-下阶段按[版本路线](ROADMAP.md)推进（下一轮优先推进 **v0.4.0 多模态库**，草案见[多模态库设计草案](plans/MULTIMODAL-DRAFT.md)）。正式工作前先核对[交接](HANDOFF.md)、[多库契约](plans/DATASET-CONTRACT.md)和[新机资源基准](project/SERVER-CAPACITY.md)。
+下阶段按[版本路线](ROADMAP.md)推进（并行推进 **v0.4.0 多模态库与 v0.5.0 多库对照**，草案见[多模态库设计草案](plans/MULTIMODAL-DRAFT.md)）。正式工作前先核对[交接](HANDOFF.md)、[多库契约](plans/DATASET-CONTRACT.md)和[新机资源基准](project/SERVER-CAPACITY.md)。
 
 ElderRingHelper 是面向《艾尔登法环》玩家的资料检索工具。玩家可以分开浏览原版、法魂和重回巅峰标准模式的资料，按已知名称寻找词条，也可以用描述或条件找出候选，再查看用途、数值、获取方式及其依据。Web 是玩家的主要入口，REST、CLI 和只读 MCP 为工具接入提供入口，具体能力随协议和配置而定。
 
@@ -17,7 +17,7 @@ ElderRingHelper 是面向《艾尔登法环》玩家的资料检索工具。玩�
 | 部分 | 负责什么 |
 |---|---|
 | Web（`web/`） | Vite + TypeScript。负责导航、搜索与筛选、详情、对比、收藏、反馈与设置。 |
-| 应用与协议（`src/elden_rag/`） | 目录分页、结构化条件、关键词及可选向量检索、详情和证据组织；按需通过 REST、CLI 和 MCP 提供访问；跨层边界受 `config/rag/architecture-boundaries.json` 门禁约束。已有生成问答入口，开发与真实模型质量验收暂缓。 |
+| 应用与协议（`src/elden_rag/`） | 目录分页、结构化条件、关键词及可选向量检索、详情和证据组织；按需通过 REST、CLI 和 MCP 提供访问；跨层边界受 `config/rag/architecture-boundaries.json` 门禁约束。已有生成问答入口，v0.6 开展证据核验与本地评测，付费服务需单独授权。 |
 | 数据构建（`scripts/`、`config/`、`schemas/`） | 将游戏文本、参数和经过审核的其他来源构建成配套的检索与详情投影，保留事实、适用条件和来源；历史一次性脚本归入 `scripts/legacy/`。 |
 | 评测（`evals/`、`tests/`） | 开发样本、冻结验收、合成契约与自动化测试。历史冻结输入在 `tests/frozen-inputs.json` 中显式声明，不与当前离线回归混淆。 |
 

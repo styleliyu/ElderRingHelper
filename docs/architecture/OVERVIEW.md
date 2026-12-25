@@ -51,7 +51,7 @@ flowchart TD
 - `interfaces`：FastAPI REST、多数据集挂载（`datasets.py`）、CLI 与只读 MCP。
 - `evaluation`：离线评测、合成契约与发布清单校验。
 
-跨层依赖边界登记在 [config/rag/architecture-boundaries.json](../../config/rag/architecture-boundaries.json)，由 `tests/rag/test_architecture_boundaries.py` 在本地与 CI 自动拦截任何未登记的新增反向依赖。
+跨层依赖边界登记在 [config/rag/architecture-boundaries.json](../../config/rag/architecture-boundaries.json)，由 `tests/rag/test_architecture_boundaries.py` 在本地与 CI 核对绝对导入、相对导入及根包导入，拒绝新增、失效和重复的例外。另检查领域层的常见 I/O。FTS、检索和纠错基准只由 CLI 按需加载 evaluation 下的入口。
 
 前端 `web/src/` 按搜索/目录、词条详情、对比、收藏、反馈与设置划分；独立人物关系图保留在分支 `codex/character-graph`。
 
