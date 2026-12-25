@@ -1,7 +1,8 @@
 """Identify comparable facts and prevent one claim from mixing their scopes."""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+import json
 from typing import Any
 
 from elden_rag.domain.answer import Evidence, EvidenceBundle
@@ -85,6 +86,35 @@ def conflict_key(item: Evidence) -> tuple[Any, ...]:
         _label(fact, "dataset_id"), _label(fact, "release"),
         item.evidence_type, _field(fact), _label(fact, "unit"), _configuration(item), _route(item),
     )
+
+
+def repeated_stat_observation(items: Iterable[Evidence]) -> bool:
+    """Provenance and all fields except the two row identifiers must match."""
+    stat_ids = set()
+    original = None
+    for item in items:
+        fact = item.structured_fact or {}
+        stat_id = fact.get("stat_id")
+        if (
+            item.evidence_type != "stat" or fact.get("conflict_group_id") is not None
+            or not isinstance(stat_id, str) or not stat_id.strip()
+        ):
+            return False
+        numeric = ("value", "weight", "fp_cost", "stamina_cost")
+        grouped = ("damage_types", "requirements", "scaling", "status_buildup")
+        if not any(type(fact.get(key)) in (int, float) for key in numeric) and not any(
+            isinstance(fact.get(key), (Mapping, list, tuple)) and fact[key] for key in grouped
+        ):
+            return False
+        stat_ids.add(stat_id)
+        # Compare the complete projection without changing the retained record.
+        record = item.model_dump(mode="json")
+        del record["evidence_id"], record["structured_fact"]["stat_id"]
+        fingerprint = json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        if original is not None and fingerprint != original:
+            return False
+        original = fingerprint
+    return len(stat_ids) > 1
 
 
 def claim_scope_failures(items: Sequence[Evidence], bundle: EvidenceBundle) -> list[str]:

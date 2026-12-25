@@ -19,7 +19,12 @@ from typing import Any, Literal
 
 from elden_rag.domain.answer import Evidence, EvidenceBundle
 
-from .evidence_scope import chunk_evidence_type, conflict_key, matches_stat_configuration
+from .evidence_scope import (
+    chunk_evidence_type,
+    conflict_key,
+    matches_stat_configuration,
+    repeated_stat_observation,
+)
 from .token_budget import (
     TOKEN_ESTIMATOR_VERSION,
     TRUNCATION_MARKER,
@@ -865,12 +870,15 @@ class EvidenceSelector:
             distinct = {}
             for member in members:
                 distinct.setdefault(_content_key(member.evidence), member.evidence_id)
-            if len(distinct) > 1:
-                conflicts[group] = {
-                    "evidence_ids": list(distinct.values()),
-                    "selected_evidence_ids": [],
-                    "discarded_evidence_ids": [],
-                }
+            if len(distinct) < 2:
+                continue
+            if not members[0].conflict_group_id and repeated_stat_observation(member.evidence for member in members):
+                continue
+            conflicts[group] = {
+                "evidence_ids": list(distinct.values()),
+                "selected_evidence_ids": [],
+                "discarded_evidence_ids": [],
+            }
 
         selected: list[Evidence] = []
         selected_content: set[tuple[Any, ...]] = set()

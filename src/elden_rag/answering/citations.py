@@ -22,7 +22,7 @@ from elden_rag.domain.answer import (
     ProviderOutput,
 )
 
-from .evidence_scope import claim_scope_failures, conflict_key
+from .evidence_scope import claim_scope_failures, conflict_key, repeated_stat_observation
 from .text_support import answer_numbers_supported, claim_text_supported, contradicts_literal_stat
 
 
@@ -279,7 +279,7 @@ def _conflict_groups(bundle: EvidenceBundle) -> dict[str, frozenset[str]]:
     for group_key, members in grouped.items():
         distinct = {_canonical_json(item.structured_fact) for item in members}
         ids = frozenset(item.evidence_id for item in members)
-        if len(distinct) < 2 or len(ids) < 2 or ids in result.values():
+        if len(distinct) < 2 or len(ids) < 2 or ids in result.values() or repeated_stat_observation(members):
             continue
         digest = hashlib.sha256(_canonical_json(group_key).encode("utf-8")).hexdigest()[:16]
         result.setdefault("inferred:" + digest, ids)
