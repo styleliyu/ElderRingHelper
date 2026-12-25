@@ -10,6 +10,7 @@ import re
 from typing import Any
 import unicodedata
 
+from elden_rag.retrieval.guide_evidence import GuideRequirements
 from elden_rag.retrieval.guide_text import english_hits, supports_chinese, supports_english
 from elden_rag.retrieval.query import description_text
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects, supports_effects
@@ -217,15 +218,18 @@ def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str
     if getattr(plan, "diagnostics", {}).get("guide_description"):
         if candidate.entity_id in plan.entity_anchor_ids or candidate.entity_id in plan.identity_anchor_ids:
             return True
+        query = unicodedata.normalize("NFKC", getattr(plan, "original_query", "")).casefold()
+        requirements = GuideRequirements.parse(query)
         if clues := plan.diagnostics.get("guide_english_clues"):
-            return any(supports_english(clues, text) for text in supported_texts)
+            return any(supports_english(clues, text, requirements=requirements) for text in supported_texts)
         channels = candidate.diagnostics.get("channel_diagnostics", {})
         semantic = channels.get("vector", ())
         vectors = (semantic,) if isinstance(semantic, Mapping) else semantic
         similarity = max((float(v["vector_score"]) for v in vectors if v.get("vector_score") is not None),
                          default=None)
         clues = plan.diagnostics.get("description_match_terms", ())
-        return any(supports_chinese(clues, text, semantic=similarity) for text in supported_texts)
+        return any(supports_chinese(clues, text, semantic=similarity, query=query, requirements=requirements)
+                   for text in supported_texts)
     purpose_query = description_text(str(getattr(plan, 'request', None).query if getattr(plan, 'request', None) else plan.normalized_query))
     # An item that mentions a destination or ailment does not necessarily
     # transport the player or cure it. Require the action in its own prose.
