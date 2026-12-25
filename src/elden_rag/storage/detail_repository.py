@@ -12,6 +12,7 @@ from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_s
 from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT, display_configuration
 from elden_rag.storage.equipment_sources import read_configuration_sources
 from elden_rag.storage.repository import ReadOnlyRepository, RepositoryVersionError
+from elden_rag.storage.skill_owners import SkillOwnerHit, SkillOwnerIndex, SkillOwnerMode
 
 
 class DetailReadOnlyRepository(ReadOnlyRepository):
@@ -589,10 +590,35 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         return frozenset().union(*(index.get(kind, ()) for kind in weapon_types))
 
     _weapon_type_ids: dict[int, frozenset[str]] | None = None
+    _skill_owner_index: SkillOwnerIndex | None = None
+
+    def eligible_skill_owners(
+        self, skill_ids: Sequence[str], *, mode: SkillOwnerMode = "any",
+    ) -> dict[str, tuple[SkillOwnerHit, ...]] | None:
+        """Match any exact skill or ash ID. None indicates unavailable evidence for this mode."""
+        if mode not in ("any", "default", "compatible"):
+            raise ValueError("unsupported skill owner mode")
+        if isinstance(skill_ids, (str, bytes)):
+            raise ValueError("skill_ids must be a sequence of non-empty IDs")
+        ids = {self._require_text(k, "skill_id") for k in skill_ids}
+        if not ids:
+            return {}
+        if self.public_only:
+            return None
+        with self._conn_lock:
+            if self._closed:
+                raise RepositoryVersionError("skill lookup on a closed repository")
+            if self._skill_owner_index is None:
+                self._skill_owner_index = SkillOwnerIndex.load(
+                    self._connection, self.build_id, overlay=getattr(self, "_overlay_mode", False),
+                )
+            index = self._skill_owner_index
+        return index.find(ids, mode)
 
     def close(self) -> None:
         super().close()
         self._weapon_type_ids = None
+        self._skill_owner_index = None
         self._armor_slot_ids = None
 
     def counts(self) -> dict[str, int]:
