@@ -43,7 +43,7 @@ _CN_BOUND = rf"(?:(?:{_OPERATOR})\s*{_NUMBER}{_UNIT}|{_NUMBER}{_UNIT}\s*(?:以�
 _POST_REQUIREMENT = re.compile(rf"(?:需要|需求|要求|所需)\s*({_CN_BOUND})\s*(力量|灵巧|智力|信仰|感应)")
 _POST_COST = re.compile(rf"消耗\s*({_CN_BOUND})\s*(专注值|精力|耐力|fp)", re.I)
 _COMPARISON = re.compile(
-    rf"(?:自带)?(?P<field>{_FIELDS})\s*(?:为|是|[:：]|还要?|要|范围)?\s*(?:"
+    rf"(?:自带)?(?P<field>{_FIELDS})\s*(?:为|是否|是|[:：]|还要?|要|范围)?\s*(?:"
     rf"(?P<between>介于|在)\s*(?P<low>{_NUMBER}){_UNIT}\s*(?:到|至|和|与|~|～|-)\s*"
     rf"(?P<high>{_NUMBER}){_UNIT}(?:\s*之间)?|"
     rf"(?P<op>{_OPERATOR})\s*(?P<value>{_NUMBER}){_UNIT})", re.I,
@@ -104,7 +104,7 @@ def _repeat_bound_field(text: str) -> str:
 
 def parse_conditions(
     query: str, *, ignored: tuple[str, ...] = (), enabled: bool = True, manual_numeric: bool = False,
-    target_supplied: bool = False,
+    target_supplied: bool = False, named_weapon: bool = False,
 ) -> QueryConditions:
     """Explain natural condition groups; unsupported requirements stay visible."""
     if not enabled:
@@ -117,7 +117,7 @@ def parse_conditions(
                                   ("会不会", "会"), ("是不是", "是")):
         text = text.replace(question, affirmative.rjust(len(question)))
     route = acquisition_terms(text, ignored, weapon_targets=WEAPON_TARGETS, target_supplied=target_supplied)
-    equipment = equipment_terms(route.text, ignored, weapon_targets=WEAPON_TARGETS)
+    equipment = equipment_terms(route.text, ignored, weapon_targets=WEAPON_TARGETS, named_weapon=named_weapon)
     text = normalize_combat_effects(normalize_comparisons(equipment.text))
     if any(label in text for label in COMBAT_EFFECTS.values()):
         text = re.sub(r"\b(and|or)\b", lambda m: "和" if m[1].casefold() == "and" else "或", text, flags=re.I)

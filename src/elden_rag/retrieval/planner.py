@@ -20,6 +20,7 @@ from elden_rag.retrieval.acquisition_language import route_conflict, route_quali
 from elden_rag.retrieval.combat_effects import combat_spans
 from elden_rag.retrieval.equipment_language import equipment_spans
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
+from elden_rag.retrieval.condition_subjects import condition_subjects, framed_classes, weapon_context
 from elden_rag.retrieval.condition_targets import explicit_class_spans
 from elden_rag.retrieval.condition_vocabulary import has_base_game_scope, plural_class_spans
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects
@@ -434,21 +435,25 @@ class QueryPlanner:
         if not normalized:
             return self._empty_plan(original)
 
-        manual_numeric = isinstance(request, SearchRequest) and bool(
-            request.numeric_conditions or request.condition_branches
+        automatic = not isinstance(request, SearchRequest) or request.automatic_conditions
+        manual_numeric = bool(
+            explicit_filters.stat_min is not None or explicit_filters.stat_max is not None
+            or isinstance(request, SearchRequest) and (request.numeric_conditions or request.condition_branches)
         )
         resolution = (
             self.mention_resolver.resolve(normalized)
             if self.mention_resolver is not None
             else None
         )
+        weapon_names = ()
         if resolution is not None:
             retracted = tuple(m.span() for m in re.finditer(r'(?:不是|并非).*?而是', normalized))
             qualifiers = ()
-            if resolution.mentions and (not isinstance(request, SearchRequest) or request.automatic_conditions):
+            if resolution.mentions and automatic:
                 qualifiers = route_qualifier_spans(normalized) + equipment_spans(normalized) + combat_spans(normalized)
                 if qualifiers or manual_numeric or re.search(r"\d", normalized):
                     qualifiers += plural_class_spans(normalized) + explicit_class_spans(normalized)
+                    qualifiers += framed_classes(normalized, resolution.mentions)
             kept = tuple(
                 m for m in resolution.mentions
                 if not any(m.start < end and m.end > start for start, end in retracted)
@@ -462,6 +467,8 @@ class QueryPlanner:
                     identity_anchor_ids=tuple(dict.fromkeys(eid for m in kept for eid in m.identity_ids)),
                     form_anchor_ids=tuple(dict.fromkeys(eid for m in kept for eid in m.form_ids)),
                     confidence='high' if kept else 'none', reasons=tuple(m.reason for m in kept))
+            if self.mention_resolver is not None and automatic:
+                resolution, weapon_names = weapon_context(resolution, self.mention_resolver)
         mentions = resolution.mentions if resolution is not None else ()
         # Proper names are not filter instructions (for example 腐败 in a
         # boss name). Parse only the surrounding question for inferred fields.
@@ -472,10 +479,11 @@ class QueryPlanner:
         full_name = any(match.start == 0 and match.end == len(normalized) for match in mentions)
         conditions = parse_conditions(
             _condition_context(original, normalized, mentions),
-            enabled=not full_name and (request.automatic_conditions if isinstance(request, SearchRequest) else True),
+            enabled=not full_name and automatic,
             ignored=request.ignored_conditions if isinstance(request, SearchRequest) else (),
             manual_numeric=manual_numeric,
             target_supplied=bool(explicit_types or mentions),
+            named_weapon=bool(weapon_names),
         )
         classification_question = bool(mentions and re.search(
             r"分类|类别|类型|种类|属于哪类|哪一类", context,
@@ -628,7 +636,7 @@ class QueryPlanner:
             for mention in mentions:
                 retrieval_query = retrieval_query + ' ' + mention.normalized_text
             retrieval_query = normalize_user_query(retrieval_query) or normalized
-        if not (request.automatic_conditions if isinstance(request, SearchRequest) else True):
+        if not automatic:
             combined_filters = explicit_filters
             if not explicit_types:
                 final_types = ()
@@ -660,7 +668,7 @@ class QueryPlanner:
             allowed_entity_ids=allowed_ids,
             numeric_conditions=(request.numeric_conditions if isinstance(request, SearchRequest) else ()),
             condition_branches=(request.condition_branches if isinstance(request, SearchRequest) else ()),
-            automatic_conditions=(request.automatic_conditions if isinstance(request, SearchRequest) else True),
+            automatic_conditions=automatic,
             ignored_conditions=(request.ignored_conditions if isinstance(request, SearchRequest) else ()),
             scope_binding=(request.scope_binding if isinstance(request, SearchRequest) else None),
             retain_results=(request.retain_results if isinstance(request, SearchRequest) else False),
@@ -733,6 +741,15 @@ class QueryPlanner:
                         part = QuestionPart((0, len(normalized)), indices, ("filter",), "skill_binding")
                         question = QuestionIntent((part,))
             diagnostics["intent_analysis"] = question.as_dict()
+            if (self.mention_resolver is not None and skill is None and not relationship_enabled
+                    and not condition_issues):
+                subjects = condition_subjects(
+                    resolution, self.mention_resolver, conditions, planned_request,
+                    weapon_names=weapon_names, manual_numeric=manual_numeric,
+                )
+                if subjects.issue:
+                    condition_issues.append(subjects.issue)
+                diagnostics.update(subjects.diagnostics())
         if descriptive:
             categories = tuple(term for terms in self.rules.table("entity_types").values() for term in terms)
             terms = tuple(
