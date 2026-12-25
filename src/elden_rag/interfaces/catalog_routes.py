@@ -26,6 +26,15 @@ class IconBody(CatalogBody):
     rgb: str | None = Field(default=None, min_length=200704, max_length=200704)
 
 
+def equipment_hint(hint: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The wire format uses numeric category IDs. Some adapters supply only a label."""
+    if not hint or hint.get("weapon_type") is None or type(hint["weapon_type"]) is int:
+        return hint
+    category = hint["weapon_type"]
+    numeric = isinstance(category, str) and category.isascii() and category.isdigit() and len(category) <= 10
+    return {**hint, "weapon_type": int(category) if numeric else None}
+
+
 def _normalize_catalog_query(body: CatalogQuery, *, dataset_id: str) -> CatalogQuery:
     if dataset_id == "eldenring" and body.mod_diff != "all":
         return body.model_copy(update={"mod_diff": "all"})
@@ -135,7 +144,7 @@ def install_catalog_routes(app: FastAPI) -> None:
         else:
             for item in response["items"]:
                 if item["id"] in catalog_service.equipment_hints:
-                    item["equipment_hint"] = catalog_service.equipment_hints[item["id"]]
+                    item["equipment_hint"] = equipment_hint(catalog_service.equipment_hints[item["id"]])
         if image_store is not None:
             for item in response["items"]:
                 image = image_store.get(item["id"], build_id=catalog_service.build_id)

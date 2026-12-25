@@ -240,6 +240,8 @@ def test_synthetic_unscoped_dataset_falls_back_with_reason_and_supports_strict_e
             assert cat["scope_capability"]["supported"] is False
             assert cat["total"] == 2
             assert {item["id"] for item in cat["items"]} == {"er:weapon:9060000", "er:weapon:9060001"}
+            hints = {row["id"]: row.get("equipment_hint") for row in cat["items"]}
+            assert hints["er:weapon:9060000"] == {"weight": 6.5, "weapon_type": None}
 
             # 2. Catalog strict_scope=True -> HTTP 422 scope_not_supported
             cat_strict = client.post("/v1/catalog", json={"scope": "dlc", "types": ["weapon"], "strict_scope": True})
@@ -259,6 +261,7 @@ def test_synthetic_unscoped_dataset_falls_back_with_reason_and_supports_strict_e
             assert sbody["scope_adjusted_reason"] == "insufficient_scope_coverage"
             assert sbody["total"] >= 1
             assert sbody["ordered_result_ids"] == ["er:weapon:9060000"]
+            assert sbody["groups"][0]["results"][0]["equipment_hint"] == hints["er:weapon:9060000"]
 
             # Pagination cursor generated under adjusted scope=dlc must work on page 2 with same scope
             srch_p1 = client.post("/v1/search", json={"query": "刀", "content_scope": "dlc", "limit": 1, "limit_per_group": 1})

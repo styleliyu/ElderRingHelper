@@ -76,7 +76,7 @@ from elden_rag.domain.scope import (
 from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
 from elden_rag.storage.entry_images import EntryImageStore
-from .catalog_routes import install_catalog_routes
+from .catalog_routes import equipment_hint, install_catalog_routes
 from .feedback import create_feedback_router
 
 from .answer_sessions import (
@@ -1196,7 +1196,7 @@ def create_app(
             if image_store is not None:
                 updates["image"] = image_store.get(resolved_id, build_id=response.build_id)
             if dataset_id != "eldenring" and catalog_service is not None:
-                updates["equipment_hint"] = catalog_service.equipment_hints.get(resolved_id)
+                updates["equipment_hint"] = equipment_hint(catalog_service.equipment_hints.get(resolved_id))
                 mod_status = catalog_service.mod_diff_statuses.get(resolved_id)
                 if mod_status:
                     updates["mod_diff"] = mod_status
