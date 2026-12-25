@@ -84,6 +84,28 @@ def test_comparison_requires_review_and_keeps_removal_distinct(tmp_path):
         assert reader.lookup(removed) == (link,)
 
 
+def test_fourth_dataset_can_be_withdrawn_without_changing_existing_links(tmp_path):
+    with create_store(tmp_path / "db") as db:
+        base = writer(db)
+        source = Address(owner=base.pub.identity, entity="one")
+        mods = []
+        for name in ("first", "second", "fourth"):
+            mod = writer(db, name, base.pub.identity)
+            mod.map(Mapping(target=Address(owner=mod.pub.identity, entity="two"),
+                            original=source, status="matched", proof=proof(mod)))
+            mods.append(mod.pub)
+        current = ComparisonReader(db, base.pub, tuple(mods[:2]))
+        before = current.lookup(source)
+        expanded = ComparisonReader(db, base.pub, tuple(mods))
+        added = Address(owner=mods[-1].identity, entity="two")
+        assert len(expanded.lookup(source)) == 3
+        assert expanded.lookup(added)[0].original == source
+        restored = ComparisonReader(db, base.pub, tuple(mods[:2]))
+        assert restored.lookup(source) == before
+        with pytest.raises(ValueError, match="inactive"):
+            restored.lookup(added)
+
+
 def test_resource_binding_and_store_exclusivity(tmp_path):
     path = tmp_path / "db"
     file = tmp_path / "sample"
