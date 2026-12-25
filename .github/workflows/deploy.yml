@@ -178,6 +178,7 @@ jobs:
             tests/rag/release/test_serving_copy.py \
             tests/rag/release/test_visual_capacity.py \
             tests/rag/release/test_visual_capacity_guides.py \
+            tests/rag/release/test_visual_capacity_models.py \
             tests/rag/release/test_visual_encoder_preparation.py \
             tests/rag/retrieval/test_acquisition_conditions.py \
             tests/rag/retrieval/test_acquisition_routes.py \
@@ -214,6 +215,7 @@ jobs:
             tests/rag/storage/test_configuration_filtering.py \
             tests/rag/storage/test_equipment_inheritance.py \
             tests/rag/storage/test_equipment_sources.py \
+            tests/rag/storage/test_overlay_evidence_reads.py \
             tests/rag/storage/test_guide_link_reads.py \
             tests/rag/storage/test_projection_inputs.py \
             tests/rag/storage/test_repository_query_cost.py \
