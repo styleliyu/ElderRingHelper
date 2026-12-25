@@ -71,6 +71,9 @@ const GEM_MOUNT_LABELS: Record<number, readonly [string, string]> = {
 
 const INTERNAL_TOKEN_RE = /(?:AtkParam_Pc#|Bullet#|SpEffectParam#|BehaviorParam_PC#|NpcParam#|BuddyParam#|SwordArtsParam#|WeaponEffect#|Gem#|map_lot#|enemy_drop#|shop#|\bresidentSpEffectId\d*\b|\bspEffect(?:Behavior|Msg)?Id\d*\b|\bhitStopTime\b)/i;
 const FONT_TAG_RE = /<\/?font\b[^>]*>/gi;
+const TEMPLATE_START = /(?:<|&(?:lt|#0*60|#x0*3c);)\?/i;
+const STATUS_VALUE = /<\?(?:bleed|freeze|disease|madness|sleep|poison|curse)ATKpwr\?>/.source;
+const PASSIVE_AMOUNT = new RegExp("[（(]\\s*" + STATUS_VALUE + "\\s*[）)]|" + STATUS_VALUE, "g");
 
 const FIELD_SPECS: readonly DiffFieldMeta[] = [
   // Requirements
@@ -271,9 +274,14 @@ function formatEffectsValue(value: unknown): string | null {
   return null;
 }
 
+function hasTemplate(value: unknown): boolean {
+  return typeof value === "string" && TEMPLATE_START.test(value);
+}
+
 function cleanPassiveText(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const stripped = value.replace(FONT_TAG_RE, "").trim();
+  const stripped = value.replace(FONT_TAG_RE, "").replace(PASSIVE_AMOUNT, "").replace(/[ \t]{2,}/g, " ").trim();
+  if (hasTemplate(stripped)) return null;
   if (!stripped || stripped === "-1" || stripped === "0" || /^\d+$/.test(stripped)) return null;
   if (INTERNAL_TOKEN_RE.test(stripped)) return null;
   return stripped.replace(/^([\u4e00-\u9fffA-Za-z0-9·]{1,12})\s*:\s*/, "$1：");
@@ -333,6 +341,7 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
     const label = isEn() ? spec.en : spec.zh;
     const vRaw = item.vanilla_value;
     const mRaw = item.mod_value;
+    if (spec.kind !== "passive_text" && (hasTemplate(vRaw) || hasTemplate(mRaw))) continue;
 
     let vanillaDisplay = "—";
     let modDisplay = "—";
@@ -412,6 +421,7 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
     } else if (spec.kind === "passive_text") {
       const vt = cleanPassiveText(vRaw);
       const mt = cleanPassiveText(mRaw);
+      if ((!vt && hasTemplate(vRaw)) || (!mt && hasTemplate(mRaw))) continue;
       if (!vt && !mt) continue;
       if (vt === mt) continue;
       vanillaDisplay = vt ?? "—";
@@ -454,6 +464,7 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
       modDisplay = mt ?? "—";
     }
 
+    if ([vanillaDisplay, modDisplay, deltaDisplay].some(hasTemplate)) continue;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
     rows.push({

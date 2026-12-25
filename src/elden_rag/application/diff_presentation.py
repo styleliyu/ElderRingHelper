@@ -254,6 +254,9 @@ _RAW_FIELD_ALIASES: dict[str, str] = {
 }
 
 _FONT_TAG_RE = re.compile(r"</?font\b[^>]*>", re.IGNORECASE)
+_TEMPLATE_START = re.compile(r"(?:<|&(?:lt|#0*60|#x0*3c);)\?", re.IGNORECASE)
+_STATUS_VALUE = r"<\?(?:bleed|freeze|disease|madness|sleep|poison|curse)ATKpwr\?>"
+_PASSIVE_AMOUNT = re.compile(rf"[（(]\s*{_STATUS_VALUE}\s*[）)]|{_STATUS_VALUE}")
 _INTERNAL_TOKEN_RE = re.compile(
     r"(?:AtkParam_Pc#|Bullet#|SpEffectParam#|BehaviorParam_PC#|NpcParam#|BuddyParam#"
     r"|SwordArtsParam#|WeaponEffect#|Gem#|map_lot#|enemy_drop#|shop#"
@@ -320,6 +323,10 @@ def _format_effects_value(value: Any) -> str | None:
     return None
 
 
+def _has_template(value: Any) -> bool:
+    return isinstance(value, str) and _TEMPLATE_START.search(value) is not None
+
+
 def _clean_passive_text(value: Any) -> str | None:
     if value is None or isinstance(value, bool):
         return None
@@ -327,6 +334,10 @@ def _clean_passive_text(value: Any) -> str | None:
         # Numeric sentinel (-1 or unresolved raw message ID) is never player-readable text
         return None
     text = _FONT_TAG_RE.sub("", str(value)).strip()
+    if _has_template(text):
+        text = re.sub(r"[ \t]{2,}", " ", _PASSIVE_AMOUNT.sub("", text)).strip()
+        if _has_template(text):
+            return None
     if not text or text in {"-1", "0"} or text.isdigit() or _INTERNAL_TOKEN_RE.search(text):
         return None
     # Normalize ASCII colon + space after affix heading ("神谕: 能提升..." -> "神谕：能提升...")
@@ -414,6 +425,8 @@ def _project_item(
     v_raw = raw.get("vanilla_value")
     m_raw = raw.get("mod_value")
     kind = spec.value_kind
+    if kind != "passive_text" and (_has_template(v_raw) or _has_template(m_raw)):
+        return None
 
     if kind in ("number", "percent", "scaling_percent", "scaling_coeff"):
         v_num = _format_number(v_raw)
@@ -543,6 +556,9 @@ def _project_item(
     if kind == "passive_text":
         v_txt = _clean_passive_text(v_raw)
         m_txt = _clean_passive_text(m_raw)
+        # An unresolved value is not evidence that the effect was added or removed.
+        if (not v_txt and _has_template(v_raw)) or (not m_txt and _has_template(m_raw)):
+            return None
         if not v_txt and not m_txt:
             return None
         if v_txt == m_txt:
@@ -660,6 +676,8 @@ def project_public_diff_items(
         if result is None:
             continue
         priority, dedup_key, item = result
+        if any(_has_template(v) for v in (item.vanilla_value, item.mod_value, item.delta)):
+            continue
         if dedup_key in seen_keys:
             continue
         seen_keys.add(dedup_key)
