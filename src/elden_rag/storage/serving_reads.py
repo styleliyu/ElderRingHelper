@@ -15,15 +15,16 @@ import threading
 from typing import Any
 from urllib.parse import quote
 import zlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
-from elden_rag.retrieval.conditions import FIELD_LABELS, NumericPredicate
+from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate
+from elden_rag.storage.equipment_filtering import COLUMNS as _COLUMNS, read_equipment
 
 
 _FIELDS = tuple(FIELD_LABELS)
-_COLUMNS = {field: 'n' + str(i) for i, field in enumerate(_FIELDS)}
 _RULES = hashlib.sha256((''.join(path.read_text(encoding='utf-8') for path in (
     Path(__file__),Path(__file__).with_name('repository.py'),Path(__file__).with_name('detail_repository.py'),
+    Path(__file__).with_name('equipment_filtering.py'),
     Path(__file__).parents[1]/'retrieval'/'evidence_hydrator.py',
     Path(__file__).parents[1]/'retrieval'/'tokenization.py'))
     + json.dumps(_FIELDS)).encode('utf-8')).hexdigest()
@@ -36,6 +37,8 @@ _COMPATIBLE_V1_RULES = (
     '9c6c542e66eddca88820b8739dc26213816dd7a575995c588500badecf5400ac',
     'b3d4af21d9fa31cfdbb9b81573c61924842270e18554fb6c5dd98de3ee94b777',
     '56a0bcc3336077b1ca2d4a42ea70f47c3d295472ec97db96891fc80ee12f24e0',
+    # Player-v4 has identical numeric columns, payload keys and overlay row ownership.
+    '7eb3967b2c1bb4de78d3f711f3e24fb4cbb6620c0b63079e92b6e0b1a88b5e4a',
 )
 
 
@@ -904,40 +907,11 @@ class ServingReads:
                 result[value['evidence_id']] = value
         return {key:result[key] for key in ids if key in result}
 
-    def equipment(self, *, branches: Sequence[Sequence[NumericPredicate]], manual: Sequence[NumericPredicate],
-                  entity_ids: frozenset[str], contexts: frozenset[str], include_configurations: bool = True
-                  ) -> tuple[dict[str, tuple[dict[str, Any], ...]], frozenset[str]]:
-        def clause(predicates: Sequence[NumericPredicate]) -> tuple[str, list[Any]]:
-            checks, args = [], []
-            for p in predicates:
-                column = _COLUMNS[p.field]
-                if p.operator=='between':
-                    checks.append(f'{column} BETWEEN ? AND ?'); args.extend([p.value,p.upper])
-                elif p.operator=='not_gt':
-                    checks.append(f'({column} IS NULL OR {column}<=?)'); args.append(p.value)
-                else:
-                    checks.append(column+{'gt':'>','lt':'<','eq':'='}[p.operator]+'?'); args.append(p.value)
-            return '('+(' AND '.join(checks) or '1')+')',args
-        base,base_args = clause(manual)
-        alternatives = [clause(branch) for branch in branches]
-        condition = base + (' AND ('+' OR '.join(c[0] for c in alternatives)+')' if alternatives else '')
-        args = [*base_args,*(x for _,values in alternatives for x in values),json.dumps(sorted(entity_ids)),json.dumps(sorted(contexts))]
-        scope = condition+' AND entity_id IN (SELECT value FROM json_each(?)) AND context IN (SELECT value FROM json_each(?))'
-        conn = self._conn()
-        equipment_ids = frozenset(r[0] for r in conn.execute('SELECT entity_id FROM equipment_entities'))
-        if not include_configurations:
-            return {r[0]:() for r in conn.execute('SELECT DISTINCT entity_id FROM equipment WHERE '+scope+' ORDER BY entity_id',args)},equipment_ids
-        matches = {}
-        # Select at most the existing eight rows per entity before loading BLOBs.
-        sql = ('WITH eligible AS (SELECT entity_id,context,ordinal,ROW_NUMBER() OVER '
-               '(PARTITION BY entity_id ORDER BY context,ordinal) AS n FROM equipment WHERE '+scope+') '
-               'SELECT e.entity_id,e.context,e.payload FROM eligible x JOIN equipment e ON '
-               'e.entity_id=x.entity_id AND e.context=x.context AND e.ordinal=x.ordinal '
-               'WHERE x.n<=8 ORDER BY e.entity_id,e.context,e.ordinal')
-        for row in conn.execute(sql,args):
-            value = json.loads(zlib.decompress(row[2]))
-            hits = [i for i,branch in enumerate(branches) if all(p.matches(value) for p in branch)]
-            matches.setdefault(row[0],[]).append({'context':row[1],'affinity':value['affinity'],
-                'upgrade_level':value['upgrade_level'],'branches':hits,
-                'values':{k:value[k] for k in ('weight','requirements','fp_cost','stamina_cost','status_buildup')}})
-        return {eid:tuple(rows) for eid,rows in matches.items()},equipment_ids
+    def equipment(
+        self, *, branches: Sequence[Sequence[NumericPredicate]], manual: Sequence[NumericPredicate],
+        entity_ids: frozenset[str], contexts: frozenset[str], include_configurations: bool = True,
+        selected: Mapping[str, str | int] | None = None,
+    ) -> tuple[dict[str, tuple[dict[str, Any], ...]], frozenset[str]]:
+        return read_equipment(self._conn(), branches=branches, manual=manual, entity_ids=entity_ids,
+                              contexts=contexts, include_configurations=include_configurations,
+                              selected=selected, overlay=self.overlay)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ from elden_rag.application import SearchService
 from elden_rag.retrieval import SearchRequest
 from elden_rag.retrieval.conditions import NumericPredicate, parse_conditions
 from elden_rag.storage import ReadOnlyRepository
+from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
@@ -28,16 +30,17 @@ def _detail(standard, pvp=()):
         "computed": {"equipment": {"rows": rows}},
     } for context, rows in (("shared", standard), ("pvp", pvp)))
 
-    def prefilter(**kwargs):
-        assert not kwargs["include_configurations"]
-        return {WEAPON: ()}, frozenset({WEAPON})
-
-    return SimpleNamespace(
+    detail = SimpleNamespace(
+        public_only=False, build_id="demo", _overlay_mode=True,
+        _connection=SimpleNamespace(execute=lambda *_: [(WEAPON,)]),
         get_entities_many=lambda ids: {},
-        prepared_equipment_filtering=True,
-        matching_equipment_configurations=prefilter,
+        prepared_equipment_filtering=False,
         detail_records_for_entities=lambda ids: {WEAPON: records} if WEAPON in ids else {},
     )
+    detail.matching_equipment_configurations = partial(
+        DetailReadOnlyRepository.matching_equipment_configurations, detail,
+    )
+    return detail
 
 
 def test_selected_configuration_must_satisfy_all_bounds_before_display_cap():

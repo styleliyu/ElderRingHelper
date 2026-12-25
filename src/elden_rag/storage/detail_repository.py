@@ -5,12 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from collections.abc import Iterable, Iterator, Sequence
-from typing import Any, TYPE_CHECKING
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from typing import Any
 
-if TYPE_CHECKING:
-    from elden_rag.retrieval.conditions import NumericPredicate
-
+from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
+from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT, display_configuration
 from elden_rag.storage.repository import ReadOnlyRepository, RepositoryVersionError
 
 
@@ -440,14 +439,16 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
     def matching_equipment_configurations(
         self, *, branches: Sequence[Sequence[NumericPredicate]], manual: Sequence[NumericPredicate],
         entity_ids: frozenset[str], contexts: frozenset[str], include_configurations: bool = True,
+        selected: Mapping[str, str | int] | None = None,
     ) -> tuple[dict[str, tuple[dict[str, Any], ...]], frozenset[str]]:
         """Filter the stored complete configurations without retaining a second numeric index."""
         if self.public_only:
             return {}, frozenset()
         projection = getattr(self, '_serving_reads', None)
         if projection is not None and projection.kind == 'detail':
-            return projection.equipment(branches=branches,manual=manual,entity_ids=entity_ids,
-                                        contexts=contexts,include_configurations=include_configurations)
+            return projection.equipment(branches=branches, manual=manual, entity_ids=entity_ids,
+                                        contexts=contexts, include_configurations=include_configurations,
+                                        selected=selected)
         if getattr(self, "_overlay_mode", False):
             equipment_ids = frozenset(row[0] for row in self._connection.execute(
                 "SELECT DISTINCT entity_id FROM detail_records WHERE build_id=? AND detail_kind IN ('weapon','shield','ammo')",
@@ -457,9 +458,12 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             by_ent = self.detail_records_for_entities(entity_ids)
             for eid, recs in by_ent.items():
                 for rec in recs:
-                    if rec["detail_kind"] not in ("weapon", "shield", "ammo") or rec["context"] not in contexts:
+                    if (eid not in entity_ids or rec["entity_id"] != eid or rec["context"] not in contexts
+                            or rec["detail_kind"] not in ("weapon", "shield", "ammo")):
                         continue
                     for values in ((rec.get("computed") or {}).get("equipment") or {}).get("rows") or ():
+                        if selected and not matches_selection(values, selected):
+                            continue
                         if not all(p.matches(values) for p in manual):
                             continue
                         if branches:
@@ -472,17 +476,9 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                             matches_ov[eid] = []
                             break
                         configs = matches_ov.setdefault(eid, [])
-                        if len(configs) < 8:
-                            configs.append({
-                                "context": rec["context"],
-                                "affinity": values.get("affinity"),
-                                "upgrade_level": values.get("upgrade_level"),
-                                "branches": hits,
-                                "values": {key: values.get(key) for key in ("weight", "requirements", "fp_cost", "stamina_cost", "status_buildup")},
-                            })
+                        if len(configs) < DISPLAY_LIMIT:
+                            configs.append(display_configuration(rec["context"], values, hits))
             return {eid: tuple(rows) for eid, rows in matches_ov.items()}, equipment_ids
-
-        from elden_rag.retrieval.conditions import FIELD_LABELS
 
         def predicate_sql(predicate: NumericPredicate) -> tuple[str, list[Any]]:
             if predicate.field not in FIELD_LABELS:
@@ -497,6 +493,10 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
 
         args = [self.build_id, json.dumps(sorted(entity_ids)), json.dumps(sorted(contexts))]
         checks = []
+        for key, value in (selected or {}).items():
+            path = "$." + key
+            checks.append("json_type(v.value,?)=? AND json_extract(v.value,?)=?")
+            args.extend([path, "integer" if type(value) is int else "text", path, value])
         for predicate in manual:
             check, params = predicate_sql(predicate)
             checks.append('(' + check + ')')
@@ -528,14 +528,11 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                 matches[row[0]] = []
                 continue
             configs = matches.setdefault(row[0], [])
-            if len(configs) >= 8:
+            if len(configs) >= DISPLAY_LIMIT:
                 continue
             values = json.loads(row[2])
             hits = [i for i, branch in enumerate(branches) if all(p.matches(values) for p in branch)]
-            if len(configs) < 8:
-                configs.append({'context': row[1], 'affinity': values.get('affinity'),
-                                'upgrade_level': values.get('upgrade_level'), 'branches': hits,
-                                'values': {key: values.get(key) for key in ('weight','requirements','fp_cost','stamina_cost','status_buildup')}})
+            configs.append(display_configuration(row[1], values, hits))
         return {eid: tuple(rows) for eid, rows in matches.items()}, equipment_ids
 
     def eligible_weapon_types(self, weapon_types: Sequence[int]) -> frozenset[str]:
