@@ -131,6 +131,8 @@ class SearchRequest:
     manual_weapon_types: tuple[int, ...] = ()
     catalog_regions: tuple[str, ...] = ()
     catalog_acquisition_types: tuple[str, ...] = ()
+    # Projection only. Changing the response view preserves the same result cursor.
+    include_configuration_sources: bool = True
 
     def __post_init__(self) -> None:
         normalized = normalize_query(self.query)

@@ -16,6 +16,12 @@ def test_answer_guard_dependencies_are_included_in_the_code_binding() -> None:
         "src/elden_rag/answering/provenance.py",
         "src/elden_rag/application/acquisition_presentation.py",
         "src/elden_rag/application/acquisition_search.py",
+        "src/elden_rag/storage/detail_repository.py",
+        "src/elden_rag/storage/equipment_sources.py",
+        "src/elden_rag/storage/equipment_filtering.py",
+        "src/elden_rag/domain/detail_mechanics.py",
+        "src/elden_rag/application/configuration_evidence.py",
+        "src/elden_rag/domain/equipment_evidence.py",
         "src/elden_rag/domain/acquisition.py",
         "src/elden_rag/domain/search.py",
         "src/elden_rag/domain/equipment.py",
@@ -29,6 +35,8 @@ def test_answer_guard_dependencies_are_included_in_the_code_binding() -> None:
 @pytest.mark.parametrize("relative", [
     "application/acquisition_presentation.py",
     "domain/acquisition.py",
+    "domain/equipment_evidence.py",
+    "storage/equipment_sources.py",
     "domain/search.py",
     "retrieval/route_query.py",
 ])

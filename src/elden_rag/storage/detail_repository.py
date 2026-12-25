@@ -10,6 +10,7 @@ from typing import Any
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
 from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT, display_configuration
+from elden_rag.storage.equipment_sources import read_configuration_sources
 from elden_rag.storage.repository import ReadOnlyRepository, RepositoryVersionError
 
 
@@ -435,6 +436,12 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
     def prepared_equipment_filtering(self) -> bool:
         projection = getattr(self, '_serving_reads', None)
         return projection is not None and projection.kind == 'detail'
+
+    def configuration_sources(
+        self, rows_by_entity: Mapping[str, Sequence[Mapping[str, Any]]],
+    ) -> dict[str, tuple[tuple[dict[str, Any], ...], ...]]:
+        """Return row-level provenance in page order, leaving unverified positions empty."""
+        return read_configuration_sources(self, rows_by_entity)
 
     def matching_equipment_configurations(
         self, *, branches: Sequence[Sequence[NumericPredicate]], manual: Sequence[NumericPredicate],

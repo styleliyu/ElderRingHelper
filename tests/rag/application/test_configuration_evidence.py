@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from elden_rag.answering import build_evidence_bundle
+from elden_rag.answering.condition_gate import unmet_condition
+from elden_rag.answering.evidence_selector import coerce_evidence
+from elden_rag.application import SearchService
+from elden_rag.application.configuration_evidence import attach_configuration_evidence
+from elden_rag.domain.equipment_evidence import matches_detail_configuration
+from elden_rag.domain.search import ResultGroup, ResultView, SearchResponse
+from elden_rag.retrieval import SearchRequest
+from elden_rag.storage import ReadOnlyRepository
+
+
+_OWNER = "demo:weapon:blade"
+_ROW = {
+    "entity_id": _OWNER, "context": "shared", "affinity": "standard", "upgrade_level": 0,
+    "values": {"weight": 2, "requirements": {"strength": 8}, "status_buildup": {},
+               "fp_cost": None, "stamina_cost": None},
+}
+_SOURCE = {
+    "source_id": "demo:param", "table": "Weapon", "record_id": "1234", "game_version": "1.0",
+    "revision": "sha256:" + "b" * 64, "captured_at": "2025-10-10", "visibility": "local_only",
+}
+
+
+def _search(*rows):
+    hit = ResultView(
+        group_id="weapon-demo", entity_id=_OWNER, entity_type="weapon", display_name="测试武器", score=1,
+        channels=["stat"], matched_fields=[], reasons=[],
+        variants=[{"entity_id": owner} for owner in {_OWNER, *(row.get("entity_id") for row in rows)}],
+        evidence=[], matching_configurations=list(rows),
+    )
+    response = SearchResponse(
+        build_id="fixture", status="ok", request={"query": "重量"}, query_plan={}, total=1,
+        group_totals={"weapon": 1}, groups=[ResultGroup(name="weapon", total=1, results=[hit])],
+        weak_total=0, weak_results=[],
+    )
+    return response, hit
+
+
+def _repositories(sources=(_SOURCE,)):
+    repo = SimpleNamespace(build_id="fixture", public_only=False, manifest={"database_sha256": "a" * 64})
+    calls = []
+    baseline = {"build_id": repo.build_id, **repo.manifest}
+
+    def lookup(batch):
+        calls.append(batch)
+        return {owner: tuple(sources for _ in rows) for owner, rows in batch.items()}
+
+    detail = SimpleNamespace(manifest={"rag_baseline": baseline}, public_only=False, configuration_sources=lookup)
+    return repo, detail, calls
+
+
+def _bound():
+    response, hit = _search(_ROW)
+    repo, detail, _ = _repositories()
+    attach_configuration_evidence(response, repo, detail)
+    return response, hit
+
+
+def test_attachments_are_scoped_to_page_members_and_deduplicated_in_one_read():
+    variant = dict(_ROW, entity_id="demo:weapon:other", affinity="cold", upgrade_level=7)
+    response, hit = _search(_ROW, variant, _ROW, dict(_ROW, unknown=True), dict(_ROW, stat_id="observed"))
+    repo, detail, calls = _repositories((_SOURCE, _SOURCE, dict(_SOURCE, record_id="2345")))
+    attach_configuration_evidence(response, repo, detail)
+    assert calls == [{_OWNER: [_ROW, _ROW], variant["entity_id"]: [variant]}]
+    assert [item.entity_id for item in hit.evidence] == [_OWNER, variant["entity_id"]]
+    assert len({item.evidence_id for item in hit.evidence}) == 2
+    assert len(hit.source_refs) == 2
+    for item in hit.evidence:
+        assert item.structured_fact["configuration_id"] == item.evidence_id
+        assert item.evidence_id.startswith("equipment:") and item.publicly_releasable is False
+        assert "stat_id" not in item.structured_fact
+        assert item.source_refs == hit.source_refs
+        assert set(item.source_refs[0]) == {"kind", "source_id", "revision", "record_ids", "table"}
+    bundle = build_evidence_bundle(response)
+    assert bundle.status == "ready"
+    assert set(bundle.evidence_ids) == {item.evidence_id for item in hit.evidence}
+
+
+def test_wire_round_trip_preserves_the_selected_stat_and_its_source():
+    response, hit = _bound()
+    restored = SearchResponse.model_validate_json(response.model_dump_json())
+    bundle = build_evidence_bundle(restored)
+    assert bundle.evidence_ids == (hit.evidence[0].evidence_id,)
+    item = bundle.evidence[0]
+    assert item.build_id == "fixture" and item.game_version == "1.0"
+    assert item.structured_fact["weight"] == 2
+    assert item.source_refs[0].record_ids == ("1234",)
+    assert not matches_detail_configuration(item, [])
+
+
+@pytest.mark.parametrize("change", [
+    {"entity_id": "other"}, {"context": "pve"}, {"affinity": "cold"}, {"upgrade_level": 1},
+    {"upgrade_level": False}, {"unknown": True}, {"stat_id": "x"}, {"game_version": "2.0"},
+    {"values": dict(_ROW["values"], weight=1)}, {"values": dict(_ROW["values"], requirements={})},
+    {"values": dict(_ROW["values"], invented=1)}, {"values": dict(_ROW["values"], weight=True)},
+])
+def test_wrong_or_stale_display_configuration_is_not_a_citation(change):
+    response, hit = _bound()
+    hit.matching_configurations = [dict(_ROW, **change)]
+    bundle = build_evidence_bundle(response)
+    assert bundle.status == "no_evidence"
+    assert bundle.diagnostics["audit"][0]["reason"] == "configuration_mismatch"
+
+
+@pytest.mark.parametrize("field", [
+    "build_id", "game_version", "entity_id", "evidence_id", "source_refs", "structured_fact",
+    "publicly_releasable", "entity_ids", "text", "strength",
+])
+def test_changing_citation_context_invalidates_the_binding(field):
+    response, hit = _bound()
+    item = coerce_evidence(hit.evidence[0], build_id=response.build_id)
+    changes = {
+        "source_refs": (item.source_refs[0].model_copy(update={"record_ids": ("5678",)}),),
+        "structured_fact": dict(item.structured_fact, unrelated=1),
+        "publicly_releasable": True, "entity_ids": (_OWNER, "other"), "strength": "inference",
+    }
+    altered = item.model_copy(update={field: changes.get(field, "other")})
+    assert not matches_detail_configuration(altered, hit.matching_configurations)
+
+
+@pytest.mark.parametrize("reason", [
+    "missing", "public_detail", "public_rag", "build", "digest", "empty", "unknown", "existing_stat",
+])
+def test_unpaired_public_and_unneeded_results_skip_source_io(reason):
+    repo, detail, calls = _repositories()
+    row = dict(_ROW)
+    if reason == "unknown":
+        row["unknown"] = True
+    if reason == "existing_stat":
+        row["stat_id"] = "observed"
+    response, hit = _search(*([] if reason == "empty" else [row]))
+    if reason == "missing":
+        detail.manifest = {}
+    if reason == "public_detail":
+        detail.public_only = True
+    if reason == "public_rag":
+        repo.public_only = True
+    if reason == "build":
+        response.build_id = "different"
+    if reason == "digest":
+        repo.manifest["database_sha256"] = "c" * 64
+    attach_configuration_evidence(response, repo, detail)
+    assert not hit.evidence and not hit.source_refs and not calls
+
+
+@pytest.mark.parametrize("sources", [
+    (), (_SOURCE, dict(_SOURCE, game_version="2.0")), (dict(_SOURCE, revision="bad"),),
+    (dict(_SOURCE, table="folder/file"),), (dict(_SOURCE, source_id=r"C:\private"),),
+    (dict(_SOURCE, record_id=".."),), (dict(_SOURCE, game_version=""),),
+])
+def test_missing_conflicting_and_unpublishable_pointers_are_omitted(sources):
+    response, hit = _search(_ROW)
+    repo, detail, _ = _repositories(sources)
+    attach_configuration_evidence(response, repo, detail)
+    assert not hit.evidence and not hit.source_refs
+
+
+def test_incomplete_batch_response_cannot_shift_a_citation_to_the_other_row():
+    response, hit = _search(_ROW, dict(_ROW, upgrade_level=1))
+    repo, detail, _ = _repositories()
+    detail.configuration_sources = lambda batch: {_OWNER: ((_SOURCE,),)}
+    attach_configuration_evidence(response, repo, detail)
+    assert not hit.evidence and not hit.source_refs
+
+
+def test_stat_condition_requires_evidence_of_the_requested_upgrade():
+    response, _ = _bound()
+    response.query_conditions = {"equipment": {"upgrade_level": 0}, "branches": [
+        [{"field": "weight", "operator": "lt", "value": 5}],
+    ]}
+    bundle = build_evidence_bundle(response)
+    assert bundle.is_generatable and unmet_condition(response, bundle) is None
+    response.query_conditions["equipment"]["upgrade_level"] = 1
+    assert unmet_condition(response, bundle) == "missing_configuration_evidence"
+
+
+def test_member_mismatch_cannot_attach_a_different_results_evidence():
+    response, hit = _search(_ROW)
+    hit.entity_id = "demo:weapon:other"
+    hit.variants = [{"entity_id": hit.entity_id}]
+    repo, detail, calls = _repositories()
+    attach_configuration_evidence(response, repo, detail)
+    assert not calls and not hit.evidence
+
+
+def test_more_results_loads_only_current_page_sources_even_after_view_switch():
+    fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+    owners = frozenset(("demo:weapon:ember-blade", "demo:shield:tide-shield"))
+    _, detail, calls = _repositories()
+    detail.build_id = "demo"
+    detail.get_entities_many = lambda ids: {}
+
+    def equipment(*, entity_ids, **kwargs):
+        return {eid: (dict(_ROW, entity_id=eid, branches=[0]),) for eid in owners & entity_ids}, owners
+
+    detail.matching_equipment_configurations = equipment
+    with ReadOnlyRepository.open_manifest(fixture) as repo:
+        repo.public_only = False
+        detail.manifest["rag_baseline"] = {"build_id": repo.build_id, "database_sha256": repo.manifest["database_sha256"]}
+        service = SearchService(repo, quest_projection_repository=detail)
+        request = SearchRequest("重量小于5", limit_per_group=1, retain_results=True)
+        first = service.search(request)
+        assert first.next_cursor and first.total == 2
+        assert len(calls) == 1 and list(calls[0]) == first.ordered_result_ids
+        assert any(item.evidence_id.startswith("equipment:") for item in first.groups[0].results[0].evidence)
+        compact = service.search(replace(request, cursor=first.next_cursor, include_configuration_sources=False))
+        assert len(calls) == 1
+        assert not any(item.evidence_id.startswith("equipment:") for item in compact.groups[0].results[0].evidence)
+        second = service.search(replace(request, cursor=first.next_cursor))
+        assert len(calls) == 2 and list(calls[1]) == second.ordered_result_ids == compact.ordered_result_ids
+        assert set(calls[1]).isdisjoint(calls[0])
+        cited = [item.entity_id for item in second.groups[0].results[0].evidence if item.evidence_id.startswith("equipment:")]
+        assert cited == list(calls[1])

@@ -160,7 +160,7 @@ def _facets(
                     "include_facets": False,
                 }
             )
-            relaxed_req = relaxed_body.to_domain()
+            relaxed_req = replace(relaxed_body.to_domain(), include_configuration_sources=False)
             if body.require_all_terms:
                 relaxed_allowed = catalog_service.eligible_entity_ids(
                     CatalogQuery(
@@ -258,7 +258,7 @@ def install_search_route(
         normalized, filters = _normalize_search_body(scoped, state.catalog_service, dataset_id=dataset_id)
         query = _request(normalized, filters, state.catalog_service, state.search_service)
         facade = require_facade()
-        response = facade.search(query)
+        response = facade.search(replace(query, include_configuration_sources=view == "full"))
         facets, facet_scope = _facets(normalized, filters, response, state.catalog_service, facade, dataset_id)
         response = _decorate(response, state.catalog_service, state.entry_images, dataset_id, full=view == "full")
         response = response.model_copy(update={

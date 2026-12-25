@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from elden_rag import __version__
 from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
+from elden_rag.application.configuration_evidence import attach_configuration_evidence
 from elden_rag.application.search_channels import PrimaryChannels
 from elden_rag.application.search_planning import PreparedQuery, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
@@ -321,7 +322,10 @@ class SearchService:
         trace_sink: list[dict[str, Any]] | None = None,
     ) -> SearchResponse:
         if request.cursor and request.retain_results and self.player_results_enabled and evidence_contract is None:
-            return self._resume_search(request)
+            response = self._resume_search(request)
+            if request.include_configuration_sources:
+                attach_configuration_evidence(response, self.repository, self.quest_projection_repository)
+            return response
         timing = _SearchTiming(self.detailed_timing)
         prepared = prepare_query(
             request, planner=self.planner, detail=self.quest_projection_repository,
@@ -643,6 +647,8 @@ class SearchService:
                     rows = [dict(row, entity_id=row.get('entity_id') or v['entity_id']) for v in result.variants
                             for row in matching_configurations.get(v['entity_id'], ())]
                     result.matching_configurations = rows[:8]
+            if request.include_configuration_sources:
+                attach_configuration_evidence(response, self.repository, self.quest_projection_repository)
         if request.retain_results and self.player_results_enabled and evidence_contract is None and response.next_cursor:
             response.next_cursor = self.search_results.retain(
                 main=sorted(folded.groups, key=player_sort_key), weak=sorted(weak_folded.groups, key=player_sort_key),

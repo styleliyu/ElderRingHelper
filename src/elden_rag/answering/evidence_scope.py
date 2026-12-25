@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from elden_rag.domain.answer import Evidence, EvidenceBundle
+from elden_rag.domain.equipment_evidence import CONFIGURATION_PREFIX, matches_detail_configuration
 
 
 _CHUNK_EVIDENCE_TYPES = {
@@ -36,6 +37,8 @@ def matches_stat_configuration(
     item: Evidence, entity_id: str | None, configurations: Sequence[Mapping[str, Any]],
 ) -> bool:
     """A filtered stat needs a matching row, never a guessed join to detail data."""
+    if item.evidence_id.startswith(CONFIGURATION_PREFIX):
+        return matches_detail_configuration(item, configurations)
     if not configurations or item.evidence_type != "stat":
         return True
     fact = item.structured_fact or {}
