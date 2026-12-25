@@ -19,7 +19,7 @@ from typing import Any, Literal
 
 from elden_rag.domain.answer import Evidence, EvidenceBundle
 
-from .evidence_scope import conflict_key, matches_stat_configuration
+from .evidence_scope import chunk_evidence_type, conflict_key, matches_stat_configuration
 from .token_budget import (
     TOKEN_ESTIMATOR_VERSION,
     TRUNCATION_MARKER,
@@ -32,17 +32,6 @@ from .token_budget import (
 
 
 SelectionStatus = Literal["ready", "no_evidence", "insufficient_evidence"]
-
-_CHUNK_EVIDENCE_TYPES = {
-    "item_description": "description",
-    "dialogue": "npc_dialogue",
-    "world_text": "world_text",
-    "cutscene": "world_text",
-    "tutorial": "world_text",
-    "loading_text": "world_text",
-    "location": "location",
-    "character_profile": "entity_name",
-}
 
 _STRENGTH_PRIORITY = {"direct": 3, "cooccurrence": 2, "inference": 1}
 _KIND_PRIORITY = {"structured_fact": 3, "relationship": 2, "original_text": 1}
@@ -166,7 +155,7 @@ def _normalise_text(value: str) -> str:
 def _evidence_type(raw: Mapping[str, Any]) -> str:
     raw_type = str(raw.get("evidence_type") or raw.get("type") or "")
     if raw_type == "chunk":
-        return _CHUNK_EVIDENCE_TYPES.get(str(raw.get("content_type") or ""), "chunk")
+        return chunk_evidence_type(raw.get("content_type"))
     if raw_type == "fact":
         return "theme_tag" if raw.get("fact_type") == "theme_tag" else "structured_fact"
     if raw_type in {"relation", "relationship"}:
@@ -295,7 +284,8 @@ def coerce_evidence(
             if raw_type in {"relation", "relationship"}
             else (raw.get("entity_id") or entity_id,)
         )
-    resolved_entity_id = str(raw.get("entity_id") or entity_id or (entity_ids[0] if entity_ids else "")) or None
+    only_owner = entity_ids[0] if len(entity_ids) == 1 else ""
+    resolved_entity_id = str(raw.get("entity_id") or entity_id or only_owner) or None
 
     text = raw.get("text")
     if text is None and raw_type == "fact" and isinstance(raw.get("evidence"), str):
@@ -660,10 +650,37 @@ def _fit_evidence_to_budget(evidence: Evidence, remaining_tokens: int) -> tuple[
     return evidence.model_copy(update={"text": text}), True, metadata_tokens + estimate_text_tokens(text)
 
 
+def _deduplicate_ids(
+    candidates: Iterable[EvidenceCandidate], audits: list[dict[str, Any]],
+) -> Iterable[EvidenceCandidate]:
+    """Compare eligible occurrences within each subject and version before ranking."""
+    groups: dict[str, list[EvidenceCandidate]] = defaultdict(list)
+    for candidate in candidates:
+        groups[candidate.evidence_id].append(candidate)
+    for group in groups.values():
+        if len(group) == 1:
+            yield group[0]
+            continue
+        group.sort(key=_priority_key)
+        first = group[0]
+        best_key = _content_key(first.evidence)
+        observations = {(_identity_scope(first.evidence), _version_scope(first.evidence)): best_key}
+        for candidate in group[1:]:
+            item = candidate.evidence
+            scope = (_identity_scope(item), _version_scope(item))
+            key = _content_key(item)
+            if observations.setdefault(scope, key) != key:
+                raise ValueError("inconsistent evidence for one identifier, subject and version")
+            audits.append(_audit_entry(candidate, decision="discarded", reason="duplicate_evidence_id"))
+            if key == best_key:
+                first = _merge_candidate_provenance(first, candidate)
+        yield first
+
+
 class EvidenceSelector:
     """Rank, filter, deduplicate and budget evidence without I/O."""
 
-    selection_version = "p3-evidence-selector-v2"
+    selection_version = "p3-evidence-selector-v3"
 
     def __init__(
         self,
@@ -700,6 +717,20 @@ class EvidenceSelector:
         self.remote = bool(remote)
         self.allow_proprietary_text = bool(allow_proprietary_text)
         self.data_scope = data_scope
+
+    def requires_reselection(self, bundle: EvidenceBundle) -> bool:
+        """An external ready flag does not authorize bypassing local limits."""
+        if not bundle.is_generatable:
+            return False
+        items = bundle.evidence
+        direct = sum(item.strength == "direct" for item in items)
+        return (
+            len(items) < self.minimum_evidence_count
+            or direct < self.minimum_direct_evidence
+            or (not self.include_weak and direct != len(items))
+            or len(items) > self.max_evidence
+            or sum(estimate_evidence_tokens(item) for item in items) > self.token_budget.max_tokens
+        )
 
     def select(
         self,
@@ -811,25 +842,7 @@ class EvidenceSelector:
                 continue
             candidates.append(candidate)
 
-        # A result can expose one Evidence through multiple ranked result rows.
-        # Keep the highest-value occurrence after safety filtering.
-        by_id: dict[str, EvidenceCandidate] = {}
-        for candidate in candidates:
-            previous = by_id.get(candidate.evidence_id)
-            if previous is None or _priority_key(candidate) < _priority_key(previous):
-                if previous is not None:
-                    audits.append(_audit_entry(previous, decision="discarded", reason="duplicate_evidence_id"))
-                    if _content_key(previous.evidence) == _content_key(candidate.evidence):
-                        candidate = _merge_candidate_provenance(candidate, previous)
-                by_id[candidate.evidence_id] = candidate
-            else:
-                audits.append(_audit_entry(candidate, decision="discarded", reason="duplicate_evidence_id"))
-                if _content_key(previous.evidence) == _content_key(candidate.evidence):
-                    by_id[candidate.evidence_id] = _merge_candidate_provenance(
-                        previous,
-                        candidate,
-                    )
-        ordered = sorted(by_id.values(), key=_priority_key)
+        ordered = sorted(_deduplicate_ids(candidates, audits), key=_priority_key)
 
         # Keep conflict groups in the diagnostic even when a later budget
         # decision omits one variant.  Exact duplicates are intentionally not

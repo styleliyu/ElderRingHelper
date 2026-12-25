@@ -283,7 +283,7 @@ class AnswerService:
                 row = repository.get_chunk(item.chunk_id) if item.chunk_id else None
                 verify_external_chunk(item, row, bundle.build_id)
         public_scope = self.public_only
-        if not self.remote and not public_scope:
+        if not self.remote and not public_scope and not self.bundle_builder.selector.requires_reselection(bundle):
             return bundle
         filtered = self.bundle_builder.build(
             bundle,

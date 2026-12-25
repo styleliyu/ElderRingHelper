@@ -7,6 +7,22 @@ from typing import Any
 from elden_rag.domain.answer import Evidence, EvidenceBundle
 
 
+_CHUNK_EVIDENCE_TYPES = {
+    "item_description": "description",
+    "dialogue": "npc_dialogue",
+    "world_text": "world_text",
+    "cutscene": "world_text",
+    "tutorial": "world_text",
+    "loading_text": "world_text",
+    "location": "location",
+    "character_profile": "entity_name",
+}
+
+
+def chunk_evidence_type(content_type: object) -> str:
+    return _CHUNK_EVIDENCE_TYPES.get(str(content_type), "chunk")
+
+
 def _label(fact: Mapping[str, Any], *keys: str) -> str | None:
     return next((str(fact[k]) for k in keys if fact.get(k) is not None), None)
 

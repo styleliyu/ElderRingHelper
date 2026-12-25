@@ -8,6 +8,8 @@ from typing import Any
 from elden_rag.application.search_service import SearchResponse
 from elden_rag.domain.answer import Evidence, EvidenceBundle, EvidenceSourceRef
 
+from .evidence_scope import chunk_evidence_type
+
 
 def verify_search_scope(response: SearchResponse, dataset_id: str | None) -> None:
     """Check serving identifiers before either generation or local fallback."""
@@ -53,6 +55,7 @@ def verify_external_chunk(item: Evidence, row: Mapping[str, Any] | None, build_i
         not row or item.chunk_id != row["chunk_id"]
         or item.evidence_id not in {row["chunk_id"], row.get("evidence_id")}
         or item.text != row["text"] or item.structured_fact is not None
+        or item.evidence_type not in {"text", "chunk", chunk_evidence_type(row.get("content_type"))}
         or item.evidence_kind != row.get("evidence_kind", "original_text")
         or item.strength != row.get("evidence_strength", "direct")
     ):
