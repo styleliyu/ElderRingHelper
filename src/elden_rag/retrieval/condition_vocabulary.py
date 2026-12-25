@@ -64,36 +64,53 @@ _EN_STAT = re.compile(
 )
 _EN_BOUND = re.compile(rf"\b({_alternatives(_ENGLISH_BOUNDS)})\s+(?=-?\d)", re.IGNORECASE)
 _NUMBER = r"-?[0-9]+(?:\.[0-9]+)?"
-_BOUND = rf"(?:介于\s*{_NUMBER}\s+and\s+{_NUMBER}|(?:[<>]=?|[≤≥=])\s*{_NUMBER})"
+_BOUND = rf"(?:介于\s*{_NUMBER}(?:\s+points?)?\s+and\s+{_NUMBER}|(?:[<>]=?|[≤≥=])\s*{_NUMBER})"
+_POINTS_OF = r"\s*(?:points?(?:\s+of)?\s+)?"
 _TRAILING_BOUND = re.compile(
-    rf"(?<![\d.<>≤≥=])({_NUMBER})(\s+(?:{_alternatives(_COSTS)}|{_alternatives(_ATTRIBUTES)}))?"
+    rf"(?<![\d.<>≤≥=])({_NUMBER})(?:\s+(?:points?|units?))?"
+    rf"(\s+(?:{_alternatives(_COSTS)}|{_alternatives(_ATTRIBUTES)}))?"
     r"\s+or\s+(less|fewer|more)\b", re.I,
 )
 _POST_ATTRIBUTE = re.compile(
-    rf"(?:\b(?:needs?|needing|requires?|requiring)\s+)?({_BOUND})\s*({_alternatives(_ATTRIBUTES)})\b"
+    rf"(?:\b(?:needs?|needing|requires?|requiring)\s+)?({_BOUND}){_POINTS_OF}({_alternatives(_ATTRIBUTES)})\b"
     r"(?!\s*(?:[<>≤≥=]|介于)|\s+(?:scaling|bonus|damage|gain|resistance|recovery)\b)", re.I,
 )
 _POST_COST = re.compile(
-    rf"\b(?:costs?|costing|consumes?|consuming)\s+({_BOUND})\s*({_alternatives(_COSTS)})\b"
+    rf"\b(?:costs?|costing|consumes?|consuming)\s+({_BOUND}){_POINTS_OF}({_alternatives(_COSTS)})\b"
     r"(?!\s+(?:recovery|regeneration|reduction)\b)", re.I,
 )
 _POST_STATUS = re.compile(
-    rf"\b(?:inflicts?|causes?|applies|apply)\s+({_BOUND})\s+({_alternatives(ENGLISH_STATUSES)})"
-    r"\s+build[ -]?up\b", re.I,
+    rf"(?:\b(?:inflicts?|causes?|applies|apply)\s+)?({_BOUND})\s+({_alternatives(ENGLISH_STATUSES)})"
+    r"\s+build[ -]?up\b(?!\s*(?:[<>≤≥=]|介于))", re.I,
+)
+_POST_WEIGHT = re.compile(
+    rf"({_BOUND})\s+(?:in\s+)?weight\b(?!\s*(?:[<>≤≥=]|介于)|\s+(?:reduction|bonus|gain)\b)", re.I,
 )
 _EN_NOUN = re.compile(rf"\b({_alternatives(_ENGLISH_NOUNS)})(s|es)?\b", re.IGNORECASE)
-_CN_BUILDUP = re.compile(r"(流血|出血|冰冻|冻伤|中毒|猩红腐败|催眠|睡眠|发狂|癫狂|死诞)(?:积累|累积|累计)")
+_ATTRIBUTE_BONUS = re.compile(rf"(?:{_alternatives(_ATTRIBUTES)}|hp|fp|stamina)\b", re.I)
+_CN_BUILDUP = re.compile(
+    r"(流血|出血|冰冻|冻伤|中毒|猩红腐败|催眠|睡眠|发狂|癫狂|死诞)\s*(?:积累|累积|累计)(?:值|量)?"
+)
+_CN_STAT = "|".join(dict.fromkeys(_ATTRIBUTES.values()))
+_CN_REQUIREMENT = re.compile(
+    rf"({_CN_STAT})\s*(?:需要|需求|要求)(?:值|点数)?|(?:所需|要求|需求)\s*({_CN_STAT})(?:值)?"
+)
+_CN_COST = re.compile(r"(专注值|精力|耐力|fp)\s*消耗(?:量|值)?|消耗\s*(专注值|精力|耐力|fp)", re.I)
 _EN_REQUEST = re.compile(
     r"^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+(?:please\s+)?"
-    r"(?:show|recommend|list|find|suggest)|(?:i(?:\s+am|['’]m)\s+)?looking\s+for|"
+    r"(?:show|recommend|list|find|suggest|give)|(?:i(?:\s+am|['’]m)\s+)?looking\s+for|"
+    r"are there|is there|do you have|how about|"
     r"i\s+(?:want|need|would like)(?:\s+to\s+(?:find|see))?|recommend|suggest)\b", re.I,
 )
+_BASE_GAME = re.compile(r"\bbase[ -]game\b", re.I)
 _FILLER = re.compile(
-    r"^\s*(?:请|麻烦)?(?:能|可以)?\s*(?:帮我|给我|我想|想)?(?:查找|寻找|找|推荐|搜索|列出|查)"
+    r"^\s*(?:请问|请|麻烦)?(?:能|可以)?\s*(?:帮我|帮忙|给我|我想|想)?"
+    r"(?:查找|寻找|找找|找|推荐|搜索|列出|列|筛选出?|查|来)(?:一下|下)?"
     r"(?:一些|几个|几种|[几一]?[把柄面件套个根张支款]|些)?"
-    r"|^\s*(?:都?有哪些|哪些|哪几[把柄面件套个根张支款种])"
-    r"|[吧呢吗嘛](?=[?？。 ]*$)"
-    r"|(?:本体|原版|黄金树幽影|(?<![a-z])(?:dlc|pve|pvp)(?![a-z])|默认数值|共享数值)"
+    r"|^\s*(?:请问\s*)?(?:都?有哪些|哪些|有(?=\s)|哪几[把柄面件套个根张支款种])"
+    r"|(?:都?有哪些)?[吧呢吗嘛](?=[?？。,， ]*$)"
+    r"|(?:(?:只看|仅看|仅限)\s*)?(?:本体|原版|黄金树幽影|(?<![a-z])dlc(?![a-z]))(?:里|中|内)?(?:有哪些)?"
+    r"|(?<![a-z])(?:默认\s*)?(?:pve|pvp)(?![a-z])|默认数值|共享数值|\b(?:using )?shared stats?\b"
     r"|\b(?:please|show|list|find|me|any|all|which|what|are|the|with|on|that|have|has|at|in|for|a|an)\b",
     re.IGNORECASE,
 )
@@ -109,11 +126,28 @@ def has_english_target(text: str, targets: Collection[str]) -> bool:
     return any(_ENGLISH_NOUNS[m[1].casefold()] in targets for m in _EN_NOUN.finditer(text))
 
 
+def adjacent_english_equipment(before: str, after: str, targets: Collection[str]) -> bool:
+    if _ATTRIBUTE_BONUS.match(after):
+        return False
+    right = _EN_NOUN.match(after)
+    if right and _ENGLISH_NOUNS[right[1].casefold()] in targets:
+        return True
+    return any(m.end() == len(before) and _ENGLISH_NOUNS[m[1].casefold()] in targets
+               for m in _EN_NOUN.finditer(before))
+
+
+def has_base_game_scope(text: str) -> bool:
+    return _BASE_GAME.search(text) is not None
+
+
 def starts_english_comparison(text: str) -> bool:
     return _EN_BOUND.match(text.lstrip()) is not None
 
 
 def normalize_comparisons(text: str) -> str:
+    if re.search(r"\d", text):
+        text = _CN_REQUIREMENT.sub(lambda m: (m[1] or m[2]) + "需求", text)
+        text = _CN_COST.sub(lambda m: (m[1] or m[2]).casefold() + "消耗", text)
     text = _CN_BUILDUP.sub(
         lambda m: {"流血": "出血", "冰冻": "冻伤"}.get(m[1], m[1]) + "积累", text,
     )
@@ -130,6 +164,7 @@ def normalize_comparisons(text: str) -> str:
     text = _POST_ATTRIBUTE.sub(lambda m: _ATTRIBUTES[m[2].casefold()] + m[1], text)
     text = _POST_COST.sub(lambda m: _COSTS[m[2].casefold()] + m[1], text)
     text = _POST_STATUS.sub(lambda m: ENGLISH_STATUSES[m[2].casefold()] + "积累" + m[1], text)
+    text = _POST_WEIGHT.sub(lambda m: "重量" + m[1], text)
     text = _EN_STAT.sub(lambda m: _ENGLISH_STATS[m[1].casefold()], text)
     if re.search(r"\d", text):
         text = re.sub(r"\b(and|or)\b", lambda m: "和" if m[1].casefold() == "and" else "或", text, flags=re.I)
@@ -138,7 +173,7 @@ def normalize_comparisons(text: str) -> str:
 
 def condition_residue(text: str) -> str:
     """Remove only the question frame from an already recognized filter."""
-    text = _EN_NOUN.sub(lambda m: _ENGLISH_NOUNS[m[1].casefold()], text)
+    text = _EN_NOUN.sub(lambda m: _ENGLISH_NOUNS[m[1].casefold()], _BASE_GAME.sub(" ", text))
     text = _EN_REQUEST.sub(" ", text)
     text = _FILLER.sub(" ", text)
     return re.sub(r"类(?:武器|盾牌)", "", text).strip(" ，,、。；;?？")

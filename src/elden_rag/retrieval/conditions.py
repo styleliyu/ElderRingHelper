@@ -10,6 +10,13 @@ from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate
 from elden_rag.retrieval.acquisition_language import acquisition_terms
 from elden_rag.retrieval.combat_effects import COMBAT_EFFECTS, negated_action, normalize_combat_effects
 from elden_rag.retrieval.condition_language import EFFECT_PATTERN, EFFECTS, chinese_numbers, grouped_branches, normalize_effect_text
+from elden_rag.retrieval.condition_targets import (
+    WEAPON_TARGETS,
+    compact_target,
+    condition_target,
+    only_condition_target,
+    ungroup_annotations,
+)
 from elden_rag.retrieval.condition_vocabulary import condition_residue, normalize_comparisons
 from elden_rag.retrieval.equipment_language import equipment_terms
 
@@ -29,10 +36,16 @@ _FIELD_BY_ALIAS = {alias: field for field, aliases in _ALIASES.items() for alias
 _FIELDS = "|".join(map(re.escape, sorted(_FIELD_BY_ALIAS, key=len, reverse=True)))
 _NUMBER = r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?!\d|[.,]\d)"
 _OPERATOR = r"别超过|不要超过|不能超过|不超过|最多|不低于|不小于|不高于|不大于|至少|最少|至多|<=|>=|≤|≥|小于|低于|大于|高于|等于|<|>|="
+_UNIT = r"(?:\s*(?:点(?![零〇一二两三四五六七八九\d])|个?单位|points?\b|units?\b))?"
+_UNSUPPORTED_UNIT = re.compile(r"\s*(?:[%％]|公斤|千克|斤|磅|(?:kg|kilograms?|lb[s]?|pounds?|percent)\b)", re.I)
+_CN_BOUND = rf"(?:(?:{_OPERATOR})\s*{_NUMBER}{_UNIT}|{_NUMBER}{_UNIT}\s*(?:以下|以内|以上))"
+_POST_REQUIREMENT = re.compile(rf"(?:需要|需求|要求|所需)\s*({_CN_BOUND})\s*(力量|灵巧|智力|信仰|感应)")
+_POST_COST = re.compile(rf"消耗\s*({_CN_BOUND})\s*(专注值|精力|耐力|fp)", re.I)
 _COMPARISON = re.compile(
-    rf"(?:自带)?(?P<field>{_FIELDS})\s*(?:为|是)?\s*(?:"
-    rf"(?P<between>介于|在)\s*(?P<low>{_NUMBER})\s*(?:到|至|和|与|~|～|-)\s*(?P<high>{_NUMBER})(?:之间)?|"
-    rf"(?P<op>{_OPERATOR})\s*(?P<value>{_NUMBER}))"
+    rf"(?:自带)?(?P<field>{_FIELDS})\s*(?:为|是|[:：]|还要?|要|范围)?\s*(?:"
+    rf"(?P<between>介于|在)\s*(?P<low>{_NUMBER}){_UNIT}\s*(?:到|至|和|与|~|～|-)\s*"
+    rf"(?P<high>{_NUMBER}){_UNIT}(?:\s*之间)?|"
+    rf"(?P<op>{_OPERATOR})\s*(?P<value>{_NUMBER}){_UNIT})", re.I,
 )
 _FOLLOWING_BOUND = re.compile(
     r"\s*(?:(并且|同时|但是|或者|或是|且|和|与|及|但|或|but)\s*|(?=[\u4e00-\u9fff]))"
@@ -42,28 +55,6 @@ _EXCLUSION = re.compile(
     r"(?:不要|排除|不会造成|不造成|不引发|不施加|不带|不含|没有|无|不)(?:带|含|自带|附带)?(?:有)?(?:的)?"
     r"(出血|冻伤|中毒|猩红腐败|催眠|睡眠|发狂|癫狂|死诞)(?!(?:积累)?(?:抗性|耐性|伤害|免疫))(?:积累)?"
 )
-_TARGETS = {
-    "武器": ("weapon",), "盾牌": ("shield",), "大盾": ("shield",), "护符": ("talisman",),
-    "祷告": ("incantation",), "魔法": ("sorcery",), "骨灰": ("spirit_ash",),
-    "战灰": ("ash_of_war",), "战技": ("skill",), "防具": ("armor",),
-    "道具": ("item", "consumable", "material"), "物品": ("item", "consumable", "material"),
-    "火把": ("weapon",), "弓": ("weapon",), "盾": ("shield",), "职业": ("class",),
-}
-# The existing catalogue's weapon_type values, used only for explicit result
-# nouns. This does not infer a type from a word inside a protected name.
-_WEAPON_TARGETS = {
-    '短剑': (1,), '直剑': (3,), '大剑': (5,), '特大剑': (7,), '曲剑': (9,), '大曲剑': (11,),
-    '刀': (13,), '太刀': (13,), '双头剑': (14,), '刺剑': (15,), '重刺剑': (16,), '斧': (17,), '大斧': (19,),
-    '锤': (21,), '大锤': (23,), '连枷': (24,), '矛': (25,), '大矛': (28,), '戟': (29,),
-    '镰刀': (31,), '徒手': (33,), '拳头': (35,), '钩爪': (37,), '软鞭': (39,), '特大武器': (41,),
-    '小弓': (50,), '长弓': (51,), '大弓': (53,), '弓': (50,51,53), '弩': (55,), '弩炮': (56,),
-    '法杖': (57,), '圣印记': (61,), '小盾': (65,), '中盾': (67,), '大盾': (69,),
-    '火把': (87,), '格斗术': (88,), '调香瓶': (89,), '突刺盾': (90,),
-    '投掷剑': (91,), '反手剑': (92,), '轻大剑': (93,), '大刀': (94,), '兽爪': (95,),
-}
-_TARGETS.update({label: ('shield',) if values[0] in (65,67,69,90) else ('weapon',)
-                 for label, values in _WEAPON_TARGETS.items()})
-_TARGET_NAMES = '|'.join(map(re.escape, sorted(_TARGETS, key=len, reverse=True)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,11 +86,6 @@ class QueryConditions:
                 **({"route": self.route} if self.route else {})}
 
 
-def only_condition_target(description: str) -> bool:
-    return not re.sub(_TARGET_NAMES
-                      + r'|哪些|什么|有哪些|的|并|且|或|和|与|及|[\s?？，,、。]', '', description)
-
-
 def _repeat_bound_field(text: str) -> str:
     """Give a second explicit bound its subject, preserving AND versus OR."""
     chunks = []
@@ -113,29 +99,33 @@ def _repeat_bound_field(text: str) -> str:
     return "".join((*chunks, text[previous:])) if chunks else text
 
 
-def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool = True) -> QueryConditions:
+def parse_conditions(
+    query: str, *, ignored: tuple[str, ...] = (), enabled: bool = True, manual_numeric: bool = False,
+) -> QueryConditions:
     """Explain natural condition groups; unsupported requirements stay visible."""
     if not enabled:
         return QueryConditions(description=query)
     # A correction retracts a proposed interpretation, not an absolute effect.
     text = chinese_numbers(re.sub(r"(?:不是|并非).*?而是", "", query))
-    route = acquisition_terms(text, ignored, weapon_targets=_WEAPON_TARGETS)
-    equipment = equipment_terms(route.text, ignored, weapon_targets=_WEAPON_TARGETS)
+    # Remove the negative syllable of yes/no questions before interpreting
+    # innate effects, exclusions or acquisition prerequisites.
+    for question, affirmative in (("有没有", "有"), ("能不能", "能"), ("可不可以", "可以"),
+                                  ("会不会", "会"), ("是不是", "是")):
+        text = text.replace(question, affirmative.rjust(len(question)))
+    route = acquisition_terms(text, ignored, weapon_targets=WEAPON_TARGETS)
+    equipment = equipment_terms(route.text, ignored, weapon_targets=WEAPON_TARGETS)
     text = normalize_combat_effects(normalize_comparisons(equipment.text))
     if any(label in text for label in COMBAT_EFFECTS.values()):
         text = re.sub(r"\b(and|or)\b", lambda m: "和" if m[1].casefold() == "and" else "或", text, flags=re.I)
     text = re.sub(r'恢复(生命值|生命|血量|hp)(\s*(?:或者|或|和|及)\s*)(专注值|专注|fp)', r'恢复\1\2恢复\3', text)
     recovery = r'(?:回血|回蓝|恢复(?:生命值|生命|血量|hp|专注值|专注|fp))'
     text = re.sub(rf'({recovery})\s*(?:和|与|及)\s*({recovery})\s*(?:都可以|均可|任选其一|任意一种|有一个就行)', r'\1或者\2', text)
-    text = re.sub(rf'({_FIELDS})\s*({_NUMBER})\s*(以下|以内|以上)',
+    text = _POST_REQUIREMENT.sub(r"\2需求\1", text)
+    text = _POST_COST.sub(lambda m: m[2].casefold() + "消耗" + m[1], text)
+    text = re.sub(rf'({_FIELDS})\s*({_NUMBER}){_UNIT}\s*(?:及|或)?(以下|以内|以上)',
                   lambda m: m[1] + ('不低于' if m[3]=='以上' else '不超过') + m[2], text)
     text = text.replace('不能大于', '不大于').replace('不能小于', '不小于')
     text = _repeat_bound_field(text)
-    # A-not-A questions ask whether something exists/can happen; their middle
-    # negative syllable is not an exclusion. Keep offsets for condition spans.
-    for question, affirmative in (("有没有", "有"), ("能不能", "能"), ("可不可以", "可以"),
-                                  ("会不会", "会"), ("是不是", "是")):
-        text = text.replace(question, affirmative.ljust(len(question)))
     matches = sorted([*list(_COMPARISON.finditer(text)), *list(_EXCLUSION.finditer(text))], key=lambda m: m.start())
     applied = [*route.applied, *equipment.applied]
     issues, parsed, removed = [*route.issues, *equipment.issues], [], []
@@ -151,7 +141,9 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
             predicate = NumericPredicate(field, "not_gt" if loose else "eq", 0)
             label = ("排除已知带有" if loose else "确认不带") + FIELD_LABELS[field]
         else:
-            field = _FIELD_BY_ALIAS[match['field']]
+            field = _FIELD_BY_ALIAS[match['field'].casefold()]
+            if _UNSUPPORTED_UNIT.match(text, match.end()):
+                issues.append("数值条件只能核对游戏内原值，请移除百分比或现实计量单位。")
             op = match['op']
             try:
                 if op in {"至少", "最少", "不低于", "不小于", ">=", "≥"}:
@@ -207,59 +199,60 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
         issues.append("无法核对否定或排除条件，请改用明确的数值范围。")
     if re.search(rf'(?:{_FIELDS})\s*{_NUMBER}|(?:小于|大于|等于|介于|至少|不超过)\s*[一二三四五六七八九十百]', remainder):
         issues.append('数值条件尚未识别，请使用明确字段、大于／小于／等于／介于及阿拉伯数字。')
-    if re.search(r"不要|排除|不带|不含|不需要|无需|并非|不是|没有|必须|只能|仅限"
+    if re.search(r"不要|排除|不带|不含|不需要|无需|并非|不是|没有|必须|只能|仅限(?!\s*(?:本体|原版|黄金树幽影|dlc))"
                  r"|(?:^|(?<=[\s，,。；;]))别|别(?=带|用|要|选|加|放|出|给|推荐|显示|包含|出现|算|混)"
                  r"|避免|不会|不能|不消耗|不造成|不增加|不恢复|不具备|不附带|不属于", normalize_effect_text(remainder).strip()):
         issues.append("现有资料或规则无法可靠核对这部分要求，尚未执行；可撤销自动条件后按完整描述搜索。")
-    if matches or equipment.selected or route.selected or combat:
-        remainder = condition_residue(remainder)
-    target = re.search(r"(" + _TARGET_NAMES + r")(?:是什么|叫什么|有哪些|是哪(?:一)?(?:个|种))?[?？。 ]*$", remainder)
-    if not target:
-        target = re.search(r"的(" + _TARGET_NAMES + r")(?=\s|[?？。]|$)", remainder)
-    if not target:
-        target = re.match(r"^(?:查找|寻找|找|搜索)?\s*(" + _TARGET_NAMES + r")(?=[ ：:]|给|能|会|用来|用于|可以|让)", remainder)
-    if target and target[1] in _WEAPON_TARGETS and target.start() > 0:
-        prefix = remainder[:target.start()]
-        if prefix[-1].isalnum() and prefix[-1] not in '的类' and not re.search(r'一[把面柄张]$', prefix):
-            target = None
-    types = _TARGETS[target[1]] if target and 'type' not in ignored else ()
-    if types:
-        applied.append({"id": "type", "label": target[1]})
     spans.extend(removed)
     spans.sort(key=lambda value: value[0])
-    clauses, interpretation, ambiguous = (), '', False
+    clauses, interpretation, choices = (), '', ()
+    notices = list(equipment.notices)
     if spans:
         try:
-            clauses, interpretation, ambiguous = grouped_branches(text, spans, or_first='group:or_first' in ignored)
+            text = ungroup_annotations(text)
+            or_first = 'group:or_first' in ignored
+            clauses, interpretation, ambiguous = grouped_branches(text, spans, or_first=or_first)
+            if ambiguous:
+                alternative = grouped_branches(text, spans, or_first=not or_first)[1]
+                if alternative != interpretation:
+                    notices.append('这句话有两种分组方式，当前采用下方解释；可切换另一种理解。')
+                    choices = (
+                        {'id': 'group:and_first', 'label': alternative if or_first else interpretation},
+                        {'id': 'group:or_first', 'label': interpretation if or_first else alternative},
+                    )
         except ValueError as exc:
             issues.append(str(exc))
     has_or = len(clauses) > 1
-    choices = ()
-    notices = list(equipment.notices)
-    if ambiguous:
-        notices.append('这句话有两种分组方式，当前采用下方解释；可切换另一种理解。')
-        choices = ({'id': 'group:and_first', 'label': grouped_branches(text, spans)[1]},
-                   {'id': 'group:or_first', 'label': grouped_branches(text, spans, or_first=True)[1]})
-    if spans and re.search(r'或者|或是|或', text[:spans[0][0]] + text[spans[-1][1]:]):
-        issues.append('“或者”的另一分支暂不能作为明确条件核对，尚未执行；可撤销自动条件后按完整描述搜索。')
     if any(p.operator == 'not_gt' for _, _, p in parsed):
         notices.append('包含数值未知的配置。')
     for left, right in zip(spans, spans[1:]):
-        for connector in re.finditer(r'并且|而且|同时|或者|或是|并|且|或|和|与|及|[()（）]', text[left[1]:right[0]]):
+        for connector in re.finditer(r'并且|而且|同时|或者|或是|以及|并|且|或|和|与|及|[()（）]', text[left[1]:right[0]]):
             start, end = left[1]+connector.start(), left[1]+connector.end()
             masked[start:end] = ' ' * (end-start)
     branches = tuple(tuple(NumericPredicate(**atom['predicate']) for atom in branch if atom['kind']=='numeric') for branch in clauses)
     description = ''.join(masked)
     if soft:
         description = description[:soft.start()] + ' '*(soft.end()-soft.start()) + description[soft.end():]
-    if matches or equipment.selected or route.selected or combat:
+    filtered = bool(matches or equipment.selected or route.selected or combat or manual_numeric)
+    if filtered:
         description = condition_residue(description)
     description = re.sub(r"[()（）]", ' ', description)
     description = re.sub(r"^\s*(?:并且|同时|并|且|或|和|与|及|的)\s*", "", description).strip(' ，,、。')
+    if filtered:
+        description = compact_target(description)
+    target = condition_target(description, filtered=filtered, disjunction=has_or)
+    if spans and (text[:spans[0][0]] + text[spans[-1][1]:]).count('或') > target.alternatives:
+        issues.append('“或者”的另一分支暂不能作为明确条件核对，尚未执行；可撤销自动条件后按完整描述搜索。')
+    types = target.entity_types if 'type' not in ignored else ()
+    if target.issue and 'type' not in ignored:
+        issues.append(target.issue)
+    if types:
+        applied.append({"id": "type", "label": target.label})
     return QueryConditions(branches if parsed else (), types, description,
                            tuple(applied), tuple(dict.fromkeys(issues)), has_or,
-                           bool(matches or equipment.selected or route.selected or (use_effects and effect_matches) or preferences),
-                           _WEAPON_TARGETS.get(target[1], ()) if target and 'type' not in ignored else (),
+                           bool(matches or equipment.selected or route.selected or (use_effects and effect_matches)
+                                or preferences or (manual_numeric and target.label)),
+                           target.weapon_types if types else (),
                            clauses if use_effects else (), interpretation, choices, tuple(notices), preferences,
                            equipment.selected or None, route.selected or None)
 

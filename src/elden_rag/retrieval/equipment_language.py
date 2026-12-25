@@ -5,7 +5,12 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass
 
-from elden_rag.retrieval.condition_vocabulary import ENGLISH_STATUSES, has_english_target, starts_english_comparison
+from elden_rag.retrieval.condition_vocabulary import (
+    ENGLISH_STATUSES,
+    adjacent_english_equipment,
+    has_english_target,
+    starts_english_comparison,
+)
 
 
 _AFFINITIES = {
@@ -16,14 +21,17 @@ _AFFINITIES = {
 _CN = "|".join(_AFFINITIES)
 _EN = "|".join(value.replace("_", " ") for value in dict.fromkeys(_AFFINITIES.values()))
 _AFFINITY = re.compile(
-    rf"(?P<cn>{_CN})\s*质变|质变(?:为|是|成|[:：])\s*(?P<after>{_CN})|"
-    rf"\b(?P<en>{_EN})(?:\s+(?:affinity|infusion)|[ -]infused)\b|\binfused with (?P<infused>{_EN})\b", re.I,
+    rf"(?P<cn>{_CN})\s*质变|质变\s*(?:为|是|成|[:：])\s*(?P<after>{_CN})|"
+    rf"\b(?P<en>{_EN})[ -](?:affinity|infusion|infused)\b|\binfused with (?P<infused>{_EN})\b", re.I,
 )
 _LEVEL = re.compile(
-    r"(?:强化(?:等级)?(?:到|为|至)?\s*\+?\s*|\b(?:upgrade level|upgraded? to)\s*\+?|(?<!\S)\+)"
-    r"(?P<n>[0-9]{1,3})(?![\d.])(?:级)?"
-    r"|未强化|不强化|\bunupgraded\b", re.I,
+    r"(?:强化\s*(?:等级)?\s*(?:到|为|至|[:：])?\s*\+?"
+    r"|\b(?:upgrade level|upgraded? to(?: level)?)\s*:?\s*\+?)\s*"
+    r"(?P<n>[0-9]{1,3})(?![\d.])(?:\s*级)?|未强化|不强化|\bunupgraded\b", re.I,
 )
+_PLUS = re.compile(r"(?<![\d.+])\+\s*(?P<n>[0-9]{1,3})(?![\d.])(?:\s*级)?")
+_LEVEL_RANGE = re.compile(r"\s*(?:或(?:者)?|和|到|至|~|-|or\b|to\b)\s*\+?\s*[零〇一二两三四五六七八九十百\d]", re.I)
+_BONUS = re.compile(r"(?:点|力量|灵巧|智力|信仰|感应|攻击力|防御力|[a-z]+\s+(?:bonus|buff)\b)", re.I)
 _STATUS = r"(?:出血|流血|冻伤|冰冻|中毒|猩红腐败|催眠|睡眠|发狂|癫狂|死诞)"
 _BUILD = re.compile(
     rf"(?:适合(?:玩|走)?|用于|玩|走)?({_STATUS})流(?:派)?(?:的|(?:可以|能)?用(?:什么|哪[些种个]))?"
@@ -50,7 +58,7 @@ _EN_EXCLUDE = re.compile(
     re.I,
 )
 _COUNTER = re.compile(
-    r"(?:克制|对付|针对|防御|抵挡|对抗|抵抗|防|抗|不|不适合|\bagainst|\bcounter(?:ing)?|\bwithout|\bnot)\s*$",
+    r"(?:克制|对付|应对|针对|防御|防止|免疫|抵挡|对抗|抵抗|防|抗|不|不适合|\bagainst|\bcounter(?:ing)?|\bwithout|\bnot)\s*$",
     re.I,
 )
 _NEGATED = re.compile(r"(?:不|无|不能|不是|不要|没有|排除|无需|\bnot|\bwithout)\s*$", re.I)
@@ -78,7 +86,11 @@ def _status_terms(text: str, targets: tuple[str, ...]) -> str:
         if match.re is _EN_BUILD:
             return ENGLISH_STATUSES[match[1].casefold()] + "积累>0"
         after = match.string[match.end():].lstrip(" ，,")
-        if after.startswith(targets) or before.rstrip(" ，,").endswith(targets):
+        clauses = re.split(r"[，,、；;]", match.string)
+        framed = len(clauses) > 1 and any(
+            clause.strip(" ?？。").startswith(targets) or clause.strip(" ?？。").endswith(targets) for clause in clauses
+        )
+        if after.startswith(targets) or before.rstrip(" ，,").endswith(targets) or framed:
             return match[1] + "积累>0 "
         return match[0]
 
@@ -93,6 +105,24 @@ def _status_terms(text: str, targets: tuple[str, ...]) -> str:
     return _BUILD.sub(build, text)
 
 
+def _upgrade_shorthand(text: str, targets: tuple[str, ...]) -> str:
+    """Expand an adjacent +level without consuming bonuses or explicit upgrades."""
+    explicit = {match.start("n") for match in _LEVEL.finditer(text)}
+
+    def expand(match: re.Match[str]) -> str:
+        after = match.string[match.end():].lstrip()
+        if match.start("n") in explicit or _BONUS.match(after):
+            return match[0]
+        before = re.sub(r"\s+(?:at|is|are)$", "", match.string[:match.start()].rstrip(" ,，"), flags=re.I)
+        noun = re.split(r"[\s,，的]", before)[-1]
+        if (noun in targets or after.startswith(targets) or adjacent_english_equipment(before, after, targets)
+                or _AFFINITY.match(after) or any(m.end() == len(before) for m in _AFFINITY.finditer(before))):
+            return "强化+" + match["n"]
+        return match[0]
+
+    return _PLUS.sub(expand, text)
+
+
 def equipment_terms(
     text: str, ignored: tuple[str, ...], *, weapon_targets: Collection[str] = (),
 ) -> EquipmentTerms:
@@ -101,7 +131,8 @@ def equipment_terms(
     applied = []
     issues = []
     notices = []
-    normalized = _status_terms(text, ("武器", "盾牌", *weapon_targets))
+    targets = ("武器", "盾牌", *weapon_targets)
+    normalized = _status_terms(text, targets)
     if normalized.count("积累>0") > text.count("积累>0"):
         notices.append("按该异常积累大于 0 的已知配置筛选，未判断流派强度。")
     text = normalized
@@ -115,8 +146,10 @@ def equipment_terms(
 
         text = _INNATE.sub(innate, text)
         notices.append("自带效果只核对普通质变且未强化的配置。")
-    if not re.search(r"质变|强化|\b(?:affinity|infusion|infused|unupgraded|upgrade level|upgraded? to)\b", text, re.I):
+    if not re.search(r"质变|强化|\+|\b(?:affinity|infusion|infused|unupgraded|upgrade level|upgraded? to)\b", text, re.I):
         return EquipmentTerms(text, selected, (), (), tuple(notices))
+    if "+" in text:
+        text = _upgrade_shorthand(text, targets)
     for pattern, key, token in ((_AFFINITY, "affinity", "equipment:affinity"),
                                 (_LEVEL, "upgrade_level", "equipment:level")):
         for match in pattern.finditer(text):
@@ -129,6 +162,8 @@ def equipment_terms(
                 english = match["en"] or match["infused"]
                 value = english.casefold().replace(" ", "_") if english else _AFFINITIES[match["cn"] or match["after"]]
             else:
+                if _LEVEL_RANGE.match(text, match.end()):
+                    issues.append("请指定一个强化等级，各配置分别查询。")
                 value = int(match["n"] or 0)
             if key in selected:
                 if selected[key] != value:
@@ -140,4 +175,6 @@ def equipment_terms(
     if re.search(r"质变(?:为|成|是)|[^可不无能]质变|强化(?:等级)?(?:到|至|为)?\s*(?:[><=+≤≥\d]|至少|不超过)"
                  r"|\b(?:affinity|infusion|infused|upgrade level|upgraded? to)\b", text, re.I):
         issues.append("无法确认质变或强化等级，请使用明确配置，如「厚重质变 强化+12」。")
+    if selected:
+        text = re.sub(r"在\s+(?:(?:并且|且|和|及)\s+)?(?:时|下|的情况下)", " ", text)
     return EquipmentTerms(text, selected, tuple(applied), tuple(issues), tuple(notices))

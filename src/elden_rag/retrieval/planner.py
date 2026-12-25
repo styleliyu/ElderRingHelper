@@ -13,13 +13,15 @@ import re
 import math
 from typing import Any
 
+from elden_rag.domain.search_scope import allowed_stat_contexts
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters, content_scope_allows
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.acquisition_language import route_conflict, route_qualifier_spans
 from elden_rag.retrieval.combat_effects import combat_spans
 from elden_rag.retrieval.equipment_language import equipment_spans
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
-from elden_rag.retrieval.condition_vocabulary import plural_class_spans
+from elden_rag.retrieval.condition_targets import explicit_class_spans
+from elden_rag.retrieval.condition_vocabulary import has_base_game_scope, plural_class_spans
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects
 from elden_rag.retrieval.intent import (
     IntentClassifier,
@@ -158,6 +160,19 @@ def _merge_filters(
     if explicit.stat_field is not None and explicit.stat_field != parsed.stat_field:
         values["stat_min"], values["stat_max"] = explicit.stat_min, explicit.stat_max
     return StructuredFilters(**values)
+
+
+def _stat_context(explicit: str | None, spoken: str | None) -> tuple[str, bool]:
+    """Intersect the default shared/PvE view with a narrower explicit selection."""
+    if explicit in (None, "any"):
+        return spoken or "any", False
+    if spoken in (None, "any", explicit):
+        return explicit, False
+    manual = allowed_stat_contexts(explicit)
+    automatic = allowed_stat_contexts(spoken)
+    if automatic <= manual:
+        return spoken, False
+    return explicit, manual.isdisjoint(automatic)
 
 
 def _replace_cleanup_terms(value: str) -> str:
@@ -369,6 +384,9 @@ class QueryPlanner:
         if not normalized:
             return self._empty_plan(original)
 
+        manual_numeric = isinstance(request, SearchRequest) and bool(
+            request.numeric_conditions or request.condition_branches
+        )
         resolution = (
             self.mention_resolver.resolve(normalized)
             if self.mention_resolver is not None
@@ -379,8 +397,8 @@ class QueryPlanner:
             qualifiers = ()
             if resolution.mentions and (not isinstance(request, SearchRequest) or request.automatic_conditions):
                 qualifiers = route_qualifier_spans(normalized) + equipment_spans(normalized) + combat_spans(normalized)
-                if qualifiers or re.search(r"\d", normalized):
-                    qualifiers += plural_class_spans(normalized)
+                if qualifiers or manual_numeric or re.search(r"\d", normalized):
+                    qualifiers += plural_class_spans(normalized) + explicit_class_spans(normalized)
             kept = tuple(
                 m for m in resolution.mentions
                 if not any(m.start < end and m.end > start for start, end in retracted)
@@ -408,12 +426,15 @@ class QueryPlanner:
             condition_context,
             enabled=not full_name and (request.automatic_conditions if isinstance(request, SearchRequest) else True),
             ignored=request.ignored_conditions if isinstance(request, SearchRequest) else (),
+            manual_numeric=manual_numeric,
         )
         classification_question = bool(mentions and re.search(
             r"分类|类别|类型|种类|属于哪类|哪一类", context,
         ) and re.search(r"依据|什么|哪|是否|[?？]", context)
             and not re.search(r"有哪些|有什么|列出|所有|推荐", context))
         parsed_filters, parsed_scope, parsed_context = self._parse_structured(context)
+        if not parsed_scope and conditions.has_condition_syntax and has_base_game_scope(context):
+            parsed_scope = "base"
         scope_words = self.rules.table('content_scope').get(parsed_scope, ())
         if isinstance(request, SearchRequest):
             if not request.automatic_conditions or 'scope' in request.ignored_conditions:
@@ -432,7 +453,7 @@ class QueryPlanner:
         inferred_types = () if classification_question else self._infer_entity_types(context)
         final_types = tuple(sorted(set(explicit_types) or set(inferred_types)))
         final_scope = (parsed_scope if explicit_scope in (None, 'all') else explicit_scope) or 'all'
-        final_context = (parsed_context if explicit_context in (None, 'any') else explicit_context) or 'any'
+        final_context, context_conflict = _stat_context(explicit_context, parsed_context)
         allowed_ids = request.allowed_entity_ids if isinstance(request, SearchRequest) else None
         scoped_name = None
         scoped_count = 0
@@ -540,7 +561,7 @@ class QueryPlanner:
                 condition_issues.append(conflict)
         if parsed_scope and explicit_scope not in (None, 'all', parsed_scope):
             condition_issues.append('输入中的本体／DLC条件与手动范围冲突，请调整其中一项。')
-        if parsed_context and explicit_context not in (None, 'any', parsed_context):
+        if context_conflict:
             condition_issues.append('输入中的数值语境与手动选择冲突，请调整其中一项。')
         if conditions.entity_types and explicit_types and not final_types:
             condition_issues.append("输入中的类别与手动选择的类别冲突，请调整其中一项。")
@@ -559,7 +580,7 @@ class QueryPlanner:
             final_types = explicit_types
         if conditions.disjunction and conditions.branches and not condition_issues:
             descriptive = True
-        if ((conditions.branches or conditions.equipment or conditions.route)
+        if ((conditions.branches or conditions.equipment or conditions.route or (manual_numeric and conditions.entity_types))
                 and only_condition_target(conditions.description) and not mentions):
             decision = IntentDecision(QueryIntent.STRUCTURED_FILTER, normalized, decision.matched_rules, decision.reasons)
         purpose_queries = tuple(' '.join(dict.fromkeys(
