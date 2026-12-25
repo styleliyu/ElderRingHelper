@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterator
+from graphlib import TopologicalSorter
 from importlib.util import resolve_name
 import json
 import logging
@@ -65,6 +66,40 @@ def test_domain_does_not_perform_io():
         if (issues := _domain_io(ast.parse(path.read_text(encoding="utf-8"))))
     }
     assert not violations, violations
+
+
+def test_declared_layer_graph_is_complete_and_acyclic():
+    config = json.loads(BOUNDARIES_PATH.read_text(encoding="utf-8"))
+    layers = set(config["layers"])
+    assert layers == {p.name for p in SRC_ROOT.iterdir() if (p / "__init__.py").is_file()}
+    allowed = config["allowed_dependencies"]
+    assert allowed.keys() == layers
+    assert not allowed["domain"]
+    for layer, dependencies in allowed.items():
+        assert set(dependencies) <= layers - {layer}
+        assert len(dependencies) == len(set(dependencies))
+    assert set(TopologicalSorter(allowed).static_order()) == layers
+    for key, item in config["registered_legacy_exceptions"].items():
+        source, target = key.split("->")
+        assert source != "domain" and target not in allowed[source]
+        assert item["rationale"].strip() and item["removal_condition"].strip()
+
+
+def test_convergence_normalization_does_not_construct_databases():
+    from elden_rag.evaluation.build.convergence import ConvergenceDetailBuilder
+    from elden_rag.ingest import convergence
+
+    assert not hasattr(convergence, "ConvergenceDetailBuilder")
+    assert ConvergenceDetailBuilder.__module__ == "elden_rag.evaluation.build.convergence"
+
+
+def test_answer_runtime_composition_and_legacy_exports_are_identical():
+    from elden_rag.answering import runtime
+    from elden_rag.application import answer_runtime
+
+    assert runtime.AnswerRuntime.__module__ == "elden_rag.answering.runtime"
+    for name in answer_runtime.__all__:
+        assert getattr(runtime, name) is getattr(answer_runtime, name)
 
 
 def test_offline_benchmarks_have_only_evaluation_entry_points():

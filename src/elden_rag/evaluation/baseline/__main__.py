@@ -2,6 +2,8 @@
 import argparse
 import os
 from pathlib import Path
+import subprocess
+import sys
 
 
 def main() -> None:
@@ -31,8 +33,13 @@ def main() -> None:
         from .performance import cold
         cold(out, args.rounds, args.idle, args.expanded)
     else:
-        from .http import http
-        http(out, args.browser, args.expanded)
+        # Keep the historical CLI. Measure the server inside its own transport process.
+        command = [sys.executable, "-m", "elden_rag.interfaces.baseline_http", args.run_id]
+        if args.browser:
+            command.append("--browser")
+        if args.expanded:
+            command.append("--expanded")
+        raise SystemExit(subprocess.run(command).returncode)
 
 
 if __name__ == "__main__":

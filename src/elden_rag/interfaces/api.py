@@ -22,10 +22,10 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.staticfiles import StaticFiles
 
+from elden_rag.answering.runtime import AnswerRuntime, RetryPolicy
 from elden_rag.application import (
     API_SCHEMA_VERSION,
     ANSWER_RUNTIME_VERSION,
-    AnswerRuntime,
     EntityResponse,
     FacadeErrorCode,
     KnowledgeFacade,
@@ -33,7 +33,6 @@ from elden_rag.application import (
     HealthResponse,
     SearchResponse,
     SearchService,
-    RetryPolicy,
     VersionResponse,
     CraftingService,
     EntryDetailService,

@@ -234,7 +234,7 @@ def test_dataset_diff_enrichment_loads_in_catalog_filter_and_entry_detail(tmp_pa
 
     # Rebuild detail + catalog with the dataset_diff enrichments
     from elden_rag.application.serving_projection import prepare_catalog
-    from elden_rag.ingest.convergence import ConvergenceDetailBuilder
+    from elden_rag.evaluation.build.convergence import ConvergenceDetailBuilder
 
     chunk_build_dir = next((out / "chunk-builds").iterdir())
     rag_manifest = next((out / "rag").glob("p1-*/build-manifest.json"))

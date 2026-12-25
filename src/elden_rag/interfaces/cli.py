@@ -9,8 +9,8 @@ import sys
 from typing import Sequence
 
 from elden_rag import __version__
+from elden_rag.answering.runtime import AnswerRuntime
 from elden_rag.application import (
-    AnswerRuntime,
     FacadeErrorCode,
     KnowledgeFacade,
     KnowledgeFacadeError,

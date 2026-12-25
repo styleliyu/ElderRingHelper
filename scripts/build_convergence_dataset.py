@@ -10,7 +10,8 @@ import threading
 
 from elden_rag.application.serving_projection import prepare_catalog, prepare_search
 from elden_rag.domain.p0 import Entity, TextDocument
-from elden_rag.ingest.convergence import ConvergenceDetailBuilder, normalize, save_json
+from elden_rag.evaluation.build.convergence import ConvergenceDetailBuilder
+from elden_rag.ingest.convergence import normalize, save_json
 from elden_rag.ingest.chunking import ChunkBuilder, ChunkingConfig, write_build
 from elden_rag.ingest.entity_linking import EntityLinker, write_link_build
 from elden_rag.ingest.relation_candidates import build_relation_candidates, write_relation_candidates

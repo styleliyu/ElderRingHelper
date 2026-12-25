@@ -18,26 +18,15 @@
     "retrieval": ["domain"],
     "application": ["domain", "storage", "retrieval"],
     "answering": ["domain", "storage", "retrieval", "application"],
-    "evaluation": ["domain", "ingest", "storage", "retrieval", "application", "answering", "interfaces"],
+    "evaluation": ["domain", "ingest", "storage", "retrieval", "application", "answering"],
     "interfaces": ["domain", "storage", "retrieval", "application", "answering", "evaluation"]
   },
   "registered_legacy_exceptions": {
     "application->answering": {
-      "rationale": "AnswerRuntime coordinates session-scoped answer providers and services.",
-      "removal_condition": "Extract runtime provider wiring into answering/ or interfaces/ composition root.",
+      "rationale": "Compatibility imports preserve the original application runtime API. Provider construction lives in answering/runtime.py.",
+      "removal_condition": "Remove the old import path after the public Python runtime API is retired.",
       "edges": [
-        "application/answer_runtime.py -> elden_rag.answering",
-        "application/answer_runtime.py -> elden_rag.answering.answer_service",
-        "application/answer_runtime.py -> elden_rag.answering.providers.base"
-      ]
-    },
-    "ingest->storage": {
-      "rationale": "Dataset importers and overlay builders directly construct SQLite/overlay/vector artifacts.",
-      "removal_condition": "Invert build orchestration so builders accept storage writers via a pipeline coordinator.",
-      "edges": [
-        "ingest/convergence.py -> elden_rag.storage",
-        "ingest/convergence.py -> elden_rag.storage.detail_builder",
-        "ingest/convergence.py -> elden_rag.storage.sqlite_builder"
+        "application/answer_runtime.py -> elden_rag.answering"
       ]
     },
     "retrieval->storage": {

@@ -5,6 +5,7 @@ import socket
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -48,9 +49,7 @@ def request(origin: str, name: str, endpoint: str, payload: dict | None = None) 
     return json.loads(data), (time.perf_counter() - start) * 1000
 
 
-def http(out: Path, browser: bool, expanded: bool) -> None:
-    from elden_rag.interfaces.api import create_app
-
+def http(out: Path, browser: bool, expanded: bool, *, create_app: Callable) -> None:
     start_run(out)
     registry_path = registry(out)
     ui = Path("web/dist").resolve()

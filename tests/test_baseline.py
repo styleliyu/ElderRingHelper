@@ -1,8 +1,42 @@
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 from elden_rag.evaluation.baseline import performance
+
+
+def test_legacy_http_command_preserves_flags_and_exit_status(monkeypatch):
+    from elden_rag.evaluation.baseline import __main__ as cli
+
+    calls = []
+    monkeypatch.setattr(sys, "argv", ["baseline", "http", "test-42", "--expanded", "--browser"])
+    monkeypatch.setattr(cli.subprocess, "run", lambda args: calls.append(args) or SimpleNamespace(returncode=7))
+    for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        monkeypatch.setenv(key, "1")
+    with pytest.raises(SystemExit) as done:
+        cli.main()
+    assert done.value.code == 7
+    assert calls == [[sys.executable, "-m", "elden_rag.interfaces.baseline_http", "test-42", "--browser", "--expanded"]]
+
+
+def test_http_benchmark_receives_the_production_factory_without_server_io(monkeypatch):
+    from elden_rag.evaluation.baseline import http
+    from elden_rag.interfaces import api, baseline_http
+
+    calls = []
+    monkeypatch.setattr(sys, "argv", ["http", "test-42", "--expanded"])
+    monkeypatch.setattr(http, "http", lambda *a, **kw: calls.append((a, kw)))
+    for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        monkeypatch.setenv(key, "1")
+    baseline_http.main()
+    assert calls == [((Path("artifacts/rag/test-42/http"), False, True), {"create_app": api.create_app})]
+    monkeypatch.setattr(sys, "argv", ["http", "../existing"])
+    with pytest.raises(SystemExit) as rejected:
+        baseline_http.main()
+    assert rejected.value.code == 2
+    assert len(calls) == 1
 
 
 def test_nearest_rank_and_empty_samples() -> None:
