@@ -536,13 +536,32 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         return {eid: tuple(rows) for eid, rows in matches.items()}, equipment_ids
 
     def eligible_weapon_types(self, weapon_types: Sequence[int]) -> frozenset[str]:
-        if self.public_only:
+        if self.public_only or not weapon_types:
             return frozenset()
-        return frozenset(row[0] for row in self._connection.execute(
-            "SELECT entity_id FROM detail_records WHERE build_id=? AND detail_kind IN ('weapon','shield','ammo') "
-            "AND json_extract(base_json,'$.categories.weapon_type') IN (SELECT value FROM json_each(?))",
-            (self.build_id, json.dumps(list(weapon_types))),
-        ))
+        # Detail rows are immutable for this mount. Group all types on the first
+        # lookup so repeated requests avoid decoding the overlay's JSON view.
+        with self._conn_lock:
+            if self._closed:
+                raise RepositoryVersionError("weapon type lookup on a closed repository")
+            if self._weapon_type_ids is None:
+                groups: dict[int, set[str]] = {}
+                rows = self._connection.execute(
+                    "SELECT entity_id, json_extract(base_json,'$.categories.weapon_type') "
+                    "FROM detail_records WHERE build_id=? AND detail_kind IN ('weapon','shield','ammo')",
+                    (self.build_id,),
+                )
+                for entity_id, kind in rows:
+                    if isinstance(kind, int):
+                        groups.setdefault(kind, set()).add(entity_id)
+                self._weapon_type_ids = {k: frozenset(ids) for k, ids in groups.items()}
+            index = self._weapon_type_ids
+        return frozenset().union(*(index.get(kind, ()) for kind in weapon_types))
+
+    _weapon_type_ids: dict[int, frozenset[str]] | None = None
+
+    def close(self) -> None:
+        super().close()
+        self._weapon_type_ids = None
 
     def counts(self) -> dict[str, int]:
         counts = super().counts()

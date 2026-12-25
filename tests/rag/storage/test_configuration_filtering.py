@@ -2,17 +2,59 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from elden_rag.retrieval.conditions import NumericPredicate
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
+from elden_rag.storage.repository import RepositoryVersionError
 from elden_rag.storage.serving_reads import ServingReads, prepare
 
 
 _PLAYER_V4_RULES = "7eb3967b2c1bb4de78d3f711f3e24fb4cbb6620c0b63079e92b6e0b1a88b5e4a"
+
+
+def test_weapon_types_read_once_per_mount_and_never_cross_versions() -> None:
+    for version, expected in (("one", {"a", "b"}), ("two", {"c"})):
+        with closing(sqlite3.connect(":memory:", check_same_thread=False)) as db:
+            db.execute("CREATE TABLE detail_records(build_id,entity_id,detail_kind,base_json)")
+            for build, name, kind, value in (
+                ("one", "a", "weapon", 1), ("one", "a", "weapon", 2),
+                ("one", "b", "shield", 2), ("one", "d", "armor", 1),
+                ("one", "e", "ammo", None), ("one", "f", "weapon", "1"),
+                ("two", "c", "ammo", 2),
+            ):
+                db.execute("INSERT INTO detail_records VALUES(?,?,?,?)", (
+                    build, name, kind, json.dumps({"categories": {"weapon_type": value}}),
+                ))
+            queries: list[str] = []
+            db.set_trace_callback(queries.append)
+            repo = object.__new__(DetailReadOnlyRepository)
+            repo._connection = db
+            repo._current_manifest = {"active_build_id": version}
+            repo._conn_lock = threading.Lock()
+            repo._extra_connections = []
+            repo._closed = False
+            repo.public_only = True
+            assert not repo.eligible_weapon_types([1])
+            repo.public_only = False
+            assert not repo.eligible_weapon_types([])
+            assert not queries
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                assert all(ids == expected for ids in pool.map(repo.eligible_weapon_types, [[1, 2]] * 12))
+            assert repo.eligible_weapon_types([1, 1]) == expected.intersection({"a"})
+            assert not repo.eligible_weapon_types([99])
+            assert len(queries) == 1
+            repo.public_only = True
+            assert not repo.eligible_weapon_types([1, 2])
+            repo.public_only = False
+            repo.close()
+            with pytest.raises(RepositoryVersionError):
+                repo.eligible_weapon_types([1])
 
 
 @contextmanager
