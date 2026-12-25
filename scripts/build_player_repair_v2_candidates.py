@@ -26,6 +26,7 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import build_content_candidate as content_builder
+import player_repair_hashes
 from elden_rag.application.acquisition_presentation import (
     is_technical_placeholder,
     sanitize_public_location,
@@ -72,6 +73,7 @@ def _title_seed(repairs: list[original_title_repair.TitleRepair]) -> dict[str, A
         "rule": original_title_repair.RULE,
         "rules_sha256": digest([content_builder.file_hash(Path(path)) for path in (
             __file__, content_builder.__file__, original_skill_names.__file__, original_title_repair.__file__,
+            player_repair_hashes.__file__,
         )]),
         "inputs_sha256": digest([r.source_digest for r in repairs]),
         "count": len(repairs),
@@ -327,6 +329,62 @@ def _insert_mechanics(
     return inserted
 
 
+def _reuse_vectors(
+    old_repo: ReadOnlyRepository,
+    repo: ReadOnlyRepository,
+    source: NumpyVectorStore,
+    protocol: EmbeddingProtocol,
+) -> tuple[list[dict[str, Any]], Any, list[tuple[int, str]]]:
+    import numpy as np
+
+    positions = {cid: index for index, cid in enumerate(source.chunk_ids)}
+    reusable: dict[str, int] = {}
+    for chunk in old_repo.iter_chunks():
+        position = positions.get(chunk["chunk_id"])
+        if position is not None:
+            text = protocol.document_text(chunk)
+            # Duplicate projections historically use the last vector in sidecar order.
+            reusable[text] = max(position, reusable.get(text, -1))
+    del positions
+
+    records: list[tuple[dict[str, Any], int | str]] = []
+    for chunk in repo.iter_chunks():
+        text = protocol.document_text(chunk)
+        payload = {key: chunk.get(key) for key in (
+            "chunk_id", "evidence_id", "entity_ids", "publicly_releasable",
+        )}
+        records.append((payload, reusable.get(text, text)))
+    del reusable
+    records.sort(key=lambda record: record[0]["chunk_id"])
+    matrix = np.empty((len(records), source.vectors.shape[1]), dtype=source.vectors.dtype)
+    missing = []
+    for index, (_, value) in enumerate(records):
+        if isinstance(value, str):
+            missing.append((index, value))
+        else:
+            matrix[index] = source.vectors[value]
+    return [payload for payload, _ in records], matrix, missing
+
+
+def _encode_missing(
+    matrix: Any,
+    missing: list[tuple[int, str]],
+    candidate: EmbeddingCandidate,
+    protocol: EmbeddingProtocol,
+    runtime_manifest: Path,
+) -> None:
+    if not missing:
+        return
+    adapter = OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=runtime_manifest)
+    texts = [text for _, text in missing]
+    encoded = adapter.encode(texts, batch_size=16)
+    if encoded.shape != (len(texts), matrix.shape[1]):
+        raise ValueError("encoded vectors do not match the selected projection")
+    by_text = {text: index for index, text in enumerate(texts)}
+    for index, text in missing:
+        matrix[index] = encoded[by_text[text]]
+
+
 def _build_incremental_vectors(
     rag_root: Path,
     *,
@@ -334,54 +392,49 @@ def _build_incremental_vectors(
     runtime_manifest: Path,
     plan_id: str,
 ) -> dict[str, Any]:
-    import numpy as np
-
-    with ReadOnlyRepository.open_current(source_rag_root) as old_repo:
-        old_vec_manifest = old_repo.database_path.parent / "hybrid/vector-manifest.json"
-        with ReadOnlyRepository.open_current(rag_root) as repo, NumpyVectorStore.open(old_vec_manifest) as source:
-            target = repo.database_path.parent / "hybrid/vector-manifest.json"
-            candidate = EmbeddingCandidate.from_mapping(source.manifest["candidate"])
-            protocol = EmbeddingProtocol.from_mapping(source.manifest["protocol"])
-            old_chunks = {c["chunk_id"]: c for c in old_repo.iter_chunks()}
-            reusable = {
-                protocol.document_text(old_chunks[cid]): source.vectors[i]
-                for i, cid in enumerate(source.chunk_ids)
-                if cid in old_chunks
-            }
-            chunks = sorted(repo.iter_chunks(), key=lambda row: row["chunk_id"])
-            missing = [c for c in chunks if protocol.document_text(c) not in reusable]
-            if missing:
-                adapter = OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=runtime_manifest)
-                encoded = adapter.encode([protocol.document_text(c) for c in missing], batch_size=16)
-                for c, vec in zip(missing, encoded):
-                    reusable[protocol.document_text(c)] = vec
-            matrix = np.stack([reusable[protocol.document_text(c)] for c in chunks])
-            result = P22NumpyVectorIndexBuilder(
-                vectors_path=target.parent / "vectors.npy",
-                sidecar_path=target.parent / "sidecar.json",
-                manifest_path=target,
-                plan_id=plan_id,
-                build_id=repo.build_id,
-                chunk_schema_sha256=source.manifest["chunk_schema_sha256"],
-                candidate=candidate,
-                protocol=protocol,
-                query_instruction_mode=source.manifest["query_instruction_mode"],
-                vector_top_k=200,
-                database_sha256=hashlib.sha256(repo.database_path.read_bytes()).hexdigest(),
-                selection={
-                    "source": "identical_document_text_reuse",
-                    "reused": len(chunks) - len(missing),
-                    "encoded": len(missing),
-                    "runtime_manifest_path": str(runtime_manifest.resolve()),
-                },
-            ).build(chunks, matrix, entities={e["entity_id"]: e for e in repo.iter_entities()})
-            return {
-                "build_id": repo.build_id,
-                "chunks": len(chunks),
-                "reused": len(chunks) - len(missing),
-                "encoded": len(missing),
-                "manifest": str(result.manifest_path),
-            }
+    with ReadOnlyRepository.open_current(rag_root) as repo:
+        target = repo.database_path.parent / "hybrid/vector-manifest.json"
+        database_sha256 = content_builder.file_hash(repo.database_path)
+        with ReadOnlyRepository.open_current(source_rag_root) as old_repo:
+            old_vec_manifest = old_repo.database_path.parent / "hybrid/vector-manifest.json"
+            with NumpyVectorStore.open(old_vec_manifest) as source:
+                manifest = source.manifest
+                candidate = EmbeddingCandidate.from_mapping(manifest["candidate"])
+                protocol = EmbeddingProtocol.from_mapping(manifest["protocol"])
+                chunks, matrix, missing = _reuse_vectors(old_repo, repo, source, protocol)
+        del source, old_repo
+        _encode_missing(matrix, missing, candidate, protocol, runtime_manifest)
+        encoded = len(missing)
+        del missing
+        result = P22NumpyVectorIndexBuilder(
+            vectors_path=target.parent / "vectors.npy",
+            sidecar_path=target.parent / "sidecar.json",
+            manifest_path=target,
+            plan_id=plan_id,
+            build_id=repo.build_id,
+            chunk_schema_sha256=manifest["chunk_schema_sha256"],
+            candidate=candidate,
+            protocol=protocol,
+            query_instruction_mode=manifest["query_instruction_mode"],
+            vector_top_k=200,
+            database_sha256=database_sha256,
+            selection={
+                "source": "identical_document_text_reuse",
+                "reused": len(chunks) - encoded,
+                "encoded": encoded,
+                "runtime_manifest_path": str(runtime_manifest.resolve()),
+            },
+        ).build(chunks, matrix, entities={
+            entity["entity_id"]: {"entity_type": entity["entity_type"], "is_dlc": entity.get("is_dlc")}
+            for entity in repo.iter_entities()
+        })
+        return {
+            "build_id": repo.build_id,
+            "chunks": len(chunks),
+            "reused": len(chunks) - encoded,
+            "encoded": encoded,
+            "manifest": str(result.manifest_path),
+        }
 
 
 def _prepare_fuzzy(rag_root: Path) -> None:
@@ -512,7 +565,7 @@ def project_dataset(
                 }
                 with closing(sqlite3.connect(database)) as db:
                     hashes = {
-                        table: digest(sorted(db.execute(f'SELECT * FROM "{table}"').fetchall(), key=str))
+                        table: player_repair_hashes.table_digest(db, table, scratch=directory)
                         for table in content_builder.tables(db)
                     }
                 quality = content_builder.load(repo.database_path.parent / "reports/data-quality.json")
