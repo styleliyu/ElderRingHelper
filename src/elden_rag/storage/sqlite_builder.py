@@ -14,13 +14,14 @@ import shutil
 import sqlite3
 import tempfile
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, Protocol, TypeVar
 
 from pydantic import Field
 
+from elden_rag.domain.build_inputs import BuildInputError, DetailProjection, P0Snapshot
 from elden_rag.domain.evidence import EvidenceChunk
 from elden_rag.domain.linking import LinkDiagnostic, LinkQualityReport, RelationCandidate
 from elden_rag.domain.p0 import (
@@ -30,13 +31,14 @@ from elden_rag.domain.p0 import (
     DocumentSource,
     Entity,
     NumericStat,
+    SkillReferenceValue,
     SourceRef,
+    StrictModel,
     TextDocument,
     ThemeTag,
-    StrictModel,
+    WeaponSkillBinding,
 )
 from elden_rag.domain.tokenization import lexicon_from_aliases
-from elden_rag.ingest import P0Adapter
 from elden_rag.storage.fts_builder import build_fts_index, load_lexical_config
 
 
@@ -44,8 +46,28 @@ _ROOT = Path(__file__).resolve().parents[3]
 _T = TypeVar("_T", bound=StrictModel)
 
 
-class BuildInputError(ValueError):
-    """Raised when declared source assets cannot form one coherent build."""
+class SnapshotReader(Protocol):
+    def load(self) -> P0Snapshot: ...
+
+
+class DetailReader(Protocol):
+    def load(self, snapshot: P0Snapshot) -> tuple[DetailProjection, tuple[Path, ...]]: ...
+
+    def local_source_ref(self) -> SourceRef: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectionInputs:
+    """Reader factories for offline builds. Explicit inputs bypass default ingestion."""
+
+    snapshot_reader: Callable[..., SnapshotReader]
+    detail_reader: Callable[..., DetailReader]
+
+    @classmethod
+    def defaults(cls) -> ProjectionInputs:
+        from elden_rag.ingest import DetailInputs, P0Adapter
+
+        return cls(snapshot_reader=P0Adapter, detail_reader=DetailInputs)
 
 
 class BuildIntegrityError(RuntimeError):
@@ -80,7 +102,7 @@ class SQLiteBuildResult:
 
 @dataclass(frozen=True, slots=True)
 class _LoadedAssets:
-    snapshot: Any
+    snapshot: P0Snapshot
     build_id: str
     chunks: tuple[EvidenceChunk, ...]
     diagnostics: tuple[LinkDiagnostic, ...]
@@ -263,7 +285,9 @@ class SQLiteBuilder:
         include_pvp: bool = False,
         schema_sql_path: Path | str | None = None,
         lexical_config_path: Path | str | None = None,
+        inputs: ProjectionInputs | None = None,
     ) -> None:
+        self.inputs = inputs if inputs is not None else ProjectionInputs.defaults()
         self.p0_root = Path(p0_root).resolve()
         self.documents_path = Path(documents_path).resolve()
         self.schema_path = Path(schema_path).resolve()
@@ -391,7 +415,7 @@ class SQLiteBuilder:
             return path.resolve().as_posix()
 
     def _load_assets(self) -> _LoadedAssets:
-        snapshot = P0Adapter(
+        snapshot = self.inputs.snapshot_reader(
             p0_root=self.p0_root,
             documents_path=self.documents_path,
             schema_path=self.schema_path,
@@ -705,7 +729,7 @@ class SQLiteBuilder:
         )
 
     @staticmethod
-    def _weapon_skill_row(build_id: str, binding: Any) -> tuple[Any, ...]:
+    def _weapon_skill_row(build_id: str, binding: WeaponSkillBinding) -> tuple[Any, ...]:
         return (
             binding.relation_id,
             build_id,
@@ -723,7 +747,7 @@ class SQLiteBuilder:
         )
 
     @staticmethod
-    def _skill_reference_row(build_id: str, reference: Any) -> tuple[Any, ...]:
+    def _skill_reference_row(build_id: str, reference: SkillReferenceValue) -> tuple[Any, ...]:
         return (
             reference.reference_id,
             build_id,
@@ -895,6 +919,7 @@ def build_sqlite(
     include_pvp: bool = False,
     schema_sql_path: Path | str | None = None,
     lexical_config_path: Path | str | None = None,
+    inputs: ProjectionInputs | None = None,
 ) -> SQLiteBuildResult:
     """Convenience wrapper for a complete offline build and atomic publish."""
 
@@ -907,4 +932,5 @@ def build_sqlite(
         include_pvp=include_pvp,
         schema_sql_path=schema_sql_path,
         lexical_config_path=lexical_config_path,
+        inputs=inputs,
     ).build()

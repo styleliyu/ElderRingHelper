@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 import xml.etree.ElementTree as ET
+
+from elden_rag.domain.build_inputs import CharacterReviews
 
 _ROOT = Path(__file__).resolve().parents[3]
 _LOCAL_TEXT = (_ROOT / "data/sources/eldenring-local-game-en/engus/item_dlc02-msgbnd-dcx").resolve()
@@ -45,14 +46,6 @@ def _json(path: Path) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise CharacterReviewInputError(f"invalid character review input {path}: {exc}") from exc
-
-
-@dataclass(frozen=True, slots=True)
-class CharacterReviews:
-    classifications: tuple[dict[str, Any], ...]
-    relations: tuple[dict[str, Any], ...]
-    input_manifest: dict[str, Any]
-    directory_decisions: tuple[dict[str, Any], ...] = ()
 
 
 def load_character_reviews(

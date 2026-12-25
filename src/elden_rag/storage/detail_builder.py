@@ -8,31 +8,39 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
-import unicodedata
 
 from pydantic import Field
 
-from elden_rag.domain.detail_mechanics import DETAIL_DATABASE_SCHEMA_VERSION
-from elden_rag.domain.p0 import SourceRef, StrictModel
-from elden_rag.domain.quest_projection import QuestDetailImport, quest_record_visibility
-from elden_rag.domain.recipes import Recipe, RecipeEdge
-from elden_rag.ingest.character_reviews import CharacterReviewInputError, load_character_reviews
-from elden_rag.ingest.entry_enrichment import load_enrichments
-from elden_rag.ingest.original_dialogue import read_original_dialogue, read_original_lore
-from elden_rag.ingest.detail_mechanics import (
-    DetailParamImporter,
+from elden_rag.domain.detail_mechanics import (
+    DETAIL_DATABASE_SCHEMA_VERSION,
+    DetailImportResult,
+    MechanicalRecord,
 )
-from elden_rag.ingest.enemies import EnemyParamImporter
-from elden_rag.ingest.recipes import RecipeImporter
-from elden_rag.ingest.quest_detail import QuestDetailImporter
-from elden_rag.ingest.structured_data import StructuredDataImporter
+from elden_rag.domain.p0 import (
+    QuestDialogueLink,
+    QuestStage,
+    QuestTransition,
+    Questline,
+    SourceRef,
+    StrictModel,
+)
+from elden_rag.domain.quest_projection import QuestDetailImport, quest_record_visibility
+from elden_rag.domain.recipes import Recipe, RecipeEdge, RecipeImportResult
+from elden_rag.domain.structured_data import (
+    StructuredDataImportResult,
+    StructuredEntity,
+    StructuredFact,
+    StructuredIssue,
+)
 from elden_rag.storage.sqlite_builder import (
     BuildInputError,
     BuildIntegrityError,
+    ProjectionInputs,
     SQLiteBuilder,
     _LoadedAssets,
     _SourceCatalog,
@@ -47,14 +55,6 @@ from elden_rag.storage.sqlite_builder import (
 _ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_OUTPUT_ROOT = _ROOT / "artifacts" / "detail-v2"
 _DEFAULT_SCHEMA_PATH = Path(__file__).with_name("schema_v2.sql")
-_DEFAULT_RECIPES = _ROOT / "data" / "sources" / "detail-structured" / "recipes.jsonl"
-_DEFAULT_RECIPE_EDGES = _ROOT / "data" / "sources" / "detail-structured" / "recipe_edges.jsonl"
-_DEFAULT_UNLINKED_OUTPUTS = (
-    _ROOT / "data" / "sources" / "detail-structured" / "unlinked_recipe_outputs.jsonl"
-)
-_DEFAULT_RECIPE_SOURCE_MANIFEST = (
-    _ROOT / "data" / "sources" / "detail-structured" / "source_manifest.json"
-)
 DETAIL_QUALITY_SCHEMA_VERSION = "p5-detail-quality-v1"
 QUEST_SEARCH_PROJECTION_VERSION = "p4-t2-controlled-v1"
 
@@ -181,6 +181,18 @@ class DetailSQLiteBuildResult:
     manifest: DetailSQLiteBuildManifest
 
 
+def _input_attribute(name: str) -> property:
+    """Keep dataset overrides and legacy attribute access on the same reader instance."""
+
+    def read(builder: DetailSQLiteBuilder) -> Any:
+        return getattr(builder.detail_inputs, name)
+
+    def write(builder: DetailSQLiteBuilder, value: Any) -> None:
+        setattr(builder.detail_inputs, name, value)
+
+    return property(read, write)
+
+
 class DetailSQLiteBuilder(SQLiteBuilder):
     """Build the existing projection plus allow-listed ``detail_records``.
 
@@ -188,6 +200,16 @@ class DetailSQLiteBuilder(SQLiteBuilder):
     writes a separate schema-v2 directory and therefore cannot replace a v1
     ``current-manifest.json`` by accident.
     """
+
+    detail_importer = _input_attribute("detail_importer")
+    structured_importer = _input_attribute("structured_importer")
+    recipe_importer = _input_attribute("recipe_importer")
+    enemy_importer = _input_attribute("enemy_importer")
+    quest_importer = _input_attribute("quest_importer")
+    character_review_paths = _input_attribute("character_review_paths")
+    enrichment_path = _input_attribute("enrichment_path")
+    original_dialogue_root = _input_attribute("original_dialogue_root")
+    original_lore_root = _input_attribute("original_lore_root")
 
     def __init__(
         self,
@@ -218,6 +240,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         original_lore_root: Path | str | None = None,
         schema_sql_path: Path | str | None = None,
         lexical_config_path: Path | str | None = None,
+        inputs: ProjectionInputs | None = None,
     ) -> None:
         super().__init__(
             p0_root=p0_root,
@@ -228,131 +251,39 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             include_pvp=include_pvp,
             schema_sql_path=schema_sql_path or _DEFAULT_SCHEMA_PATH,
             lexical_config_path=lexical_config_path,
+            inputs=inputs,
         )
-        self.output_root = Path(output_root).resolve() if output_root else _DEFAULT_OUTPUT_ROOT.resolve()
-        self.enrichment_path = Path(enrichment_path).resolve() if enrichment_path else None
-        self.original_dialogue_root = Path(original_dialogue_root).resolve() if original_dialogue_root else None
-        self.original_lore_root = Path(original_lore_root).resolve() if original_lore_root else None
-        self.schema_sql_path = Path(schema_sql_path or _DEFAULT_SCHEMA_PATH).resolve()
-        self.detail_importer = DetailParamImporter(
+        self.detail_inputs = self.inputs.detail_reader(
             param_root=param_root,
             source_manifest_path=source_manifest_path,
             contexts=contexts,
-            verify_hash=verify_param_hash,
+            verify_param_hash=verify_param_hash,
+            include_crafting=include_crafting,
+            recipes_path=recipes_path,
+            recipe_edges_path=recipe_edges_path,
+            unlinked_outputs_path=unlinked_outputs_path,
+            recipe_source_manifest_path=recipe_source_manifest_path,
+            verify_recipe_hash=verify_recipe_hash,
+            quest_root=quest_root,
+            enemy_source_manifest_path=enemy_source_manifest_path,
+            character_audit_root=character_audit_root,
+            character_classification_path=character_classification_path,
+            character_relation_path=character_relation_path,
+            enrichment_path=enrichment_path,
+            original_dialogue_root=original_dialogue_root,
+            original_lore_root=original_lore_root,
         )
-        self.structured_importer = StructuredDataImporter(
-            param_root=param_root,
-            source_manifest_path=source_manifest_path,
-            verify_hash=verify_param_hash,
-        )
-        self.quest_importer = QuestDetailImporter(quest_root)
-        self.enemy_importer = (
-            EnemyParamImporter(enemy_source_manifest_path, project_root=_ROOT)
-            if enemy_source_manifest_path is not None else None
-        )
-        review_paths = (character_audit_root, character_classification_path, character_relation_path)
-        if any(path is not None for path in review_paths) and not all(
-            path is not None for path in review_paths
-        ):
-            raise ValueError("all three character review inputs must be supplied together")
-        self.character_review_paths = (
-            tuple(Path(path).resolve() for path in review_paths)
-            if all(path is not None for path in review_paths) else None
-        )
-        self.recipe_importer = None
-        if include_crafting or any(
-            value is not None
-            for value in (
-                recipes_path,
-                recipe_edges_path,
-                unlinked_outputs_path,
-                recipe_source_manifest_path,
-            )
-        ):
-            self.recipe_importer = RecipeImporter(
-                recipes_path or _DEFAULT_RECIPES,
-                recipe_edges_path or _DEFAULT_RECIPE_EDGES,
-                unlinked_outputs_path or _DEFAULT_UNLINKED_OUTPUTS,
-                recipe_source_manifest_path or _DEFAULT_RECIPE_SOURCE_MANIFEST,
-                verify_hash=verify_recipe_hash,
-            )
 
     def build(self) -> DetailSQLiteBuildResult:
         assets = self._load_assets()
-        recipe_import = None
-        entities = assets.snapshot.entities
-        if self.recipe_importer is not None:
-            recipe_import = self.recipe_importer.load(entities=entities)
-            if recipe_import.rejected:
-                first = recipe_import.rejected[0]
-                raise BuildInputError(
-                    f"recipe import rejected {len(recipe_import.rejected)} records; "
-                    f"first={first.record_id}: {first.reason}"
-                )
-            entities = self._with_supplemental_entities(
-                entities,
-                recipe_import.supplemental_entities,
-            )
-
-        detail_import = self.detail_importer.load(entities=entities)
-        if detail_import.rejected:
-            first = detail_import.rejected[0]
-            raise BuildInputError(
-                f"detail Param import rejected {len(detail_import.rejected)} records; "
-                f"first={first.entity_id}: {first.reason}"
-            )
-        structured_import = self.structured_importer.load(entities=entities)
-        if self.enemy_importer is not None:
-            enemy_records = self.enemy_importer.load(entities)
-            detail_import = detail_import.model_copy(update={
-                "records": tuple(sorted((*detail_import.records, *enemy_records), key=lambda record: record.record_id)),
-                "counts": {**detail_import.counts, "records": len(detail_import.records) + len(enemy_records)},
-            })
-        quest_import = self.quest_importer.load(
-            entities=entities,
-            document_ids=(document.id for document in assets.snapshot.documents),
-        )
-        character_reviews = None
-        if self.character_review_paths is not None:
-            audit_root, classification_path, relation_path = self.character_review_paths
-            try:
-                character_reviews = load_character_reviews(
-                    audit_root=audit_root,
-                    classification_path=classification_path,
-                    relation_path=relation_path,
-                    entities=entities,
-                    existing_relation_ids=(row.relationship_id for row in assets.snapshot.relationships),
-                    existing_relation_endpoints={
-                        row.relationship_id: (row.source_entity_id, row.target_entity_id)
-                        for row in assets.snapshot.relationships
-                    },
-                )
-            except CharacterReviewInputError as exc:
-                raise BuildInputError(str(exc)) from exc
-
+        projection, source_paths = self.detail_inputs.load(assets.snapshot)
+        detail_import = projection.detail
+        structured_import = projection.structured
+        recipe_import = projection.recipes
+        quest_import = projection.quests
+        character_reviews = projection.character_reviews
+        enrichment_manifest = projection.enrichment_manifest
         p0_input_manifest = _content_input_manifest(assets.snapshot.report.input_manifest)
-        enrichment_rows, enrichment_manifest = ([], None)
-        if self.enrichment_path:
-            quest_owners = {quest.quest_id: set(quest.character_entity_ids) for quest in quest_import.questlines}
-            bound_documents = {document.id: document.text for document in assets.snapshot.documents}
-            original_manifest = None
-            lore_manifest = None
-            if self.original_dialogue_root:
-                original, _, _, original_manifest = read_original_dialogue(self.original_dialogue_root)
-                bound_documents.update(original)
-            if self.original_lore_root:
-                lore, _, lore_manifest = read_original_lore(self.original_lore_root)
-                bound_documents.update(lore)
-            enrichment_rows, enrichment_manifest = load_enrichments(
-                self.enrichment_path, {entity.entity_id for entity in entities},
-                stages={stage.stage_id for stage in quest_import.quest_stages},
-                documents=bound_documents,
-                stage_owners={stage.stage_id: quest_owners.get(stage.quest_id, set()) for stage in quest_import.quest_stages},
-            )
-            if original_manifest is not None:
-                enrichment_manifest["original_dialogue_inputs"] = original_manifest
-            if lore_manifest is not None:
-                enrichment_manifest["original_lore_inputs"] = lore_manifest
         build_id = self._detail_build_id(
             assets.build_id,
             detail_import,
@@ -360,25 +291,24 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             recipe_import,
             quest_import,
             p0_input_manifest=p0_input_manifest,
-            enemy_input_manifest=self.enemy_importer.input_manifest if self.enemy_importer else None,
+            enemy_input_manifest=projection.enemy_manifest,
             character_review_input_manifest=(
                 character_reviews.input_manifest if character_reviews is not None else None
             ),
             schema_sql_sha256=_file_hash(self.schema_sql_path),
             enrichment_input_manifest=enrichment_manifest,
         )
-        build_snapshot = replace(assets.snapshot, entities=entities)
+        build_snapshot = replace(assets.snapshot, entities=projection.entities)
         build_assets = replace(assets, snapshot=build_snapshot, build_id=build_id)
         source_catalog = _SourceCatalog(build_id)
         rows = self._prepare_rows(build_assets, source_catalog)
         rows["entry_enrichments"] = [
             (entity_id, build_id, kind, payload, "local_only")
-            for entity_id, kind, payload in enrichment_rows
+            for entity_id, kind, payload in projection.enrichment_rows
         ]
         source_catalog.add_ref(self._local_source_ref())
         self._register_quest_sources(quest_import, source_catalog)
-        if self.recipe_importer is not None:
-            source_catalog.add_refs(self.recipe_importer.source_refs)
+        source_catalog.add_refs(projection.recipe_sources)
         self._add_quest_rows(rows, build_id, quest_import)
         rows["sources"] = list(source_catalog.rows.values())
         rows["detail_records"] = [
@@ -448,7 +378,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         quality_bytes = (quality_report.model_dump_json(indent=2) + "\n").encode("utf-8")
         quality_report_sha256 = hashlib.sha256(quality_bytes).hexdigest()
         schema_bytes = self.schema_sql_path.read_bytes()
-        source_artifacts = (*self._source_artifacts(assets), *quest_import.source_artifacts)
+        source_artifacts = (
+            *(_artifact_record(path, root=_ROOT) for path in (*assets.source_paths, *source_paths)),
+            *quest_import.source_artifacts,
+        )
         semantic_payload = {
             "schema_version": DETAIL_DATABASE_SCHEMA_VERSION,
             "build_id": build_id,
@@ -463,7 +396,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
                 "detail_whitelist_version": detail_import.manifest.whitelist_version,
                 "detail_game_version": detail_import.manifest.game_version,
                 "structured_rules_version": structured_import.manifest.rules_version,
-                "contexts": list(self.detail_importer.contexts),
+                "contexts": list(projection.contexts),
                 "crafting_enabled": recipe_import is not None,
                 "quest_enabled": quest_import.enabled,
                 "quest_search_enabled": quest_import.enabled,
@@ -484,8 +417,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             semantic_payload["enrichment_input_manifest"] = enrichment_manifest
         if quest_import.enabled:
             semantic_payload["quest_input_manifest"] = quest_import.input_manifest
-        if self.enemy_importer is not None:
-            semantic_payload["enemy_input_manifest"] = self.enemy_importer.input_manifest
+        if projection.enemy_manifest is not None:
+            semantic_payload["enemy_input_manifest"] = projection.enemy_manifest
         if character_reviews is not None:
             semantic_payload["character_review_input_manifest"] = character_reviews.input_manifest
         manifest_sha256 = hashlib.sha256(_canonical(semantic_payload).encode("utf-8")).hexdigest()
@@ -537,9 +470,9 @@ class DetailSQLiteBuilder(SQLiteBuilder):
     @staticmethod
     def _detail_build_id(
         base_build_id: str,
-        detail_import: Any,
-        structured_import: Any,
-        recipe_import: Any | None = None,
+        detail_import: DetailImportResult,
+        structured_import: StructuredDataImportResult,
+        recipe_import: RecipeImportResult | None = None,
         quest_import: QuestDetailImport | None = None,
         *,
         p0_input_manifest: Mapping[str, Any] | None = None,
@@ -638,9 +571,9 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         *,
         build_id: str,
         assets: _LoadedAssets,
-        detail_import: Any,
-        structured_import: Any,
-        recipe_import: Any | None,
+        detail_import: DetailImportResult,
+        structured_import: StructuredDataImportResult,
+        recipe_import: RecipeImportResult | None,
         quest_import: QuestDetailImport,
         counts: dict[str, int],
         table_hashes: dict[str, str],
@@ -899,67 +832,8 @@ class DetailSQLiteBuilder(SQLiteBuilder):
             raise BuildIntegrityError(f"cannot atomically publish schema-v2 build: {exc}") from exc
         return build_dir
 
-    def _source_artifacts(self, assets: _LoadedAssets) -> tuple[dict[str, Any], ...]:
-        paths = [self.detail_importer.source_manifest_path]
-        if self.enrichment_path:
-            paths.append(self.enrichment_path)
-        if self.original_dialogue_root:
-            paths.extend(self.original_dialogue_root / name for name in read_original_dialogue(self.original_dialogue_root)[3])
-        if self.original_lore_root:
-            paths.extend(self.original_lore_root / name for name in read_original_lore(self.original_lore_root)[2])
-        paths.extend(self.detail_importer.table_paths)
-        paths.extend(self.structured_importer.table_paths)
-        if self.enemy_importer is not None:
-            paths.extend(self.enemy_importer.source_paths)
-        if self.recipe_importer is not None:
-            paths.extend(self.recipe_importer.source_paths)
-        paths = list(dict.fromkeys(paths))
-        return tuple(
-            _artifact_record(path, root=_ROOT)
-            for path in (*assets.source_paths, *paths)
-        )
-
     def _local_source_ref(self) -> SourceRef:
-        raw = self.detail_importer.source_manifest
-        source = raw.get("canonical_source") if isinstance(raw, dict) else {}
-        source_hash = str(source.get("sha256") or "")
-        captured_at = str(raw.get("generated_at") or "2026-01-01")[:10]
-        try:
-            from datetime import date
-
-            captured = date.fromisoformat(captured_at)
-        except ValueError:
-            from datetime import date
-
-            captured = date(2026, 1, 1)
-        return SourceRef(
-            source_id="local_regulation",
-            kind="fact",
-            path="data/sources/eldenring-local-params",
-            revision="sha256:" + source_hash,
-            captured_at=captured,
-            game_version=self.detail_importer.game_version,
-            license="游戏专有内容；参数定义由 WitchyBND/Paramdex 辅助解析",
-            usage_restrictions="仅限用户个人学习和本地使用；不得重新分发完整参数或本地记录。",
-        )
-
-    @staticmethod
-    def _with_supplemental_entities(
-        entities: tuple[Any, ...], supplemental: tuple[Any, ...]
-    ) -> tuple[Any, ...]:
-        existing_ids = {entity.entity_id for entity in entities}
-        duplicate_ids = existing_ids.intersection(entity.entity_id for entity in supplemental)
-        if duplicate_ids:
-            raise BuildInputError(
-                "recipe supplements collide with existing entity IDs: "
-                + ", ".join(sorted(duplicate_ids)[:5])
-            )
-        return tuple(
-            sorted(
-                (*entities, *supplemental),
-                key=lambda entity: entity.entity_id,
-            )
-        )
+        return self.detail_inputs.local_source_ref()
 
     @staticmethod
     def _register_quest_sources(
@@ -1031,7 +905,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         )
 
     @staticmethod
-    def _questline_row(build_id: str, record: Any) -> tuple[Any, ...]:
+    def _questline_row(build_id: str, record: Questline) -> tuple[Any, ...]:
         return (
             record.quest_id,
             build_id,
@@ -1046,7 +920,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         )
 
     @staticmethod
-    def _quest_stage_row(build_id: str, record: Any) -> tuple[Any, ...]:
+    def _quest_stage_row(build_id: str, record: QuestStage) -> tuple[Any, ...]:
         return (
             record.stage_id,
             build_id,
@@ -1074,7 +948,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         )
 
     @staticmethod
-    def _quest_transition_row(build_id: str, record: Any) -> tuple[Any, ...]:
+    def _quest_transition_row(build_id: str, record: QuestTransition) -> tuple[Any, ...]:
         return (
             record.transition_id,
             build_id,
@@ -1092,7 +966,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         )
 
     @staticmethod
-    def _quest_dialogue_link_row(build_id: str, record: Any) -> tuple[Any, ...]:
+    def _quest_dialogue_link_row(build_id: str, record: QuestDialogueLink) -> tuple[Any, ...]:
         return (
             record.dialogue_link_id,
             build_id,
@@ -1114,7 +988,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         """Build one bounded, release-safe document per quest stage/character."""
 
         quests = {record.quest_id: record for record in quest_import.questlines}
-        transitions: dict[str, list[Any]] = {}
+        transitions: dict[str, list[QuestTransition]] = {}
         for record in quest_import.quest_transitions:
             transitions.setdefault(record.quest_id, []).append(record)
         rows: list[tuple[Any, ...]] = []
@@ -1158,10 +1032,10 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         cls,
         *,
         build_id: str,
-        quest: Any,
-        stage: Any | None,
+        quest: Questline,
+        stage: QuestStage | None,
         character_entity_id: str,
-        transitions: tuple[Any, ...],
+        transitions: tuple[QuestTransition, ...],
     ) -> tuple[Any, ...]:
         text_zh: list[str] = []
         text_en: list[str] = []
@@ -1251,7 +1125,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         )
 
     @staticmethod
-    def _detail_record_row(build_id: str, record: Any) -> tuple[Any, ...]:
+    def _detail_record_row(build_id: str, record: MechanicalRecord) -> tuple[Any, ...]:
         payload = record.model_dump(mode="json")
         record_hash = hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
         affinity = record.affinity
@@ -1286,7 +1160,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         )
 
     @staticmethod
-    def _structured_entity_row(build_id: str, record: Any) -> tuple[Any, ...]:
+    def _structured_entity_row(build_id: str, record: StructuredEntity) -> tuple[Any, ...]:
         return (
             record.entity_key,
             build_id,
@@ -1300,7 +1174,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         )
 
     @staticmethod
-    def _structured_fact_row(build_id: str, record: Any) -> tuple[Any, ...]:
+    def _structured_fact_row(build_id: str, record: StructuredFact) -> tuple[Any, ...]:
         return (
             record.fact_key,
             build_id,
@@ -1314,7 +1188,7 @@ class DetailSQLiteBuilder(SQLiteBuilder):
         )
 
     @staticmethod
-    def _structured_issue_row(build_id: str, record: Any) -> tuple[Any, ...]:
+    def _structured_issue_row(build_id: str, record: StructuredIssue) -> tuple[Any, ...]:
         return (
             record.issue_key,
             build_id,

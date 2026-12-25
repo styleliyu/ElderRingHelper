@@ -4,40 +4,12 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Literal
 
-from pydantic import Field
+from elden_rag.domain.build_inputs import ImportReport, InputFile, InputManifest, RejectedRecord
 
-from elden_rag.domain.p0 import StrictModel
-
-
-class InputFile(StrictModel):
-    role: str = Field(min_length=1)
-    path: str = Field(min_length=1)
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    size_bytes: int = Field(ge=0)
-    mtime_ns: int = Field(ge=0)
-
-
-class InputManifest(StrictModel):
-    schema_version: Literal[1] = 1
-    files: tuple[InputFile, ...] = Field(min_length=1)
-
-
-class RejectedRecord(StrictModel):
-    role: str
-    line: int = Field(ge=0)
-    code: str
-    message: str
-
-
-class ImportReport(StrictModel):
-    schema_version: Literal[1] = 1
-    status: Literal["accepted", "rejected"]
-    counts: dict[str, int]
-    gaps: tuple[str, ...]
-    rejected: tuple[RejectedRecord, ...]
-    input_manifest: InputManifest
+__all__ = [
+    "ImportReport", "InputFile", "InputManifest", "RejectedRecord", "build_manifest", "fingerprint",
+]
 
 
 def fingerprint(role: str, path: Path, *, base: Path) -> InputFile:

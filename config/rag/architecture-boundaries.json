@@ -32,17 +32,9 @@
       ]
     },
     "storage->ingest": {
-      "rationale": "SQLite and detail builders invoke ingest extractors directly during single-pass builds.",
-      "removal_condition": "Pass normalized ingest records into storage builders from a build orchestrator.",
+      "rationale": "Legacy SQLite builder constructors still obtain their default projection input factory from ingest. Explicitly provided inputs avoid that dependency.",
+      "removal_condition": "Retire the legacy default after all callers provide their own projection inputs.",
       "edges": [
-        "storage/detail_builder.py -> elden_rag.ingest.character_reviews",
-        "storage/detail_builder.py -> elden_rag.ingest.detail_mechanics",
-        "storage/detail_builder.py -> elden_rag.ingest.enemies",
-        "storage/detail_builder.py -> elden_rag.ingest.entry_enrichment",
-        "storage/detail_builder.py -> elden_rag.ingest.original_dialogue",
-        "storage/detail_builder.py -> elden_rag.ingest.quest_detail",
-        "storage/detail_builder.py -> elden_rag.ingest.recipes",
-        "storage/detail_builder.py -> elden_rag.ingest.structured_data",
         "storage/sqlite_builder.py -> elden_rag.ingest"
       ]
     }

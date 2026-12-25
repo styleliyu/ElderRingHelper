@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar, cast
 
 from pydantic import BaseModel, ValidationError
 
+from elden_rag.domain.build_inputs import P0Snapshot
 from elden_rag.domain.p0 import (
     Acquisition,
     CharacterRelationship,
@@ -34,24 +34,6 @@ from elden_rag.ingest.manifest import (
 
 
 RecordT = TypeVar("RecordT", bound=BaseModel)
-
-
-@dataclass(frozen=True, slots=True)
-class P0Snapshot:
-    entities: tuple[Entity, ...]
-    numeric_stats: tuple[NumericStat, ...]
-    acquisitions: tuple[Acquisition, ...]
-    theme_tags: tuple[ThemeTag, ...]
-    relationships: tuple[CharacterRelationship, ...]
-    weapon_skill_bindings: tuple[WeaponSkillBinding, ...]
-    skill_reference_values: tuple[SkillReferenceValue, ...]
-    creature_drop_relations: tuple[CreatureDropRelation, ...]
-    questlines: tuple[Questline, ...]
-    quest_stages: tuple[QuestStage, ...]
-    quest_transitions: tuple[QuestTransition, ...]
-    quest_dialogue_links: tuple[QuestDialogueLink, ...]
-    documents: tuple[TextDocument, ...]
-    report: ImportReport
 
 
 class ImportValidationError(ValueError):

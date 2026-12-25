@@ -87,8 +87,10 @@ from .quest_detail import (
     QuestDetailImporter,
     quest_record_visibility,
 )
+from .projection_inputs import DetailInputs
 
 __all__ = [
+    "DetailInputs",
     "ImportReport",
     "ImportValidationError",
     "InputManifest",
