@@ -60,6 +60,43 @@ describe("verified weapon scaling", () => {
     view.dispose();
   });
 
+  it.each(["zh", "en"] as const)("removes a named subject without dropping weight or category (%s)", async locale => {
+    setLocale(locale, false);
+    const query = "Black Hammer weight < 5";
+    const search = vi.fn(async (request: SearchRequest) => {
+      const response = fixtureSearchResponse(request);
+      const removed = request.ignored_conditions?.includes("equipment:subject");
+      response.query_conditions = {
+        applied: [
+          ...removed ? [] : [{ id: "equipment:subject", label: "只核对「玄武战锤」", label_en: "Check only “Black Hammer”" }],
+          { id: "condition:2", label: "重量小于5", label_en: "Weight below 5" },
+        ],
+        ...removed ? {} : {
+          equipment_subjects: ["Black Hammer"],
+          notices: ["没有可核实的配置同时满足这些条件。"],
+          notices_en: ["No verified configuration meets all of these conditions."],
+        },
+      };
+      return response;
+    });
+    const view = mount(`q=${encodeURIComponent(query)}&type=weapon`, apiFrom(search));
+    await tick();
+    const panel = () => view.container.querySelector(".automatic-conditions")!;
+    const title = locale === "en" ? "Check only “Black Hammer”" : "只核对「玄武战锤」";
+    const reason = locale === "en" ? "No verified configuration" : "没有可核实的配置";
+    expect(panel().textContent).toContain(reason);
+    expect(panel().textContent).toContain(title);
+    panel().querySelector<HTMLButtonElement>(`button[aria-label*="${title}"]`)!.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      query, entity_types: ["weapon"], ignored_conditions: ["equipment:subject"],
+    }), expect.any(AbortSignal));
+    expect(panel().textContent).not.toContain(title);
+    expect(panel().textContent).not.toContain(reason);
+    expect(panel().textContent).toContain(locale === "en" ? "Weight below 5" : "重量小于5");
+    view.dispose();
+  });
+
   it("keeps the full query and removes only the requested scaling filter", async () => {
     setLocale("en", false);
     const query = "faith scaling S";

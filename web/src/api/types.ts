@@ -373,7 +373,7 @@ export interface SearchQuestion {
 
 export interface PlayerSearchResponse {
   query_conditions?: { applied?: { id: string; label: string; label_en?: string }[]; issues?: string[]; issues_en?: string[];
-    notices?: string[]; disjunction?: boolean; retention_unavailable?: boolean;
+    notices?: string[]; notices_en?: string[]; equipment_subjects?: string[]; disjunction?: boolean; retention_unavailable?: boolean;
     interpretation?: string; choices?: { id: string; label: string }[]; question?: SearchQuestion };
   ordered_result_ids?: string[] | null;
   schema_version: string;

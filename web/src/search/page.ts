@@ -724,7 +724,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           prose.onclick = () => { const next = { ...baseState, automaticConditions: false }; navigate(next); void run(next, true); };
           automatic.append(prose);
         }
-        for (const notice of conditions?.notices ?? []) automatic.append(element("p", undefined, notice));
+        const notices = isEn() && conditions?.notices_en?.length === conditions?.notices?.length
+          ? conditions?.notices_en : conditions?.notices;
+        for (const notice of notices ?? []) automatic.append(element("p", undefined, notice));
         if (automatic.childElementCount) results.prepend(automatic);
       }
       results.querySelector("[data-action=refresh-search]")?.remove();
