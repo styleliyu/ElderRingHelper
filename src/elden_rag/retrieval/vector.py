@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, MutableMapping
 from dataclasses import replace
-import json
 from pathlib import Path
 import time
 from typing import Any, Protocol
 
+from elden_rag.domain.vector import VectorHit, VectorQueryStore
 from elden_rag.retrieval.base import (
     Candidate,
     SearchRequest,
@@ -17,30 +17,12 @@ from elden_rag.retrieval.base import (
     content_scope_allows,
 )
 from elden_rag.retrieval.embedding import EmbeddingAdapter
-from elden_rag.storage.vector_store import (
-    FlatQdrantVectorStore,
-    NumpyVectorStore,
-    OverlayNumpyVectorStore,
-    VectorHit,
-    VectorStore,
-)
 
 
-class VectorQueryStore(Protocol):
-    build_id: str
-    manifest: Mapping[str, Any]
-
-    def search(
-        self,
-        query_vector: Any,
-        *,
-        limit: int,
-        entity_types: tuple[str, ...],
-        content_scope: str,
-        stat_context: str,
-        public_only: bool,
-    ) -> tuple[VectorHit, ...]:
-        """Return deterministic vector hits after payload filtering."""
+class VectorStoreOpener(Protocol):
+    def __call__(
+        self, manifest_path: str | Path, *, mount_context: Any | None = None,
+    ) -> VectorQueryStore: ...
 
 
 def _record_matches(record: Mapping[str, Any], request: SearchRequest) -> bool:
@@ -154,27 +136,16 @@ class VectorRetriever:
         search_k: int | None = None,
         evidence_limit: int = 1,
         mount_context: Any | None = None,
+        store_opener: VectorStoreOpener | None = None,
     ) -> "VectorRetriever":
-        """Open a vector index only after its manifest has been validated."""
+        """Use the supplied reader or the repository's default for standalone calls."""
 
-        manifest_file = Path(manifest_path).resolve()
+        opener = store_opener if store_opener is not None else getattr(repository, "open_vector_store", None)
+        if not callable(opener):
+            raise TypeError("a repository without open_vector_store requires an explicit store_opener")
+        store = opener(manifest_path, mount_context=mount_context)
         try:
-            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"invalid vector manifest {manifest_file}: {exc}") from exc
-        backend = str(manifest.get("backend") or "")
-        if backend == "numpy_overlay_mmap_sidecar":
-            store = OverlayNumpyVectorStore.open(manifest_file, mount_context=mount_context)
-        elif backend == "numpy_mmap_sidecar":
-            store = NumpyVectorStore.open(manifest_file)
-        elif backend == "qdrant_flat_payload":
-            store = FlatQdrantVectorStore.open(manifest_file)
-        else:
-            store = VectorStore.open(manifest_file)
-        selected_mode = instruction_mode or str(
-            store.manifest.get("query_instruction_mode") or "plain"
-        )
-        try:
+            selected_mode = instruction_mode or str(store.manifest.get("query_instruction_mode") or "plain")
             return cls(
                 repository,
                 store=store,
@@ -283,6 +254,7 @@ class VectorRetriever:
         *,
         post_filter_entity_types: bool = False,
     ) -> tuple[Candidate, ...]:
+        assert self.store is not None
         best: dict[str, tuple[float, str, str, Mapping[str, Any], int]] = {}
         record_request = (
             replace(request, entity_types=())
@@ -355,7 +327,7 @@ class VectorRetriever:
                     matched_fields=("semantic",),
                     raw_score=score,
                     evidence_ids=evidence_ids,
-                    build_id=str(self.store.build_id),  # type: ignore[union-attr]
+                    build_id=str(self.store.build_id),
                     reasons=(f"语义向量命中 chunk={chunk_id}; cosine={score:.6f}",),
                     diagnostics={
                         "query": request.normalized_query,
@@ -371,8 +343,8 @@ class VectorRetriever:
                             "post_filter" if post_filter_entity_types else "pre_filter"
                         ),
                         "vector_requested_entity_types": request.entity_types,
-                        "vector_collection": self.store.collection_name,  # type: ignore[union-attr]
-                        "vector_manifest_path": str(self.store.manifest_path),  # type: ignore[union-attr]
+                        "vector_collection": self.store.collection_name,
+                        "vector_manifest_path": str(self.store.manifest_path),
                         "evidence_count": len(evidence_ids),
                     },
                 )

@@ -15,11 +15,10 @@ import unicodedata
 from typing import Any, Literal, Protocol
 
 from elden_rag.domain.equipment import NumericPredicate
+from elden_rag.domain.search_scope import ContentScope, StatContext, allowed_stat_contexts, content_scope_allows
 
 
 Channel = Literal["exact", "structured", "bm25", "vector"]
-ContentScope = Literal["all", "base", "dlc"]
-StatContext = Literal["any", "default_pve", "shared", "pve", "pvp"]
 
 
 def normalize_query(value: str) -> str:
@@ -226,18 +225,6 @@ def coerce_request(request: SearchRequest | str, **kwargs: Any) -> SearchRequest
     if not isinstance(request, str):
         raise TypeError("request must be SearchRequest or string")
     return SearchRequest(request, **kwargs)
-
-
-def content_scope_allows(is_dlc: bool | int | None, scope: ContentScope) -> bool:
-    if scope == "all" or is_dlc is None:
-        return scope == "all" or is_dlc is not None
-    return bool(is_dlc) == (scope == "dlc")
-
-
-def allowed_stat_contexts(context: StatContext) -> frozenset[str]:
-    if context in {"any", "default_pve"}:
-        return frozenset({"shared", "pve"})
-    return frozenset({context})
 
 
 def collect_channel_results(

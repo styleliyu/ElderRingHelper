@@ -14,7 +14,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import threading
@@ -22,13 +21,14 @@ from types import MappingProxyType
 import uuid
 from typing import Any
 
-from elden_rag.retrieval.base import allowed_stat_contexts, content_scope_allows
-from elden_rag.retrieval.embedding import (
-    EmbeddingCache,
+from elden_rag.domain.embedding import (
+    EmbeddingCacheBinding,
     EmbeddingCandidate,
     EmbeddingProtocol,
-    normalize_vectors,
+    normalize_rows,
 )
+from elden_rag.domain.search_scope import allowed_stat_contexts, content_scope_allows
+from elden_rag.domain.vector import VectorHit, VectorQueryStore
 from elden_rag.storage.repository import ReadOnlyRepository
 
 
@@ -188,33 +188,6 @@ def point_id(*, build_id: str, chunk_id: str) -> str:
     """Map a stable chunk identity to the UUID format accepted by Qdrant."""
 
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"elden-rag:{build_id}:{chunk_id}"))
-
-
-@dataclass(frozen=True, slots=True)
-class VectorHit:
-    """One Qdrant point with only the payload needed by the retriever."""
-
-    point_id: str
-    score: float
-    payload: Mapping[str, Any]
-
-    def __post_init__(self) -> None:
-        if not self.point_id:
-            raise ValueError("vector hit point_id must not be empty")
-        if not math.isfinite(float(self.score)):
-            raise ValueError("vector hit score must be finite")
-        if not isinstance(self.payload, Mapping):
-            raise TypeError("vector hit payload must be a mapping")
-        object.__setattr__(self, "score", float(self.score))
-        object.__setattr__(self, "payload", dict(self.payload))
-
-    @property
-    def chunk_id(self) -> str:
-        return str(self.payload.get("chunk_id") or "")
-
-    @property
-    def evidence_id(self) -> str:
-        return str(self.payload.get("evidence_id") or "")
 
 
 @dataclass(frozen=True, slots=True)
@@ -810,6 +783,19 @@ def _require_numpy() -> Any:
     return np
 
 
+def normalize_vectors(vectors: Any, *, expected_dimension: int | None = None) -> Any:
+    return normalize_rows(_require_numpy(), vectors, expected_dimension=expected_dimension)
+
+
+def _write_matrix_atomic(path: Path, values: Any) -> None:
+    np = _require_numpy()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    with temporary.open("wb") as handle:
+        np.save(handle, values, allow_pickle=False)
+    os.replace(temporary, path)
+
+
 def _numpy_point_id(*, build_id: str, chunk_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"elden-rag:numpy:{build_id}:{chunk_id}"))
 
@@ -914,7 +900,6 @@ class NumpyVectorIndexBuilder:
         entities: Mapping[str, Mapping[str, Any]],
         stats_by_entity: Mapping[str, Iterable[str]] | None = None,
     ) -> NumpyVectorBuildResult:
-        np = _require_numpy()
         if not chunks:
             raise VectorStoreIntegrityError("cannot build a vector index from no chunks")
         ordered_chunks = tuple(chunks)
@@ -979,11 +964,7 @@ class NumpyVectorIndexBuilder:
                 "row_count": len(chunk_ids),
                 "source_payload_sha256": manifest["payload_sha256"],
             }
-        self.vectors_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_vectors = self.vectors_path.with_name(f".{self.vectors_path.name}.tmp")
-        with temporary_vectors.open("wb") as handle:
-            np.save(handle, values, allow_pickle=False)
-        os.replace(temporary_vectors, self.vectors_path)
+        _write_matrix_atomic(self.vectors_path, values)
         _write_json_atomic(
             self.sidecar_path,
             {
@@ -1910,6 +1891,31 @@ def _file_sha256(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _publish_embedding_cache(
+    root: Path, binding: EmbeddingCacheBinding, chunk_ids: Sequence[str], vectors: Any,
+) -> None:
+    records = binding.records(chunk_ids)
+    values = binding.checked_vectors(_require_numpy(), vectors, len(chunk_ids), stored=False)
+    _write_matrix_atomic(root / binding.vectors_filename, values)
+    for filename, record in records.items():
+        _write_json_atomic(root / filename, record)
+
+
+def _read_embedding_cache(
+    root: Path, binding: EmbeddingCacheBinding, chunk_ids: Sequence[str],
+) -> Any:
+    """An index build must fail if any frozen cache binding is missing or changed."""
+    np = _require_numpy()
+    try:
+        for filename, expected in binding.records(chunk_ids).items():
+            if json.loads((root / filename).read_text(encoding="utf-8")) != expected:
+                raise ValueError(f"cache binding differs in {filename}")
+        vectors = np.load(root / binding.vectors_filename, allow_pickle=False)
+        return binding.checked_vectors(np, vectors, len(chunk_ids), stored=True)
+    except (OSError, EOFError, ValueError, TypeError) as exc:
+        raise VectorStoreIntegrityError(f"completed T2 embedding cache is missing or invalid: {root}") from exc
+
+
 def build_p22_vector_index_from_repository(
     *,
     output_root: Path | str = Path("artifacts/rag"),
@@ -1999,15 +2005,15 @@ def build_p22_vector_index_from_repository(
                     "source query instruction mode is not registered for P2.2"
                 )
 
-            cache = EmbeddingCache(
-                build_root / "p2_2" / "embedding-cache" / candidate.candidate_id,
+            cache_root = build_root / "p2_2" / "embedding-cache" / candidate.candidate_id
+            binding = EmbeddingCacheBinding(
                 plan_id=str(plan["plan_id"]),
                 build_id=build_id,
                 chunk_schema_sha256=chunk_schema_sha256,
                 candidate=candidate,
                 protocol=protocol,
             )
-            cache.write(chunk_ids, source.vectors)
+            _publish_embedding_cache(cache_root, binding, chunk_ids, source.vectors)
             target_manifest = Path(
                 manifest_path
                 or build_root / "p2_2" / "numpy_mmap_sidecar" / "vector-manifest.json"
@@ -2036,7 +2042,7 @@ def build_p22_vector_index_from_repository(
                     "source_manifest_sha256": _file_sha256(source_path),
                     "source_vectors_sha256": str(source.manifest["vectors_sha256"]),
                 },
-                embedding_cache_manifest_sha256=_file_sha256(cache.manifest_path),
+                embedding_cache_manifest_sha256=_file_sha256(cache_root / binding.manifest_filename),
             ).build(
                 chunks,
                 source.vectors,
@@ -2121,19 +2127,15 @@ def build_vector_index_from_repository(
         for row in repository.iter_stats():
             stats_by_entity[str(row["entity_id"])].add(str(row.get("context") or ""))
 
-        cache = EmbeddingCache(
-            build_root / "embedding-cache" / selected_id,
+        cache_root = build_root / "embedding-cache" / selected_id
+        binding = EmbeddingCacheBinding(
             plan_id=str(plan["plan_id"]),
             build_id=build_id,
             chunk_schema_sha256=chunk_schema_sha256,
             candidate=candidate,
             protocol=protocol,
         )
-        vectors = cache.load(chunk_ids)
-        if vectors is None:
-            raise VectorStoreIntegrityError(
-                f"completed T2 embedding cache is missing or invalid: {cache.root}"
-            )
+        vectors = _read_embedding_cache(cache_root, binding, chunk_ids)
         database_sha256 = str(repository.manifest.get("database_sha256") or "") or None
         builder = VectorIndexBuilder(
             qdrant_path=qdrant_path or build_root / "qdrant",
@@ -2148,7 +2150,7 @@ def build_vector_index_from_repository(
             database_sha256=database_sha256,
             plan_sha256=_file_sha256(plan_path),
             selection=dict(recommended),
-            embedding_cache_manifest_sha256=_file_sha256(cache.manifest_path),
+            embedding_cache_manifest_sha256=_file_sha256(cache_root / binding.manifest_filename),
         )
         return builder.build(
             chunks,
@@ -2671,6 +2673,27 @@ class OverlayNumpyVectorStore:
         )
 
 
+def open_vector_store(
+    manifest_path: str | Path, *, mount_context: Any | None = None,
+) -> VectorQueryStore:
+    """Open a sidecar using the backend and integrity checks bound to its manifest."""
+    manifest_file = Path(manifest_path).resolve()
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid vector manifest {manifest_file}: {exc}") from exc
+    if not isinstance(manifest, Mapping):
+        raise ValueError("vector manifest must be an object")
+    backend = manifest.get("backend")
+    if backend == "numpy_overlay_mmap_sidecar":
+        return OverlayNumpyVectorStore.open(manifest_file, mount_context=mount_context)
+    if backend == "numpy_mmap_sidecar":
+        return NumpyVectorStore.open(manifest_file)
+    if backend == "qdrant_flat_payload":
+        return FlatQdrantVectorStore.open(manifest_file)
+    return VectorStore.open(manifest_file)
+
+
 __all__ = [
     "VectorBuildResult",
     "VectorDependencyError",
@@ -2692,6 +2715,7 @@ __all__ = [
     "build_p22_vector_index_from_repository",
     "build_vector_index_from_repository",
     "collection_name",
+    "open_vector_store",
     "point_id",
 ]
 

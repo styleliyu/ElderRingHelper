@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import quote
 
+from elden_rag.domain.vector import VectorQueryStore
 from elden_rag.storage.relation_reads import (
     build_remembrance_reward_index,
     chunks_for_entity_fast,
@@ -312,6 +313,15 @@ class ReadOnlyRepository:
         if not database_path.is_relative_to(root):
             raise RepositoryVersionError("selected manifest database escapes manifest root")
         return cls(database_path, manifest_path=path, public_only=public_only)
+
+    @staticmethod
+    def open_vector_store(
+        manifest_path: str | Path, *, mount_context: Any | None = None,
+    ) -> VectorQueryStore:
+        """Provide the default index reader for standalone retrieval clients."""
+        from elden_rag.storage.vector_store import open_vector_store
+
+        return open_vector_store(manifest_path, mount_context=mount_context)
 
     @property
     def build_id(self) -> str:

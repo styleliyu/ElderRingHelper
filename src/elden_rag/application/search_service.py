@@ -79,7 +79,7 @@ from elden_rag.storage import (
     ReadOnlyRepository,
     RepositoryVersionError,
 )
-from elden_rag.storage.vector_store import OverlayNumpyVectorStore
+from elden_rag.storage.vector_store import OverlayNumpyVectorStore, open_vector_store
 
 
 API_SCHEMA_VERSION = "p1-search-v1"
@@ -522,6 +522,7 @@ class SearchService:
                         else:
                             vector_retriever = VectorRetriever.open(
                                 repository,
+                                store_opener=open_vector_store,
                                 manifest_path=str(vector_manifest_path),
                                 adapter=adapter,
                                 mount_context=mount_context,
@@ -570,6 +571,7 @@ class SearchService:
                         adapter = _build_adapter()
                     vector_retriever = VectorRetriever.open(
                         repository,
+                        store_opener=open_vector_store,
                         manifest_path=str(vector_manifest_path),
                         adapter=adapter,
                         mount_context=mount_context,
