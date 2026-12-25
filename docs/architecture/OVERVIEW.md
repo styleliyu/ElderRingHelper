@@ -14,7 +14,7 @@
 | 读取投影 | `catalog.sqlite3` 负责目录，`structured-search.json` 与 `fuzzy-index.bin/json` 加速结构化检索与纠错，`serving-reads.sqlite3` 支持证据预读和装备筛选。叠加索引按所在构建目录解析相对路径。 |
 | 可选模型与图标包 | 文本向量可用 `numpy_mmap`。M1 和 M2 绑定相同版本的词条与图标，分别使用外观向量、图标向量和选区图库。详见[多模态启用条件](../plans/MULTIMODAL-DRAFT.md)。 |
 
-[目录发布清单](../../config/rag/catalog-release.json)固定三库目录总数、构建号与图片绑定。先在一次性副本上用 `scripts/check_serving_tree.py --verify-relocation` 核对各库和共享基线，再对隔离服务运行 `scripts/smoke_catalog_release.py`。搬迁测试在同级临时目录复制一份独立文件树，核对相对路径后重新加载，源目录始终保持原位。
+[目录发布清单](../../config/rag/catalog-release.json)固定三个游戏库的目录总数、构建号与图片绑定。四份指南各自提供独立核验文件。七库验收时显式指定 `--catalog-version player-v5`，为每份指南各传入一次 `--guide-pin`。先在一次性副本上用 `scripts/check_serving_tree.py --verify-relocation` 核对各库和共享基线，再对隔离服务运行 `scripts/smoke_catalog_release.py`。搬迁测试在同级临时目录复制一份独立文件树，核对相对路径后重新加载，源目录始终保持原位。
 
 ## 在线请求
 

@@ -1,12 +1,12 @@
 # 服务器、部署与恢复
 
-## 本地候选与线上基准
+## 线上版本与隔离复验
 
-本轮升级前的生产基准为 `1b86e56` / `player-v3` 三库，见[当前状态](project/CURRENT-STATE.md)。`v0.7.0` 的 `player-v5` 七库正在隔离复验。候选的 14,034 个游戏目录主条中有 10,178 条绑定主图，四份文字指南另有 238 条。共享同一主图的词条分别计数。
+v0.7.0 的 `player-v5` 七库整包已上线。三个游戏库共 14,034 个目录主条，10,178 条绑定主图。四份文字指南另有 238 条。共享主图的词条分别计数。见[当前状态](project/CURRENT-STATE.md)。
 
-按[图鉴手册](guides/CATALOG.md)和[目录版本表](../config/rag/catalog-release.json)核对每层构建与摘要。隔离容器使用获准材料的独立只读副本和空反馈目录。预先创建只读检索卷下的 onnx-runtime 挂载点。重回巅峰的 `baseline` 在 `player-v5` 与展示原版的两层指纹一致，仍要按发布树保留基线目录。复测 `player-v4` 时使用该版声明的旧原版基线。不要单独改动基线指针或跨版拼接映射、视觉包与数据库。
+按[图鉴手册](guides/CATALOG.md)和[目录版本表](../config/rag/catalog-release.json)核对每层构建与摘要。隔离容器使用获准材料的独立只读副本和空反馈目录。采用嵌套挂载时，先在只读检索卷下创建对应的 `onnx-runtime` 目录。重回巅峰的 `baseline` 在 `player-v5` 与展示原版的两层指纹一致，仍要按发布树保留基线目录。复测 `player-v4` 时使用该版声明的旧原版基线。不要单独改动基线指针或跨版拼接映射、视觉包与数据库。
 
-公网由 Nginx 直接提供原版和法魂图片。切换前，按获准清单将新 asset_version 下的 thumb 与 detail WebP 文件发布到各自静态目录。检查路径、文件签名与读取权限，保留旧版本，禁止暴露清单、数据库和原图。用公网 URL 分别验证原版映射、法魂原生图及重回巅峰原生图。确认返回 image/webp 并验证文件头。应用内部请求无法检查静态别名路径。
+公网由 Nginx 直接提供原版和法魂图片。切换前，按获准清单将新 asset_version 下的 thumb 与 detail WebP 文件发布到各自静态目录。检查路径、文件签名与读取权限，保留仍被服务或回退快照引用的版本，禁止暴露清单、数据库和原图。用公网 URL 分别验证原版映射、法魂原生图及重回巅峰原生图。确认返回 image/webp 并验证文件头。应用内部请求无法检查静态别名路径。
 
 ## 额外挂载玩法指南
 
@@ -71,7 +71,7 @@ PYTHONPATH="$PWD/src" python -B -m scripts.audit_player_catalog_repair --base-ur
 | 生产 Web | [ElderRingHelper](https://rag.still-fantasy.com/ui/) |
 | API 状态 | [健康检查](https://rag.still-fantasy.com/v1/health) · [数据集](https://rag.still-fantasy.com/v1/datasets) · [诊断](https://rag.still-fantasy.com/v1/diagnostics) |
 | 代码与自动发布 | [GitHub 仓库](https://github.com/styleliyu/ElderRingHelper) · [发布工作流](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml) · [本地工作流文件](../.github/workflows/deploy.yml) |
-| 升级前的生产基准 | **v0.3.1 三库图鉴更新版**，`1b86e56` / `player-v3`。恢复点按私有发布记录核对。见[初次三库发布记录](archive/releases/v0.3.1/EXECUTION.md)、[性能复验](archive/releases/v0.3.1/PERFORMANCE-REVIEW.md)与[当前状态](project/CURRENT-STATE.md)。 |
+| 已发布组合 | **v0.7.0**，`f209eb4`，`player-v5` 和四份双语指南。备用组合保留七库并关闭视觉能力。见[交付记录](releases/v0.7.0/EXECUTION.md)。 |
 | 宿主机部署入口 | 部署目录 `/opt/elder-rag`，生效组合由该目录的私有 `.env` 中的 `COMPOSE_FILE` 指定。应用回环监听 `127.0.0.1:18081`，对外由 Nginx 提供 HTTPS。 |
 | 私有资料和恢复记录 | 私有根目录为 `/opt/elder-rag-private`，各库资料、模型、图集和反馈路径从运行组合查。发布记录位于 `releases/current-release.json` 与 `releases/rollback-release.json`。 |
 | SSH 与账号 | 复用已获授权的部署身份和已核对的主机指纹。CI 由已有 `DEPLOY_*` secrets 提供连接参数。新接手者通过项目维护者获得对应服务器访问权限。 |
@@ -129,7 +129,7 @@ ss -ltnp | grep '127.0.0.1:18081'
 
 `deploy/compose.local-full.yaml` 使用 Linux host network，明确指定 Uvicorn 监听 `127.0.0.1:18081`。桥接部署只允许把容器的 `8000/tcp` 发布到同一回环地址。单个容器只启动一个 Uvicorn worker。不得增加副本或使用 `--workers`，除非先另行设计共享会话存储。
 
-### 七库候选、视觉与容量
+### 七库视觉与容量
 
 仓库示例默认只有原版，视觉和跨库对照均关闭。多库实例用 `ELDEN_RAG_DATASETS_CONFIG` 指向只读挂载的版本 2 注册表。七库组合包含原版、法魂、重回巅峰与四份独立指南。核对 `/v1/datasets` 的实际列表、版本、基线和能力，逐库复查健康、详情、目录和搜索。若另有整包清单，使用 `ELDEN_RAG_RELEASE_MANIFEST` 指向只读挂载内的清单。其 `files` 数组逐项记录相对清单目录的 `path` 与 `sha256`，涵盖各库、基线、向量、图像映射与模型等实际文件。
 
@@ -149,7 +149,7 @@ ss -ltnp | grep '127.0.0.1:18081'
 
 旧 `scripts/verify_linux_capacity.sh` 适用 v0.3.1 旧包，依赖开发工具。当前候选镜像由 [Dockerfile](../Dockerfile) 按 [requirements-runtime.txt](../requirements-runtime.txt) 安装运行依赖，包含 FastAPI、ONNX Runtime、NumPy 和 tokenizers。模型、索引、图标和图库独立只读挂载。演练脚本和目录版本表也从外部只读挂载。服务运行无需 PyTorch、Transformers、Pillow 或 pytest。若现用镜像的 Python 或已安装包与来源镜像不同，先另行验证运行时升级，保留源码发布的版本检查。
 
-Linux 示例限制内存为 1200 MiB，内存加 Swap 总额为 2048 MiB，对应 848 MiB Swap。按 2 vCPU 检查独立 Linux cgroup 的配额、内存峰值、交换与 OOM 事件。缺少实测结果或超限时保留已验收的组合，按需撤回上传、相似或全部视觉能力。源码发布不会自动提高限额。
+v0.7.0 上线采用 1,800 MiB 内存和 848 MiB Swap，合计 2,648 MiB。仓库通用示例保留原始设置。两者的适用范围见[容量实测](project/SERVER-CAPACITY.md)。更换组合时检查实际 cgroup 限制、换页和 OOM 事件，按需撤回上传、相似或全部视觉能力。源码发布沿用当前限额。
 
 ## 检索的两个可选组件
 
@@ -212,7 +212,7 @@ docker compose -f deploy/compose.local-full.yaml restart elden-rag
 
 1. **停用视觉能力。** 容量脚本的 `rollback` 在同一目录版本内关闭视觉开关。核对原有搜索、目录和详情可用，停用的视觉接口按预期拒绝请求，随后验证重启。
 2. **撤回指南。** 改用同一目录版本的独立三库副本与注册表，去掉指南核验参数。复查三库构建和能力，确认撤回的指南不再出现在服务登记、搜索入口和公开目录中。保留各自的反馈目录和只读包。
-3. **恢复完整组合。** 在独立环境装载先前留存的镜像、配置、数据库指针、基线、注册表、图像映射及所需模型与向量。按该组合原有的版本和能力复查。`player-v4` 兼容演练不能替代 `player-v3` 生产恢复点核验。恢复点以实际接受过的组合为准。
+3. **恢复完整组合。** 在独立环境装载先前留存的镜像、配置、数据库指针、基线、注册表、图像映射及所需模型与向量。按该组合原有的版本和能力复查。旧目录契约的兼容演练不能替代当前快照的实际恢复。恢复点以实际接受过的组合为准。
 
 发布流程在替换容器前调用 `scripts/deployment_state.py` 的 `capture`，先核对所有绑定挂载的来源、目标、读写方式及内存限制，再把健康容器的不可变镜像 ID、实际命令、环境、解析后的 Compose、配置及两个活动指针冻结到 `/opt/elder-rag-private/releases/release-*`。配置和环境仅限宿主管理员访问。镜像保留独立标签。数据库按不可变引用和 SHA256 校验。快照还核对注册表、显式发布清单所列的文件及已启用的意图模型、补正索引、视觉与对照输入。未列入清单的其他私有文件仍由发布者独立保留与核验。
 

@@ -1,6 +1,6 @@
 # ElderRingHelper 项目交接
 
-**本轮发布目标为 `v0.7.0` 的七库整包。** 三个游戏库使用 `player-v5`，另外四份玩法指南各自绑定版次与来源。最近确认的生产版本仍是 `v0.3.1`（`1b86e56` / `player-v3` 三库）。两者的目录数量、已完成验证与待验项目见[当前状态](project/CURRENT-STATE.md)。
+**[线上版本 v0.7.0](https://rag.still-fantasy.com/ui/) 使用 `player-v5` 和四份独立指南。** 七库共 14,272 个目录主条。三份游戏数据库开放文字搜图、图标上传和相似检索。发布提交为 `f209eb4`，范围与实测见[当前状态](project/CURRENT-STATE.md)和[七库发布记录](releases/v0.7.0/EXECUTION.md)。
 
 ## 接手步骤
 
@@ -10,7 +10,7 @@
 
 ## 发布与回退
 
-按[部署手册](deployment-linux.md)操作。自动部署沿用服务器当前的运行环境和私有挂载。切换到七库还需单独准备并核验配套数据。推送前先确认目标分支和 HEAD 提交消息，触发方式见 [GitHub Actions 工作流](../.github/workflows/deploy.yml)。
+按[部署手册](deployment-linux.md)操作。自动部署沿用服务器当前的运行环境和私有挂载。更换数据、模型或配置时需要单独准备并验证新的完整组合。推送前先确认目标分支和 HEAD 提交消息，触发方式见 [GitHub Actions 工作流](../.github/workflows/deploy.yml)。
 
 | 操作 | 工作流行为 |
 |---|---|

@@ -1,6 +1,6 @@
 # ElderRingHelper 文档与交接
 
-从[项目交接](HANDOFF.md)开始。发布前先看[当前状态](project/CURRENT-STATE.md)，核对线上版本和 `v0.7.0` 七库候选。三个游戏数据库和四份双语指南的检索范围各不相同。
+从[项目交接](HANDOFF.md)开始。查看 [v0.7.0 七库发布记录](releases/v0.7.0/EXECUTION.md)和[当前状态](project/CURRENT-STATE.md)了解三个游戏数据库、四份双语指南以及各自的证据边界。
 
 | 要做什么 | 入口 |
 |---|---|

@@ -1,6 +1,6 @@
-# 七库候选的视觉检索与隔离容量验收
+# 七库视觉检索与隔离容量验收
 
-本轮本地候选使用 `--catalog-version player-v5`。隔离 Linux 容量与整包恢复仍待实测。演练只在新建的无网络容器内驱动进程内 ASGI 请求，不接受服务地址，不修改注册表原件，不启用服务端口。正式服务、远程 Docker 和存量容器都排除在操作范围之外。
+v0.7.0 使用 `--catalog-version player-v5`。Linux 三档容量和七库快照恢复结果见[服务器容量与恢复实测](../project/SERVER-CAPACITY.md)。以下容量脚本在新建的无网络容器内发起进程内 ASGI 请求。它不接受服务地址，不修改原注册表，也不打开服务端口。快照恢复用独立的回环服务另行验证。
 
 | 核验范围 | 本轮预期 |
 |---|---|
@@ -19,7 +19,7 @@
 | 峰值工作集 | 1,561.1 MiB | 1,363.8 MiB | 197.3 MiB |
 | 结束前私有字节 | 1,261.0 MiB | 1,036.6 MiB | 224.4 MiB |
 
-私有字节取结束前的采样值。延迟有波动，尚不能认定外置版更快。上述结果仅覆盖这批请求和 Windows 进程指标。**Linux cgroup v2 容量尚未实测**，能否在 1,200 MiB 内存上限下稳定运行，仍需按下文验证匿名页、文件页、Swap、主缺页、尾延迟与重启情况。
+私有字节取结束前的采样值。延迟有波动，尚不能认定外置版更快。上述结果仅覆盖这批请求和 Windows 进程指标。Linux cgroup v2 在 1,200、1,600 和 1,800 MiB 三个上限下均完成六阶段测试。根据换页压力和主机余量，本版采用 1,800 MiB。
 
 ## 先核对离线材料
 
@@ -113,19 +113,19 @@ env -u ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256 \
 
 ## 隔离运行
 
-示例沿用 [1200 MiB 内存、848 MiB Swap 和 2 vCPU 的基准](../project/SERVER-CAPACITY.md)。仅使用本机 Unix 套接字。当前用户需要能读取输入并写入独立的输出目录。
+示例采用 [1,800 MiB 内存、848 MiB Swap 和 2 vCPU](../project/SERVER-CAPACITY.md)。容器的 `--memory-swap` 包含内存，脚本的 `--memory-mib` 要与 `--memory` 对应。仅使用本机 Unix 套接字。当前用户需要能读取输入并写入独立的输出目录。
 
 ```bash
 docker --host unix:///var/run/docker.sock run --rm --pull=never \
   --network none --cgroupns private --read-only --cpus 2 \
-  --memory 1200m --memory-swap 2048m --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+  --memory 1800m --memory-swap 2648m --tmpfs /tmp:rw,nosuid,nodev,size=64m \
   --user "$(id -u):$(id -g)" --no-healthcheck --workdir /app \
   -v "$PWD/scripts:/app/scripts:ro" \
   -v "$PWD/config/rag/catalog-release.json:/app/config/rag/catalog-release.json:ro" \
   -v "$BUNDLE:/bench:ro" -v "$OUT:/app/artifacts/rag/capacity:rw" \
   --entrypoint python "$IMAGE" -m scripts.verify_visual_capacity \
   --bundle /bench --catalog-version "$CATALOG_VERSION" --run "$RUN" \
-  --rounds 24 --concurrency 4 --idle 15 --timeout 900 \
+  --memory-mib 1800 --rounds 24 --concurrency 4 --idle 15 --timeout 900 \
   "${container_pins[@]}" "${model_pins[@]}"
 ```
 
