@@ -1,6 +1,8 @@
 """Parse connective structure around already recognized, sourced conditions."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 import re
 from typing import Any
 
@@ -154,7 +156,24 @@ def chinese_numbers(text: str) -> str:
     return _CN_BOUND.sub(lambda m: m[1] + _decimal(m[2]), text)
 
 
+@dataclass(frozen=True, slots=True)
+class ConditionGrouping:
+    clauses: tuple[tuple[dict[str, Any], ...], ...] = ()
+    interpretation: str = ""
+    ambiguous: bool = False
+    interpretation_en: str = ""
+
+
 def grouped_branches(text: str, spans: list[tuple[int, int, dict[str, Any]]], *, or_first: bool = False):
+    """Preserve the original three-value interface for callers without localized labels."""
+    group = group_conditions(text, spans, labels_en={}, or_first=or_first)
+    return group.clauses, group.interpretation, group.ambiguous
+
+
+def group_conditions(
+    text: str, spans: list[tuple[int, int, dict[str, Any]]], *,
+    labels_en: Mapping[int, str], or_first: bool = False,
+) -> ConditionGrouping:
     """Return DNF clauses and an explicit reading; punctuation scopes a sentence."""
     tokens: list[Any] = []
     previous = 0
@@ -167,7 +186,9 @@ def grouped_branches(text: str, spans: list[tuple[int, int, dict[str, Any]]], *,
             value = part[0]
             tokens.append('(' if value in '(（' else ')' if value in ')）' else
                           'sentence' if value in '，,；;' else 'or' if value.startswith('或') or value=='要么' else 'and')
-        tokens.append(atom)
+        # Keep both readings on the same leaf without changing the predicate
+        # dictionaries consumed by retrieval and evidence checks.
+        tokens.append((atom, labels_en.get(start, "")))
         previous = end
     tokens.extend('(' if m[0] in '(（' else ')' for m in re.finditer(r'[()（）]', text[previous:]))
     cleaned = []
@@ -179,13 +200,13 @@ def grouped_branches(text: str, spans: list[tuple[int, int, dict[str, Any]]], *,
                 if token == 'or':
                     cleaned[-1] = 'or'
                 continue
-        if cleaned and (isinstance(cleaned[-1], dict) or cleaned[-1] == ')') and (isinstance(token, dict) or token == '('):
+        if cleaned and (isinstance(cleaned[-1], tuple) or cleaned[-1] == ')') and (isinstance(token, tuple) or token == '('):
             cleaned.append('and')
         cleaned.append(token)
     while cleaned and cleaned[-1] in ('and', 'or', 'sentence'):
         cleaned.pop()
     if not cleaned:
-        return (), '', False
+        return ConditionGrouping()
     # Mixed unpunctuated connectives have another plausible reading. Keep a
     # selectable alternative instead of silently imposing a grouping.
     segment = []
@@ -214,8 +235,8 @@ def grouped_branches(text: str, spans: list[tuple[int, int, dict[str, Any]]], *,
             if at >= len(cleaned) or cleaned[at] != ')':
                 raise ValueError('条件分组的括号没有配对。')
             at += 1
-        elif isinstance(token, dict):
-            node = ('atom', token)
+        elif isinstance(token, tuple):
+            node = ('atom', *token)
         else:
             raise ValueError('连接词附近缺少条件。')
         while at < len(cleaned) and cleaned[at] != ')':
@@ -241,7 +262,7 @@ def grouped_branches(text: str, spans: list[tuple[int, int, dict[str, Any]]], *,
     if any(atom['kind'] == 'ignored' for _, _, atom in spans):
         tree = prune(tree)
         if tree is None:
-            return (), '', False
+            return ConditionGrouping()
     def expand(node):
         if node[0] == 'atom':
             return [[node[1]]]
@@ -249,8 +270,14 @@ def grouped_branches(text: str, spans: list[tuple[int, int, dict[str, Any]]], *,
         if (len(left) + len(right) if node[0]=='or' else len(left) * len(right)) > 128:
             raise ValueError('条件分组过多，请缩小本次搜索范围。')
         return left + right if node[0] == 'or' else [a+b for a in left for b in right]
-    def label(node):
+    def label(node) -> tuple[str, str]:
         if node[0] == 'atom':
-            return node[1]['label']
-        return '(' + label(node[1]) + (' 或 ' if node[0] == 'or' else ' 且 ') + label(node[2]) + ')'
-    return tuple(tuple(branch) for branch in expand(tree)), label(tree), ambiguous
+            return node[1]['label'], node[2]
+        left, left_en = label(node[1])
+        right, right_en = label(node[2])
+        zh = '(' + left + (' 或 ' if node[0] == 'or' else ' 且 ') + right + ')'
+        en = f"({left_en} {node[0]} {right_en})" if left_en and right_en else ""
+        return zh, en
+    clauses = tuple(tuple(branch) for branch in expand(tree))
+    zh, en = label(tree)
+    return ConditionGrouping(clauses, zh, ambiguous, en)

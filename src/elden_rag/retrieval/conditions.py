@@ -4,12 +4,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import re
-from typing import Any
+from typing import Any, Literal
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate
 from elden_rag.retrieval.acquisition_language import acquisition_terms
 from elden_rag.retrieval.combat_effects import COMBAT_EFFECTS, negated_action, normalize_combat_effects
-from elden_rag.retrieval.condition_language import EFFECT_PATTERN, EFFECTS, chinese_numbers, grouped_branches, normalize_effect_text
+from elden_rag.retrieval.condition_labels import EFFECT_LABELS_EN, chip, numeric_label, qualifier_chip, target_chip
+from elden_rag.retrieval.condition_language import (
+    EFFECT_PATTERN, EFFECTS, ConditionGrouping, chinese_numbers, group_conditions, normalize_effect_text,
+)
 from elden_rag.retrieval.condition_targets import (
     WEAPON_TARGETS,
     compact_target,
@@ -76,6 +79,8 @@ class QueryConditions:
     equipment: dict[str, str | int] | None = None
     route: dict[str, Any] | None = None
     armor_slots: tuple[str, ...] = ()
+    interpretation_en: str = ""
+    notices_en: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {"branches": [[p.as_dict() for p in branch] for branch in self.branches],
@@ -84,7 +89,9 @@ class QueryConditions:
                 "weapon_types": list(self.weapon_types), "armor_slots": list(self.armor_slots),
                 "clauses": self.clauses,
                 "interpretation": self.interpretation, "choices": self.choices,
+                **({"interpretation_en": self.interpretation_en} if self.interpretation_en else {}),
                 "notices": list(self.notices), "preferences": list(self.preferences),
+                **({"notices_en": list(self.notices_en)} if self.notices_en else {}),
                 **({"equipment": self.equipment} if self.equipment else {}),
                 **({"route": self.route} if self.route else {})}
 
@@ -131,7 +138,8 @@ def parse_conditions(
     text = text.replace('不能大于', '不大于').replace('不能小于', '不小于')
     text = _repeat_bound_field(text)
     matches = sorted([*list(_COMPARISON.finditer(text)), *list(_EXCLUSION.finditer(text))], key=lambda m: m.start())
-    applied = [*route.applied, *equipment.applied]
+    applied = [qualifier_chip(item, terms.selected) for terms in (route, equipment) for item in terms.applied]
+    labels_en: dict[int, str] = {}
     issues, parsed, removed = [*route.issues, *equipment.issues], [], []
     masked = list(text)
     if any(left.end() > right.start() for left, right in zip(matches, matches[1:])):
@@ -139,6 +147,7 @@ def parse_conditions(
     for match in matches:
         key = f"condition:{match.start()}"
         predicate = None
+        bound: Literal["ge", "le"] | None = None
         if match.re is _EXCLUSION:
             field = _FIELD_BY_ALIAS[match[1]]
             loose = bool(re.match(r'不要|排除', match[0]))
@@ -152,8 +161,10 @@ def parse_conditions(
             try:
                 if op in {"至少", "最少", "不低于", "不小于", ">=", "≥"}:
                     predicate = NumericPredicate(field, 'between', float(match['value']), 1e308)
+                    bound = "ge"
                 elif op in {"别超过", "不要超过", "不能超过", "不超过", "最多", "不高于", "不大于", "至多", "<=", "≤"}:
                     predicate = NumericPredicate(field, 'between', -1e308, float(match['value']))
+                    bound = "le"
                 else:
                     predicate = (NumericPredicate(field, "between", float(match['low']), float(match['high']))
                                  if match['between'] else NumericPredicate(field, {"大于":"gt", "高于":"gt", ">":"gt", "小于":"lt", "低于":"lt", "<":"lt", "等于":"eq", "=":"eq"}[op], float(match['value'])))
@@ -162,7 +173,10 @@ def parse_conditions(
             label = match[0]
         if key not in ignored and predicate is not None:
             parsed.append((match.start(), match.end(), predicate))
-            applied.append({"id": key, "label": label})
+            english = numeric_label(predicate, bound=bound)
+            if english:
+                labels_en[match.start()] = english
+            applied.append(chip(key, label, english))
         elif key in ignored:
             removed.append((match.start(), match.end(), {"kind": "ignored"}))
         masked[match.start():match.end()] = ' ' * (match.end()-match.start())
@@ -181,14 +195,17 @@ def parse_conditions(
             if key not in ignored:
                 spans.append((match.start(), match.end(), {'kind': 'effect', 'effect': match.lastgroup,
                               'label': EFFECTS[match.lastgroup][0]}))
-                applied.append({'id': key, 'label': EFFECTS[match.lastgroup][0]})
+                english = EFFECT_LABELS_EN.get(match.lastgroup)
+                if english:
+                    labels_en[match.start()] = english
+                applied.append(chip(key, EFFECTS[match.lastgroup][0], english))
             else:
                 removed.append((match.start(), match.end(), {"kind": "ignored"}))
                 masked[match.start():match.end()] = ' ' * (match.end()-match.start())
     preferences = ()
     if soft and 'preference:weight' not in ignored:
         preferences = ('weight_asc',)
-        applied.append({'id': 'preference:weight', 'label': '优先较轻（无重量门槛）'})
+        applied.append(chip("preference:weight", "优先较轻（无重量门槛）", "Prefer lighter items (no weight limit)"))
     remainder = ''.join(masked)
     if soft:
         remainder = remainder[:soft.start()] + ' '*(soft.end()-soft.start()) + remainder[soft.end():]
@@ -209,26 +226,32 @@ def parse_conditions(
         issues.append("现有资料或规则无法可靠核对这部分要求，尚未执行；可撤销自动条件后按完整描述搜索。")
     spans.extend(removed)
     spans.sort(key=lambda value: value[0])
-    clauses, interpretation, choices = (), '', ()
+    group = ConditionGrouping()
+    choices = ()
     notices = list(equipment.notices)
+    notices_en = []
     if spans:
         try:
             text = ungroup_annotations(text)
             or_first = 'group:or_first' in ignored
-            clauses, interpretation, ambiguous = grouped_branches(text, spans, or_first=or_first)
-            if ambiguous:
-                alternative = grouped_branches(text, spans, or_first=not or_first)[1]
-                if alternative != interpretation:
+            group = group_conditions(text, spans, labels_en=labels_en, or_first=or_first)
+            if group.ambiguous:
+                alternative = group_conditions(text, spans, labels_en=labels_en, or_first=not or_first)
+                if alternative.interpretation != group.interpretation:
                     notices.append('这句话有两种分组方式，当前采用下方解释；可切换另一种理解。')
+                    notices_en.append("These conditions can be grouped in two ways. Choose the reading you intended.")
+                    and_group, or_group = (alternative, group) if or_first else (group, alternative)
                     choices = (
-                        {'id': 'group:and_first', 'label': alternative if or_first else interpretation},
-                        {'id': 'group:or_first', 'label': interpretation if or_first else alternative},
+                        chip("group:and_first", and_group.interpretation, and_group.interpretation_en),
+                        chip("group:or_first", or_group.interpretation, or_group.interpretation_en),
                     )
         except ValueError as exc:
             issues.append(str(exc))
+    clauses = group.clauses
     has_or = len(clauses) > 1
     if any(p.operator == 'not_gt' for _, _, p in parsed):
         notices.append('包含数值未知的配置。')
+        notices_en.append("Configurations with unknown values are included.")
     for left, right in zip(spans, spans[1:]):
         for connector in re.finditer(r'并且|而且|同时|或者|或是|以及|并|且|或|和|与|及|[()（）]', text[left[1]:right[0]]):
             start, end = left[1]+connector.start(), left[1]+connector.end()
@@ -263,15 +286,16 @@ def parse_conditions(
     if target.issue and 'type' not in ignored:
         issues.append(target.issue)
     if types:
-        applied.append({"id": "type", "label": target.label})
+        applied.append(target_chip(target))
     return QueryConditions(branches if parsed else (), types, description,
                            tuple(applied), tuple(dict.fromkeys(issues)), has_or,
                            bool(matches or equipment.selected or equipment.issues or route.selected
                                 or (use_effects and effect_matches) or preferences or (manual_numeric and target.label)),
                            target.weapon_types if types else (),
-                           clauses if use_effects else (), interpretation, choices, tuple(notices), preferences,
+                           clauses if use_effects else (), group.interpretation, choices, tuple(notices), preferences,
                            equipment.selected or None, route.selected or None,
-                           armor_slots=target.armor_slots if types else ())
+                           armor_slots=target.armor_slots if types else (), interpretation_en=group.interpretation_en,
+                           notices_en=tuple(notices_en) if len(notices_en) == len(notices) else ())
 
 
 def conditions_conflict(manual: tuple[NumericPredicate, ...], branches: tuple[tuple[NumericPredicate, ...], ...]) -> bool:
