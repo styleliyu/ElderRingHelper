@@ -497,6 +497,7 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
     const target = event.target;
     if (target instanceof HTMLInputElement && target.name.startsWith("numeric_")) changed(true);
   });
+  form.addEventListener("refreshselected", refreshSelected);
   form.addEventListener("facetdata", event => {
     data = (event as CustomEvent<CatalogResponse>).detail;
     delete form.dataset.modDiffAutoAdjusted;

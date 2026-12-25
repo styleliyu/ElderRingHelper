@@ -299,6 +299,11 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     savedToggle(library, dataset, () => ({ kind: "entry", id, label })) : undefined);
   const savedFilter = library && savedToggle(library, dataset, () => savedSearch(new URLSearchParams(searchHash(state).split("?")[1])));
   if (savedFilter) form.querySelector(".search-actions")?.append(savedFilter);
+  const replaceState = (next: SearchState): void => {
+    state = next;
+    savedFilter?.dispatchEvent(new Event("refreshsaved"));
+    options.replaceNavigate?.(searchHash(state));
+  };
   workspace.addEventListener("savedchange", () => {
     for (const control of workspace.querySelectorAll(".save-control")) control.dispatchEvent(new Event("refreshsaved"));
   });
@@ -325,22 +330,26 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   };
 
   const applyScopeCapability = (
+    requested: SearchState,
     cap: ScopeCapability | null | undefined,
     adjustedFromResponse?: boolean,
-  ): void => {
+  ): SearchState => {
     if (cap) {
       activeScopeCap = cap;
       scopeSupported = cap.supported;
     }
+    const adjusted = state.contentScope !== "all" && (adjustedFromResponse || cap?.supported === false);
+    if (adjusted) replaceState({ ...state, contentScope: "all" });
+    const hadScope = scopeField && filterPanel.contains(scopeField);
     if (!scopeSupported) {
       if (scopeSelect) scopeSelect.value = "all";
       scopeField?.remove();
-      if (adjustedFromResponse || scopeAdjusted) {
+      if (adjusted || adjustedFromResponse || scopeAdjusted) {
         scopeAdjusted = true;
         showScopeAdjustmentBanner(activeScopeCap);
       }
     } else {
-      if (scopeField && !scopeField.isConnected) {
+      if (scopeField && !hadScope) {
         if (filterHeading) filterHeading.after(scopeField);
         else filterPanel.prepend(scopeField);
       }
@@ -350,6 +359,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         scopeBanner = null;
       }
     }
+    if (adjusted || hadScope !== scopeSupported) form.dispatchEvent(new Event("refreshselected"));
+    return requested.contentScope === state.contentScope ? requested : { ...requested, contentScope: state.contentScope };
   };
 
   if (!scopeSupported) {
@@ -359,9 +370,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   let catalogMeta: Pick<CatalogResponse, "numeric_fields" | "category_labels"> = {};
   let metaLoaded = false;
   let facetSignature = "";
-  let facetsPending = false;
   let lastDynamicFacets: CatalogResponse["facets"] | null = null;
-  const facetController = new AbortController();
   const updateFacets = (data: CatalogResponse): void => {
     if (data.numeric_fields) catalogMeta.numeric_fields = data.numeric_fields;
     if (data.category_labels) catalogMeta.category_labels = data.category_labels;
@@ -386,7 +395,10 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   results.setAttribute("aria-label", t("检索结果", "Search results"));
   results.setAttribute("aria-live", "polite");
   workspace.append(form, results);
-  if (scopeAdjusted) showScopeAdjustmentBanner(activeScopeCap);
+  if (scopeAdjusted) {
+    showScopeAdjustmentBanner(activeScopeCap);
+    options.replaceNavigate?.(searchHash(state));
+  }
   container.replaceChildren(workspace);
   const filterToggle = element("button", "filter-orb", t("筛选", "Filters"));
   filterToggle.type = "button";
@@ -473,28 +485,24 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     || (options.api.datasetId ?? "eldenring") !== dataset;
 
   const loadFacets = (metaOnly = false): void => {
-    if (facetsPending || !options.api.catalog) return;
+    const controller = requestController;
+    const sequence = requestSequence;
+    if (!controller || controller.signal.aborted || !options.api.catalog) return;
     if (metaOnly && metaLoaded) return;
-    facetsPending = true;
-    void options.api.catalog<CatalogResponse>(toCatalogRequest({ ...state, offset: 0 }), facetController.signal)
+    void options.api.catalog<CatalogResponse>(toCatalogRequest({ ...state, offset: 0 }), controller.signal)
       .then((data) => {
-        if (!disposed && (options.api.datasetId ?? "eldenring") === dataset) {
-          if (metaOnly && lastDynamicFacets) {
-            updateFacets({ ...data, facets: lastDynamicFacets });
-          } else {
-            updateFacets(data);
-          }
-          assignFocusIds();
-        }
+        if (isStaleResponse(sequence, controller)) return;
+        updateFacets(metaOnly && lastDynamicFacets ? { ...data, facets: lastDynamicFacets } : data);
+        assignFocusIds();
       })
       .catch(() => {
-        if (disposed || metaOnly) return;
+        if (isStaleResponse(sequence, controller) || metaOnly) return;
         form.querySelector(".catalog-facets")?.append(element(
           "p",
           "muted",
           t("详细筛选暂时无法加载，已选条件仍保留。", "Detailed filters could not be loaded; selected filters are preserved."),
         ));
-      }).finally(() => { facetsPending = false; });
+      });
   };
   window.addEventListener("scroll", savePosition, { passive: true });
   workspace.addEventListener("focusin", savePosition);
@@ -550,8 +558,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         const enabled = await visualReady;
         if (isStaleResponse(sequence, controller)) return;
         if (!enabled || !options.api.visualSearch) {
-          nextState = state = { ...nextState, visual: undefined };
-          options.replaceNavigate?.(searchHash(state));
+          nextState = { ...nextState, visual: undefined };
+          replaceState(nextState);
           const notice = element("p", "muted search-query-hint", t("当前库未启用外观检索，已切回综合搜索。", "Appearance search is unavailable here. Using standard search."));
           notice.setAttribute("role", "status");
           form.querySelector(".search-primary")?.append(notice);
@@ -585,11 +593,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         }
         const response = await options.api.catalog<CatalogResponse>(toCatalogRequest(nextState), controller.signal);
         if (isStaleResponse(sequence, controller)) return;
-        applyScopeCapability(response.scope_capability, response.scope_adjusted);
-        if (response.scope_adjusted && state.contentScope !== "all") {
-          state = { ...state, contentScope: "all" };
-          options.replaceNavigate?.(searchHash(state));
-        }
+        nextState = applyScopeCapability(nextState, response.scope_capability, response.scope_adjusted);
         updateFacets(response);
         if (isStaleResponse(sequence, controller)) return;
         renderCatalogResults(results, response, (offset) => {
@@ -617,11 +621,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         ? await options.cache.search(options.api as Pick<ApiClient, "search" | "diagnostics">, searchRequest, controller.signal, refresh)
         : await options.api.search(searchRequest, controller.signal);
       if (isStaleResponse(sequence, controller)) return;
-      applyScopeCapability(response.scope_capability, response.scope_adjusted);
-      if (response.scope_adjusted && state.contentScope !== "all") {
-        state = { ...state, contentScope: "all" };
-        options.replaceNavigate?.(searchHash(state));
-      }
+      nextState = applyScopeCapability(nextState, response.scope_capability, response.scope_adjusted);
       const baseState = { ...nextState, cursor: undefined };
       const viewKey = `${options.api.datasetId ?? "eldenring"}|${searchHash(baseState)}`;
       const nextPage = (cursor: string): void => { void run({ ...baseState, cursor }, false, false, true); };
@@ -860,7 +860,6 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     document.removeEventListener("keydown", modalKeydown);
     window.removeEventListener("resize", resizeFilters);
     requestController?.abort();
-    facetController.abort();
     window.removeEventListener("scroll", savePosition);
   };
 }
