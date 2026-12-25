@@ -121,6 +121,7 @@ jobs:
             tests/test_release_metrics.py \
             tests/test_feedback_backup.py \
             tests/rag/application/test_acquisition_search.py \
+            tests/rag/application/test_armor_condition_search.py \
             tests/rag/application/test_comparison_coverage.py \
             tests/rag/application/test_configuration_evidence.py \
             tests/rag/application/test_configuration_search.py \
@@ -138,6 +139,7 @@ jobs:
             tests/rag/evaluation/test_search_source_binding.py \
             tests/rag/evaluation/test_player_catalog_audit.py \
             tests/rag/ingest/test_catalog_release_boundaries.py \
+            tests/rag/ingest/test_mod_guide.py \
             tests/rag/ingest/test_reforged.py \
             tests/rag/interfaces/test_application_lifetime.py \
             tests/rag/interfaces/test_dataset_comparisons.py \
@@ -145,28 +147,35 @@ jobs:
             tests/rag/interfaces/test_seo_discovery.py \
             tests/rag/interfaces/test_seo_publication.py \
             tests/rag/interfaces/test_site_feedback.py \
+            tests/rag/release/test_guide_tree.py \
             tests/rag/release/test_serving_copy.py \
             tests/rag/release/test_visual_capacity.py \
+            tests/rag/release/test_visual_capacity_guides.py \
             tests/rag/retrieval/test_acquisition_conditions.py \
             tests/rag/retrieval/test_advanced_conditions.py \
+            tests/rag/retrieval/test_armor_conditions.py \
             tests/rag/retrieval/test_channel_admission.py \
             tests/rag/retrieval/test_combat_effects.py \
             tests/rag/retrieval/test_condition_composition.py \
             tests/rag/retrieval/test_condition_frames.py \
             tests/rag/retrieval/test_condition_paraphrases.py \
             tests/rag/retrieval/test_equipment_paraphrases.py \
+            tests/rag/retrieval/test_guide_text.py \
             tests/rag/retrieval/test_icon_match.py \
             tests/rag/retrieval/test_icon_names.py \
             tests/rag/retrieval/test_projection_memory.py \
             tests/rag/retrieval/test_query_conditions.py \
             tests/rag/retrieval/test_route_paraphrases.py \
+            tests/rag/retrieval/test_route_query_frames.py \
             tests/rag/retrieval/test_search_read_performance.py \
             tests/rag/retrieval/test_structured_projection.py \
             tests/rag/retrieval/test_vector_contract.py \
             tests/rag/storage/test_configuration_filtering.py \
             tests/rag/storage/test_equipment_sources.py \
             tests/rag/storage/test_projection_inputs.py \
+            tests/rag/storage/test_repository_query_cost.py \
             tests/rag/storage/test_serving_binding.py \
+            tests/rag/storage/test_snapshot_writer.py \
             tests/rag/storage/test_structured_entity_reads.py
 
       - name: Verify isolated Docker release rollback
