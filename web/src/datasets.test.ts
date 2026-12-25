@@ -86,6 +86,31 @@ describe("dataset boundaries", () => {
     },
   );
 
+  it("shares the initial search diagnostics but rechecks on refresh and return", async () => {
+    history.replaceState(null, "", "/ui/#/search?q=blade");
+    const api = new ApiClient({ mode: "fixture" });
+    const diagnostics = vi.spyOn(api, "diagnostics").mockResolvedValue(fixtureDiagnostics);
+    const search = vi.spyOn(api, "search");
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    const ready = () => expect(root.querySelector(".search-results .result-link")).not.toBeNull();
+    try {
+      await vi.waitFor(ready);
+      expect(diagnostics).toHaveBeenCalledTimes(1);
+      root.querySelector<HTMLButtonElement>("[data-action=refresh-search]")!.click();
+      await vi.waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+      expect(diagnostics).toHaveBeenCalledTimes(2);
+      diagnostics.mockResolvedValue({ ...fixtureDiagnostics, build_id: "next-release" });
+      for (const hash of ["#/saved", "#/search?q=blade"]) {
+        history.pushState(null, "", "/ui/" + hash);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }
+      await vi.waitFor(ready);
+      expect(diagnostics).toHaveBeenCalledTimes(3);
+      expect(search).toHaveBeenCalledTimes(3);
+    } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+
   it("binds saved and feedback actions to the selected spirit upgrade inside equipment", async () => {
     history.replaceState(null, "", "/ui/?dataset=convergence#/entry/er%3Agoods%3A100");
     const api = new ApiClient({ mode: "fixture" });

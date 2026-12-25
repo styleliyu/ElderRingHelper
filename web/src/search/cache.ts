@@ -75,12 +75,18 @@ export class SearchCache {
     }
   }
 
-  async search(api: SearchApi, request: SearchRequest, signal: AbortSignal, refresh = false): Promise<PlayerSearchResponse> {
+  async search(
+    api: SearchApi, request: SearchRequest, signal: AbortSignal, refresh = false,
+    initialDiagnostics?: Promise<DiagnosticsResponse>,
+  ): Promise<PlayerSearchResponse> {
     const dataset = api.datasetId ?? "eldenring";
     const check = ++this.nextCheck;
     let version: string | null = null;
     let diagnostics: DiagnosticsResponse | null = null;
-    try { diagnostics = await api.diagnostics(signal); version = versionKey(diagnostics); } catch { /* search reports connectivity */ }
+    try {
+      diagnostics = await (initialDiagnostics ?? api.diagnostics(signal));
+      version = versionKey(diagnostics);
+    } catch { /* search reports connectivity */ }
     // Concurrent checks for the same build may share work. An older check cannot reactivate a different build.
     const stale = (): boolean => signal.aborted || dataset !== (api.datasetId ?? "eldenring")
       || check <= this.clearedThrough || (check < this.appliedCheck && version !== this.version);

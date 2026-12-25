@@ -466,6 +466,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
       render(); root.querySelector<HTMLElement>("#main-content")?.focus();
     });
+    const freshDiagnostics = !diagnosticsCache.has(dataset);
     const diagnosticsRequest = cachedRequest(diagnosticsCache, dataset, () => api.diagnostics(lifecycle.signal));
     const supports = (capability: keyof DatasetCapabilities) => datasetRegistry.then(registry =>
       registry?.datasets.some(choice => choice.id === dataset && choice.available
@@ -502,6 +503,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         replaceNavigate: replace,
         currentUrl: () => location.href,
         cache: searchCache,
+        initialDiagnostics: freshDiagnostics ? diagnosticsRequest : undefined,
         library,
         scopeCapability: datasetChoices.find((choice) => choice.id === dataset)?.capabilities?.content_scope ?? null,
         visualAvailable: supports("visual_search"),

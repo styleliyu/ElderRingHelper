@@ -2,7 +2,7 @@ import { createSearchForm, stateFromForm } from "./filters";
 import { renderVisualResults, type VisualResponse } from "./visual";
 import { iconSearchButton } from "./icon-dialog";
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { ScopeCapability, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
+import type { DiagnosticsResponse, ScopeCapability, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { AFFINITY_LABELS_EN, isEn, MECHANIC_LABELS_EN, t } from "../i18n";
 import { SearchCache, type SearchPosition } from "./cache";
@@ -26,6 +26,7 @@ interface SearchPageOptions {
   currentUrl: () => string;
   copyText?: (value: string) => Promise<void>;
   cache?: SearchCache;
+  initialDiagnostics?: Promise<DiagnosticsResponse>;
   library?: SavedLibrary;
   resultActions?: ResultActions;
   readPosition?: () => SearchPosition | null;
@@ -618,7 +619,10 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       const includeFacets = !append && !nextState.cursor;
       const searchRequest = toSearchRequest(nextState, includeFacets);
       let response = options.cache && options.api.diagnostics
-        ? await options.cache.search(options.api as Pick<ApiClient, "search" | "diagnostics">, searchRequest, controller.signal, refresh)
+        ? await options.cache.search(
+          options.api as Pick<ApiClient, "search" | "diagnostics">, searchRequest, controller.signal,
+          refresh, restore ? options.initialDiagnostics : undefined,
+        )
         : await options.api.search(searchRequest, controller.signal);
       if (isStaleResponse(sequence, controller)) return;
       nextState = applyScopeCapability(nextState, response.scope_capability, response.scope_adjusted);
