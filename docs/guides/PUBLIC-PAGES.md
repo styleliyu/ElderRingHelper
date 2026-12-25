@@ -42,18 +42,22 @@
 
 ### 在隔离服务上核对公开页面
 
-先按[运行说明](../deployment-linux.md)启动包含交互页面的本机候选服务。假设端口为 8788，三份主库使用 `player-v4`，可在仓库根目录运行
+先按[运行说明](../deployment-linux.md)启动包含交互页面的本机候选服务。七库候选使用 `player-v5`。假设端口为 8788，`BUNDLE` 指向包含四份独立核验文件的候选目录。可在仓库根目录运行
 
 ```sh
-uv run python scripts/check_public_pages.py --port 8788 --catalog-version player-v4
+uv run python scripts/check_public_pages.py --port 8788 --catalog-version player-v5 \
+  --guide-pin "$BUNDLE/pins/reforged-guide.json" \
+  --guide-pin "$BUNDLE/pins/graceborne-guide.json" \
+  --guide-pin "$BUNDLE/pins/clever-guide.json" \
+  --guide-pin "$BUNDLE/pins/onimusha-guide.json" --all-guides
 ```
 
-选用指南时，每份在用的指南追加一次 `--guide-pin`，传入独立审核的核验文件。以下示例使用两份指南。撤回指南后去掉对应参数，复查服务的目录、导航和公开列表是否同步更新。
+这套本地候选包含 14,272 个词条。按两种语言逐一核对词条地址，并计入公开首页和资料库目录，共检查 28,559 个网址、7 份站点地图分片。四指南的 476 个中英词条页全部检查。计数只说明本地可读页面和链接的覆盖范围，外部搜索引擎是否抓取、收录或引用需另行观察。
+
+每份在用的指南传入一次 `--guide-pin`。撤回后去掉对应参数，检查目录、导航和公开列表。只挂载三个游戏数据库的 `player-v5` 副本可用下列命令复核。
 
 ```sh
-uv run python scripts/check_public_pages.py --port 8788 --catalog-version player-v4 \
-  --guide-pin "$BUNDLE/pins/reforged-guide.json" \
-  --guide-pin "$BUNDLE/pins/graceborne-guide.json" --all-guides
+uv run python scripts/check_public_pages.py --port 8788 --catalog-version player-v5
 ```
 
 服务设置了 `ELDEN_RAG_PUBLIC_BASE_URL` 时，传入相同的 `--public-base-url` 值，包括路径前缀。脚本只连接 `127.0.0.1` 上指定的 HTTP 端口，公开域名仅用于比对。脚本不跟随重定向，不访问引用网站。

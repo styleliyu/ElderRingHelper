@@ -17,13 +17,13 @@
 
 同名武器在不同 Mod 里可能有不同的属性、战技和掉落地点。先选正在玩的资料库，再核对强化等级、质变和 PvE / PvP 环境。下面的数字是目录主条数，多个质变可以归入同一主条。
 
-| 资料库 | 在线入口 | 已部署目录 `player-v3` | 本地候选 `player-v4` |
+| 资料库 | 在线入口 | 已部署目录 `player-v3` | 本地候选 `player-v5` |
 |---|---|---:|---:|
 | 原版与黄金树幽影 DLC | [搜索](https://rag.still-fantasy.com/ui/) · [目录](https://rag.still-fantasy.com/entries/) | 3,961 | 3,961 |
 | 法魂 The Convergence | [搜索](https://rag.still-fantasy.com/ui/?dataset=convergence) · [目录](https://rag.still-fantasy.com/datasets/convergence/entries/) | 5,772 | 5,772 |
 | 重回巅峰 The Hollow Throne 标准模式 | [搜索](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne) · [目录](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/) | 4,332 | 4,301 |
 
-**v0.7 正在本地验收。** 线上可用版本请看[当前资料库](https://rag.still-fantasy.com/v1/datasets)。作者已发布的新版与本站收录版本分开记录，见 [Mod 版本核对](docs/guides/MOD-VERSIONS.md)。
+**v0.7 正在本地验收，七个资料库共 14,272 个目录主条。** 其中 14,034 条来自上表的游戏数据库，238 条来自下面的双语指南。 线上可用版本请看[当前资料库](https://rag.still-fantasy.com/v1/datasets)。作者已发布的新版与本站收录版本分开记录，见 [Mod 版本核对](docs/guides/MOD-VERSIONS.md)。
 
 ### 四份可检索的 Mod 指南（本地候选）
 
@@ -36,7 +36,7 @@
 | Clever’s Moveset Modpack | 62 | 银牙、Silverfang |
 | 艾尔登法环 × 鬼武者 | 54 | 雷斩刀、Wolf Necklace |
 
-这 238 条[独立整理的指南](docs/guides/MOD-GUIDES.md)与前三库分开检索。只收录有出处的内容，覆盖范围随资料版次变化。完整 Mod 的装备参数、图标和原版差异仍待单独核验。
+四份[独立指南](docs/guides/MOD-GUIDES.md)收录了 960 个别名、476 条来源标注和 107 条词条关联。104 条关联用于延伸阅读，3 条有明确的自带或固定战技记录。完整 Mod 的逐件装备参数、战灰兼容表、图标和原版差异仍待核验。
 
 ## 从一个问题开始
 
@@ -50,7 +50,8 @@
 
 - **按外观找图**。在搜索框切换模式，输入颜色、形状、材质。记得“石像鬼”这类系列名时也可一起写。一个图标可能对应多个词条，可继续按类别筛选。
 - **以图搜图**。在启用该能力的库中，裁剪菜单图标查找相似候选，也可从词条打开“找相似图标”。实机场景、角色建模和整屏截图尚未完成验证。
-- **组合条件**。试试“重量小于 6 的直剑”或 `cold affinity +12 weapons with bleed >= 40`，检查结果里的“匹配配置”。数值须在同一个配置上成立。[条件搜索示例](docs/guides/SEARCH-CONDITIONS.md)涵盖排除条件、歧义和取得路线。
+- **名称与战技**。完整名称和别名优先匹配当前库。试搜“哪些武器自带狮子斩”和“哪些武器能装狮子斩”，两种问法核对的记录不同。查不到记录时，不能据此判定装备不兼容。
+- **组合条件**。试试“重量小于 6 的直剑”或 `cold affinity +12 weapons with bleed >= 40`，检查结果里的“匹配配置”。数值须在同一个配置上成立。输入“非 DLC”可限定本体，只有原版库提供可靠的本体与 DLC 范围标记。[条件搜索示例](docs/guides/SEARCH-CONDITIONS.md)涵盖排除条件、歧义和取得路线。
 - **引用与复核**。词条的中英文网页可以直接阅读。引用时保留资料库、收录版本和词条链接，涉及数值时一并标明配置。详见[公开页面与引用指南](docs/guides/PUBLIC-PAGES.md)。
 
 图标和语义检索都会产生近似候选。独立的纯外观评测中，38 道正例有 22 道在前五位找到目标，12 道负例中有 1 道误返。搜不到某个词条时，可换用别名、移除限制或浏览目录。

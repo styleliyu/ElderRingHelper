@@ -17,13 +17,13 @@
 
 A weapon can keep its name while its stats, skill or location change. Pick the version you play, then check the affinity, upgrade level and PvE or PvP context. Counts refer to catalog entries. Multiple weapon variants can share one entry.
 
-| Dataset | Online | Deployed `player-v3` | Local candidate `player-v4` |
+| Dataset | Online | Deployed `player-v3` | Local candidate `player-v5` |
 |---|---|---:|---:|
 | Elden Ring and Shadow of the Erdtree | [Search](https://rag.still-fantasy.com/ui/?lang=en) · [Directory](https://rag.still-fantasy.com/entries/?lang=en) | 3,961 | 3,961 |
 | The Convergence | [Search](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/convergence/entries/?lang=en) | 5,772 | 5,772 |
 | The Hollow Throne, standard mode | [Search](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/?lang=en) | 4,332 | 4,301 |
 
-**The v0.7 milestone is in local testing.** Check the [live dataset registry](https://rag.still-fantasy.com/v1/datasets) for what the server actually runs. The [mod release guide](docs/guides/MOD-VERSIONS.md) tracks upstream versions separately.
+**The local v0.7 candidate has 14,272 catalog entries across seven datasets.** The three game databases account for 14,034 entries. The four bilingual guides below add 238. Check the [live dataset registry](https://rag.still-fantasy.com/v1/datasets) for what the server actually runs. The [mod release guide](docs/guides/MOD-VERSIONS.md) tracks upstream versions separately.
 
 ### Four searchable mod guides in the local candidate
 
@@ -36,7 +36,7 @@ Choose a dataset under **Gameplay guides**, search for a name, alias or descript
 | Clever’s Moveset Modpack | 62 | Silverfang |
 | Elden Ring × Onimusha | 54 | Raizan, Wolf Necklace |
 
-The 238 [independently written entries](docs/guides/MOD-GUIDES.md) are searchable separately from the three game datasets. Coverage depends on the cited editions. Full mod data, equipment stats, icons and base-game comparisons still need separate verification.
+The four [independent guides](docs/guides/MOD-GUIDES.md) include 960 aliases, 476 source citations and 107 links between entries. Of those links, 104 lead to further reading and three document a default or fixed skill. Full equipment stats, Ash of War compatibility, icons and comparisons with the base game still need verification.
 
 ## What can I look up?
 
@@ -50,7 +50,8 @@ The 238 [independently written entries](docs/guides/MOD-GUIDES.md) are searchabl
 
 - **Find by appearance.** Describe color, shape or material. If you remember a family name such as “Gargoyle”, include it. Narrow results by category when several entries share an icon.
 - **Search by image.** Where enabled, crop a menu icon or open **Similar icons** from an entry. Full gameplay screenshots and character models have not been validated.
-- **Combine constraints.** Try `cold affinity +12 weapons with bleed >= 40`. Inspect the matching configuration to see which row meets every bound. [Search examples](docs/guides/SEARCH-CONDITIONS.md) cover exclusions, ambiguity and acquisition routes.
+- **Look up names and skills.** Full names and aliases take priority in the selected dataset. Compare “Which weapons have Lion’s Claw by default?” with “Which weapons can equip Lion’s Claw?” Each question checks a different kind of record. A missing record leaves compatibility unknown.
+- **Combine constraints.** Try `cold affinity +12 weapons with bleed >= 40`. Inspect the matching configuration to see which row meets every bound. Use “non-DLC” to narrow the search to the base game. Only the Elden Ring dataset has reliable base game and DLC labels. [Search examples](docs/guides/SEARCH-CONDITIONS.md) cover exclusions, ambiguity and acquisition routes.
 - **Cite an entry.** The English and Chinese directories link to readable HTML pages. Include the dataset, indexed release and entry URL. For stats, specify the configuration too. See the [public page guide](docs/guides/PUBLIC-PAGES.md).
 
 Visual and semantic matches are suggestions. With appearance descriptions alone, the target appeared in the first five results for 22 of 38 positive queries in an independent test. One of 12 negative queries returned a result. A name or alias can help when the artwork is ambiguous.
