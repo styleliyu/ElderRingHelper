@@ -903,35 +903,20 @@ class ReadOnlyRepository:
         chunk_rows: dict[str, dict[str, Any]] = projection.chunk_evidence(ids,public_only=self.public_only) if projected else {}
         structured_rows: dict[str, dict[str, Any]] = {}
         for batch in (() if projected else self._batches(ids)):
-            requested = json.dumps(batch)
-            visibility = " AND c.publicly_releasable = 1" if self.public_only else ""
-            # OR makes SQLite choose the build-only index and scan every
-            # chunk. Each branch below uses its unique ID index instead.
-            rows = self._connection.execute(
-                f"SELECT c.* FROM json_each(?) AS requested CROSS JOIN chunks AS c "
-                f"WHERE c.evidence_id = requested.value AND c.build_id = ?{visibility} "
-                f"UNION ALL SELECT c.* FROM json_each(?) AS requested CROSS JOIN chunks AS c "
-                f"WHERE c.chunk_id = requested.value AND c.build_id = ?{visibility}",
-                (requested, self.build_id, requested, self.build_id),
-            ).fetchall()
-            for row in rows:
+            for row in self._evidence_rows("chunks", ("evidence_id", "chunk_id"), batch):
                 value = {"evidence_type": "chunk", **self._decode_row("chunks", row)}
                 chunk_rows[str(value.get("evidence_id") or "")] = value
                 chunk_rows[str(value.get("chunk_id") or "")] = value
 
+        unresolved = tuple(eid for eid in ids if eid not in chunk_rows)
         for table, key, evidence_type in (
             ("facts", "fact_id", "fact"),
             ("stats", "stat_id", "stat"),
             ("acquisitions", "acquisition_id", "acquisition"),
             ("relations", "relationship_id", "relation"),
         ):
-            for batch in self._batches(tuple(eid for eid in ids if eid not in chunk_rows)):
-                rows = self._connection.execute(
-                    f"SELECT record.* FROM json_each(?) AS requested CROSS JOIN {table} AS record "
-                    f"WHERE record.{key} = requested.value AND record.build_id = ?",
-                    (json.dumps(batch), self.build_id),
-                ).fetchall()
-                for row in rows:
+            for batch in self._batches(unresolved):
+                for row in self._evidence_rows(table, (key,), batch):
                     value = {"evidence_type": evidence_type, **self._decode_row(table, row)}
                     structured_rows[str(value.get(key) or "")] = value
 
@@ -940,6 +925,35 @@ class ReadOnlyRepository:
             if value is not None:
                 by_input[evidence_id] = value
         return by_input
+
+    def _evidence_rows(
+        self, table: str, keys: tuple[str, ...], batch: tuple[str, ...]
+    ) -> Iterator[sqlite3.Row]:
+        visibility = " AND record.publicly_releasable = 1" if table == "chunks" and self.public_only else ""
+        if getattr(self, "_overlay_mode", False) and table in ("chunks", "stats", "acquisitions"):
+            # Joining json_each materializes these compound views. Large IN lists
+            # can also scan the baseline. Push an equality into every view arm,
+            # keeping the statement cache bounded with three widths and NULL padding.
+            widths = (1, 4, 16)
+            for key in keys:
+                for part in self._batches(batch, widths[-1]):
+                    width = next(size for size in widths if size >= len(part))
+                    sql = " UNION ALL ".join(
+                        f"SELECT record.* FROM {table} AS record "
+                        f"WHERE record.build_id = ?1 AND record.{key} = ?{slot}{visibility}"
+                        for slot in range(2, width + 2)
+                    )
+                    parameters = (self.build_id, *part) + (None,) * (width - len(part))
+                    yield from self._connection.execute(sql, parameters)
+            return
+
+        # A separate branch per chunk key avoids a build-only scan for OR.
+        sql = " UNION ALL ".join(
+            f"SELECT record.* FROM json_each(?) AS requested CROSS JOIN {table} AS record "
+            f"WHERE record.{key} = requested.value AND record.build_id = ?{visibility}"
+            for key in keys
+        )
+        yield from self._connection.execute(sql, (json.dumps(batch), self.build_id) * len(keys))
 
     def get_relation(self, relationship_id: str) -> dict[str, Any] | None:
         return self._one("relations", "relationship_id = ?", (relationship_id,))
