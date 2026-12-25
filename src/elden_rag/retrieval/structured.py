@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -275,6 +276,9 @@ def _index_row_values(row: Mapping[str, Any]) -> tuple[Any, ...]:
 
 
 _COMPATIBLE_STRUCTURED_V1_RULES = (
+    # Both player-v5 writers have identical fields. Only the request scope flag changed.
+    '7387a2526026b568952367b7b6d9e87e0866c3a7f330a259a31ee6f6f9f66d4e',
+    'ad1980c4404ee10df549253c76f235527335f30699f17512e57867d29d979294',
     '383fc292aa9e914bbe9473500b56674e71917998277f898b037b26afdee32f89',
     'def8c67f071101961351abeb9a26360a630b2d848e5d20ce3e101e855922b905',
     # Player-v4 has the same stored rows and postings. Route constraints operate at query time.
@@ -426,11 +430,10 @@ class StructuredRetriever:
         return Path(database).with_name('structured-overlay.json') if database is not None else None
 
     def _projection_binding(self) -> dict[str, Any]:
-        rules = ''.join(path.read_text(encoding='utf-8') for path in (Path(__file__), Path(__file__).with_name('base.py')))
         return {'version': 1, 'build_id': self.repository.build_id,
                 'database_sha256': getattr(self.repository, 'manifest', {}).get('database_sha256'),
                 'public_only': bool(getattr(self.repository, 'public_only', False)),
-                'rules': hashlib.sha256(rules.encode('utf-8')).hexdigest()}
+                'rules': _PROJECTION_RULES}
 
     def _open_prepared(self, *, mount_context: Any | None = None) -> bool:
         ov_path = self._overlay_projection_path()
@@ -445,7 +448,7 @@ class StructuredRetriever:
             payload = json.loads(raw_bytes.decode('utf-8'))
             expected = self._projection_binding()
             actual = payload.get('binding')
-            if actual != expected and not any(actual == {**expected, 'rules': r} for r in _COMPATIBLE_STRUCTURED_V1_RULES):
+            if not _matches_binding(actual, expected):
                 logging.getLogger(__name__).info('Prepared structured search version changed; rebuilding from the selected repository')
                 return False
             data = payload['data']
@@ -476,9 +479,7 @@ class StructuredRetriever:
             payload = json.loads(ov_path.read_text(encoding='utf-8'))
             expected = {**self._projection_binding(), 'version': 2, 'overlay': True}
             actual = payload.get('binding')
-            if actual != expected and not any(
-                actual == {**expected, 'rules': r} for r in _COMPATIBLE_STRUCTURED_V1_RULES
-            ):
+            if not _matches_binding(actual, expected):
                 return False
             base_info = payload.get('base_binding') or {}
             expected_base_sha = str(base_info['sha256'])
@@ -1388,6 +1389,38 @@ class StructuredRetriever:
         # short alias such as "火焰啊"; this is still a channel-local weight.
         length_factor = 1.0 + min(len(_compact(anchor)), 24) / 24.0
         return self.ranking.weight("structured_acquisition_entity", 0.0) * length_factor
+
+
+def _projection_rules() -> str:
+    """Bind materialized rows and postings independently of request-time options."""
+    builder = StructuredRetriever
+    functions = (
+        normalize_query, _norm, _compact, _stat_value, _index_tokens, _make_build_tokenizer,
+        builder.__init__, builder._build_row_index, builder._build_field_index,
+        builder._build_entity_anchor_index, builder._build_entity_anchor_index_from_anchors,
+        builder.write_projection, builder.write_overlay_projection,
+    )
+    inputs = (
+        _PROJECTION_FIELDS, sorted(_SKIP_INDEX_ROW_KEYS), sorted(_NESTED_STAT_FIELDS),
+        [(pattern.pattern, pattern.flags) for pattern in (_ASCII_TOKEN_RE, _CJK_RUN_RE)],
+        [inspect.getsource(fn) for fn in functions],
+    )
+    return hashlib.sha256(json.dumps(inputs, separators=(",", ":")).encode()).hexdigest()
+
+
+_PROJECTION_RULES = _projection_rules()
+_VERIFIED_V1_WRITER = "0bea0c9a6f23294eee53a3dfa956051e979876305ec0496615099f6b73885160"
+
+
+def _matches_binding(actual: Any, expected: Mapping[str, Any]) -> bool:
+    if not isinstance(actual, dict) or actual.keys() != expected.keys():
+        return False
+    if any(type(actual[key]) is not type(value) or actual[key] != value
+           for key, value in expected.items() if key != "rules"):
+        return False
+    return actual["rules"] == expected["rules"] or (
+        expected["rules"] == _VERIFIED_V1_WRITER and actual["rules"] in _COMPATIBLE_STRUCTURED_V1_RULES
+    )
 
 
 __all__ = ["StructuredRetriever"]

@@ -2,7 +2,9 @@ from pathlib import Path
 import json
 from unittest.mock import Mock
 
-from elden_rag.retrieval import SearchRequest
+import pytest
+
+from elden_rag.retrieval import SearchRequest, structured
 from elden_rag.retrieval.conditions import NumericPredicate
 from elden_rag.retrieval.structured import StructuredRetriever, _field_matches
 from elden_rag.storage import ReadOnlyRepository
@@ -76,12 +78,17 @@ def test_structured_projection_rejects_changed_source_or_rules(tmp_path):
             path.write_text(json.dumps(payload), encoding='utf-8')
 
 
-def test_previous_projection_remains_bound_to_its_source(tmp_path):
+@pytest.mark.parametrize("rules", [
+    "49394e83963b98d01a065151bb2b47fff1090f283464503241fc0f30fe1ca034",
+    "7387a2526026b568952367b7b6d9e87e0866c3a7f330a259a31ee6f6f9f66d4e",
+    "ad1980c4404ee10df549253c76f235527335f30699f17512e57867d29d979294",
+])
+def test_previous_projection_remains_bound_to_its_source(tmp_path, rules):
     with ReadOnlyRepository.open_manifest(ROOT / 'tests/fixtures/synthetic_release/release-manifest.json') as repository:
         repository.database_path = tmp_path / 'knowledge.sqlite3'
         path = StructuredRetriever(repository).write_projection()
         payload = json.loads(path.read_text(encoding="utf-8"))
-        payload["binding"]["rules"] = "49394e83963b98d01a065151bb2b47fff1090f283464503241fc0f30fe1ca034"
+        payload["binding"]["rules"] = rules
         path.write_text(json.dumps(payload), encoding="utf-8")
         assert StructuredRetriever(repository).prepared
         payload["binding"]["build_id"] = "another-build"
@@ -126,3 +133,30 @@ def test_lean_index_keeps_matches_from_own_fact_evidence(monkeypatch):
         }]))
         results = StructuredRetriever(repository, use_prepared=False).retrieve(SearchRequest('灼热之息'))
         assert any(c.entity_id == 'demo:weapon:ember-blade' and 'theme.evidence' in c.matched_fields for c in results)
+
+
+def test_structured_projection_identity_depends_on_generation_and_normalization_only(monkeypatch):
+    fingerprint = structured._projection_rules()
+    assert fingerprint == structured._PROJECTION_RULES
+    monkeypatch.setattr(StructuredRetriever, "retrieve", lambda *_: ())
+    monkeypatch.setattr(structured, "SearchRequest", object)
+    assert structured._projection_rules() == fingerprint
+    with monkeypatch.context() as change:
+        change.setattr(structured, "normalize_query", lambda query: query)
+        assert structured._projection_rules() != fingerprint
+    monkeypatch.setattr(StructuredRetriever, "_build_entity_anchor_index", lambda *_: {})
+    changed = structured._projection_rules()
+    assert changed != fingerprint
+    assert not structured._matches_binding(
+        {"rules": structured._COMPATIBLE_STRUCTURED_V1_RULES[0]}, {"rules": changed},
+    )
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("database_sha256", "other"), ("public_only", 0), ("version", True), ("extra", 42),
+])
+def test_verified_writer_does_not_weaken_other_projection_bindings(key, value):
+    expected = {"database_sha256": "source", "public_only": False, "version": 1, "rules": structured._PROJECTION_RULES}
+    actual = {**expected, "rules": structured._COMPATIBLE_STRUCTURED_V1_RULES[0]}
+    assert structured._matches_binding(actual, expected)
+    assert not structured._matches_binding({**actual, key: value}, expected)
