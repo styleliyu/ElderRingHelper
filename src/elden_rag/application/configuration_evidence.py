@@ -9,6 +9,7 @@ from typing import Any
 from elden_rag.domain.answer import EvidenceSourceRef
 from elden_rag.domain.equipment_evidence import configuration_fact
 from elden_rag.domain.search import EvidenceView, ResultView, SearchResponse
+from elden_rag.domain.weapon_scaling import scaling_pointer
 from elden_rag.storage.equipment_inheritance import InheritedConfiguration
 
 
@@ -37,6 +38,12 @@ def _pointer(source: Mapping[str, Any], dataset: str | None = None) -> EvidenceS
     )
 
 
+def _matches_dataset(response: SearchResponse, dataset: str | None) -> bool:
+    scopes = (response.request, response.query_plan, response.query_plan.get("diagnostics"))
+    return bool(dataset) and all(scope.get("dataset_id") in (None, dataset)
+                                 for scope in scopes if isinstance(scope, Mapping))
+
+
 def _matches_mount(
     origin: InheritedConfiguration, row: Mapping[str, Any], owner: str,
     repository: Any, detail: Any, response: SearchResponse,
@@ -56,7 +63,7 @@ def _matches_mount(
         and options.get("detail_game_version") == origin.version and origin.owner == owner
         and (origin.context, origin.affinity, origin.level)
         == (row.get("context"), row.get("affinity"), row.get("upgrade_level"))
-        and all(scope.get("dataset_id") in (None, origin.dataset) for scope in (response.request, response.query_plan))
+        and _matches_dataset(response, origin.dataset)
     )
 
 
@@ -83,6 +90,12 @@ def _configuration_view(
     options = detail.manifest.get("options")
     if isinstance(options, Mapping) and options.get("detail_game_version") != version:
         return None
+    menu = scaling_pointer(row)
+    if menu is not None:
+        if not _matches_dataset(response, menu.dataset) or (origin and menu.dataset != origin.dataset):
+            return None
+        if origin is None:
+            dataset = menu.dataset
     pointers = []
     for source in raw:
         pointer = _pointer(source, dataset)
@@ -90,6 +103,8 @@ def _configuration_view(
             return None
         if pointer not in pointers:
             pointers.append(pointer)
+    if menu is not None:
+        pointers.append(menu)
     fact = configuration_fact(
         row, build_id=response.build_id, entity_id=owner, game_version=version, sources=pointers,
         inherited_from=origin.origin() if origin is not None else None,

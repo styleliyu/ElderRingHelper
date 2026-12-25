@@ -8,6 +8,7 @@ from typing import Any
 import zlib
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
+from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_rows
 
 
 COLUMNS = {field: "n" + str(i) for i, field in enumerate(FIELD_LABELS)}
@@ -45,6 +46,8 @@ def read_equipment(
     manual: Sequence[NumericPredicate], entity_ids: frozenset[str], contexts: frozenset[str],
     include_configurations: bool, selected: Mapping[str, str | int] | None, overlay: bool,
 ) -> tuple[dict[str, tuple[dict[str, Any], ...]], frozenset[str]]:
+    if requires_source_rows(selected):
+        raise ScalingUnavailable("projection_lacks_scaling_sources")
     base, base_args = _numeric_clause(manual)
     alternatives = [_numeric_clause(branch) for branch in branches]
     condition = base + (" AND (" + " OR ".join(c[0] for c in alternatives) + ")" if alternatives else "")
@@ -53,6 +56,8 @@ def read_equipment(
     scope = (condition + " AND entity_id IN (SELECT value FROM json_each(?))"
              " AND context IN (SELECT value FROM json_each(?))")
     equipment_ids = frozenset(row[0] for row in conn.execute("SELECT entity_id FROM equipment_entities"))
+    if not entity_ids or not contexts:
+        return {}, equipment_ids
     if not include_configurations and not selected:
         sql = "SELECT DISTINCT entity_id FROM equipment WHERE " + scope + " ORDER BY entity_id"
         return {row[0]: () for row in conn.execute(sql, args)}, equipment_ids

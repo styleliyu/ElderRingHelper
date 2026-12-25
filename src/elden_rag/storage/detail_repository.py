@@ -9,11 +9,13 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
+from elden_rag.domain.weapon_scaling import requires_source_rows
 from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT, display_configuration
 from elden_rag.storage.equipment_sources import read_configuration_sources
 from elden_rag.storage.guide_links import GuideLink, GuideLinkIndex, guide_dataset_id
 from elden_rag.storage.repository import ReadOnlyRepository, RepositoryVersionError
 from elden_rag.storage.skill_owners import SkillOwnerHit, SkillOwnerIndex, SkillOwnerMode
+from elden_rag.storage.weapon_scaling import check_scaling_sources, matching_source_configurations
 
 
 class DetailReadOnlyRepository(ReadOnlyRepository):
@@ -482,7 +484,8 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         self, rows_by_entity: Mapping[str, Sequence[Mapping[str, Any]]],
     ) -> dict[str, tuple[tuple[dict[str, Any], ...], ...]]:
         """Return row-level provenance in page order, leaving unverified positions empty."""
-        return read_configuration_sources(self, rows_by_entity)
+        sources = read_configuration_sources(self, rows_by_entity)
+        return check_scaling_sources(self, rows_by_entity, sources)
 
     def matching_equipment_configurations(
         self, *, branches: Sequence[Sequence[NumericPredicate]], manual: Sequence[NumericPredicate],
@@ -490,6 +493,11 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         selected: Mapping[str, str | int] | None = None,
     ) -> tuple[dict[str, tuple[dict[str, Any], ...]], frozenset[str]]:
         """Filter the stored complete configurations without retaining a second numeric index."""
+        if selected and requires_source_rows(selected):
+            return matching_source_configurations(
+                self, branches=branches, manual=manual, entity_ids=entity_ids, contexts=contexts,
+                include_configurations=include_configurations, selected=selected,
+            )
         if self.public_only:
             return {}, frozenset()
         projection = getattr(self, '_serving_reads', None)

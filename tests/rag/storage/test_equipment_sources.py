@@ -12,6 +12,7 @@ import pytest
 
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 from elden_rag.storage.equipment_filtering import display_configuration
+from elden_rag.storage.equipment_sources import read_configuration_sources
 from elden_rag.storage.serving_reads import ServingReads, prepare
 
 
@@ -119,6 +120,23 @@ def test_matching_all_groups_without_coercion(repo, field, changed):
     partial = _hit()
     del partial["values"]["status_buildup"]
     assert repo.configuration_sources({"one": [hit, partial, _hit()]}) == {"one": ((), (), (_ref("own"),))}
+
+
+def test_grades_must_use_an_exact_subset_of_the_original_numeric_coefficients(repo):
+    raw = _row(scaling_coefficients={"strength": 1.4, "faith": 1, "arcane": 0, "other": 8})
+    _insert(repo, computed=json.dumps({"equipment": {"schema_version": "p10-equipment-v1", "rows": [raw]}}))
+    rows = [dict(_hit(), scaling_coefficients=values) for values in [
+        {"strength": 1.4}, {"arcane": 0, "faith": 1},
+        {"strength": 1.41}, {"faith": True}, {"arcane": False}, {"faith": 1, "dexterity": 1}, {"other": 8}, {}, None,
+    ]]
+    assert repo.configuration_sources({"one": rows})["one"] == ((_ref("own"),),) * 2 + ((),) * 7
+
+
+def test_recheck_of_coefficient_and_maximum_requires_current_equipment_schema(repo):
+    _insert(repo, _row(scaling_coefficients={"faith": 1.4}), _row(upgrade_level=1))
+    assert repo.configuration_sources({"one": [_hit()]}) == {"one": ((_ref("own"),),)}
+    for row in (dict(_hit(), scaling_coefficients={"faith": 1.4}), dict(_hit(upgrade_level=1), is_max_upgrade=True)):
+        assert read_configuration_sources(repo, {"one": [row]}) == {"one": ((),)}
 
 
 @pytest.mark.parametrize("change", [

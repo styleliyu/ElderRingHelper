@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
+import json
+import math
 import sqlite3
 from typing import Any
 
-from elden_rag.domain.detail_mechanics import ParamSourceRef
+from elden_rag.domain.detail_mechanics import EQUIPMENT_PROJECTION_VERSION, ParamSourceRef
 from elden_rag.domain.equipment_evidence import has_measurements, valid_axes
+from elden_rag.domain.weapon_scaling import ATTRIBUTES
 from elden_rag.storage.equipment_filtering import display_configuration
 from elden_rag.storage.equipment_inheritance import inherited_rows, mounted_baseline
 from elden_rag.storage.repository import ReadOnlyRepository
@@ -131,6 +133,24 @@ def iter_equipment_source_rows(
             yield key, row, tuple({**ref, "_inheritance": origin} for ref in refs)
 
 
+def _matches_coefficients(display: Mapping[str, Any], original: Mapping[str, Any]) -> bool:
+    """The requested attributes may be a subset of the full equipment record."""
+    if "scaling_coefficients" not in display:
+        return True
+    selected = display["scaling_coefficients"]
+    raw = original.get("scaling_coefficients")
+    if not isinstance(selected, Mapping) or not selected or not isinstance(raw, Mapping):
+        return False
+    for name, value in selected.items():
+        actual = raw.get(name)
+        if (
+            name not in ATTRIBUTES or type(value) not in (int, float) or type(actual) not in (int, float)
+            or value < 0 or value != actual or (isinstance(value, float) and not math.isfinite(value))
+        ):
+            return False
+    return True
+
+
 def read_configuration_sources(
     repository: ReadOnlyRepository,
     rows_by_entity: Mapping[str, Sequence[Mapping[str, Any]]],
@@ -143,16 +163,20 @@ def read_configuration_sources(
     result: dict[str, list[_Refs]] = {eid: [()] * len(rows) for eid, rows in rows_by_entity.items()}
     requested: dict[_Key, list[int]] = {}
     build_id = repository.build_id
+    required_schema = None
     for eid, rows in rows_by_entity.items():
         for index, row in enumerate(rows):
             key = _key(eid, row.get("context"), row, version, build_id)
             values = row.get("values")
             if key and isinstance(values, Mapping) and has_measurements(values):
                 requested.setdefault(key, []).append(index)
+                if "scaling_grades" in row or "scaling_coefficients" in row or "is_max_upgrade" in row:
+                    required_schema = EQUIPMENT_PROJECTION_VERSION
 
     seen: set[_Key] = set()
     for key, row, refs in iter_equipment_source_rows(
         repository, tuple(key[0] for key in requested), tuple(key[1] for key in requested), requested=requested,
+        required_schema=required_schema,
     ):
         # A second row on the same axes invalidates the first, even if its
         # visible numbers happen to differ or it lacks usable source refs.
@@ -161,7 +185,8 @@ def read_configuration_sources(
         if not has_measurements(values):
             refs = ()
         for index in requested[key]:
-            unique = key not in seen and rows_by_entity[eid][index]["values"] == values
+            display = rows_by_entity[eid][index]
+            unique = key not in seen and display["values"] == values and _matches_coefficients(display, row)
             result[eid][index] = refs if unique else ()
         seen.add(key)
     return {eid: tuple(group) for eid, group in result.items()}

@@ -11,8 +11,9 @@ from elden_rag.answering.condition_gate import unmet_condition
 from elden_rag.answering.evidence_selector import coerce_evidence
 from elden_rag.application import SearchService
 from elden_rag.application.configuration_evidence import attach_configuration_evidence
-from elden_rag.domain.equipment_evidence import matches_detail_configuration
+from elden_rag.domain.equipment_evidence import configuration_fact, matches_detail_configuration
 from elden_rag.domain.search import ResultGroup, ResultView, SearchResponse
+from elden_rag.domain.weapon_scaling import scaling_layout
 from elden_rag.retrieval import SearchRequest
 from elden_rag.storage import ReadOnlyRepository
 from elden_rag.storage.equipment_inheritance import InheritedConfiguration
@@ -172,6 +173,99 @@ def test_inheritance_requires_trusted_storage_bindings_for_every_source_and_acti
         del sources[0]["_inheritance"]
     attach_configuration_evidence(response, repo, detail)
     assert not hit.evidence and not hit.source_refs
+
+
+def _graded(*, inherited: bool):
+    version = "tht-1.17.1-2026.09.28/regulation-11711000" if inherited else "1.17.1"
+    layout = scaling_layout(version)
+    response, hit, repo, detail, sources = _inherited()
+    for source, table in zip(sources, ("EquipParamWeapon", "ReinforceParamWeapon"), strict=True):
+        source.update(table=table, game_version="1.17.1")
+        if inherited:
+            source["_inheritance"] = replace(
+                source["_inheritance"], dataset=layout.dataset, version=version,
+                base_dataset="eldenring", base_version="1.17.1",
+            )
+        else:
+            del source["_inheritance"]
+    for mount in (detail, repo):
+        if inherited:
+            mount.manifest["overlay_base"]["release"] = {"game": "eldenring", "dataset": "eldenring", "release": "1.17.1"}
+        else:
+            del mount.manifest["overlay_base"]
+    response.request["dataset_id"] = layout.dataset
+    detail.manifest["options"]["detail_game_version"] = version
+    hit.matching_configurations = [dict(
+        _ROW, scaling_grades={"faith": layout.grades[0]}, scaling_coefficients={"faith": 2.5},
+        scaling_revision="sha256:" + "d" * 64, scaling_source_id=layout.source_id,
+        scaling_thresholds={"faith": {"record_id": "100", "minimum": 250, "exclusive_upper": None}},
+    )]
+    return response, hit, repo, detail, sources
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_menu_grade_belongs_to_current_dataset_even_when_weapon_and_upgrade_rows_are_inherited(inherited):
+    response, hit, repo, detail, _ = _graded(inherited=inherited)
+    attach_configuration_evidence(response, repo, detail)
+    bundle = build_evidence_bundle(SearchResponse.model_validate_json(response.model_dump_json()))
+    item, = bundle.evidence
+    weapon, rate, menu = item.source_refs
+    assert weapon.dataset == rate.dataset == "eldenring"
+    assert menu.dataset == response.request["dataset_id"]
+    assert menu.table == "MenuValueTableParam" and menu.record_ids == ("100",)
+    assert item.structured_fact["scaling_grades"] == {"faith": "U" if inherited else "S"}
+    assert item.structured_fact["scaling_coefficients"] == {"faith": 2.5}
+    assert ("inherited_from" in item.structured_fact) is inherited
+    row, = hit.matching_configurations
+    assert matches_detail_configuration(item, [row])
+    for field, value in (
+        ("scaling_revision", "sha256:" + "d" * 63 + "0"), ("scaling_coefficients", {"faith": 2.6}),
+        ("scaling_thresholds", {"faith": {"record_id": "100", "minimum": 240, "exclusive_upper": None}}),
+    ):
+        assert not matches_detail_configuration(item, [{**row, field: value}])
+    wrong = menu.model_copy(update={"dataset": "wrong"})
+    for pointers in ((weapon, rate, wrong), (weapon, rate, menu, wrong), (weapon, menu), (weapon, rate)):
+        assert configuration_fact(
+            row, build_id=item.build_id, entity_id=item.entity_id, game_version=item.game_version,
+            sources=pointers, inherited_from=item.structured_fact.get("inherited_from"),
+        ) is None
+
+
+@pytest.mark.parametrize("change", [
+    "release", "scope", "mechanic", "threshold", "coefficient", "missing_table", "max_zero", "missing_rate",
+])
+def test_unverifiable_or_mixed_scaling_does_not_degrade_to_an_ungraded_stat(change):
+    response, hit, repo, detail, sources = _graded(inherited=True)
+    row, = hit.matching_configurations
+    if change == "release":
+        detail.manifest["options"]["detail_game_version"] = "1.17.1"
+    elif change == "scope":
+        response.query_plan["diagnostics"] = {"dataset_id": "eldenring"}
+    elif change == "mechanic":
+        row["scaling_source_id"] = scaling_layout("1.17.1").source_id
+    elif change == "threshold":
+        row["scaling_thresholds"]["faith"]["minimum"] = 251
+    elif change == "coefficient":
+        row["scaling_coefficients"]["faith"] = True
+    elif change == "missing_table":
+        del row["scaling_thresholds"]
+    elif change == "max_zero":
+        row["is_max_upgrade"] = True
+    else:
+        sources.pop()
+    attach_configuration_evidence(response, repo, detail)
+    assert not hit.evidence and not hit.source_refs
+
+
+def test_maximum_marker_is_part_of_the_configuration_id():
+    response, hit, repo, detail, _ = _graded(inherited=False)
+    row, = hit.matching_configurations
+    row.update(upgrade_level=5, is_max_upgrade=True)
+    attach_configuration_evidence(response, repo, detail)
+    item, = build_evidence_bundle(response).evidence
+    assert item.structured_fact["is_max_upgrade"] is True
+    del row["is_max_upgrade"]
+    assert not matches_detail_configuration(item, [row])
 
 
 @pytest.mark.parametrize("change", [

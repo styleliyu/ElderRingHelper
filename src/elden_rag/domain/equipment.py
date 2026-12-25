@@ -5,6 +5,8 @@ from dataclasses import asdict, dataclass
 import math
 from typing import Any, Mapping
 
+from elden_rag.domain.weapon_scaling import matches_source_selection, requires_source_rows
+
 
 FIELD_LABELS = {
     "weight": "重量", "fp_cost": "专注值消耗", "stamina_cost": "精力消耗",
@@ -50,4 +52,13 @@ class NumericPredicate:
 
 
 def matches_selection(row: Mapping[str, Any], selected: Mapping[str, str | int]) -> bool:
+    if requires_source_rows(selected):
+        if not matches_source_selection(row, selected):
+            return False
+        selected = ordinary_selection(selected)
     return all(type(row.get(key)) is type(value) and row[key] == value for key, value in selected.items())
+
+
+def ordinary_selection(selected: Mapping[str, str | int]) -> dict[str, str | int]:
+    return {key: value for key, value in selected.items()
+            if not key.startswith("scaling.") and not (key == "upgrade_level" and value == "max")}

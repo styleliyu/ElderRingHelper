@@ -10,6 +10,7 @@ from typing import Any
 
 from elden_rag.domain.answer import Evidence, EvidenceSourceRef
 from elden_rag.domain.equipment import FIELD_LABELS
+from elden_rag.domain.weapon_scaling import scaling_fact, scaling_pointer
 
 
 CONFIGURATION_PREFIX = "equipment:"
@@ -75,13 +76,26 @@ def configuration_fact(
         return None
     fact = {key: row[key] for key in _AXES}
     fact.update(values)
+    extras = scaling_fact(row, game_version, sources)
+    if extras is None:
+        return None
+    fact.update(extras)
+    # A coefficient can be inherited. Its letter grade always belongs to the
+    # active release's exact menu band, which has a separate source pointer.
+    menu = scaling_pointer(row) if "scaling_grades" in extras else None
+    if menu is not None:
+        if [ref for ref in sources if ref.table == "MenuValueTableParam"] != [menu]:
+            return None
+        if inherited_from is None and any(ref.dataset != menu.dataset for ref in sources):
+            return None
     if inherited_from is not None:
         if (
             not isinstance(inherited_from, Mapping)
             or inherited_from.keys() != {"dataset", "game_version", "build_id", "entity_id"}
             or any(not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", v) or ".." in v
                    for v in inherited_from.values())
-            or any(ref.dataset != inherited_from["dataset"] for ref in sources)
+            or (menu is not None and menu.dataset == inherited_from["dataset"])
+            or any(ref.dataset != inherited_from["dataset"] for ref in sources if ref != menu)
         ):
             return None
         fact["inherited_from"] = dict(inherited_from)
