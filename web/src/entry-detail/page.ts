@@ -1,5 +1,5 @@
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { EntryDetailResponse, EntryIdentity, WeaponDetailData } from "../api/types";
+import type { DatasetChoice, EntryDetailResponse, EntryIdentity, WeaponDetailData } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { mountCraftingView } from "./crafting-view";
 import { publicDiffCoverage } from "./diff-view";
@@ -7,6 +7,7 @@ import { mountEntryFeedback } from "./feedback";
 import { mountRelationView } from "./relation-view";
 import {
   extractCompactEquipmentSummary,
+  guideOverview,
   hasItemDescription,
   hasDetailContent,
   renderDetailSection,
@@ -35,6 +36,7 @@ import {
 
 interface EntryDetailPageOptions {
   api: ApiClient;
+  guide?: DatasetChoice;
   similarAvailable?: Promise<boolean>;
   comparisonAvailable?: Promise<boolean>;
   entityId: string;
@@ -109,7 +111,7 @@ function renderResponse(
   container: HTMLElement,
   response: EntryDetailResponse,
   datasetId = "eldenring",
-  actions: Pick<EntryDetailPageOptions, "saveEntry" | "compareEntry"> = {},
+  actions: Pick<EntryDetailPageOptions, "saveEntry" | "compareEntry" | "guide"> = {},
 ): DetailWidgetRoots {
   container.setAttribute("aria-busy", "false");
   const entry = response.entry;
@@ -119,7 +121,7 @@ function renderResponse(
   const back = element("a", "text-link entry-back", t("← 返回检索", "← Back to Search"));
   back.href = "#/search";
   navBar.append(back);
-  const diffSection = datasetId === "eldenring"
+  const diffSection = datasetId === "eldenring" || actions.guide
     ? undefined
     : response.sections.find((s) => s.kind === "dataset_diff");
   const diffData = diffSection?.data as Record<string, unknown> | undefined;
@@ -148,7 +150,7 @@ function renderResponse(
     ? (ENTITY_TYPE_LABELS_EN[entry.detail_kind] ?? ENTITY_TYPE_LABELS_EN[entry.entity_type] ?? "Entry")
     : (TYPE_LABELS[entry.detail_kind] ?? TYPE_LABELS[entry.entity_type] ?? "词条");
   const datasetBadgeLabel = datasetId !== "eldenring"
-    ? datasetDisplayLabel(datasetId)
+    ? datasetDisplayLabel(datasetId, actions.guide?.label, actions.guide?.label_en)
     : entry.is_dlc
       ? t("黄金树幽影", "Shadow of the Erdtree")
       : entry.is_dlc === false
@@ -231,7 +233,8 @@ const ITEM_ACQUISITION_KINDS = new Set([
   "material", "consumable", "item", "ash_of_war", "spirit_ash",
 ]);
 
-  const orderedSections = [...response.sections].sort((a, b) => (priority[a.kind] ?? 5) - (priority[b.kind] ?? 5));
+  if (actions.guide) sections.append(guideOverview(entry, response.sections));
+  const orderedSections = actions.guide ? [] : [...response.sections].sort((a, b) => (priority[a.kind] ?? 5) - (priority[b.kind] ?? 5));
   const deferredEvidence: HTMLElement[] = [];
   for (const section of orderedSections) {
     if (datasetId === "eldenring" && section.kind === "dataset_diff") continue;

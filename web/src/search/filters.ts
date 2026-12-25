@@ -185,7 +185,7 @@ function isModDiffApplicableFromResponse(data: CatalogResponse): boolean {
   );
 }
 
-export function createSearchForm(state: SearchState, datasetId = "eldenring"): HTMLFormElement {
+export function createSearchForm(state: SearchState, datasetId = "eldenring", guide = false): HTMLFormElement {
   const form = node("form", "search-form"); form.noValidate = true; form.dataset.category = categoryFor(state);
   if (isCrossCategoryTypes(state.entityTypes)) {
     form.dataset.customTypes = [...new Set(state.entityTypes)].sort().join(",");
@@ -196,7 +196,9 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
   const queryLabel = node("label", "search-query");
   queryLabel.append(node("span", "field__label", t("检索词", "Search")));
   const query = node("input"); query.type = "search"; query.name = "query"; query.value = state.query;
-  query.placeholder = placeholderForCategory(form.dataset.category); query.autocomplete = "off";
+  const placeholder = () => guide ? t("搜索指南", "Search guide")
+    : placeholderForCategory(form.dataset.category!);
+  query.placeholder = placeholder(); query.autocomplete = "off";
   queryLabel.append(query);
   const submit = node("button", "button button--primary", t("搜索", "Search")); submit.type = "submit";
   const all = node("label", "check-field search-all-terms");
@@ -217,7 +219,7 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
       ? t("可描述颜色、轮廓或材质，也可以加上系列名。仅搜索有图标的词条。", "Describe the colour, shape or material, or add a family name. Only entries with icons are included.")
       : defaultHint;
     query.placeholder = visual ? t("例如，金色弯曲的长剑、石像鬼大剑", "Try a curved golden sword, or Gargoyle’s Greatsword")
-      : placeholderForCategory(form.dataset.category!);
+      : placeholder();
   }
   form.addEventListener("enablevisual", () => { primary.prepend(mode); refreshMode(); refreshSelected(); });
 
@@ -227,7 +229,7 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
   const scopeLabel = node("label", "field"); scopeLabel.append(node("span", "field__label", t("内容范围", "Scope")), select("content_scope", { all: t("本体 + DLC", "Base + DLC"), base: t("仅本体", "Base Game Only"), dlc: t("仅 DLC", "DLC Only") }, state.contentScope, t("内容范围", "Scope")));
   let modDiffSelect: HTMLSelectElement | null = null;
   let modDiffField: HTMLLabelElement | null = null;
-  if (datasetId !== "eldenring") {
+  if (datasetId !== "eldenring" && !guide) {
     modDiffField = node("label", "field mod-diff-filter");
     modDiffSelect = select(
       "mod_diff",
@@ -268,7 +270,12 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring"): H
   const copy = node("button", "button button--quiet", t("复制当前链接", "Copy link")); copy.type = "button"; copy.dataset.action = "copy-url";
   const copyStatus = node("span", "copy-status"); copyStatus.setAttribute("role", "status");
   actions.append(reset, copy, copyStatus);
-  aside.append(heading, scopeLabel, ...(modDiffField ? [modDiffField] : []), categories, subtypes, facets, numeric, selected, notice, validation, actions);
+  aside.append(heading);
+  if (!guide) aside.append(scopeLabel);
+  if (modDiffField) aside.append(modDiffField);
+  aside.append(categories, subtypes, facets);
+  if (!guide) aside.append(numeric);
+  aside.append(selected, notice, validation, actions);
   form.append(primary, aside);
   let data: CatalogResponse = { total: 0, offset: 0, limit: 30, items: [], facets: {} };
   let fields: Record<string, string> = {};

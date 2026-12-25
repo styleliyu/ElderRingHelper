@@ -363,7 +363,7 @@ export function renderCatalogResults(
   datasetId?: string,
   emptyOptions?: CatalogEmptyOptions,
 ): void {
-  host.replaceChildren(node("h2", isEn() ? `${data.total} entries` : `共 ${data.total} 个词条`));
+  host.replaceChildren(node("h2", t(`共 ${data.total} 个词条`, data.total === 1 ? "1 entry" : `${data.total} entries`)));
   const list = node("ul");
   list.className = "catalog-results";
   for (const item of data.items) list.append(renderCatalogItem(item, undefined, actions, datasetId));

@@ -2,6 +2,7 @@ import { ApiClientError, type ApiClient } from "./api/client";
 import { mountComparison, type CompareDatasetChoice, type CompareSlot, type MountComparisonOptions } from "./compare";
 import { createStatePanel } from "./components/state-panel";
 import { datasetDisplayLabel, t } from "./i18n";
+import { isGuideDataset } from "./datasets";
 
 type Registry = Promise<{ datasets: CompareDatasetChoice[] } | null>;
 
@@ -10,7 +11,7 @@ async function comparisonChoices(request: Registry, current: string) {
   try {
     const registry = await request;
     if (Array.isArray(registry?.datasets)) {
-      return { datasets: registry.datasets.filter(choice => choice.available), notice: "" };
+      return { datasets: registry.datasets.filter(choice => choice.available && !isGuideDataset(choice)), notice: "" };
     }
     legacy = registry === null;
   } catch (error) {

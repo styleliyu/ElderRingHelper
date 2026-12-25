@@ -1,5 +1,6 @@
 import type { ApiClient } from "./api/client";
 import type {
+  DatasetChoice,
   DetailSection,
   DetailStat,
   EnemyStat,
@@ -41,12 +42,7 @@ export interface ComparisonEntry {
   type?: string;
 }
 
-export interface CompareDatasetChoice {
-  id: string;
-  label: string;
-  label_en?: string;
-  available: boolean;
-}
+export type CompareDatasetChoice = Pick<DatasetChoice, "id" | "label" | "label_en" | "scope" | "available">;
 
 export interface MountComparisonOptions {
   slots: [CompareSlot | null, CompareSlot | null];
@@ -56,12 +52,6 @@ export interface MountComparisonOptions {
 }
 
 type MetricPolarity = "higher" | "lower" | "neutral";
-
-const DEFAULT_DATASETS: CompareDatasetChoice[] = [
-  { id: "eldenring", label: "游戏原版", label_en: "Base Game", available: true },
-  { id: "convergence", label: "法魂 Mod", label_en: "Convergence Mod", available: true },
-  { id: "the-hollow-throne", label: "重回巅峰 Mod", label_en: "The Hollow Throne Mod", available: true },
-];
 
 const GROUP_TYPES: Record<CompareGroup, readonly string[]> = {
   weapon: ["weapon", "shield", "ammo"],
@@ -687,8 +677,9 @@ export function mountComparison(
 ): () => void {
   const isLegacyCall = Array.isArray(input);
   const defaultDataset = isLegacyCall ? (api.datasetId ?? "eldenring") : input.defaultDataset;
-  const datasetChoices = (!isLegacyCall && input.datasets?.length ? input.datasets : DEFAULT_DATASETS)
-    .filter((d) => d.available);
+  const datasetChoices: CompareDatasetChoice[] = !isLegacyCall && input.datasets
+    ? input.datasets.filter((d) => d.available)
+    : [{ id: defaultDataset, label: datasetDisplayLabel(defaultDataset), available: true }];
 
   let slots: [CompareSlot | null, CompareSlot | null] = isLegacyCall
     ? [
@@ -773,7 +764,7 @@ export function mountComparison(
 
     const sideDatasets: [string, string] = [
       slots[0]?.dataset ?? defaultDataset,
-      slots[1]?.dataset ?? (slots[0]?.dataset === "eldenring" ? "convergence" : "eldenring"),
+      slots[1]?.dataset ?? datasetChoices.find(choice => choice.id !== slots[0]?.dataset)?.id ?? defaultDataset,
     ];
 
     for (const side of [0, 1] as const) {

@@ -68,6 +68,7 @@ export interface DatasetChoice {
   label_en?: string;
   version?: string | null;
   release?: { game: string; dataset: string; release: string };
+  scope?: "snapshot" | "overlay" | "excerpt";
   api_prefix?: string;
   available: boolean;
   capabilities?: DatasetCapabilities;

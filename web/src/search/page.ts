@@ -19,6 +19,7 @@ import {
 interface SearchPageOptions {
   api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog" | "datasetId" | "visualSearch" | "iconSearch">>;
   visualAvailable?: Promise<boolean>;
+  guide?: boolean;
   iconAvailable?: Promise<boolean>;
   query: URLSearchParams;
   navigate: (hash: string) => void;
@@ -283,7 +284,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   let firstCursor: string | null = null;
 
   const workspace = element("div", "search-workspace");
-  const form = createSearchForm(state, dataset);
+  const form = createSearchForm(state, dataset, options.guide);
   const lifetime = new AbortController();
   void options.iconAvailable?.then(available => {
     if (!available || disposed || !options.api.iconSearch) return;

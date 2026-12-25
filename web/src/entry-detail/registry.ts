@@ -38,6 +38,7 @@ import {
 } from "../i18n";
 import { weaponTypeLabel } from "../search/catalog";
 import { evidenceOwner, orderedEvidence, sourceGroup, sourceGroupLabel } from "./evidence-order";
+import { appendGuideSources, publicSourceUrl } from "./source-links";
 import { isActionableAcquisitionRecord, renderPublicAcquisitionSection } from "./acquisition-view";
 import { hasPublicDiffContent, renderPublicDatasetDiffSection } from "./diff-view";
 import { questStageAnchor, questTextFragment } from "./quest-text";
@@ -200,11 +201,12 @@ function stripLeadingTitle(body: string, titleCandidates: (string | null | undef
 function englishDescriptionFromSections(
   allSections: DetailSection[] | undefined,
   entry: EntryIdentity,
+  requireOwner = false,
 ): string | null {
   const candidates = evidenceItemsFromSections(allSections).filter((item) => {
     if (item.language !== "en" || !text(item.text)) return false;
     const owner = evidenceOwner(item);
-    return !owner || owner === entry.entity_id;
+    return owner === entry.entity_id || (!requireOwner && !owner);
   });
   if (!candidates.length) return null;
   const score = (item: EvidenceItem): number => {
@@ -357,6 +359,25 @@ export function hasItemDescription(
   return ITEM_DESCRIPTION_KINDS.has(entry.detail_kind)
     && section.availability === "available"
     && Boolean(description?.trim());
+}
+
+export function guideOverview(entry: EntryIdentity, sections: DetailSection[]): HTMLElement {
+  const card = element("section", "detail-section guide-excerpt");
+  card.dataset.sectionKind = "overview";
+  card.append(element("h2", undefined, t("玩法摘录", "Gameplay excerpt")));
+  const english = isEn() ? englishDescriptionFromSections(sections, entry, true) : null;
+  const text = english ?? entry.description?.trim();
+  if (text) {
+    const body = element("p", "detail-description", text);
+    body.lang = english ? "en" : "zh-CN";
+    card.append(body);
+  } else {
+    card.append(element("p", "muted", t("暂无摘录正文。", "Excerpt unavailable.")));
+  }
+  const overview = sections.find(section => section.kind === "overview"
+    && (section.availability === "available" || section.availability === "partial"));
+  appendGuideSources(card, overview?.source_refs ?? []);
+  return card;
 }
 
 function overview(
@@ -955,10 +976,8 @@ function questLink(link: QuestEntityLink): HTMLElement {
 function sourceLinks(parent: HTMLElement, sources: (string | null | undefined)[]): void {
   const urls = new Set<string>();
   for (const source of sources) {
-    try {
-      const url = new URL(source ?? "");
-      if (url.protocol === "https:" && !url.username && !url.password) urls.add(url.href);
-    } catch { /* Only readable web sources belong in the page. */ }
+    const url = publicSourceUrl(source);
+    if (url) urls.add(url.href);
   }
   if (!urls.size) return;
   const disclosure = element("details", "questline-evidence");
