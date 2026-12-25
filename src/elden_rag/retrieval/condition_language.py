@@ -9,12 +9,34 @@ from typing import Any
 from elden_rag.retrieval.combat_effects import COMBAT_EFFECTS, COMBAT_PATTERNS, normalize_combat_effects
 
 
+_RECOVER = r"\b(?:restores?|replenish(?:es)?|recovers?) "
+_AMOUNT = r"(?:(?:all|some|a (?:small|large) amount of|\d+(?:\.\d+)?%?(?: of)?) )?"
+_RECOVERY_NOUNS = {"hp": r"(?:hp|health|hit points?)", "fp": r"(?:fp|focus points?)"}
+_RESOURCE_END = r"\b(?!\s+(?:recovery|regen(?:eration)?|costs?|consumption|capacity|max(?:imum)?|limits?|speed)\b)"
+_NOT_RATE = r"(?!值|的?(?:恢复速度|恢复量|上限|消耗|速度))"
+_RECOVERY_QUERY = {"hp": r"回血|恢复(?:生命值?|血量|hp)", "fp": r"回蓝|恢复(?:专注值?|fp)"}
+_RECOVERY_SOURCE = {"hp": r"(?:血量|生命值?|hp)", "fp": r"(?:专注值?|fp)"}
+_RESOURCE = "(?:" + "|".join(_RECOVERY_NOUNS.values()) + ")"
+_SHARED_RECOVERY = re.compile(
+    rf"({_RECOVER}(?:your )?)({_RESOURCE}) (and|or) ({_RESOURCE}){_RESOURCE_END}", re.I,
+)
+RECOVERY_SOURCE_PATTERNS = {
+    key: rf"恢复(?:全部|所有|大量|少量|一定量的|部分)?{_RECOVERY_SOURCE[key]}{_NOT_RATE}"
+         rf"|(?i:{_RECOVER}{_AMOUNT}(?:your )?{noun}{_RESOURCE_END})"
+    for key, noun in _RECOVERY_NOUNS.items()
+}
 EFFECTS = {
-    'hp': ('恢复生命', r'回血|恢复(?:生命(?:值)?|血量|hp)'),
-    'fp': ('恢复专注', r'回蓝|恢复(?:专注值|专注|fp)'),
+    **{key: ("恢复生命" if key == "hp" else "恢复专注",
+             rf"(?:{_RECOVERY_QUERY[key]}){_NOT_RATE}|(?i:{_RECOVER}(?:your )?{noun}{_RESOURCE_END})")
+       for key, noun in _RECOVERY_NOUNS.items()},
     **{key: (label, COMBAT_PATTERNS[key]) for key, label in COMBAT_EFFECTS.items()},
 }
 EFFECT_PATTERN = re.compile('|'.join(f'(?P<{key}>{pattern})' for key, (_, pattern) in EFFECTS.items()))
+
+
+def expand_shared_recovery(text: str) -> str:
+    """Repeat only an explicit restoration verb, keeping its original connective."""
+    return _SHARED_RECOVERY.sub(r"\1\2 \3 \1\4", text)
 
 
 _FALL = r"(?:跌落|摔(?:落|下(?:去|来)?)|坠落|落下(?:去|来)?|落地|着地|掉下(?:去|来)?|跳下(?:去|来)?)"
