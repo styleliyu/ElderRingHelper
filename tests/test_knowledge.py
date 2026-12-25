@@ -1,3 +1,4 @@
+from contextlib import closing
 import hashlib
 import sqlite3
 
@@ -317,7 +318,10 @@ def test_unbound_draft_rolls_back(tmp_path):
                        languages=("zh",), label_en="Example")
     with pytest.raises(ValueError, match="unpublished"), create_store(tmp_path / "draft") as db:
         Writer(db, spec)
+    with closing(sqlite3.connect(tmp_path / "draft")) as abandoned:
+        assert not abandoned.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone()
     with create_store(tmp_path / "complete") as db:
+        assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         pub = Writer(db, spec).bind("a"*64, "b"*64)
         assert pub.identity == spec.identity
 

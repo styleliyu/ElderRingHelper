@@ -298,7 +298,7 @@ def write_snapshot_pair(output: Path, *, snapshot: dict[str, Any], dataset_id: s
             database = folder / build / "knowledge.sqlite3"
             database.parent.mkdir(parents=True)
             with closing(sqlite3.connect(database)) as db, db:
-                db.executescript(schema.read_text(encoding="utf8"))
+                db.executescript("PRAGMA foreign_keys=ON; BEGIN;\n" + schema.read_text(encoding="utf8"))
                 db.execute("INSERT INTO build_manifest VALUES (?,?,?,?)", (build, version, digest, serialized))
                 _populate_database(db, build_id=build, schema_version=version, snapshot=snapshot, **common)
             pointer = dict(active_build_id=build, schema_version=version, database_sha256=sha256_file(database),

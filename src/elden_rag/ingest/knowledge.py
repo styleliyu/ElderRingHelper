@@ -26,9 +26,9 @@ def create_store(path: Path) -> Iterator[sqlite3.Connection]:
     with closing(sqlite3.connect(path)) as db:
         db.row_factory = sqlite3.Row
         schema = Path(__file__).parents[1] / "storage/knowledge.sql"
-        db.executescript(schema.read_text(encoding="utf8"))
         with db:
-            db.execute("BEGIN")
+            # executescript commits any preceding transaction. Enable foreign keys before BEGIN.
+            db.executescript("PRAGMA foreign_keys=ON; BEGIN;\n" + schema.read_text(encoding="utf8"))
             yield db
             if db.execute("SELECT 1 FROM releases WHERE rag_hash IS NULL").fetchone():
                 raise ValueError("unpublished draft")
