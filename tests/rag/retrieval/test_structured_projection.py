@@ -4,11 +4,37 @@ from unittest.mock import Mock
 
 from elden_rag.retrieval import SearchRequest
 from elden_rag.retrieval.conditions import NumericPredicate
-from elden_rag.retrieval.structured import StructuredRetriever
+from elden_rag.retrieval.structured import StructuredRetriever, _field_matches
 from elden_rag.storage import ReadOnlyRepository
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_acquisition_prefilter_keeps_exact_rows_and_request_scope():
+    with ReadOnlyRepository.open_manifest(ROOT / 'tests/fixtures/synthetic_release/release-manifest.json') as repo:
+        retriever = StructuredRetriever(repo, use_prepared=False)
+        eid = 'demo:weapon:ember-blade'
+        retriever._acquisitions = (
+            {'entity_id': eid, 'acquisition_id': 'local', 'region': 'Limgrave', 'acquisition_type': 'merchant'},
+            {'entity_id': eid, 'acquisition_id': 'far', 'region': 'Caelid', 'acquisition_type': 'merchant'},
+            {'entity_id': eid, 'acquisition_id': 'other', 'region': 'Limgrave', 'acquisition_type': 'chest'},
+        )
+
+        def local_merchant(row):
+            return row['region'] == 'Limgrave' and row['acquisition_type'] == 'merchant'
+
+        query = SearchRequest('weapon', allowed_entity_ids=frozenset({eid}))
+        assert retriever.matching_acquisition_ids(query, local_merchant) == {eid: {'local'}}
+        for denied in (SearchRequest('x', entity_types=('shield',)),
+                       SearchRequest('x', allowed_entity_ids=frozenset())):
+            assert not retriever.matching_acquisition_ids(denied, local_merchant)
+
+
+def test_missing_acquisition_field_never_matches_a_translated_region():
+    assert not _field_matches('宁姆格福', None, frozenset({'Limgrave'}))
+    assert not _field_matches('宁姆格福', '', frozenset({'Limgrave'}))
+    assert not _field_matches('', 'Limgrave', frozenset({'Limgrave'}))
 
 
 def test_prepared_structured_rows_preserve_candidates_and_unknown_values(tmp_path, monkeypatch):

@@ -122,9 +122,11 @@ def _compact(value: Any) -> str:
 
 def _field_matches(query: str, value: Any, translations: frozenset[str] = frozenset()) -> bool:
     normalized = _norm(value)
-    if normalized and (normalized in query or query in normalized):
-        return True
     normalized_query = _norm(query)
+    if not normalized or not normalized_query:
+        return False
+    if normalized in normalized_query or normalized_query in normalized:
+        return True
     return any(
         term
         and (
@@ -752,6 +754,17 @@ class StructuredRetriever:
 
     def eligible_entity_ids(self, request: SearchRequest) -> frozenset[str]:
         return frozenset(eid for eid in self._entities if self._eligible(request, eid) is not None)
+
+    def matching_acquisition_ids(
+        self, request: SearchRequest, predicate: Callable[[Mapping[str, Any]], bool],
+    ) -> dict[str, set[str]]:
+        """Keep route identities for a later check against complete source rows."""
+        matches: dict[str, set[str]] = {}
+        for row in self._acquisitions:
+            eid = row["entity_id"]
+            if predicate(row) and self._eligible(request, eid) is not None:
+                matches.setdefault(eid, set()).add(row["acquisition_id"])
+        return matches
 
     def acquisition_keyword_matches(
         self, request: SearchRequest, terms: tuple[str, ...],
