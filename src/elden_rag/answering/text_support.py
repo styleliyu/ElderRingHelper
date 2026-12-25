@@ -8,6 +8,7 @@ import re
 import unicodedata
 
 from elden_rag.domain.answer import AnswerClaim, Evidence
+from elden_rag.domain.equipment import FIELD_LABELS
 
 
 _AMOUNT = r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
@@ -15,10 +16,25 @@ _NUMBER = re.compile(_AMOUNT)
 _LIST_LABEL = re.compile(r"(?m)^[ \t]*\d+[.)][ \t]+")
 _COMMON = frozenset("a an the is are was were and or at as for from has have in of on to with".split())
 _METADATA = frozenset({"id", "version", "release", "revision", "source_refs", "sources"})
-_LITERAL_STAT_KEYS = frozenset({
-    "field", "value", "stat_id", "form_id", "configuration_id", "upgrade_level", "context",
+_STAT_CONTEXT = frozenset({
+    "stat_id", "form_id", "configuration_id", "upgrade_level", "context",
     "affinity", "dataset_id", "build_id", "game_version", "data_version", "release",
 })
+_FIELD_LABELS = {
+    key: tuple(dict.fromkeys((key, key.replace("_", " "), label)))
+    for key, label in FIELD_LABELS.items() if "." not in key
+}
+_FIELD_KEYS = {name: key for key, names in _FIELD_LABELS.items() for name in names}
+_SINGLE_VALUE_KEYS = _STAT_CONTEXT | {"field", "value"}
+_PROJECTED_KEYS = _STAT_CONTEXT | frozenset(_FIELD_LABELS) | {
+    "damage_types", "requirements", "scaling", "status_buildup",
+}
+_ASSIGNMENT = re.compile(r"(.+?)(?:[:：=是为]|\bis\b)\s*([-+]?[0-9]+(?:\.[0-9]+)?)[.。]?")
+
+
+def _field_names(label: str) -> tuple[str, ...]:
+    name = label.strip().casefold()
+    return _FIELD_LABELS.get(_FIELD_KEYS.get(name, name), (name,))
 
 
 def contradicts_literal_stat(text: str, items: Sequence[Evidence]) -> bool:
@@ -29,18 +45,25 @@ def contradicts_literal_stat(text: str, items: Sequence[Evidence]) -> bool:
     fact = item.structured_fact or {}
     if item.evidence_type != "stat" or item.strength != "direct" or item.text:
         return False
-    label, value = fact.get("field"), fact.get("value")
-    if not isinstance(label, str) or not label.strip() or not fact.keys() <= _LITERAL_STAT_KEYS:
+    match = _ASSIGNMENT.fullmatch(text.strip().casefold().replace("−", "-"))
+    if not match:
+        return False
+    name = match.group(1).strip()
+    if fact.keys() <= _PROJECTED_KEYS and name in _FIELD_KEYS:
+        value = fact.get(_FIELD_KEYS[name])
+    elif fact.keys() <= _SINGLE_VALUE_KEYS:
+        label = fact.get("field")
+        if not isinstance(label, str) or not label.strip() or name not in _field_names(label):
+            return False
+        value = fact.get("value")
+    else:
         return False
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     expected = Decimal(str(value))
     if not expected.is_finite():
         return False
-    field = re.escape(label.strip().casefold())
-    assignment = rf"{field}(?:\s*[:：=是为]\s*|\s+is\s+)([-+]?[0-9]+(?:\.[0-9]+)?)[.。]?"
-    match = re.fullmatch(assignment, text.strip().casefold().replace("−", "-"))
-    return match is not None and Decimal(match.group(1)) != expected
+    return Decimal(match.group(2)) != expected
 
 
 def _normalize(text: str) -> str:
@@ -84,7 +107,8 @@ def _named_amounts(items: Sequence[Evidence]) -> dict[str, set[Decimal]]:
                 continue
             label = fact.get("field") if key == "value" else key
             if isinstance(label, str) and label.strip():
-                amounts[_normalize(label.strip())].add(Decimal(str(value)))
+                for name in _field_names(label):
+                    amounts[_normalize(name)].add(Decimal(str(value)))
     return amounts
 
 
@@ -106,9 +130,10 @@ def claim_text_supported(text: str, items: Sequence[Evidence]) -> bool:
     for item in items:
         if item.structured_fact:
             values = _values(item.structured_fact)
-            for key in item.structured_fact:
-                if _content_key(key):
-                    terms.update(_terms(_normalize(key)))
+            for key in (*item.structured_fact, item.structured_fact.get("field")):
+                if isinstance(key, str) and _content_key(key):
+                    for name in _field_names(key):
+                        terms.update(_terms(_normalize(name)))
         else:
             values = (_normalize(item.text or ""),)
         for value in values:

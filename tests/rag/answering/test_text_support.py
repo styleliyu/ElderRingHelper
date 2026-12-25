@@ -152,3 +152,34 @@ def test_multiple_configurations_in_separate_claims_do_not_create_a_single_asser
     )
     result = audit_citations(output, bundle)
     assert result.passed and result.review_required
+
+
+@pytest.mark.parametrize("field,label", [
+    ("weight", "重量"),
+    ("weight", "Weight"),
+    ("fp_cost", "专注值消耗"),
+    ("stamina_cost", "Stamina cost"),
+])
+def test_literal_value_matches_a_projected_numeric_property_in_either_language(field, label) -> None:
+    row = {"context": "pve", "upgrade_level": 7, "stat_id": "s", "requirements": {"strength": 7}, field: 4}
+    item = _fact("a", field, 4).model_copy(update={"structured_fact": row})
+    bundle = build_evidence_bundle([item], query="amount")
+    valid = _output(f"{label}: 4", "a")
+    invalid = _output(f"{label}: 7", "a")
+    assert audit_citations(valid, bundle).passed
+    assert _strict(valid, item).passed
+    assert not audit_citations(invalid, bundle).passed
+    assert not _strict(invalid, item).passed
+
+
+def test_bilingual_support_for_field_value_records_is_limited_to_the_actual_property() -> None:
+    item = _fact("a", "weight", 4)
+    assert _strict(_output("重量为 4。", "a"), item).passed
+    assert not _strict(_output("精力消耗为 4。", "a"), item).passed
+
+
+@pytest.mark.parametrize("extra", [{"unit": "kg"}, {"weight": None}, {"scale": 100}, {"value": 7}])
+def test_unfamiliar_projected_stat_shapes_do_not_imply_a_contradiction(extra) -> None:
+    item = _fact("a", "weight", 4).model_copy(update={"structured_fact": {"weight": 4, **extra}})
+    bundle = build_evidence_bundle([item], query="weight")
+    assert audit_citations(_output("Weight: 7", "a"), bundle).passed
