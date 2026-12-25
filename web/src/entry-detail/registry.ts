@@ -1775,7 +1775,6 @@ function mechanic(section: DetailSection): HTMLElement {
 
   const rules = records(data.rules);
   if (rules.length) {
-    shell.append(element("h3", "mechanic-subheading", t("规则与触发条件", "Rules & Triggers")));
     const list = element("ul", "mechanic-rule-list");
     for (const rule of rules) {
       const li = element("li", "mechanic-rule-item");
@@ -1787,9 +1786,20 @@ function mechanic(section: DetailSection): HTMLElement {
       if (trigger) li.append(element("p", "mechanic-rule-trigger", `${t("触发条件：", "Trigger: ")}${trigger}`));
       if (desc) li.append(element("p", "mechanic-rule-desc", desc));
       if (effect) li.append(element("p", "mechanic-rule-effect", `${t("效果：", "Effect: ")}${effect}`));
+      if (Array.isArray(rule.exceptions)) {
+        const exceptions = element("ul", "mechanic-list mechanic-rule-exceptions");
+        for (const value of rule.exceptions) {
+          if (typeof value === "string" && value.trim()) exceptions.append(element("li", undefined, value.trim()));
+        }
+        if (exceptions.childElementCount) {
+          li.append(element("h4", "mechanic-rule-exceptions-title", t("例外", "Exceptions")), exceptions);
+        }
+      }
       if (li.childElementCount) list.append(li);
     }
-    if (list.childElementCount) shell.append(list);
+    if (list.childElementCount) {
+      shell.append(element("h3", "mechanic-subheading", t("规则与触发条件", "Rules & Triggers")), list);
+    }
   }
 
   const thresholds = records(data.thresholds);

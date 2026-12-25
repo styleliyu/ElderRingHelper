@@ -1254,6 +1254,7 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
   overflow-wrap: anywhere;
 }
 .entry-badges, .detail-tag-list { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.dataset-diff-coverage { flex-basis: 100%; line-height: 1.5; }
 .detail-tag {
   display: inline-flex;
   align-items: center;
@@ -2812,6 +2813,8 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
   background: var(--color-canvas-deep);
 }
 .mechanic-rule-item p { margin: 0.25rem 0 0; font-size: 0.9rem; }
+.mechanic-rule-exceptions-title { margin: 0.65rem 0 0.2rem; color: var(--color-accent-strong); font-size: 0.88rem; }
+.mechanic-rule-exceptions { font-size: 0.9rem; overflow-wrap: anywhere; }
 .mechanic-list, .mechanic-related-list {
   margin: 0;
   padding-left: 1.2rem;

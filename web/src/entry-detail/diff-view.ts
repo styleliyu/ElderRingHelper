@@ -479,12 +479,36 @@ export function extractPublicDiffRows(section: DetailSection): PublicDiffRow[] {
   }));
 }
 
-export function hasPublicDiffContent(section: DetailSection, datasetId?: string): boolean {
+function isModDiff(section: DetailSection, datasetId?: string): boolean {
   if (section.kind !== "dataset_diff") return false;
   if (datasetId === "eldenring") return false;
-  if (typeof section.data?.dataset_id === "string" && section.data.dataset_id === "eldenring") return false;
-  if (section.availability !== "available" && section.availability !== "partial") return false;
-  return extractPublicDiffRows(section).length > 0;
+  if (section.data?.dataset_id === "eldenring") return false;
+  return section.availability === "available" || section.availability === "partial";
+}
+
+export function hasPublicDiffContent(section: DetailSection, datasetId?: string): boolean {
+  return isModDiff(section, datasetId) && extractPublicDiffRows(section).length > 0;
+}
+
+export function publicDiffCoverage(section: DetailSection, datasetId: string): string | null {
+  const data = section.data;
+  if (!isModDiff(section, datasetId) || !Array.isArray(data?.diff_items) || data.diff_items.length) return null;
+  if (data.status === "partial" && data.coverage_kind === "text_checked") {
+    return t("目前只对照了文本，数值和机制是否有变化尚未核实。", "Only the text has been compared. Changes to stats and mechanics are unconfirmed.");
+  }
+  if (data.status !== "modified") return null;
+  switch (data.coverage_kind) {
+    case "description":
+      return t("词条说明与原版不同，尚无可对照的数值。", "The description differs from the base game. No stat comparison is available.");
+    case "description_and_parameters":
+      return t("说明和参数均有改动，尚无逐项数值对照。", "The description and parameters changed. Individual stat changes are unavailable.");
+    case "mechanic":
+      return t("机制规则与原版不同，尚无可对照的数值。", "The mechanic differs from the base game. No stat comparison is available.");
+    case "parameters":
+      return t("参数与原版不同，尚无逐项数值对照。", "The parameters changed. Individual stat changes are unavailable.");
+    default:
+      return null;
+  }
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(

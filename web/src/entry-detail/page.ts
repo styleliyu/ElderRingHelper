@@ -2,6 +2,7 @@ import { ApiClientError, type ApiClient } from "../api/client";
 import type { EntryDetailResponse, EntryIdentity, WeaponDetailData } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { mountCraftingView } from "./crafting-view";
+import { publicDiffCoverage } from "./diff-view";
 import { mountEntryFeedback } from "./feedback";
 import { mountRelationView } from "./relation-view";
 import {
@@ -168,6 +169,8 @@ function renderResponse(
   if (disambigHint) {
     badges.append(element("span", "detail-tag detail-tag--location", disambigHint));
   }
+  const coverage = diffSection && publicDiffCoverage(diffSection, datasetId);
+  if (coverage) badges.append(element("small", "muted dataset-diff-coverage", coverage));
   hero.append(badges, element("h1", undefined, name));
   if (secondaryName) hero.append(element("p", "entry-name-en", secondaryName));
   const aliases = displayAliases(entry);
