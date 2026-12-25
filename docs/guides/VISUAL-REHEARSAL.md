@@ -62,7 +62,7 @@ python -B -m scripts.check_serving_tree "$BUNDLE/release" \
   --report "$OUT/$RUN-tree.json"
 ```
 
-先核对报告中的版本、全部读取投影和 `visual` 下的三库。`assets` 按库内图像摘要去重，`bindings` 可能包含变体。统计主图覆盖时仅保留无变体标记的记录，再按库和词条 ID 去重。任一检查失败都应先核对该版构建与材料。`--verify-relocation` 会移动目录，只能另用[专用可写副本](../deployment-linux.md#额外挂载玩法指南)执行。不要在训练机、开发机与正式主机之间自动传输任何资料。
+先核对报告中的版本、全部读取投影和 `visual` 下的三库。`assets` 按库内图像摘要去重，`bindings` 可能包含变体。统计主图覆盖时仅保留无变体标记的记录，再按库和词条 ID 去重。任一检查失败都应先核对该版构建与材料。`--verify-relocation` 在同级临时目录复制[待验的文件树](../deployment-linux.md#额外挂载玩法指南)。源目录保持原位，父目录需要写权限和容纳完整副本的空间。不要在训练机、开发机与正式主机之间自动传输任何资料。
 
 ## 隔离运行
 

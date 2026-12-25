@@ -127,6 +127,63 @@ def verify_visual_packages(
     return counts
 
 
+def _relocation_copy(source: Path, target: Path) -> None:
+    """Check a physically separate tree without moving or modifying the active inputs."""
+    if target.resolve().is_relative_to(source):
+        raise ValueError("relocation copy must be outside the source")
+
+    def check_entries(directory: str, names: list[str]) -> set[str]:
+        for name in names:
+            child = Path(directory) / name
+            if child.is_symlink() or child.resolve() != child or not (child.is_file() or child.is_dir()):
+                raise ValueError("relocation requires a tree of regular files and directories")
+        return set()
+
+    shutil.copytree(source, target, symlinks=True, ignore=check_entries)
+    # The original is still available. Reject references that could silently read it.
+    for pointer in target.glob("*/*/current-manifest.json"):
+        layer = pointer.parent
+        manifest = json.loads(pointer.read_bytes())
+        if not isinstance(manifest, dict):
+            raise ValueError("missing serving manifest")
+        blocks = [(manifest, layer, ("database_path", "build_manifest_path"))]
+        if "overlay_base" in manifest:
+            blocks.append((manifest["overlay_base"], target / "baseline",
+                           ("database_path", "baseline_manifest_path")))
+        for block, boundary, keys in blocks:
+            if not isinstance(block, dict) or "database_path" not in block:
+                raise ValueError("missing database binding in relocation copy")
+            for key in keys:
+                if key not in block:
+                    continue
+                value = block[key]
+                if (not isinstance(value, str) or not value or PureWindowsPath(value).anchor
+                        or not (layer / value).resolve().is_relative_to(boundary)
+                        or not (layer / value).is_file()):
+                    raise ValueError("non-portable serving binding")
+
+
+def verify_relocation(
+    root: Path, *, catalog_version: str, guide_pins: tuple[Path, ...], runtime_manifest: Path | None,
+) -> list[str]:
+    with tempfile.TemporaryDirectory(prefix=".reloc-check-", dir=root.parent) as directory:
+        target = Path(directory) / "relocated-tree"
+        _relocation_copy(root, target)
+
+        def rebase(path: Path) -> Path:
+            absolute = path.resolve()
+            return target / absolute.relative_to(root) if absolute.is_relative_to(root) else absolute
+
+        report = inspect_serving_tree_subprocess(
+            target, registry_path=None,
+            runtime_manifest_path=rebase(runtime_manifest) if runtime_manifest else None,
+            catalog_version=catalog_version, guide_pins=tuple(map(rebase, guide_pins)), execute_probes=True,
+        )
+        if not report["ok"]:
+            return [f"relocation/{e}" for e in report["errors"]] or ["relocation/verification"]
+        return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
@@ -137,7 +194,8 @@ def main() -> int:
     parser.add_argument(
         "--catalog-version", choices=available_versions(), default="player-v3"
     )
-    parser.add_argument("--verify-relocation", action="store_true")
+    parser.add_argument("--verify-relocation", action="store_true",
+                        help="Probe a temporary sibling copy without moving the source tree")
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--check-visual", choices=("text", "similar", "upload"))
     parser.add_argument("--visual-base-images", type=Path)
@@ -146,6 +204,9 @@ def main() -> int:
     if args.check_visual and not (args.registry and args.visual_base_images):
         parser.error("--check-visual requires --registry and --visual-base-images")
     root = args.root.resolve()
+    report_path = args.report.resolve()
+    if report_path.is_relative_to(root) or (args.build_to and report_path.is_relative_to(args.build_to.resolve())):
+        parser.error("write the report outside the serving trees")
     if args.build_to:
         dest = args.build_to.resolve()
         copy_serving_inputs(root, dest, catalog_version=args.catalog_version, guide_pins=guide_pins)
@@ -171,31 +232,16 @@ def main() -> int:
             report["errors"].append(f"visual/{args.check_visual}/{type(exc).__name__}")
 
     if args.verify_relocation and report["ok"]:
-        with tempfile.TemporaryDirectory(
-            prefix=".reloc-check-", dir=root.parent
-        ) as reloc_parent:
-            moved = Path(reloc_parent) / "relocated-tree"
-            relocated_pins = tuple(
-                moved / pin.relative_to(root) if pin.is_relative_to(root) else pin for pin in guide_pins
+        try:
+            errors = verify_relocation(
+                root, catalog_version=args.catalog_version, guide_pins=guide_pins,
+                runtime_manifest=args.runtime_manifest,
             )
-            shutil.move(str(root), str(moved))
-            try:
-                reloc_report = inspect_serving_tree_subprocess(
-                    moved,
-                    registry_path=None,
-                    runtime_manifest_path=args.runtime_manifest,
-                    catalog_version=args.catalog_version,
-                    guide_pins=relocated_pins,
-                    execute_probes=True,
-                )
-                report["relocation_verified"] = bool(reloc_report["ok"])
-                if not reloc_report["ok"]:
-                    report["ok"] = False
-                    report["errors"].extend(
-                        f"relocation/{e}" for e in reloc_report["errors"]
-                    )
-            finally:
-                shutil.move(str(moved), str(root))
+        except (OSError, ValueError, RuntimeError) as exc:
+            errors = [f"relocation/{type(exc).__name__}"]
+        report["relocation_verified"] = not errors
+        report["ok"] = not errors
+        report["errors"].extend(errors)
 
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(
