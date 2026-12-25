@@ -40,9 +40,9 @@ _SLOT_PARTS = {
 _ENGLISH_NOUNS = {
     "weapon": "武器", "shield": "盾牌", "talisman": "护符", "armor": "防具",
     "armour": "防具", "helm": "头盔", "helmet": "头盔", "headgear": "头部", "headpiece": "头部",
-    "chestplate": "胸甲", "chest plate": "胸甲", "breastplate": "胸甲",
-    "gauntlet": "臂甲", "glove": "手套", "bracer": "护臂", "armguard": "护臂",
-    "greave": "护腿", "legging": "腿甲", "legwear": "腿部",
+    "chestplate": "胸甲", "chest plate": "胸甲", "breastplate": "胸甲", "cuirass": "胸甲",
+    "gauntlet": "臂甲", "glove": "手套", "bracer": "护臂", "armguard": "护臂", "vambrace": "护臂",
+    "greave": "护腿", "legging": "腿甲", "legwear": "腿部", "boot": "足部", "sabaton": "足部",
     **{f"{part} {term}": slot for part, slot in _SLOT_PARTS.items()
        for term in ("armor", "armour", "piece", "slot")},
     "consumable": "消耗品", "material": "材料", "crafting material": "制作材料",
@@ -99,9 +99,12 @@ _POST_WEIGHT = re.compile(
     rf"({_BOUND})\s+(?:in\s+)?weight\b(?!\s*(?:[<>≤≥=]|介于)|\s+(?:reduction|bonus|gain)\b)", re.I,
 )
 _EN_NOUN = re.compile(rf"\b({_alternatives(_ENGLISH_NOUNS)})(s|es)?\b", re.IGNORECASE)
+_PART = rf"\b(?:{_alternatives(_SLOT_PARTS)})\b"
+_PARTS = rf"{_PART}(?:\s*(?:,\s*(?:and|or|和|或)?|and|or|和|或|&|/)\s*{_PART})*"
+_PART_TOKEN = re.compile(_PART, re.I)
 _SHARED_SLOT = re.compile(
-    rf"\b({_alternatives(_SLOT_PARTS)})\b(?=\s*(?:and|or|和|或)\s+"
-    rf"(?:{_alternatives(_SLOT_PARTS)})\s+(?:armou?r|pieces?|slots?)\b)", re.I,
+    rf"(?P<before>{_PARTS})\s+(?:armou?r(?:\s+(?:pieces?|slots?))?|pieces?|slots?)\b"
+    rf"|\barmou?r\s+for\s+(?:the\s+)?(?P<after>{_PARTS})", re.I,
 )
 _ATTRIBUTE_BONUS = re.compile(rf"(?:{_alternatives(_ATTRIBUTES)}|hp|fp|stamina)\b", re.I)
 _CN_BUILDUP = re.compile(
@@ -119,13 +122,17 @@ _EN_REQUEST = re.compile(
     r"i\s+(?:want|need|would like)(?:\s+to\s+(?:find|see))?|recommend|suggest)\b", re.I,
 )
 _BASE_GAME = re.compile(r"\bbase[ -]game\b", re.I)
+_SCOPE_FRAME = re.compile(
+    rf"\bonly\s+(?:in\s+)?(?:the\s+)?(?:{_BASE_GAME.pattern}|dlc\b)"
+    rf"|{_BASE_GAME.pattern}(?:[ -]only\b)?|\bdlc[ -]only\b", re.I,
+)
 _FILLER = re.compile(
     r"^\s*(?:请问|请|麻烦)?(?:能|可以)?\s*(?:帮我|帮忙|给我|我想|想)?"
     r"(?:查找|寻找|找找|找|推荐|搜索|列出|列|筛选出?|查|来)(?:一下|下)?"
     r"(?:一些|几个|几种|[几一]?[把柄面件套个根张支款]|[几一][顶双副]|些)?"
     r"|^\s*(?:请问\s*)?(?:都?有哪些|哪些|有(?=\s)|哪几[把柄面件套个根张支款种顶双副])"
     r"|(?:都?有哪些)?[吧呢吗嘛](?=[?？。,， ]*$)"
-    r"|(?:(?:只看|仅看|仅限)\s*)?(?:本体|原版|黄金树幽影|(?<![a-z])dlc(?![a-z]))(?:里|中|内)?(?:有哪些)?"
+    r"|(?:(?:只看|仅看|仅限|仅|只要)\s*)?(?:本体|原版|黄金树幽影|(?<![a-z])dlc(?![a-z]))(?:限定|里|中|内)?(?:有哪些)?"
     r"|(?<![a-z])(?:默认\s*)?(?:pve|pvp)(?![a-z])|默认数值|共享数值|\b(?:using )?shared stats?\b"
     r"|\b(?:please|show|list|find|me|any|all|which|what|are|is|the|with|on|that|have|has|at|in|for|a|an)\b",
     re.IGNORECASE,
@@ -189,8 +196,10 @@ def normalize_comparisons(text: str) -> str:
 
 def condition_residue(text: str) -> str:
     """Remove only the question frame from an already recognized filter."""
-    text = _SHARED_SLOT.sub(lambda m: _SLOT_PARTS[m[1].casefold()], text)
-    text = _EN_NOUN.sub(lambda m: _ENGLISH_NOUNS[m[1].casefold()], _BASE_GAME.sub(" ", text))
+    text = _SHARED_SLOT.sub(
+        lambda m: _PART_TOKEN.sub(lambda t: _SLOT_PARTS[t[0].casefold()], m["before"] or m["after"]), text,
+    )
+    text = _EN_NOUN.sub(lambda m: _ENGLISH_NOUNS[m[1].casefold()], _SCOPE_FRAME.sub(" ", text))
     text = _EN_REQUEST.sub(" ", text)
     text = _FILLER.sub(" ", text)
     return re.sub(r"类(?:武器|盾牌)", "", text).strip(" ，,、。；;?？")
