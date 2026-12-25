@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict
 from elden_rag import __version__
 from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
 from elden_rag.application.condition_candidates import condition_candidates
-from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery
+from elden_rag.application.search_planning import PreparedQuery, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.related_candidates import formal_relation_candidates, quest_projection_candidates
 from elden_rag.application.search_projection import (
@@ -29,7 +29,6 @@ from elden_rag.application.search_projection import (
     description_relation_matches,
     description_purpose_adjustment,
     description_clause_hits,
-    directional_place_lookup,
     hydration_failures,
     is_credible_name_correction,
     is_fuzzy_name_match,
@@ -68,7 +67,6 @@ from elden_rag.retrieval import (
 from elden_rag.retrieval.admission import annotate_admission
 from elden_rag.retrieval.base import Candidate
 from elden_rag.retrieval.base import allowed_stat_contexts
-from elden_rag.retrieval.conditions import only_condition_target
 from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator, evidence_contract_for_plan
 from elden_rag.retrieval.hybrid import HybridEngine, vector_route_allowed
 from elden_rag.retrieval.trace import build_stage_trace
@@ -339,130 +337,24 @@ class SearchService:
         if request.cursor and request.retain_results and self.player_results_enabled and evidence_contract is None:
             return self._resume_search(request)
         timing = _SearchTiming(self.detailed_timing)
-        planning_started = timing.begin()
-        plan = self.planner.plan(request)
-        if (plan.request is not None and not plan.diagnostics.get("query_conditions", {}).get("issues")
-                and not plan.diagnostics.get("query_conditions", {}).get("route")
-                and not request.filters.values() and not request.numeric_conditions and not request.condition_branches
-                and (not request.entity_types or "location" in request.entity_types)):
-            place = directional_place_lookup(plan, self.quest_projection_repository)
-            if place is not None:
-                entity_id, name = place
-                lookup = self.planner.plan(replace(request, query=name, content_scope=plan.content_scope,
-                                                   allowed_entity_ids=frozenset((entity_id,))))
-                plan = replace(lookup, original_query=plan.original_query, diagnostics={
-                    **lookup.diagnostics, "query_conditions": plan.diagnostics["query_conditions"],
-                    "directional_place_match": entity_id,
-                })
-        timing.end("planning", planning_started)
-        configurations_started = timing.begin()
-        conditions = dict(plan.diagnostics.get('query_conditions') or {})
-        configuration_query = None
-        if (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions
-                or request.condition_branches) and plan.request is not None:
-            try:
-                configuration_query = ConfigurationQuery.from_request(plan.request, conditions)
-            except ValueError as exc:
-                conditions["issues"] = [*conditions.get("issues", ()), str(exc)]
-        branches = configuration_query.branches if configuration_query else ()
-        if conditions.get('weapon_types'):
-            weapon_types = conditions['weapon_types']
-            matcher = getattr(self.quest_projection_repository, 'eligible_weapon_types', None)
-            if request.manual_weapon_types and not set(request.manual_weapon_types).intersection(weapon_types):
-                conditions['issues'] = [*conditions.get('issues', []), '输入中的武器类型与手动选择冲突，请调整其中一项。']
-            elif not callable(matcher):
-                conditions['issues'] = [*conditions.get('issues', []), '当前资料无法可靠核对该武器类型，请撤销自动条件或改写类别。']
-            elif plan.request is not None:
-                eligible = matcher(weapon_types)
-                if plan.request.allowed_entity_ids is not None:
-                    eligible &= plan.request.allowed_entity_ids
-                plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible))
-        routes = None
-        if plan.request is not None and not conditions.get("issues"):
-            route_started = timing.begin()
-            try:
-                route_query = RouteQuery.from_request(request, conditions.get("route") or {})
-            except ValueError as exc:
-                conditions["issues"] = [*conditions.get("issues", ()), str(exc)]
-            else:
-                if route_query is not None:
-                    routes = RouteMatches.find(route_query, plan.request, self.retrievers["structured"])
-                    plan = replace(plan, request=replace(plan.request, allowed_entity_ids=frozenset(routes.by_owner)))
-                    if not routes.by_owner:
-                        conditions["notices"] = [*conditions.get("notices", ()), "没有一条有来源的获取记录同时满足全部路线条件。"]
-            timing.end_sub("configuration_filtering", "acquisition", route_started)
-        if conditions.get('issues') or routes is not None:
-            plan = replace(plan, diagnostics={**plan.diagnostics, 'query_conditions': conditions})
-        if plan.is_empty or (plan.request is not None and plan.request.allowed_entity_ids == frozenset()) or conditions.get('issues'):
-            timing.end("configuration_filtering", configurations_started)
-            projection_started = timing.begin()
-            query_plan = self._plan_dict(plan.as_dict())
-            response = SearchResponse(
-                build_id=self.build_id,
-                status="ambiguous" if conditions.get('issues') else "no_results",
-                query_conditions=conditions,
-                request=self._request_dict(request),
-                query_plan=query_plan,
-                total=0,
-                group_totals={},
-                groups=[],
-                weak_total=0,
-                weak_results=[],
-                retrieval_profile=(
-                    "hybrid"
-                    if self.hybrid_engine is not None and self.hybrid_engine.enabled
-                    else "p1"
-                ),
-                backend=(
-                    self.hybrid_engine.config.backend
-                    if self.hybrid_engine is not None and self.hybrid_engine.enabled
-                    else "p1"
-                ),
-            )
-            # Include response-model construction in the final top-level
-            # projection stage before serializing the timing payload.
-            timing.end("response_projection", projection_started)
-            self._attach_timing(response.query_plan, timing)
-            return response
-        assert plan.request is not None
-        matched = None
-        matching_configurations = {}
-        if configuration_query:
-            matched = ConfigurationMatches(configuration_query, self.quest_projection_repository)
-            matched.find(plan.request, self.retrievers["structured"])
-            matching_configurations = matched.rows
-            eligible = frozenset(matching_configurations)
-            plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
-                           diagnostics={**plan.diagnostics, 'numeric_eligible_count': len(eligible)})
-            if not eligible:
-                timing.end('configuration_filtering', configurations_started)
-                conditions['notices'] = ['没有符合全部条件的词条，请调整筛选条件。']
-                response = SearchResponse(build_id=self.build_id, status='no_results', request=self._request_dict(request),
-                    query_plan=self._plan_dict(plan.as_dict()), query_conditions=conditions,
-                    total=0, group_totals={}, groups=[], weak_total=0, weak_results=[])
-                self._attach_timing(response.query_plan, timing)
-                return response
-        elif plan.filters.stat_min is not None or plan.filters.stat_max is not None:
-            eligible = self.retrievers["structured"].eligible_numeric_entities(plan.request)
-            plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
-                           diagnostics={**plan.diagnostics, "numeric_eligible_count": len(eligible)})
-        timing.end('configuration_filtering', configurations_started)
-        retained_limit = 80 if self.player_results_enabled and plan.diagnostics.get('descriptive_context') else request.limit
-        plan = replace(plan, request=replace(plan.request, limit=max(request.limit, retained_limit)))
-        # A form anchor is a result boundary for ordinary entity queries, but
-        # a relationship answer necessarily contains the other endpoint too.
-        # Applying the form-only filter to a relationship route used to drop
-        # that endpoint even when the confirmed relation row supported it.
-        form_boundary_ids = (
-            plan.form_anchor_ids if not plan.relationship_enabled else ()
+        prepared = prepare_query(
+            request, planner=self.planner, detail=self.quest_projection_repository,
+            retrievers=self.retrievers, player_results_enabled=self.player_results_enabled, timing=timing,
         )
+        if prepared.stopped:
+            return self._empty_search(request, prepared, timing)
+        plan = prepared.plan
+        assert plan.request is not None
+        conditions, routes = prepared.conditions, prepared.routes
+        matched = prepared.configurations
+        configuration_query = matched.query if matched else None
+        matching_configurations = matched.rows if matched else {}
+        branches = configuration_query.branches if configuration_query else ()
+        retained_limit = prepared.retained_limit
+        form_boundary_ids = prepared.form_boundary_ids
         p1_started = timing.begin()
         raw: dict[str, list[Candidate]] = defaultdict(list)
-        condition_only = bool(configuration_query or routes) and (
-            only_condition_target(str(conditions.get("description") or ""))
-            and not (plan.entity_anchor_ids or plan.form_anchor_ids or plan.identity_anchor_ids)
-            and not (plan.filters.theme or plan.filters.relation or plan.filters.subtype)
-        )
+        condition_only = prepared.condition_only
         if condition_only:
             direct, count = condition_candidates(
                 self.retrievers["structured"], configurations=matched, routes=routes,
@@ -1373,6 +1265,28 @@ class SearchService:
                     has_numeric_conditions=configuration_query is not None,
                 )
             )
+        return response
+
+    def _empty_search(
+        self, request: SearchRequest, prepared: PreparedQuery, timing: _SearchTiming,
+    ) -> SearchResponse:
+        conditions = prepared.conditions
+        projection_started = timing.begin()
+        active = self.hybrid_engine if self.hybrid_engine is not None and self.hybrid_engine.enabled else None
+        report_backend = prepared.stopped == "conditions"
+        response = SearchResponse(
+            build_id=self.build_id,
+            status="ambiguous" if conditions.get("issues") else "no_results",
+            query_conditions=conditions,
+            request=self._request_dict(request),
+            query_plan=self._plan_dict(prepared.plan.as_dict()),
+            total=0, group_totals={}, groups=[], weak_total=0, weak_results=[],
+            retrieval_profile=("hybrid" if active else "p1") if report_backend else None,
+            backend=(active.config.backend if active else "p1") if report_backend else None,
+        )
+        if report_backend:
+            timing.end("response_projection", projection_started)
+        self._attach_timing(response.query_plan, timing)
         return response
 
     def _results_version(self) -> str:

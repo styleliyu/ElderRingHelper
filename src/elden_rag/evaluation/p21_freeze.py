@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from elden_rag.evaluation.search_sources import SEARCH_CODE_PATHS
 from elden_rag.evaluation.p21_benchmark import (
     _BUILD_ID,
     _validate_manifest,
@@ -204,7 +205,7 @@ def _dev_summary(report: Mapping[str, Any]) -> dict[str, Any]:
 
 
 _CODE_PATHS: tuple[str, ...] = (
-    "src/elden_rag/application/search_service.py",
+    *SEARCH_CODE_PATHS,
     "src/elden_rag/evaluation/p21_benchmark.py",
     "src/elden_rag/evaluation/p21_freeze.py",
     "src/elden_rag/retrieval/embedding.py",

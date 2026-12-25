@@ -10,11 +10,13 @@ from pathlib import Path
 import tomllib
 from typing import Any
 
+from elden_rag.evaluation.search_sources import SEARCH_CODE_PATHS
+
 
 _ROOT = Path(__file__).resolve().parents[3]
 _BUILD_ID = "p1-4529453fc01e697b"
 _P2_CODE_PATHS = (
-    "src/elden_rag/application/search_service.py",
+    *SEARCH_CODE_PATHS,
     "src/elden_rag/evaluation/acceptance.py",
     "src/elden_rag/evaluation/metrics.py",
     "src/elden_rag/evaluation/p2_evidence.py",

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from elden_rag.evaluation.search_sources import SEARCH_CODE_PATHS
 from elden_rag.evaluation.p22_benchmark import (
     _BUILD_ID,
     _CANONICAL_OUTPUT_ROOT,
@@ -140,7 +141,7 @@ def _validate_frozen_p1(project_root: Path, plan: Mapping[str, Any]) -> dict[str
 
 
 _CODE_PATHS = (
-    "src/elden_rag/application/search_service.py",
+    *SEARCH_CODE_PATHS,
     "src/elden_rag/evaluation/p22_benchmark.py",
     "src/elden_rag/evaluation/p22_freeze.py",
     "src/elden_rag/retrieval/embedding.py",
