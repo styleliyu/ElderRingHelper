@@ -703,6 +703,12 @@ export function mountComparison(
   let loadController: AbortController | null = null;
   const searchControllers: [AbortController | null, AbortController | null] = [null, null];
   const searchTimers: [ReturnType<typeof setTimeout> | null, ReturnType<typeof setTimeout> | null] = [null, null];
+  const cancelPicker = (side: 0 | 1): void => {
+    searchControllers[side]?.abort();
+    searchControllers[side] = null;
+    if (searchTimers[side] !== null) clearTimeout(searchTimers[side]!);
+    searchTimers[side] = null;
+  };
 
   // Weapon & enemy per-session control states
   let selectedContext: "pve" | "pvp" = "pve";
@@ -734,6 +740,7 @@ export function mountComparison(
   };
 
   const resetSideConfig = (side: 0 | 1): void => {
+    loadedResponses[side] = null;
     if (side === 0) {
       leftUpgrade = "";
       leftAffinity = "";
@@ -755,6 +762,8 @@ export function mountComparison(
 
   const renderSlotPickers = (): void => {
     if (isLegacyCall) return;
+    cancelPicker(0);
+    cancelPicker(1);
     slotBar.replaceChildren();
     quickBar.replaceChildren();
 
@@ -832,11 +841,11 @@ export function mountComparison(
       card.append(picker);
 
       const runSearch = async (): Promise<void> => {
-        searchControllers[side]?.abort();
+        cancelPicker(side);
+        if (disposed || !slotBar.contains(inputEl) || !dsSelect.value) return;
         const ctrl = new AbortController();
         searchControllers[side] = ctrl;
         const targetDs = dsSelect.value;
-        const targetApi = clientForDataset(api, targetDs);
         const queryStr = inputEl.value.trim();
         const groupFilter = otherSideGroup(side);
         const allowedTypes = groupFilter
@@ -847,6 +856,7 @@ export function mountComparison(
         dropdown.replaceChildren(node("li", "compare-picker__status muted", t("搜索中…", "Searching…")));
 
         try {
+          const targetApi = clientForDataset(api, targetDs);
           let candidates: { id: string; name: string; name_en?: string | null; type: string; disambig?: string | null }[] = [];
           if (queryStr && typeof targetApi.search === "function") {
             const resp = await targetApi.search(
@@ -916,7 +926,9 @@ export function mountComparison(
       };
 
       inputEl.addEventListener("input", () => {
-        if (searchTimers[side]) clearTimeout(searchTimers[side]!);
+        cancelPicker(side);
+        dropdown.hidden = true;
+        dropdown.replaceChildren();
         searchTimers[side] = setTimeout(() => { void runSearch(); }, 220);
       });
       inputEl.addEventListener("focus", () => {
@@ -924,15 +936,18 @@ export function mountComparison(
         else if (dropdown.childElementCount) dropdown.hidden = false;
       });
       dsSelect.addEventListener("change", () => {
+        const wasOpen = !dropdown.hidden;
+        cancelPicker(side);
+        dropdown.hidden = true;
+        dropdown.replaceChildren();
         sideDatasets[side] = dsSelect.value;
         if (slot && slot.dataset !== dsSelect.value) {
-          // Offer instant same-ID cross-dataset switch when user switches a filled side's dataset!
-          slots[side] = { ...slot, dataset: dsSelect.value };
+          slots[side] = { id: slot.id, dataset: dsSelect.value };
           resetSideConfig(side);
           notifySlotsChanged();
           renderSlotPickers();
           void loadComparison();
-        } else if (!dropdown.hidden) {
+        } else if (wasOpen) {
           void runSearch();
         }
       });
@@ -971,7 +986,7 @@ export function mountComparison(
           );
           quickBtn.type = "button";
           quickBtn.onclick = () => {
-            slots[emptySide] = { dataset: ds.id, id: anchorSlot.id, label: anchorSlot.label, type: anchorSlot.type };
+            slots[emptySide] = { dataset: ds.id, id: anchorSlot.id };
             resetSideConfig(emptySide);
             notifySlotsChanged();
             renderSlotPickers();
@@ -1356,9 +1371,7 @@ export function mountComparison(
       document.removeEventListener("click", onDocumentClick);
       document.removeEventListener("keydown", onDocumentKeydown);
     }
-    for (const side of [0, 1] as const) {
-      searchControllers[side]?.abort();
-      if (searchTimers[side]) clearTimeout(searchTimers[side]!);
-    }
+    cancelPicker(0);
+    cancelPicker(1);
   };
 }

@@ -14,13 +14,13 @@ import { BrowserPreferences } from "./settings/preferences";
 import { mountFloatingSettings } from "./settings/floating";
 import { mountFeedbackPage } from "./feedback/page";
 import { renderSavedPage, SavedLibrary, savedToggle } from "./saved";
+import { mountRegisteredComparison } from "./compare-registry";
 import {
   compareGroupForType,
   compareGroupLabel,
   compareHash,
   compareSlotsHash,
   isComparableType,
-  mountComparison,
   parseCompareSlots,
   type CompareSlot,
   type ComparisonEntry,
@@ -637,10 +637,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
               ? { dataset: compareSelections[1].dataset ?? dataset, id: compareSelections[1].id, label: compareSelections[1].label, type: compareSelections[1].type }
               : null,
           ];
-      disposePage = mountComparison(content, api, {
+      disposePage = mountRegisteredComparison(content, api, registryRequest, {
         slots: effectiveSlots,
         defaultDataset: dataset,
-        datasets: datasetChoices,
         onSlotsChange: (nextSlots) => {
           compareSelections = nextSlots
             .filter((s): s is CompareSlot => Boolean(s))
@@ -734,8 +733,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   }
 
   let datasetChoices: DatasetChoice[] = [];
-  const datasetRegistry = Promise.resolve().then(() => !disposed && typeof api.datasets === "function" ? api.datasets(lifecycle.signal) : null)
-    .catch(() => null);
+  const registryRequest = Promise.resolve().then(() =>
+    !disposed && typeof api.datasets === "function" ? api.datasets(lifecycle.signal) : null);
+  const datasetRegistry = registryRequest.catch(() => null);
   function updateDatasetSelector(host: HTMLElement): void {
     host.replaceChildren();
     const current = api.datasetId ?? "eldenring";

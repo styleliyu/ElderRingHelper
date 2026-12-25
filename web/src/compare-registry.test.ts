@@ -1,0 +1,122 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { ApiClient, ApiClientError } from "./api/client";
+import { createApp } from "./app";
+
+const base = { id: "eldenring", label: "游戏原版", available: true };
+const mod = { id: "convergence", label: "法魂", available: true };
+const id = "er:weapon:dark-moon-greatsword";
+const path = "#/compare?l_ds=convergence&l=" + encodeURIComponent(id) + "&r=" + encodeURIComponent(id);
+const root = document.createElement("main");
+let dispose: (() => void) | undefined;
+
+function start(api: ApiClient, hash = path): void {
+  history.replaceState(null, "", "/ui/" + hash);
+  document.body.append(root);
+  dispose = createApp(root, { api });
+}
+
+function visit(hash: string): void {
+  history.pushState(null, "", "/ui/" + hash);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+afterEach(() => {
+  dispose?.();
+  root.replaceChildren();
+  root.remove();
+  history.replaceState(null, "", "/ui/#/search");
+});
+
+it("checks the registry before either side loads and keeps the available slot on direct and return visits", async () => {
+  const api = new ApiClient({ mode: "fixture" });
+  let ready!: () => void;
+  const registry = vi.spyOn(api, "datasets").mockImplementation(() => new Promise(resolve => {
+    ready = () => resolve({ default: base.id, datasets: [base, { ...mod, available: false }] });
+  }));
+  const foreign = vi.spyOn(api, "forDataset");
+  const detail = vi.spyOn(api, "entryDetail");
+  start(api);
+  await Promise.resolve();
+  expect(detail).not.toHaveBeenCalled();
+  expect(foreign).not.toHaveBeenCalled();
+  ready();
+  for (const visitCount of [1, 2]) {
+    if (visitCount === 2) { visit("#/saved"); visit(path); }
+    await vi.waitFor(() => expect(detail).toHaveBeenCalledTimes(visitCount));
+    expect(root.querySelectorAll(".compare-slot-card__dataset option")).toHaveLength(2);
+    expect(root.querySelectorAll(".compare-slot-card__title")).toHaveLength(1);
+    expect(root.querySelector(".content-panel")?.textContent).toContain("部分词条所属的资料库不可用");
+    expect(foreign).not.toHaveBeenCalled();
+    expect(location.hash).toBe(path);
+  }
+  expect(registry).toHaveBeenCalledOnce();
+  root.querySelector<HTMLButtonElement>(".compare-slot-clear")!.click();
+  expect(root.querySelector(".content-panel")?.textContent).not.toContain("部分词条所属的资料库不可用");
+});
+
+it("never mounts a late comparison after navigation", async () => {
+  const api = new ApiClient({ mode: "fixture" });
+  let ready!: () => void;
+  vi.spyOn(api, "datasets").mockReturnValue(new Promise(resolve => {
+    ready = () => resolve({ default: base.id, datasets: [base, mod] });
+  }));
+  const detail = vi.spyOn(api, "entryDetail");
+  const foreign = vi.spyOn(api, "forDataset");
+  start(api);
+  visit("#/saved");
+  ready();
+  await vi.waitFor(() => expect(root.querySelector(".dataset-selector select")).not.toBeNull());
+  expect(root.querySelector(".compare-workbench")).toBeNull();
+  expect(detail).not.toHaveBeenCalled();
+  expect(foreign).not.toHaveBeenCalled();
+});
+
+it.each([{ choices: [] }, { choices: [{ ...base, available: false }] }])("does not create a picker when the registry confirms no choices", async ({ choices }) => {
+  const api = new ApiClient({ mode: "fixture" });
+  vi.spyOn(api, "datasets").mockResolvedValue({ default: base.id, datasets: choices });
+  const detail = vi.spyOn(api, "entryDetail");
+  const foreign = vi.spyOn(api, "forDataset");
+  start(api);
+  await vi.waitFor(() => expect(root.querySelector(".content-panel [data-state=restricted]")).not.toBeNull());
+  expect(root.querySelector(".compare-picker__input")).toBeNull();
+  expect(detail).not.toHaveBeenCalled();
+  expect(foreign).not.toHaveBeenCalled();
+});
+
+it.each([[404, "当前服务仅支持同库对比"], [503, "暂时无法读取资料库列表"]] as const)(
+  "keeps current-dataset comparison available for a registry HTTP %i response", async (status, message) => {
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "datasets").mockRejectedValue(new ApiClientError("failure", "http", status));
+    const foreign = vi.spyOn(api, "forDataset");
+    const detail = vi.spyOn(api, "entryDetail");
+    start(api);
+    await vi.waitFor(() => expect(root.querySelector(".content-panel")?.textContent).toContain(message));
+    expect(detail).toHaveBeenCalledOnce();
+    expect(foreign).not.toHaveBeenCalled();
+    expect(root.querySelectorAll(".compare-slot-card__dataset option")).toHaveLength(2);
+  },
+);
+
+it("clears closed candidate lists and cancels in-flight suggestions when changing a comparison slot's dataset", async () => {
+  const api = new ApiClient({ mode: "fixture" });
+  vi.spyOn(api, "datasets").mockResolvedValue({ default: base.id, datasets: [base, mod] });
+  const child = api.forDataset(mod.id);
+  vi.spyOn(api, "forDataset").mockReturnValue(child);
+  const pending = vi.spyOn(child, "catalog").mockReturnValue(new Promise(() => {}));
+  vi.spyOn(api, "catalog").mockResolvedValue({ items: [{ id, name: "原版剑", type: "weapon" }] });
+  start(api, "#/compare");
+  await vi.waitFor(() => expect(root.querySelector(".compare-picker__input")).not.toBeNull());
+  const input = root.querySelector<HTMLInputElement>(".compare-picker__input")!;
+  const select = root.querySelector<HTMLSelectElement>(".compare-slot-card__dataset")!;
+  input.focus();
+  await vi.waitFor(() => expect(root.querySelector(".compare-picker__option")).not.toBeNull());
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  select.focus();
+  select.value = mod.id; select.dispatchEvent(new Event("change"));
+  expect(root.querySelector(".compare-picker__option")).toBeNull();
+  input.focus();
+  expect(pending).toHaveBeenCalledOnce();
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  select.value = base.id; select.dispatchEvent(new Event("change"));
+  expect(pending.mock.calls[0]?.[1]?.aborted).toBe(true);
+});
