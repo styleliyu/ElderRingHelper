@@ -1,7 +1,0 @@
-User-agent: *
-Allow: /
-Disallow: /v1/feedback
-Disallow: /v1/settings
-Disallow: /v1/answer
-
-Sitemap: https://rag.still-fantasy.com/sitemap.xml

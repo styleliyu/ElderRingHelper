@@ -15,7 +15,7 @@ from urllib.request import Request as UrlRequest, urlopen
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from mcp.server import MCPServer
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.middleware.gzip import GZipMiddleware
@@ -704,33 +704,12 @@ def create_app(
         from elden_rag.interfaces.seo_pages import install_seo_routes
 
         install_seo_routes(app, dataset_id=dataset_id)
+    elif dataset_id == "eldenring":
+        from elden_rag.interfaces.seo_discovery import install_discovery_routes
+
+        install_discovery_routes(app)
 
     if ui_available:
-        _static_root_files: list[tuple[str, str]] = [
-            ("robots.txt", "text/plain; charset=utf-8"),
-            ("llms.txt", "text/plain; charset=utf-8"),
-        ]
-        if catalog_service is None:
-            _static_root_files.append(("sitemap.xml", "application/xml; charset=utf-8"))
-        for _public_name, _media_type in _static_root_files:
-            _public_file = ui_dist_path / _public_name
-            if _public_file.is_file():
-
-                def _make_root_static_handler(
-                    target: Path, media_type: str
-                ):
-                    async def _serve_root_static() -> FileResponse:
-                        return FileResponse(target, media_type=media_type)
-
-                    return _serve_root_static
-
-                app.add_api_route(
-                    f"/{_public_name}",
-                    _make_root_static_handler(_public_file, _media_type),
-                    methods=["GET"],
-                    include_in_schema=False,
-                )
-
         app.mount(
             "/ui",
             _CachedUiStaticFiles(directory=ui_dist_path, html=True),
@@ -1386,6 +1365,7 @@ def create_app(
 
     if dataset_id == "eldenring":
         from elden_rag.interfaces.datasets import install_datasets
+        from elden_rag.interfaces.seo_urls import mounted_catalogs
         if optional_datasets is None:
             raw_optional = os.environ.get("ELDEN_RAG_OPTIONAL_DATASETS", "")
             optional_datasets = frozenset(item.strip() for item in raw_optional.split(",") if item.strip())
@@ -1395,6 +1375,9 @@ def create_app(
                     mounting.callback(resource.close)
             install_datasets(app, datasets_config_path or os.environ.get("ELDEN_RAG_DATASETS_CONFIG"),
                              create_child=create_app, optional=optional_datasets)
+            catalogs = mounted_catalogs(app)
+            for mounted in (app, *app.state.dataset_apps.values()):
+                mounted.state.public_catalogs = catalogs
             mounting.pop_all()
     return app
 

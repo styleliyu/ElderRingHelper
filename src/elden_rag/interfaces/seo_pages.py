@@ -8,15 +8,13 @@ from the active read-only ``CatalogService`` and ``KnowledgeFacade``.
 
 from __future__ import annotations
 
-from datetime import date
 import html
 import json
-import os
 from typing import Any
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse
 
 from elden_rag.application.acquisition_presentation import (
     UNCONFIRMED_ACQUISITION_EN,
@@ -34,19 +32,21 @@ from elden_rag.application.diff_presentation import (
 )
 from elden_rag.application.catalog import CatalogQuery, CatalogService
 from elden_rag.application.facade import EntryDetailRequest, FacadeErrorCode, KnowledgeFacadeError
+from elden_rag.interfaces.seo_publication import catalog_node, catalog_version, directory_schema
+from elden_rag.interfaces.seo_urls import (
+    PublicCatalog,
+    _SITE_NAME,
+    _SITE_NAME_EN,
+    _catalog_path,
+    _dataset_label,
+    _entry_path,
+    _public_base_url,
+    _spa_entry_url,
+    _spa_home_url,
+    _with_lang,
+)
 
-_SITE_NAME = "交界地手记 · 艾尔登法环资料库"
-_SITE_NAME_EN = "Lands Between Compendium · Elden Ring Knowledge Base"
-_DATASET_LABELS = {
-    "eldenring": "游戏原版",
-    "convergence": "法魂 Mod（The Convergence）",
-    "the-hollow-throne": "重回巅峰 Mod（The Hollow Throne）",
-}
-_DATASET_LABELS_EN = {
-    "eldenring": "Base Game",
-    "convergence": "The Convergence Mod",
-    "the-hollow-throne": "The Hollow Throne Mod",
-}
+
 _TYPE_LABELS_EN = {
     "weapon": "Weapon",
     "shield": "Shield",
@@ -190,28 +190,13 @@ _STAT_LABELS_EN = {
 }
 
 
-def _public_base_url(request: Request) -> str:
-    configured = os.environ.get("ELDEN_RAG_PUBLIC_BASE_URL", "").strip().rstrip("/")
-    if configured:
-        return configured
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
-    return f"{proto}://{host}".rstrip("/")
-
-
 def _escape(value: Any) -> str:
-    return html.escape(str(value or ""), quote=True)
+    return html.escape("" if value is None else str(value), quote=True)
 
 
 def _json_ld_script(payload: dict[str, Any]) -> str:
     serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     return f'<script type="application/ld+json">{serialized}</script>'
-
-
-def _dataset_label(dataset_id: str, lang: str = "zh") -> str:
-    if lang == "en":
-        return _DATASET_LABELS_EN.get(dataset_id, dataset_id)
-    return _DATASET_LABELS.get(dataset_id, dataset_id)
 
 
 def _type_label(entity_type: str | None, lang: str = "zh") -> str:
@@ -220,45 +205,6 @@ def _type_label(entity_type: str | None, lang: str = "zh") -> str:
     if lang == "en":
         return _TYPE_LABELS_EN.get(entity_type, entity_type)
     return _TYPE_LABELS.get(entity_type, entity_type)
-
-
-def _with_lang(path: str, lang: str) -> str:
-    if lang != "en":
-        return path
-    sep = "&" if "?" in path else "?"
-    return f"{path}{sep}lang=en"
-
-
-def _entry_path(dataset_id: str, entity_id: str, lang: str = "zh") -> str:
-    encoded = quote(entity_id, safe="")
-    base = f"/entries/{encoded}" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/entries/{encoded}"
-    return _with_lang(base, lang)
-
-
-def _catalog_path(dataset_id: str, lang: str = "zh") -> str:
-    base = "/entries/" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/entries/"
-    return _with_lang(base, lang)
-
-
-def _spa_entry_url(dataset_id: str, entity_id: str, lang: str = "zh") -> str:
-    encoded = quote(entity_id, safe="")
-    params = []
-    if dataset_id != "eldenring":
-        params.append(f"dataset={quote(dataset_id, safe='')}")
-    if lang == "en":
-        params.append("lang=en")
-    query = f"?{'&'.join(params)}" if params else ""
-    return f"/ui/{query}#/entry/{encoded}"
-
-
-def _spa_home_url(dataset_id: str, lang: str = "zh") -> str:
-    params = []
-    if dataset_id != "eldenring":
-        params.append(f"dataset={quote(dataset_id, safe='')}")
-    if lang == "en":
-        params.append("lang=en")
-    query = f"?{'&'.join(params)}" if params else ""
-    return f"/ui/{query}"
 
 
 def _base_styles(dataset_id: str) -> str:
@@ -312,6 +258,7 @@ def _render_shell(
     og_image: str | None = None,
     json_ld: dict[str, Any] | None = None,
     extra_head: str = "",
+    catalogs: tuple[PublicCatalog, ...] = (),
 ) -> str:
     is_en = lang == "en"
     site_name = _SITE_NAME_EN if is_en else _SITE_NAME
@@ -328,6 +275,10 @@ def _render_shell(
         hreflang_tags += f'<link rel="alternate" hreflang="en" href="{_escape(alternate_en_url)}" />'
     ld_html = _json_ld_script(json_ld) if json_ld else ""
     ds_label = _dataset_label(dataset_id, lang)
+    other_catalogs = "".join(
+        f'<a href="{_escape(_catalog_path(item.dataset_id, lang))}">{_escape(_dataset_label(item.dataset_id, lang))}</a>'
+        for item in catalogs if item.dataset_id != dataset_id
+    )
     switch_href = alternate_zh_url if is_en else alternate_en_url
     switch_link = (
         f'<a href="{_escape(switch_href)}">{"简体中文" if is_en else "English"}</a>'
@@ -345,7 +296,7 @@ def _render_shell(
         f'<meta name="description" content="{_escape(description)}" />'
         f'<link rel="canonical" href="{_escape(canonical_url)}" />'
         f"{hreflang_tags}"
-        '<meta property="og:type" content="article" />'
+        f'<meta property="og:type" content="{"article" if json_ld and "@graph" in json_ld else "website"}" />'
         f'<meta property="og:locale" content="{"en_US" if is_en else "zh_CN"}" />'
         f'<meta property="og:site_name" content="{_escape(site_name)}" />'
         f'<meta property="og:url" content="{_escape(canonical_url)}" />'
@@ -365,8 +316,7 @@ def _render_shell(
         '<nav class="nav">'
         f'<a href="{_escape(_spa_home_url(dataset_id, lang))}">{"Interactive Search" if is_en else "交互检索界面"}</a>'
         f'<a href="{_escape(_catalog_path(dataset_id, lang))}">{"Directory" if is_en else "词条目录"}</a>'
-        f'<a href="{_escape(_catalog_path("eldenring", lang))}">{"Base Game" if is_en else "游戏原版目录"}</a>'
-        f'<a href="{_escape(_catalog_path("convergence", lang))}">{"Convergence Mod" if is_en else "法魂 Mod 目录"}</a>'
+        f"{other_catalogs}"
         f"{switch_link}"
         "</nav>"
         "</div></header>"
@@ -838,13 +788,20 @@ def _render_mechanic_section(data: dict[str, Any], dataset_id: str, lang: str = 
     return f'<section class="card"><h2>{heading}</h2>{"".join(parts)}</section>'
 
 
+def _current_publication(catalogs: tuple[PublicCatalog, ...], dataset_id: str) -> PublicCatalog:
+    return next((item for item in catalogs if item.dataset_id == dataset_id), PublicCatalog(dataset_id))
+
+
 def _render_entry_html(
     *,
     detail_dict: dict[str, Any],
     dataset_id: str,
     base_url: str,
     lang: str = "zh",
+    catalogs: tuple[PublicCatalog, ...] = (),
 ) -> str:
+    edition = _current_publication(catalogs, dataset_id)
+    version = catalog_version(edition, lang)
     is_en = lang == "en"
     site_name = _SITE_NAME_EN if is_en else _SITE_NAME
     entry = detail_dict.get("entry") or {}
@@ -891,7 +848,7 @@ def _render_entry_html(
             mod_diff_status = str(status_val) if isinstance(status_val, str) else None
             p_ds = projected_diff.get("paired_dataset_id")
             p_id = projected_diff.get("paired_entity_id")
-            if p_ds and p_id:
+            if p_ds and p_id and (not catalogs or any(item.dataset_id == p_ds for item in catalogs)):
                 p_ds_str = str(p_ds)
                 if is_en:
                     label = "View Base Game Entry" if p_ds_str == "eldenring" else f"View {_dataset_label(p_ds_str, lang)} Version"
@@ -909,13 +866,13 @@ def _render_entry_html(
         if diff_count > 0:
             meta_desc = f"Elden Ring {ds_label} {type_label}: {title_name}, with {diff_count} parameter changes compared across datasets. {flat_desc}"
         else:
-            meta_desc = f"Elden Ring {ds_label} {type_label}: {title_name} — structured stats, acquisition, and references. {flat_desc}"
+            meta_desc = f"Elden Ring · {ds_label} · {type_label} · {title_name}. {flat_desc}"
     else:
         if diff_count > 0:
             meta_desc = f"艾尔登法环{ds_label}「{title_name}」（{type_label}），含 {diff_count} 项跨版本参数差异对照。{flat_desc}"
         else:
-            meta_desc = f"艾尔登法环{ds_label}「{title_name}」（{type_label}）结构化资料、数值与获取方式。{flat_desc}"
-    meta_desc = meta_desc[:220]
+            meta_desc = f"艾尔登法环{ds_label}「{title_name}」（{type_label}）。{flat_desc}"
+    meta_desc = f"{version} · {meta_desc}"[:220] if version else meta_desc[:220]
 
     image_obj = detail_dict.get("image")
     og_image: str | None = None
@@ -962,6 +919,7 @@ def _render_entry_html(
         f'<div class="badges">{"".join(badges)}</div>'
         f"<h1>{_escape(primary_name)}</h1>"
         f'{f"<p class=en>{_escape(secondary_name)}</p>" if secondary_name else ""}'
+        f'{f"<p class=edition>{_escape(version)}</p>" if version else ""}'
         f"{diff_summary_html}"
         '<div class="actions">'
         f'<a class="btn" href="{_escape(_spa_entry_url(dataset_id, entity_id, lang))}">{"Open in Interactive App" if is_en else "在交互检索界面中打开"}</a>'
@@ -1016,7 +974,11 @@ def _render_entry_html(
                 "inLanguage": "en" if is_en else "zh-CN",
                 "description": meta_desc,
                 "url": canonical_url,
-                "isPartOf": {"@type": "WebSite", "name": site_name, "url": f"{base_url}{_spa_home_url(dataset_id, lang)}"},
+                "@id": canonical_url + "#article",
+                "mainEntityOfPage": canonical_url,
+                "articleSection": type_label,
+                "isPartOf": catalog_node(edition, base_url, lang),
+                **({"version": edition.release} if edition.release else {}),
                 **({"image": og_image} if og_image else {}),
             },
             {
@@ -1041,34 +1003,8 @@ def _render_entry_html(
         body_html=hero_html + "".join(part for part in section_html_parts if part),
         og_image=og_image,
         json_ld=json_ld,
+        catalogs=catalogs,
     )
-
-
-def _iter_catalog_entity_ids(catalog: CatalogService) -> list[str]:
-    with catalog.lock:
-        rows = catalog.db.execute("SELECT id FROM entity ORDER BY name, id").fetchall()
-    return [str(row[0]) for row in rows]
-
-
-def _build_urlset_xml(urls: list[tuple[str, str, str]]) -> str:
-    today = date.today().isoformat()
-    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
-    for loc, changefreq, priority in urls:
-        lines.append(
-            f"  <url><loc>{_escape(loc)}</loc><lastmod>{today}</lastmod>"
-            f"<changefreq>{changefreq}</changefreq><priority>{priority}</priority></url>"
-        )
-    lines.append("</urlset>")
-    return "\n".join(lines) + "\n"
-
-
-def _build_sitemapindex_xml(sitemap_urls: list[str]) -> str:
-    today = date.today().isoformat()
-    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
-    for loc in sitemap_urls:
-        lines.append(f"  <sitemap><loc>{_escape(loc)}</loc><lastmod>{today}</lastmod></sitemap>")
-    lines.append("</sitemapindex>")
-    return "\n".join(lines) + "\n"
 
 
 def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
@@ -1105,6 +1041,11 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         items = result.get("items") or []
         total = int(result.get("total") or 0)
         total_pages = max(1, (total + limit - 1) // limit)
+        if page > total_pages:
+            raise HTTPException(status_code=404, detail="catalog page not found")
+        catalogs = getattr(request.app.state, "public_catalogs", ())
+        edition = _current_publication(catalogs, dataset_id)
+        version = catalog_version(edition, active_lang)
         base_url = _public_base_url(request)
         ds_label = _dataset_label(dataset_id, active_lang)
 
@@ -1113,7 +1054,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             query_suffix_parts.append(f"type={quote(entity_type, safe='')}")
         if allowed_diff != "all":
             query_suffix_parts.append(f"mod_diff={quote(allowed_diff, safe='')}")
-        raw_catalog_path = "/entries/" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/entries/"
+        raw_catalog_path = _catalog_path(dataset_id)
 
         def _page_href(p: int, target_lang: str = active_lang) -> str:
             parts = list(query_suffix_parts)
@@ -1145,6 +1086,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             )
 
         rows_html = []
+        links = []
         for item in items:
             eid = str(item.get("id") or "")
             name_zh = str(item.get("name") or eid)
@@ -1159,9 +1101,11 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             )
             sub_span = f' <span class="muted">{_escape(secondary)}</span>' if secondary else ""
             hint_span = f' <span class="muted">· {_escape(hint_text)}</span>' if hint_text else ""
+            path = _entry_path(dataset_id, eid, active_lang)
+            links.append((primary, path))
             rows_html.append(
                 "<li>"
-                f'<span><a href="{_escape(_entry_path(dataset_id, eid, active_lang))}">{_escape(primary)}</a>{sub_span}{hint_span}</span>'
+                f'<span><a href="{_escape(path)}">{_escape(primary)}</a>{sub_span}{hint_span}</span>'
                 f'<span class="badge">{_escape(t_label)}</span>'
                 "</li>"
             )
@@ -1175,21 +1119,27 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         if page < total_pages:
             pager_parts.append(f'<a class="btn btn-secondary" href="{_escape(_page_href(page + 1))}">{"Next" if is_en else "下一页"}</a>')
 
+        site_name = _SITE_NAME_EN if is_en else _SITE_NAME
+        heading = f"Elden Ring · {ds_label} Entry Directory" if is_en else f"艾尔登法环 · {ds_label}词条目录"
+        suffix = f"Page {page}" if is_en else f"第 {page} 页"
+        if entity_type:
+            heading += f" · {_type_label(entity_type, active_lang)}"
+        if allowed_diff != "all":
+            labels = _DIFF_STATUS_LABELS_EN if is_en else _DIFF_STATUS_LABELS
+            heading += " · " + labels.get(allowed_diff, "Added or changed" if is_en else "新增或改动")
+        title = f"{heading} · {suffix} | {site_name}"
+        intro = f"{total} entries" if is_en else f"共 {total} 条"
+        if version:
+            intro += " · " + version
+        desc = f"{heading} · {intro} · {suffix}"
         body = (
             '<section class="card">'
-            f"<h1>{f'Elden Ring · {_escape(ds_label)} Entry Directory' if is_en else f'艾尔登法环 · {_escape(ds_label)}词条目录'}</h1>"
-            f'<p class="muted">{f"Browse all {total} structured entries for {_escape(ds_label)} with zero-JS crawler support." if is_en else f"收录 {_escape(ds_label)} 结构化中文词条共 {total} 条，支持搜索引擎与 AI 爬虫直接索引阅读。"}</p>'
+            f"<h1>{_escape(heading)}</h1>"
+            f'<p class="muted">{_escape(intro)}</p>'
             f'<div class="badges">{"".join(filter_links)}</div>'
             "</section>"
             f'<section class="card"><ul class="list">{"".join(rows_html)}</ul>'
             f'<div class="pager">{"".join(pager_parts)}</div></section>'
-        )
-        site_name = _SITE_NAME_EN if is_en else _SITE_NAME
-        title = f"{ds_label} Directory (Page {page}) | {site_name}" if is_en else f"{ds_label}词条目录（第 {page} 页）| {site_name}"
-        desc = (
-            f"Browse all {total} structured entries in Elden Ring {ds_label}: weapons, armor, talismans, spells, ashes of war, classes, and cross-mod diffs."
-            if is_en
-            else f"浏览艾尔登法环{ds_label}全部 {total} 条结构化中文词条，涵盖武器、防具、护符、法术、战灰、职业导引与跨版本差异对照。"
         )
         return HTMLResponse(
             _render_shell(
@@ -1202,6 +1152,12 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
                 lang=active_lang,
                 body_html=body,
                 extra_head="".join(extra_head_parts),
+                catalogs=catalogs,
+                robots="index, follow" if items else "noindex, follow",
+                json_ld=directory_schema(
+                    edition, base_url=base_url, lang=active_lang, canonical=canonical_url,
+                    title=title, description=desc, entries=links, offset=offset, total=total,
+                ),
             )
         )
 
@@ -1229,6 +1185,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
                     canonical_url=f"{base_url}{_catalog_path(dataset_id, active_lang)}",
                     lang=active_lang,
                     robots="noindex, follow",
+                    catalogs=getattr(request.app.state, "public_catalogs", ()),
                     body_html=(
                         f'<section class="card"><h1>{"Entry Not Found" if is_en else "词条未找到"}</h1>'
                         f'<p>{"Entry not found. Return to " if is_en else "未找到指定词条。你可以返回 "}'
@@ -1247,6 +1204,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             )
         html_doc = _render_entry_html(
             detail_dict=detail.model_dump(mode="json"),
+            catalogs=getattr(request.app.state, "public_catalogs", ()),
             dataset_id=dataset_id,
             base_url=base_url,
             lang=active_lang,
@@ -1254,56 +1212,6 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         return HTMLResponse(html_doc, headers={"Cache-Control": "public, max-age=3600"})
 
     if dataset_id == "eldenring":
+        from elden_rag.interfaces.seo_discovery import install_discovery_routes
 
-        @app.get("/sitemap-{target_dataset}.xml", include_in_schema=False)
-        def dynamic_dataset_sitemap(target_dataset: str, request: Request) -> Response:
-            base_url = _public_base_url(request)
-            if target_dataset == "eldenring":
-                target_app = request.app
-            else:
-                dataset_apps = getattr(request.app.state, "dataset_apps", {})
-                target_app = dataset_apps.get(target_dataset)
-                if target_app is None:
-                    raise HTTPException(status_code=404, detail="dataset sitemap not found")
-            catalog: CatalogService | None = getattr(target_app.state, "catalog_service", None)
-            if catalog is None:
-                raise HTTPException(status_code=503, detail="catalog is not ready")
-            urls: list[tuple[str, str, str]] = [
-                (f"{base_url}{_spa_home_url(target_dataset)}", "weekly", "1.0" if target_dataset == "eldenring" else "0.9"),
-                (f"{base_url}{_catalog_path(target_dataset)}", "weekly", "0.9"),
-            ]
-            for eid in _iter_catalog_entity_ids(catalog):
-                urls.append((f"{base_url}{_entry_path(target_dataset, eid)}", "monthly", "0.8"))
-            return Response(
-                content=_build_urlset_xml(urls),
-                media_type="application/xml; charset=utf-8",
-                headers={"Cache-Control": "public, max-age=3600"},
-            )
-
-        @app.get("/sitemap.xml", include_in_schema=False)
-        def dynamic_root_sitemap(request: Request) -> Response:
-            base_url = _public_base_url(request)
-            catalog: CatalogService | None = getattr(request.app.state, "catalog_service", None)
-            if catalog is None:
-                raise HTTPException(status_code=503, detail="catalog is not ready")
-            dataset_apps = getattr(request.app.state, "dataset_apps", {})
-            if dataset_apps:
-                sitemap_urls = [f"{base_url}/sitemap-eldenring.xml"]
-                for key in sorted(dataset_apps.keys()):
-                    sitemap_urls.append(f"{base_url}/sitemap-{key}.xml")
-                return Response(
-                    content=_build_sitemapindex_xml(sitemap_urls),
-                    media_type="application/xml; charset=utf-8",
-                    headers={"Cache-Control": "public, max-age=3600"},
-                )
-            urls: list[tuple[str, str, str]] = [
-                (f"{base_url}/ui/", "weekly", "1.0"),
-                (f"{base_url}/entries/", "weekly", "0.9"),
-            ]
-            for eid in _iter_catalog_entity_ids(catalog):
-                urls.append((f"{base_url}{_entry_path('eldenring', eid)}", "monthly", "0.8"))
-            return Response(
-                content=_build_urlset_xml(urls),
-                media_type="application/xml; charset=utf-8",
-                headers={"Cache-Control": "public, max-age=3600"},
-            )
+        install_discovery_routes(app)

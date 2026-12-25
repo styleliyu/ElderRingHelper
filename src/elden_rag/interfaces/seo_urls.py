@@ -1,0 +1,111 @@
+"""Canonical URLs and localized names shared by public pages and discovery routes."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+import re
+from urllib.parse import quote
+
+from fastapi import FastAPI, Request
+
+
+_SITE_NAME = "交界地手记 · 艾尔登法环资料库"
+_SITE_NAME_EN = "Lands Between Compendium · Elden Ring Knowledge Base"
+_DATASET_LABELS = {
+    "eldenring": "游戏原版",
+    "convergence": "法魂 Mod（The Convergence）",
+    "the-hollow-throne": "重回巅峰 Mod（The Hollow Throne）",
+    "reforged": "法环重铸 Mod（ELDEN RING Reforged）",
+}
+_DATASET_LABELS_EN = {
+    "eldenring": "Base Game",
+    "convergence": "The Convergence Mod",
+    "the-hollow-throne": "The Hollow Throne Mod",
+    "reforged": "ELDEN RING Reforged",
+}
+
+
+def _public_base_url(request: Request) -> str:
+    configured = os.environ.get("ELDEN_RAG_PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    if proto not in {"http", "https"}:
+        proto = request.url.scheme
+    host = request.url.netloc
+    return f"{proto}://{host}".rstrip("/")
+
+
+def _dataset_label(dataset_id: str, lang: str = "zh") -> str:
+    if lang == "en":
+        return _DATASET_LABELS_EN.get(dataset_id, dataset_id)
+    return _DATASET_LABELS.get(dataset_id, dataset_id)
+
+
+def _with_lang(path: str, lang: str) -> str:
+    if lang != "en":
+        return path
+    sep = "&" if "?" in path else "?"
+    return f"{path}{sep}lang=en"
+
+
+def _entry_path(dataset_id: str, entity_id: str, lang: str = "zh") -> str:
+    encoded = quote(entity_id, safe="")
+    base = f"{_catalog_path(dataset_id)}{encoded}"
+    return _with_lang(base, lang)
+
+
+def _catalog_path(dataset_id: str, lang: str = "zh") -> str:
+    base = "/entries/" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/entries/"
+    return _with_lang(base, lang)
+
+
+def _spa_entry_url(dataset_id: str, entity_id: str, lang: str = "zh") -> str:
+    return f"{_spa_home_url(dataset_id, lang)}#/entry/{quote(entity_id, safe='')}"
+
+
+def _spa_home_url(dataset_id: str, lang: str = "zh") -> str:
+    params = []
+    if dataset_id != "eldenring":
+        params.append(f"dataset={quote(dataset_id, safe='')}")
+    if lang == "en":
+        params.append("lang=en")
+    query = f"?{'&'.join(params)}" if params else ""
+    return f"/ui/{query}"
+
+
+@dataclass(frozen=True, slots=True)
+class PublicCatalog:
+    dataset_id: str
+    release: str | None = None
+    scope: str | None = None
+    baseline: str | None = None
+
+
+def _public_release(release: str) -> str | None:
+    # Public release labels are version codes. Private file names and paths stay in manifests.
+    if re.fullmatch(r"(?:[a-z]+[0-9]*-)?[a-f0-9]{16,}", release, flags=re.I) or ".." in release:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,95}(?:/regulation-[0-9]{1,12})?", release):
+        return release
+    return None
+
+
+def mounted_catalogs(app: FastAPI) -> tuple[PublicCatalog, ...]:
+    """Share only the visible versions of the catalog services that opened successfully."""
+    publications = getattr(app.state, "dataset_publications", {})
+    mounts = {"eldenring": app, **getattr(app.state, "dataset_apps", {})}
+    visible = []
+    for key, child in mounts.items():
+        if getattr(child.state, "catalog_service", None) is None:
+            continue
+        publication = publications.get(key)
+        if publication is None or publication.identity.dataset != key:
+            visible.append(PublicCatalog(key))
+            continue
+        baseline = publication.baseline
+        visible.append(PublicCatalog(
+            key, _public_release(publication.identity.release), publication.scope,
+            _public_release(baseline.release) if baseline else None,
+        ))
+    return tuple(visible)
