@@ -280,14 +280,17 @@ def test_search_dynamic_facets_exclude_weak_support_relaxed_refilter_cursor_skip
         detail_enabled=False,
         mcp_enabled=False,
     )
-    app.state.catalog_service = cat_svc
-    # Rebind closure? Note: create_app binds local `catalog_service` variable; test unavailable when catalog_service is None,
-    # and test with real CatalogService by passing repository on service.
+    assert app.state.catalog_service is None
     client_unavail = TestClient(app)
     r_unavail = client_unavail.post("/v1/search", json={"query": "血"})
     assert r_unavail.status_code == 200
     assert r_unavail.json()["facet_scope"] == "unavailable"
     assert r_unavail.json()["facets"] is None
+    app.state.catalog_service = cat_svc
+    restored = client_unavail.post("/v1/search", json={"query": "血"})
+    assert restored.status_code == 200 and restored.json()["facet_scope"] == "strong_matches"
+    app.state.catalog_service = None
+    assert client_unavail.post("/v1/search", json={"query": "血"}).json()["facets"] is None
 
     # Now wire via SearchService-like object carrying a ReadOnlyRepository subclass or mock repository
     from elden_rag.storage.repository import ReadOnlyRepository

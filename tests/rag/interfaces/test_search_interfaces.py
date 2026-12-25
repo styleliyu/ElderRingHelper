@@ -43,6 +43,45 @@ def _entity_order(payload: dict) -> list[str]:
     ]
 
 
+@pytest.mark.parametrize("query", ["月隐", "武器", "zzxx-never-here-7119"])
+def test_player_search_preserves_display_fields_without_serializing_full_evidence(client, query):
+    body = {"query": query, "limit": 4, "retain_results": True}
+    full = client.post("/v1/search", json=body)
+    compact = client.post("/v1/search?view=player", json=body)
+    assert compact.status_code == full.status_code == 200
+    source, projected = full.json(), compact.json()
+    assert "query_plan" in source and "request" in source
+    assert "request" not in projected and "query_plan" not in projected
+    assert _entity_order(source) == _entity_order(projected)
+    keys = {
+        "schema_version", "build_id", "status", "total", "next_cursor", "ordered_result_ids", "query_conditions",
+        "facets", "facet_scope", "scope_adjusted", "scope_capability", "degraded_reason",
+        "requested_scope", "effective_scope",
+    }
+    assert set(projected) == keys | {"groups", "weak_results"}
+    assert {key: source[key] for key in keys} == {key: projected[key] for key in keys}
+    row_keys = {
+        "group_id", "entity_id", "entity_type", "display_name", "name_en", "hit_channels",
+        "image", "equipment_hint", "article_entity_id", "article_name", "matching_configurations",
+        "same_name_hint", "disambiguation_hint", "disambiguation_hint_en", "mod_diff",
+    }
+    for left, right in zip(source["groups"], projected["groups"], strict=True):
+        assert (left["name"], left["total"]) == (right["name"], right["total"])
+    for data in (source, projected):
+        data["groups"].append({"results": data["weak_results"]})
+    for left, right in zip(source["groups"], projected["groups"], strict=True):
+        for original, player in zip(left["results"], right["results"], strict=True):
+            assert "evidence" in original
+            assert player == {key: original[key] for key in row_keys}
+    assert len(compact.content) < len(full.content)
+
+
+def test_search_rejects_unknown_projection_without_affecting_full_response(client):
+    body = {"query": "月隐"}
+    assert client.post("/v1/search?view=unrecognized", json=body).status_code == 422
+    assert "query_plan" in client.post("/v1/search?view=full", json=body).json()
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_serving_hybrid_bad_manifest_or_explicit_disable_preserves_name_search(tmp_path, monkeypatch, enabled):
     monkeypatch.setenv("ELDEN_RAG_DATA_ROOT", str(ROOT / "data"))

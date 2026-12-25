@@ -37,6 +37,7 @@
     "EntityResponse",
     "ErrorResponse",
     "HealthResponse",
+    "PlayerSearchResponse",
     "SearchBody",
     "SearchResponse",
     "VersionResponse",

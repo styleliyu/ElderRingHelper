@@ -1,0 +1,270 @@
+"""HTTP search input and catalog decoration for the selected dataset."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+import json
+import logging
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from elden_rag.application import KnowledgeFacade, SearchResponse, SearchService
+from elden_rag.application.acquisition_presentation import sanitize_public_text
+from elden_rag.application.catalog import CatalogFilters, CatalogQuery, CatalogService
+from elden_rag.application.search_service import ResultView
+from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate
+from elden_rag.domain.scope import resolve_scope_request
+from elden_rag.retrieval import SearchRequest, StructuredFilters
+from elden_rag.storage import ReadOnlyRepository
+from elden_rag.storage.entry_images import EntryImageStore
+
+from .catalog_routes import equipment_hint
+from .player_search import PlayerSearchResponse
+
+
+class FilterBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    theme: str | None = None
+    subtype: str | None = None
+    relation: str | None = None
+    region: str | None = None
+    location: str | None = None
+    acquisition_type: str | None = None
+    stat_field: str | None = None
+    stat_min: float | None = None
+    stat_max: float | None = None
+
+
+class SearchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1)
+    entity_types: list[str] = Field(default_factory=list)
+    content_scope: Literal["all", "base", "dlc"] = "all"
+    strict_scope: bool = False
+    stat_context: Literal["any", "default_pve", "shared", "pve", "pvp"] = "any"
+    limit: int = Field(default=20, ge=1, le=10000)
+    limit_per_group: int = Field(default=10, ge=1, le=10000)
+    require_all_terms: bool = False
+    filters: FilterBody = Field(default_factory=FilterBody)
+    cursor: str | None = None
+    catalog_filters: CatalogFilters = Field(default_factory=CatalogFilters)
+    automatic_conditions: bool = True
+    ignored_conditions: list[str] = Field(default_factory=list, max_length=30)
+    retain_results: bool = False
+    include_facets: bool | None = None
+
+    def to_domain(self) -> SearchRequest:
+        effects = tuple(NumericPredicate('status_buildup.' + effect, 'gt', 0)
+                        for effect in self.catalog_filters.effects if 'status_buildup.' + effect in FIELD_LABELS)
+        effect_branches = ((effects,) if self.catalog_filters.effect_match == 'all'
+                           else tuple((effect,) for effect in effects)) if effects else ()
+        return SearchRequest(
+            query=self.query,
+            entity_types=tuple(self.entity_types),
+            content_scope=self.content_scope,
+            stat_context=self.stat_context,
+            limit=self.limit,
+            limit_per_group=self.limit_per_group,
+            require_all_terms=self.require_all_terms,
+            filters=StructuredFilters.from_mapping(
+                self.filters.model_dump(exclude_none=True)
+            ),
+            cursor=self.cursor,
+            numeric_conditions=tuple(NumericPredicate(**row.model_dump()) for row in self.catalog_filters.numeric_conditions),
+            condition_branches=effect_branches,
+            automatic_conditions=self.automatic_conditions,
+            ignored_conditions=tuple(self.ignored_conditions),
+            scope_binding=json.dumps({
+                "types": self.entity_types, "catalog": self.catalog_filters.model_dump(exclude_defaults=True),
+            }, sort_keys=True) if self.catalog_filters.model_fields_set else None,
+            retain_results=self.retain_results,
+            manual_weapon_types=tuple(int(value) for value in self.catalog_filters.weapon_types if value.isdigit()),
+            catalog_regions=tuple(self.catalog_filters.regions),
+            catalog_acquisition_types=tuple(self.catalog_filters.acquisition_types),
+        )
+
+
+def _normalize_search_body(body: SearchBody, *, dataset_id: str) -> tuple[SearchBody, dict[str, Any]]:
+    filters_dump = body.catalog_filters.model_dump(exclude_defaults=True)
+    if dataset_id == "eldenring" and "mod_diff" in filters_dump:
+        filters_dump.pop("mod_diff", None)
+        normalized_filters = CatalogFilters.model_validate(filters_dump)
+        normalized_body = body.model_copy(update={"catalog_filters": normalized_filters})
+        return normalized_body, filters_dump
+    return body, filters_dump
+
+
+def _request(
+    body: SearchBody, active_catalog_filters: dict[str, Any],
+    catalog_service: CatalogService | None, service: SearchService | None,
+) -> SearchRequest:
+    try:
+        request = body.to_domain()
+        needs_catalogue = bool(active_catalog_filters) or "ammo" in body.entity_types or body.require_all_terms
+        selected_catalog_query = CatalogQuery(
+            **{**body.catalog_filters.model_dump(), 'numeric_conditions': []},
+            types=body.entity_types,
+            scope=body.content_scope,
+            query=body.query,
+            require_all_terms=body.require_all_terms,
+        )
+        if needs_catalogue or (body.entity_types and catalog_service is not None):
+            if catalog_service is None:
+                raise HTTPException(status_code=503, detail="范围筛选暂不可用")
+            allowed_ids = catalog_service.eligible_entity_ids(selected_catalog_query)
+            native_types = tuple(
+                "weapon" if t == "ammo" else ("npc" if t == "other_npc" else t)
+                for t in selected_catalog_query.selected_types
+            )
+            if native_types and service is not None and isinstance(service.repository, ReadOnlyRepository) and allowed_ids:
+                native_types = service.repository.entity_types_for_ids(allowed_ids)
+            request = replace(
+                request,
+                entity_types=native_types,
+                allowed_entity_ids=allowed_ids,
+            )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return request
+
+
+def _facets(
+    body: SearchBody, active_catalog_filters: dict[str, Any], response: SearchResponse,
+    catalog_service: CatalogService | None, facade: KnowledgeFacade, dataset_id: str,
+) -> tuple[dict[str, list[dict[str, Any]]] | None, Literal["strong_matches", "unavailable"] | None]:
+    strong_ids = getattr(response, "_strong_entity_ids", frozenset())
+    want_facets = body.include_facets if body.include_facets is not None else body.cursor is None
+    if not want_facets:
+        return None, None
+    if catalog_service is None:
+        return None, "unavailable"
+    try:
+        facet_base_ids = strong_ids
+        if body.entity_types or active_catalog_filters or body.content_scope != "all":
+            relaxed_body = body.model_copy(
+                update={
+                    "entity_types": [],
+                    "content_scope": "all",
+                    "catalog_filters": CatalogFilters(),
+                    "cursor": None,
+                    "retain_results": False,
+                    "include_facets": False,
+                }
+            )
+            relaxed_req = relaxed_body.to_domain()
+            if body.require_all_terms:
+                relaxed_allowed = catalog_service.eligible_entity_ids(
+                    CatalogQuery(
+                        query=body.query,
+                        require_all_terms=True,
+                        scope="all",
+                    )
+                )
+                relaxed_req = replace(relaxed_req, allowed_entity_ids=relaxed_allowed)
+            relaxed_resp = facade.search(relaxed_req)
+            facet_base_ids = getattr(relaxed_resp, "_strong_entity_ids", frozenset()) | strong_ids
+        full_cat_query = CatalogQuery(
+            **body.catalog_filters.model_dump(),
+            types=body.entity_types,
+            scope=body.content_scope,
+            query=body.query,
+            require_all_terms=body.require_all_terms,
+        )
+        computed_facets = catalog_service.facets_for_query(
+            full_cat_query,
+            base_entity_ids=facet_base_ids,
+        )
+        if dataset_id == "eldenring":
+            computed_facets.pop("mod_diff", None)
+        return computed_facets, "strong_matches"
+    except Exception:
+        logging.getLogger(__name__).warning("Dynamic search facets failed, marking unavailable", exc_info=True)
+        return None, "unavailable"
+
+
+def _decorate(
+    response: SearchResponse, catalog_service: CatalogService | None,
+    image_store: EntryImageStore | None, dataset_id: str, *, full: bool,
+) -> SearchResponse:
+    def decorate(result: ResultView) -> ResultView:
+        updates: dict[str, Any] = {}
+        article_id = catalog_service.article_links.get(result.entity_id) if catalog_service is not None else None
+        resolved_id = article_id or result.entity_id
+        if catalog_service is not None:
+            updates['name_en'] = catalog_service.article_names_en.get(resolved_id)
+            clean_name = catalog_service.article_names.get(resolved_id)
+            if clean_name and result.entity_type in {"location", "mechanic"}:
+                updates['display_name'] = clean_name
+            hint = catalog_service.article_disambiguation.get(resolved_id)
+            if hint:
+                updates['disambiguation_hint'] = hint.get('zh')
+                updates['disambiguation_hint_en'] = hint.get('en')
+        if article_id:
+            updates['article_entity_id'] = article_id
+            updates['article_name'] = catalog_service.article_names[article_id]
+        if image_store is not None:
+            updates["image"] = image_store.get(resolved_id, build_id=response.build_id)
+        if dataset_id != "eldenring" and catalog_service is not None:
+            updates["equipment_hint"] = equipment_hint(catalog_service.equipment_hints.get(resolved_id))
+            mod_status = catalog_service.mod_diff_statuses.get(resolved_id)
+            if mod_status:
+                updates["mod_diff"] = mod_status
+        elif dataset_id == "eldenring":
+            updates["mod_diff"] = None
+        if full and result.entity_type == "mechanic":
+            updates["evidence"] = [
+                item.model_copy(update={"text": result.preview.text if result.preview
+                                        and item.evidence_id in result.preview.evidence_ids else None})
+                if item.evidence_type == "chunk" else item
+                for item in result.evidence
+            ]
+        if full and result.preview is not None:
+            clean_preview = sanitize_public_text(result.preview.text)
+            if clean_preview is None:
+                updates["preview"] = None
+            elif clean_preview != result.preview.text:
+                updates["preview"] = result.preview.model_copy(update={"text": clean_preview})
+        return result.model_copy(update=updates)
+
+    return response.model_copy(update={
+        "groups": [group.model_copy(update={"results": [decorate(r) for r in group.results]})
+                   for group in response.groups],
+        "weak_results": [decorate(r) for r in response.weak_results],
+    })
+
+
+def install_search_route(
+    app: FastAPI, require_facade: Callable[[], KnowledgeFacade], errors: dict[int, dict[str, Any]],
+) -> None:
+    @app.post("/v1/search", responses=errors)
+    def search(
+        request: Request, body: SearchBody, view: Literal["full", "player"] = "full",
+    ) -> SearchResponse | PlayerSearchResponse:
+        """Return the complete search contract by default, or its display fields for the web client."""
+        state = request.app.state
+        dataset_id = state.dataset_id
+        scope = state.scope_capability
+        resolved = resolve_scope_request(body.content_scope, scope, strict=body.strict_scope)
+        scoped = body.model_copy(update={"content_scope": resolved.effective_scope})
+        normalized, filters = _normalize_search_body(scoped, dataset_id=dataset_id)
+        query = _request(normalized, filters, state.catalog_service, state.search_service)
+        facade = require_facade()
+        response = facade.search(query)
+        facets, facet_scope = _facets(normalized, filters, response, state.catalog_service, facade, dataset_id)
+        response = _decorate(response, state.catalog_service, state.entry_images, dataset_id, full=view == "full")
+        response = response.model_copy(update={
+            "facets": facets, "facet_scope": facet_scope,
+            "requested_scope": resolved.requested_scope, "effective_scope": resolved.effective_scope,
+            "scope_adjusted": resolved.adjusted, "scope_adjusted_reason": resolved.reason,
+            "scope_capability": scope.to_dict(),
+        })
+        if view == "player":
+            return PlayerSearchResponse.model_validate(response, from_attributes=True)
+        details = {k: v for k, v in response.request.items() if k != "catalog_filters"}
+        if filters:
+            details["catalog_filters"] = filters
+        return response.model_copy(update={"request": details})
