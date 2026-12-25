@@ -107,3 +107,39 @@ def test_status_build_has_a_measurable_meaning_and_innate_does_not_use_infused_r
         assert service.search(SearchRequest("自带出血的武器")).total == 0
         service.quest_projection_repository = _detail([_row("standard", 0, bleed=30)])
         assert service.search(SearchRequest("自带出血的武器")).ordered_result_ids == [WEAPON]
+
+
+@pytest.mark.parametrize("route", [False, True])
+def test_deferred_equipment_only_decodes_variants_that_can_appear_on_a_card(route):
+    from elden_rag.application.condition_candidates import condition_candidates
+    from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery
+
+    requested = []
+    metadata = {
+        name: dict(entity_type="weapon", identity_id=name[0], identity_primary=name.endswith("main"))
+        for name in ("a-main", "a-alt", "b-main", "b-alt", "c-main", "c-alt")
+    }
+
+    def read(*, entity_ids, include_configurations, **_):
+        assert include_configurations
+        requested.append(entity_ids)
+        rows = {
+            eid: tuple(dict(branches=[], stat_id=eid, upgrade_level=i) for i in range(8 if eid == "a-main" else 1))
+            for eid in sorted(entity_ids)
+        }
+        return rows, entity_ids
+
+    configs = ConfigurationMatches(
+        ConfigurationQuery.from_request(SearchRequest("weapons"), {}),
+        SimpleNamespace(matching_equipment_configurations=read),
+        rows={name: () for name in metadata}, deferred=set(metadata),
+    )
+    candidates, total = condition_candidates(
+        SimpleNamespace(entity_metadata=metadata.__getitem__), configurations=configs,
+        routes=SimpleNamespace(by_owner={name: ("chest",) for name in metadata}) if route else None,
+        build_id="demo", limit=2,
+    )
+    assert total == 3 and [c.entity_id for c in candidates] == ["a-main", "b-main"]
+    assert requested == ([{"a-main", "b-main"}] if route else [{"a-main", "b-main"}, {"b-alt"}])
+    assert configs.siblings == ({} if route else {"b-main": ("b-alt",)})
+    assert {name for name, rows in configs.rows.items() if rows} == set().union(*requested)

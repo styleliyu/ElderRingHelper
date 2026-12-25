@@ -200,6 +200,19 @@ class ConfigurationMatches:
             matches.update(equipment)
         self.rows = {eid: query.label_rows(rows) for eid, rows in matches.items()}
 
+    def load_groups(
+        self, groups: list[tuple[str, list[str]]], *, include_members: bool,
+    ) -> None:
+        """Only fetch a variant when its owner has a free display slot."""
+        if not self.deferred:
+            return
+        self.load(eid for eid, _ in groups)
+        if include_members and self.deferred:
+            self.load(
+                member for eid, members in groups if 0 < len(self.rows.get(eid, ())) < DISPLAY_LIMIT
+                for member in members if member != eid
+            )
+
     def load(self, entities: Iterable[str]) -> None:
         pending = frozenset(self.deferred.intersection(entities))
         if pending:
