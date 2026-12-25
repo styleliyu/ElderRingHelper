@@ -1,5 +1,8 @@
-from elden_rag.application.catalog import CatalogQuery, CatalogService
+import sqlite3
+
 import pytest
+
+from elden_rag.application.catalog import CatalogQuery, CatalogService
 
 
 def test_reviewed_catalog_reader_change_reuses_only_the_exact_player_v4_binding():
@@ -13,14 +16,115 @@ def test_reviewed_catalog_reader_change_reuses_only_the_exact_player_v4_binding(
     current = {**published, "rules": _projection_rules()}
     assert current != published
     assert matches_catalog_binding(published, current)
+    for legacy in (
+        "14a87406591407191f2037b0b7079f8a24d56fdcf5f5c8738554473cf1ed763b",
+        "ba515ff06a6acaa3549122c01a100061e071f2e8d7a80383afcbbcf374d8f368",
+    ):
+        assert matches_catalog_binding({**published, "rules": legacy}, current)
+    for binding in (published, current):
+        for malformed in ({"public_only": 0}, {"version": 3.0}, {"rules": []}, {"extra": 1}):
+            assert not matches_catalog_binding({**binding, **malformed}, current)
+        assert not matches_catalog_binding(binding, {**current, "rules": "unreviewed-change"})
     for changes in ({"version": 4}, {"build_id": "other"}, {"public_only": True},
                     {"database_sha256": "other"}, {"rules": "unknown"}):
         assert not matches_catalog_binding({**published, **changes}, current)
         assert not matches_catalog_binding(published, {**current, **changes})
 
 
+@pytest.fixture
+def prepared_repository(tmp_path):
+    repository = Repository()
+    repository.database_path = tmp_path / "knowledge.sqlite3"
+    repository.manifest = {"database_sha256": "test-source"}
+    service = CatalogService(repository)
+    try:
+        service.write_projection()
+    finally:
+        service.close()
+    return repository
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+def test_catalog_closes_connection_when_index_construction_fails(monkeypatch, prepared_repository, prepared):
+    opened = []
+
+    def fail_loading(service):
+        opened.append(service.db)
+        raise RuntimeError("incomplete index")
+
+    monkeypatch.setattr(CatalogService, "_load_memory_facet_index", fail_loading)
+    with pytest.raises(RuntimeError, match="incomplete index"):
+        CatalogService(prepared_repository, use_prepared=prepared)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")
+
+
+def test_thread_connection_closed_on_pragma_failure(monkeypatch, prepared_repository):
+    service = CatalogService(prepared_repository)
+    connect = sqlite3.connect
+    opened = []
+
+    class BrokenReader(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if "cache_size" in sql:
+                opened.append(self)
+                raise sqlite3.OperationalError("cannot configure reader")
+            return super().execute(sql, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as local:
+            local.setattr(sqlite3, "connect", lambda *a, **kw: connect(*a, factory=BrokenReader, **kw))
+            with pytest.raises(sqlite3.OperationalError, match="configure reader"):
+                service._conn_context()
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            opened[0].execute("SELECT 1")
+        assert service._thread_conns == []
+        assert service._conn_context()[0].execute("PRAGMA query_only").fetchone()[0] == 1
+    finally:
+        service.close()
+
+
+def test_closed_catalog_cannot_open_another_thread_reader(prepared_repository):
+    from concurrent.futures import ThreadPoolExecutor
+
+    service = CatalogService(prepared_repository)
+    assert service.prepared
+    reader, _ = service._conn_context()
+    service.close()
+    service.close()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        reader.execute("SELECT 1")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            pool.submit(service._conn_context).result()
+    assert service._thread_conns == []
+
+
+def test_rejects_ambiguous_catalog_metadata(prepared_repository):
+    from contextlib import closing
+
+    path = prepared_repository.database_path.with_name("catalog.sqlite3")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO catalog_projection SELECT * FROM catalog_projection")
+    with closing(CatalogService(prepared_repository)) as service:
+        assert not service.prepared
+
+
+def test_catalog_opens_exact_path_containing_uri_escapes(tmp_path):
+    from contextlib import closing
+
+    repository = Repository()
+    directory = tmp_path / "catalog %20 #1"
+    directory.mkdir()
+    repository.database_path = directory / "knowledge.sqlite3"
+    with closing(CatalogService(repository)) as service:
+        service.write_projection()
+    with closing(CatalogService(repository)) as service:
+        assert service.prepared
+        assert service._conn_context()[0].execute("SELECT COUNT(*) FROM entity").fetchone()[0] == 3
+
+
 def test_prepared_catalog_preserves_browse_and_numeric_scope_without_reading_source_rows(tmp_path):
-    import sqlite3
     from unittest.mock import Mock
 
     repository = Repository()
