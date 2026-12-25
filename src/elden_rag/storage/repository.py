@@ -2655,7 +2655,13 @@ class ReadOnlyRepository:
         ids = self._normalise_id_batch(entity_ids)
         grouped: dict[str, list[dict[str, Any]]] = {entity_id: [] for entity_id in ids}
         for batch in self._batches(ids):
-            placeholders = ",".join("?" for _ in batch)
+            # IN (?) may scan the whole build in record-ID order. A one-row
+            # subquery avoids that plan on tables but prevents predicate
+            # pushdown through the overlay's joined views.
+            if len(batch) == 1 and not getattr(self, "_overlay_mode", False):
+                placeholders = "SELECT ?"
+            else:
+                placeholders = ",".join("?" for _ in batch)
             rows = self._connection.execute(
                 f"""
                 SELECT * FROM {table}
