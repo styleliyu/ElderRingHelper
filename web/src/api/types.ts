@@ -719,7 +719,23 @@ export interface QuestlineData {
   field_evidence: QuestEvidence[];
 }
 
+export interface GuideLink {
+  entity_id: string;
+  entity_type: string;
+  name_zh: string;
+  name_en: string;
+  direction: "outgoing" | "incoming";
+  kind: "default_skill" | "fixed_skill" | "compatible_ash" | "related";
+  evidence_id: string;
+  evidence_zh: string;
+  evidence_en: string;
+  qualifier_zh: string | null;
+  qualifier_en: string | null;
+  source_type: "mod_guide";
+}
+
 export interface EntryDetailResponse {
+  guide_links?: GuideLink[];
   weapon_affinities?: {
     canonical_entity_id: string;
     note?: string | null;

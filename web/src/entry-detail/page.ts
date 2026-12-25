@@ -4,6 +4,7 @@ import { createStatePanel } from "../components/state-panel";
 import { mountCraftingView } from "./crafting-view";
 import { publicDiffCoverage } from "./diff-view";
 import { mountEntryFeedback } from "./feedback";
+import { GUIDE_EXCERPT_ANCHOR, guideLinks } from "./guide-links";
 import { mountRelationView } from "./relation-view";
 import {
   extractCompactEquipmentSummary,
@@ -105,6 +106,16 @@ function displayAliases(entry: EntryIdentity): string[] {
     seen.add(key);
     return true;
   });
+}
+
+function focusSection(section: HTMLElement): void {
+  if (section instanceof HTMLDetailsElement) section.open = true;
+  else if (section.classList.contains("detail-section--collapsed")) {
+    section.querySelector<HTMLButtonElement>(":scope > .detail-section__header .section-collapse-toggle")?.click();
+  }
+  section.tabIndex = -1;
+  section.focus({ preventScroll: true });
+  section.scrollIntoView?.({ block: "start" });
 }
 
 function renderResponse(
@@ -233,7 +244,13 @@ const ITEM_ACQUISITION_KINDS = new Set([
   "material", "consumable", "item", "ash_of_war", "spirit_ash",
 ]);
 
-  if (actions.guide) sections.append(guideOverview(entry, response.sections));
+  if (actions.guide) {
+    const excerpt = guideOverview(entry, response.sections);
+    excerpt.id = GUIDE_EXCERPT_ANCHOR;
+    sections.append(excerpt);
+    const related = guideLinks(response, actions.guide.id, () => focusSection(excerpt));
+    if (related) sections.append(related);
+  }
   const orderedSections = actions.guide ? [] : [...response.sections].sort((a, b) => (priority[a.kind] ?? 5) - (priority[b.kind] ?? 5));
   const deferredEvidence: HTMLElement[] = [];
   for (const section of orderedSections) {
@@ -286,6 +303,10 @@ const ITEM_ACQUISITION_KINDS = new Set([
       skill: "战技", enemy: "敌人数值", drops: "掉落", acquisition: "获取", geography: "地点",
       dataset_diff: "差异对照", biography: "人物资料", questline: "支线", dialogue_archive: "人物对白", evidence: "来源",
     };
+  if (actions.guide) {
+    jumpLabels.overview = t("玩法摘录", "Gameplay excerpt");
+    jumpLabels.guide_links = t("指南关联", "Guide links");
+  }
   // Equip every non-<details> detail section with a lightweight collapse/expand header toggle.
   for (const section of sections.children) {
     if (!(section instanceof HTMLElement)) continue;
@@ -326,15 +347,7 @@ const ITEM_ACQUISITION_KINDS = new Set([
     if (!label) continue;
     const jump = element("button", "button button--quiet", label);
     jump.type = "button";
-    jump.onclick = () => {
-      if (section instanceof HTMLDetailsElement) section.open = true;
-      else if (section.classList.contains("detail-section--collapsed")) {
-        section.querySelector<HTMLButtonElement>(":scope > .detail-section__header .section-collapse-toggle")?.click();
-      }
-      section.tabIndex = -1;
-      section.focus({ preventScroll: true });
-      section.scrollIntoView?.({ block: "start" });
-    };
+    jump.onclick = () => focusSection(section);
     sectionsNav.append(jump);
   }
   content.append(navBar, hero);
@@ -516,7 +529,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       });
       const subLinkTargets: { entityId: string; host: HTMLElement; label: string }[] = [];
       for (const link of container.querySelectorAll<HTMLAnchorElement>('.detail-sections a[href^="#/entry/"]')) {
-        if (link.classList.contains("questline-link") || link.closest(".questline-stage")) continue;
+        if (link.classList.contains("questline-link") || link.closest(".questline-stage, .guide-links")) continue;
         const match = link.getAttribute("href")?.match(/^#\/entry\/([^?#]+)/);
         if (!match) continue;
         const targetId = decodeURIComponent(match[1]!);
@@ -745,7 +758,10 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       restoringQuest = true;
       const restored = restoreQuestPosition(container, response, questPosition);
       if (restored) activeStage = questPosition?.stage ?? null;
-      if (!restored && anchor) {
+      if (!restored && options.guide && anchor === GUIDE_EXCERPT_ANCHOR) {
+        const excerpt = container.querySelector<HTMLElement>(".guide-excerpt");
+        if (excerpt) focusSection(excerpt);
+      } else if (!restored && anchor) {
         activeStage = anchor;
         if (!revealQuestStage(container, anchor)) document.getElementById(anchor)?.scrollIntoView({ block: "start" });
       }
