@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 from elden_rag import __version__
 from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
 from elden_rag.application.configuration_evidence import attach_configuration_evidence
+from elden_rag.application.intent_routing import configured_classifier
 from elden_rag.application.search_channels import PrimaryChannels
 from elden_rag.application.search_planning import PreparedQuery, guide_search_request, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
@@ -67,6 +68,7 @@ from elden_rag.retrieval.base import Candidate
 from elden_rag.retrieval.base import allowed_stat_contexts
 from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator
 from elden_rag.retrieval.hybrid import HybridEngine
+from elden_rag.retrieval.intent_classifier import IntentClassifier
 from elden_rag.retrieval.trace import build_stage_trace
 from elden_rag.retrieval.vector import VectorRetriever
 from elden_rag.retrieval.pagination import filter_hash
@@ -116,6 +118,7 @@ class SearchService:
         owns_repository: bool = False,
         hybrid_engine: HybridEngine | None = None,
         vector_retriever: VectorRetriever | None = None,
+        intent_classifier: IntentClassifier | None = None,
         evidence_hydrator: EvidenceHydrator | None = None,
         detailed_timing: bool | None = None,
         reuse_hydrated_evidence: bool = True,
@@ -138,6 +141,7 @@ class SearchService:
         self._owns_quest_projection_repository = owns_quest_projection_repository
         self.hybrid_engine = hybrid_engine
         self.vector_retriever = vector_retriever
+        self.intent_classifier = intent_classifier
         self.detailed_timing = bool(
             getattr(getattr(hybrid_engine, "config", None), "stage_timing", False)
             if detailed_timing is None
@@ -238,6 +242,7 @@ class SearchService:
                 owns_repository=True,
                 hybrid_engine=resources.hybrid_engine,
                 vector_retriever=resources.vector_retriever,
+                intent_classifier=configured_classifier(),
                 detailed_timing=detailed_timing,
                 reuse_hydrated_evidence=reuse_hydrated_evidence,
                 quest_enabled=resources.quest_enabled,
@@ -335,6 +340,7 @@ class SearchService:
         prepared = prepare_query(
             request, planner=self.planner, detail=self.quest_projection_repository,
             retrievers=self.retrievers, player_results_enabled=self.player_results_enabled, timing=timing,
+            classifier=self.intent_classifier, vector=self.vector_retriever,
         )
         if prepared.stopped:
             return self._empty_search(request, prepared, timing)

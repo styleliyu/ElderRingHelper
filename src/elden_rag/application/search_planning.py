@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from elden_rag.application.acquisition_search import RouteMatches
 from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery, configuration_issue
+from elden_rag.application.intent_routing import assist_question
 from elden_rag.application.search_projection import directional_place_lookup
 from elden_rag.application.search_subjects import focus_question
 from elden_rag.application.search_timing import SearchTiming
@@ -14,8 +15,10 @@ from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_
 from elden_rag.retrieval.base import SearchRequest
 from elden_rag.retrieval.conditions import only_condition_target
 from elden_rag.retrieval.equipment_language import equipment_terms
+from elden_rag.retrieval.intent_classifier import IntentClassifier
 from elden_rag.retrieval.planner import QueryPlan, QueryPlanner
 from elden_rag.retrieval.route_query import RouteQuery
+from elden_rag.retrieval.vector import VectorRetriever
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,10 +59,17 @@ def guide_search_request(request: SearchRequest) -> SearchRequest:
     return replace(request, automatic_conditions=False)
 
 
-def _plan_query(request: SearchRequest, planner: QueryPlanner, detail: Any) -> QueryPlan:
+def _plan_query(
+    request: SearchRequest, planner: QueryPlanner, detail: Any, classifier: IntentClassifier | None,
+    vector: VectorRetriever | None,
+) -> QueryPlan:
     plan = planner.plan(request)
     if plan.skill is not None:
         return focus_skill(plan, request, guide=planner.guide_text)
+    if classifier is not None and (request.automatic_conditions or planner.guide_text):
+        plan = assist_question(plan, request, classifier, vector)
+        if plan.diagnostics.get("question_stopped"):
+            return plan
     plan = focus_question(plan, request)
     if plan.diagnostics.get("question_stopped") or plan.diagnostics.get("focused_question"):
         return plan
@@ -136,9 +146,11 @@ def prepare_query(
     retrievers: dict[str, Any],
     player_results_enabled: bool,
     timing: SearchTiming,
+    classifier: IntentClassifier | None = None,
+    vector: VectorRetriever | None = None,
 ) -> PreparedQuery:
     planning_started = timing.begin()
-    plan = _plan_query(request, planner, detail)
+    plan = _plan_query(request, planner, detail, classifier, vector)
     timing.end("planning", planning_started)
     configurations_started = timing.begin()
     conditions = dict(plan.diagnostics.get('query_conditions') or {})

@@ -9,7 +9,7 @@ from elden_rag.retrieval.intent import QueryIntent
 from elden_rag.retrieval.planner import CoveragePass, QueryPlan
 
 
-def _explicit_conditions(request: SearchRequest) -> bool:
+def explicit_conditions(request: SearchRequest) -> bool:
     return bool(
         request.filters.values() or request.numeric_conditions or request.condition_branches
         or request.manual_weapon_types or request.manual_armor_slots or request.catalog_regions
@@ -44,7 +44,7 @@ def question_notice(
 
 def focus_question(plan: QueryPlan, request: SearchRequest) -> QueryPlan:
     question = plan.question
-    if not question or not plan.request or "question" in request.ignored_conditions or _explicit_conditions(request):
+    if not question or not plan.request or "question" in request.ignored_conditions or explicit_conditions(request):
         return plan
     goals = set(question.goals)
     reasons = {part.reason for part in question.parts}
@@ -72,7 +72,7 @@ def focus_question(plan: QueryPlan, request: SearchRequest) -> QueryPlan:
         return plan
     if {"known_full_name", "scoped_name_lookup"} & set(plan.matched_rules) or plan.relationship_enabled:
         return plan
-    if not reasons & {"name", "name_request", "source_question", "named_question"}:
+    if not reasons & {"name", "name_request", "source_question", "named_question", "intent_classifier"}:
         return plan
     if any(conditions.get(k) for k in ("issues", "route", "branches", "equipment", "clauses", "preferences")):
         return plan
