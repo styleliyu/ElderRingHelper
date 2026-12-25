@@ -182,6 +182,19 @@ def evaluate_answer_case(
             raise ValueError(f"{case_id}: response and evidence bundle belong to different builds or queries")
         if any(item.build_id not in (None, bundle.build_id) for item in value.evidence):
             raise ValueError(f"{case_id}: response contains evidence from another build")
+        # Text may be shortened for context limits and local source paths may be redacted.
+        selected = {item.evidence_id: item for item in bundle.evidence}
+        for item in value.evidence:
+            source = selected.get(item.evidence_id)
+            if source is None or (
+                source.chunk_id != item.chunk_id
+                or source.entity_id != item.entity_id
+                or source.game_version != item.game_version
+                or source.data_version != item.data_version
+                or source.structured_fact != item.structured_fact
+                or {ref.dataset for ref in source.source_refs} != {ref.dataset for ref in item.source_refs}
+            ):
+                raise ValueError(f"{case_id}: response evidence does not match the selected source")
     expected_status = str(case.get("expected_status") or "ok")
     actual_status = str(value.status)
     status_correct = actual_status == expected_status

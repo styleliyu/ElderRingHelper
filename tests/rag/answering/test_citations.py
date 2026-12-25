@@ -433,6 +433,13 @@ def test_answer_metrics_track_coverage_and_stage_without_prose_matching() -> Non
     {"build_id": "other-build"},
     {"query": "another question"},
     {"evidence": [_evidence().model_copy(update={"build_id": "other-build"})]},
+    {"evidence": [_evidence(entity_id="er:item:another")]},
+    {"evidence": [_evidence().model_copy(update={"chunk_id": "other-chunk"})]},
+    {"evidence": [_evidence().model_copy(update={"data_version": "other-version"})]},
+    {"evidence": [_evidence(structured_fact={"field": "weight", "value": 15}, evidence_kind="structured_fact")]},
+    {"evidence": [_evidence().model_copy(update={
+        "source_refs": (_evidence().source_refs[0].model_copy(update={"dataset": "another-mod"}),),
+    })]},
 ])
 def test_answer_metrics_reject_mismatched_replays_even_when_citation_ids_match(change: dict[str, Any]) -> None:
     bundle = _bundle(_evidence())
