@@ -72,7 +72,7 @@ def _add_vectors(
     subtimings: dict[str, float] = {}
     allowed = False
     degraded = None
-    if engine is not None and engine.enabled:
+    if engine is not None and engine.enabled and not plan.diagnostics.get("focused_question"):
         if retriever is None:
             degraded = "vector backend is not attached"
         elif (not primary.condition_only and not primary.literal_location

@@ -32,6 +32,7 @@ from elden_rag.retrieval.intent import (
     load_query_rules,
 )
 from elden_rag.retrieval.mention import MentionMatch, MentionResolver
+from elden_rag.retrieval.question_intent import QuestionIntent, analyze_question
 from elden_rag.retrieval.tokenization import LexicalCandidate
 from elden_rag.retrieval.query import (
     clean_relation_terms,
@@ -236,6 +237,7 @@ class QueryPlan:
     anchor_confidence: str = "none"
     mention_matches: tuple[Mapping[str, Any], ...] = ()
     anchor_reasons: tuple[str, ...] = ()
+    question: QuestionIntent | None = None
 
     @property
     def intent_name(self) -> str:
@@ -703,8 +705,14 @@ class QueryPlanner:
             "description_rewrites": retrieval_query if retrieval_query != normalized else None,
             "query_conditions": {**conditions.as_dict(), "issues": condition_issues},
         }
+        question = None
         if resolution is not None:
             diagnostics["mention_resolution"] = resolution.as_dict()
+            question = analyze_question(
+                normalized, mentions, original=original, full_name=bool(full_name or scoped_name),
+                constrained=bool(conditions.branches or conditions.equipment or conditions.route or conditions.clauses),
+            )
+            diagnostics["intent_analysis"] = question.as_dict()
         if descriptive:
             categories = tuple(term for terms in self.rules.table("entity_types").values() for term in terms)
             terms = tuple(
@@ -743,6 +751,7 @@ class QueryPlanner:
             reasons=decision.reasons,
             fallback=decision.fallback,
             diagnostics=diagnostics,
+            question=question,
             entity_anchor_ids=resolution.entity_anchor_ids if resolution is not None and not partial_english_name else (),
             identity_anchor_ids=resolution.identity_anchor_ids if resolution is not None and not partial_english_name else (),
             form_anchor_ids=resolution.form_anchor_ids if resolution is not None and not partial_english_name else (),

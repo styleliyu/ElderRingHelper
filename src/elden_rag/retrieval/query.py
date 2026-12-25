@@ -81,6 +81,14 @@ def normalize_user_query(value: str) -> str:
     return normalized.strip()
 
 
+def question_text(value: str) -> str:
+    """Keep a one-character clause boundary at each normalized separator."""
+    normalized = _SEPARATOR_RE.sub(
+        lambda m: "," if re.search(r"[,;]", m[0]) else " ", normalize_query(value),
+    )
+    return normalized.strip(" ,")
+
+
 def split_query_terms(value: str) -> tuple[str, ...]:
     """Split explicit lexical terms while preserving contiguous entity names."""
 

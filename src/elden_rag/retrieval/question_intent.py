@@ -1,0 +1,139 @@
+"""Separate the question being asked from the query's retrieval channels."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from typing import Any, Sequence
+
+from elden_rag.retrieval.mention import MentionMatch
+from elden_rag.retrieval.query import question_text
+from elden_rag.retrieval.question_language import question_cues
+
+
+_BREAK = re.compile(
+    r"[，,?？;；。!！]+|还有|还想知道|再说说|顺便|以及(?=哪|怎|它|能|需|是)|"
+    r"\b(?:and|also|plus)\s+(?=what|which|where|who|why|how|when|do(?:es)?|is|are|can|will|compare)\b"
+)
+_NAME_REQUEST = re.compile(r"^(?:(?:查[一]?下|帮我|搜(?:索)?|找|看看|请问|这个|名称|名字|词条|给我|的|[.?! ]|"
+                           r"show|look up|please|find|search|for|me|the|entry|name|and|both|[、和与及跟])+)$")
+_QUERY = re.compile(r"[？?]|什么|啥|哪里|谁|怎么|如何|哪[个位种条把]|能否|吗|多少|\b(?:how|why|who|when|where|what|which|can|does|is|do)\b")
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionPart:
+    span: tuple[int, int]
+    subjects: tuple[int, ...]
+    goals: tuple[str, ...]
+    reason: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return dict(span=list(self.span), subjects=list(self.subjects), goals=list(self.goals), reason=self.reason)
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionIntent:
+    parts: tuple[QuestionPart, ...]
+
+    @property
+    def goals(self) -> tuple[str, ...]:
+        return tuple(sorted({goal for part in self.parts for goal in part.goals}))
+
+    def as_dict(self) -> dict[str, Any]:
+        return dict(goals=list(self.goals), parts=[part.as_dict() for part in self.parts])
+
+
+def _mask(query: str, mentions: Sequence[MentionMatch]) -> str:
+    chars = list(query)
+    for m in mentions:
+        chars[m.start:m.end] = " " * (m.end - m.start)
+    return "".join(chars)
+
+
+def _clauses(text: str, mentions: Sequence[MentionMatch]) -> list[tuple[int, int]]:
+    """Split requests, leaving coordinated attribute bounds and entity names intact."""
+    start = 0
+    spans = []
+    for marker in _BREAK.finditer(text):
+        if len(spans) == 7:
+            break
+        if not text[marker.end():].strip() and not any(m.start >= marker.end() for m in mentions):
+            break
+        left = text[start:marker.start()].strip()
+        right = text[marker.end():].strip()
+        if left and right and (_QUERY.search(left) or _QUERY.search(right) or "clue" in question_cues(left)):
+            spans.append((start, marker.start()))
+            start = marker.end()
+    return [*spans, (start, len(text))]
+
+
+def _goal(text: str, count: int, constrained: bool) -> tuple[tuple[str, ...], str]:
+    cues = question_cues(text)
+    if "action" in cues:
+        return ("unsupported",), "game_action"
+    if "incomplete" in cues:
+        return ("clarify",), "missing_value"
+    if not count and ("reference" in cues or "pronoun" in cues and "where" in cues and "domain" not in cues):
+        return ("clarify",), "missing_context"
+    if count and (not text or _NAME_REQUEST.fullmatch(text)):
+        return ("lookup",), "name"
+    if "inverse" in cues:
+        return ("filter",), "compatibility"
+    bound = {"number", "bound"} <= cues
+    if "relation" in cues and not bound:
+        return ("relation",), "relation"
+    if "lookup" in cues and not bound and (count or "where" not in cues and "clue" not in cues):
+        return ("lookup",), "name_request"
+    if "where" in cues and not bound:
+        return ("acquisition",), "source_question"
+    if bound or constrained or ({"list", "feature"} <= cues and not count):
+        if "clue" in cues:
+            return ("description", "filter"), "constrained_description"
+        return ("filter",), "condition"
+    if "clue" in cues:
+        return ("description",), "descriptive_clue"
+    if count:
+        if "attribute" in cues or _QUERY.search(text):
+            return ("detail",), "named_question"
+        return ("lookup",), "named_phrase"
+    if "pronoun" in cues and _QUERY.search(text) and "attribute" not in cues:
+        return ("clarify",), "missing_subject"
+    if "attribute" in cues and re.search(r"几[点格秒]|要多少|花几", text):
+        return ("detail",), "property_question"
+    if cues & {"domain", "feature"}:
+        if "attribute" in cues and "number" not in cues and _QUERY.search(text) and "list" not in cues:
+            return ("detail",), "property_question"
+        return ("description",), "domain_topic"
+    return ("unsupported",), "uncertain"
+
+
+def analyze_question(
+    query: str,
+    mentions: Sequence[MentionMatch],
+    *,
+    constrained: bool = False,
+    full_name: bool = False,
+    original: str | None = None,
+) -> QuestionIntent:
+    """Offsets use the normalized query, and subjects index its resolved mentions."""
+    if full_name:
+        return QuestionIntent((QuestionPart((0, len(query)), (0,), ("lookup",), "name"),))
+    spelling = question_text(original) if original is not None else query
+    masked = _mask(spelling if len(spelling) == len(query) else query, mentions)
+    spans = _clauses(masked, mentions)
+    parts: list[QuestionPart] = []
+    previous: tuple[int, ...] = ()
+    for start, end in spans:
+        indices = tuple(i for i, m in enumerate(mentions) if start <= m.start and m.end <= end)
+        fragment = " ".join(masked[start:end].split())
+        subjects = indices or (previous if len(previous) == 1 else ())
+        goals, reason = _goal(fragment, len(subjects), constrained and len(spans) == 1)
+        if indices:
+            previous = indices
+        if parts and not indices and goals == ("lookup",):
+            continue
+        parts.append(QuestionPart((start, end), subjects, goals, reason))
+    if len(parts) > 1:
+        useful = [p for p in parts if p.reason not in {"uncertain", "named_phrase", "name", "domain_topic"}]
+        if useful:
+            parts = useful
+    return QuestionIntent(tuple(parts))

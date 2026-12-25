@@ -7,6 +7,7 @@ from typing import Any, Literal
 from elden_rag.application.acquisition_search import RouteMatches
 from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery
 from elden_rag.application.search_projection import directional_place_lookup
+from elden_rag.application.search_subjects import focus_question
 from elden_rag.application.search_timing import SearchTiming
 from elden_rag.retrieval.base import SearchRequest
 from elden_rag.retrieval.conditions import only_condition_target
@@ -39,7 +40,9 @@ class PreparedQuery:
 
 
 def _plan_query(request: SearchRequest, planner: QueryPlanner, detail: Any) -> QueryPlan:
-    plan = planner.plan(request)
+    plan = focus_question(planner.plan(request), request)
+    if plan.diagnostics.get("question_stopped") or plan.diagnostics.get("focused_question"):
+        return plan
     if (plan.request is not None and not plan.diagnostics.get("query_conditions", {}).get("issues")
             and not plan.diagnostics.get("query_conditions", {}).get("route")
             and not request.filters.values() and not request.numeric_conditions and not request.condition_branches
@@ -119,6 +122,9 @@ def prepare_query(
     timing.end("planning", planning_started)
     configurations_started = timing.begin()
     conditions = dict(plan.diagnostics.get('query_conditions') or {})
+    if plan.diagnostics.get("question_stopped"):
+        timing.end("configuration_filtering", configurations_started)
+        return PreparedQuery(plan, conditions, request.limit, stopped="conditions")
     configuration_query = None
     if (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions
             or request.condition_branches) and plan.request is not None:
