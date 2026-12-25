@@ -84,6 +84,10 @@ def test_separate_default_and_compatible_hits_without_name_or_number_inference()
         }
         assert repo.eligible_skill_owners([OTHER]) == {SHIELD: (SkillOwnerHit("default", OTHER),)}
         assert repo.eligible_skill_owners([UNLISTED]) == {}
+        assert repo.eligible_weapon_ashes(SWORD) == {ASH, SECOND}
+        assert repo.eligible_weapon_ashes(SHIELD) == {SECOND}
+        assert repo.eligible_weapon_ashes(LOCKED) == frozenset()
+        assert repo.eligible_weapon_ashes(ASH) == frozenset()
 
 
 def test_default_only_is_not_proof_of_any_ash_or_compatibility():
@@ -92,6 +96,7 @@ def test_default_only_is_not_proof_of_any_ash_or_compatibility():
         _bind(db)
         assert repo.eligible_skill_owners([SPIN], mode="compatible") is None
         assert repo.eligible_skill_owners([ASH]) is None
+        assert repo.eligible_weapon_ashes(SWORD) is None
         assert repo.eligible_skill_owners([OTHER], mode="default") == {}
         assert repo.eligible_skill_owners([ASH, SPIN]) == {SWORD: (SkillOwnerHit("default", SPIN),)}
 

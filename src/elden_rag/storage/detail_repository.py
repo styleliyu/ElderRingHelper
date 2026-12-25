@@ -11,6 +11,7 @@ from typing import Any
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_selection
 from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT, display_configuration
 from elden_rag.storage.equipment_sources import read_configuration_sources
+from elden_rag.storage.guide_links import GuideLink, GuideLinkIndex, guide_dataset_id
 from elden_rag.storage.repository import ReadOnlyRepository, RepositoryVersionError
 from elden_rag.storage.skill_owners import SkillOwnerHit, SkillOwnerIndex, SkillOwnerMode
 
@@ -94,6 +95,21 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
     @property
     def database_schema_version(self) -> int:
         return 2
+
+    def guide_links(self, entity_id: str | None = None) -> tuple[GuideLink, ...]:
+        """Return reviewed text links only from this repository's guide build."""
+        if self.public_only or not self.is_mod_guide or self._closed:
+            return ()
+        index = self._guide_link_index
+        if index is None:
+            with self._conn_lock:
+                if self._closed or self.guide_dataset_id is None:
+                    return ()
+                index = self._guide_link_index
+                if index is None:
+                    index = GuideLinkIndex.load(self._connection, self.build_id, self.guide_dataset_id)
+                    self._guide_link_index = index
+        return index.links if entity_id is None else index.by_entity.get(entity_id, ())
 
     def enrichments_for_entity(self, entity_id: str) -> tuple[dict[str, Any], ...]:
         if self.public_only:
@@ -605,6 +621,16 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
             return {}
         if self.public_only:
             return None
+        return self._skill_owners().find(ids, mode)
+
+    def eligible_weapon_ashes(self, weapon_id: str) -> frozenset[str] | None:
+        """Return the compatible ash IDs from this build's skill bindings."""
+        weapon_id = self._require_text(weapon_id, "weapon_id")
+        if self.public_only:
+            return None
+        return self._skill_owners().ashes_for_weapon(weapon_id)
+
+    def _skill_owners(self) -> SkillOwnerIndex:
         with self._conn_lock:
             if self._closed:
                 raise RepositoryVersionError("skill lookup on a closed repository")
@@ -612,13 +638,13 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
                 self._skill_owner_index = SkillOwnerIndex.load(
                     self._connection, self.build_id, overlay=getattr(self, "_overlay_mode", False),
                 )
-            index = self._skill_owner_index
-        return index.find(ids, mode)
+            return self._skill_owner_index
 
     def close(self) -> None:
         super().close()
         self._weapon_type_ids = None
         self._skill_owner_index = None
+        self._guide_link_index = None
         self._armor_slot_ids = None
 
     def counts(self) -> dict[str, int]:
@@ -1292,6 +1318,9 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         ).hexdigest()
         if semantic_hash != row["manifest_sha256"]:
             raise RepositoryVersionError("database semantic manifest hash is corrupt")
+        self.guide_dataset_id = guide_dataset_id(payload)
+        self.is_mod_guide = self.guide_dataset_id is not None
+        self._guide_link_index: GuideLinkIndex | None = None
         if self._connection.execute("PRAGMA query_only").fetchone()[0] != 1:
             raise RepositoryVersionError("repository connection is not query-only")
         try:

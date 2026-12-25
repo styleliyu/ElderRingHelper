@@ -141,6 +141,13 @@ class SkillOwnerIndex:
             frozenset(hit.mode for hit in groups),
         )
 
+    def ashes_for_weapon(self, weapon_id: str) -> frozenset[str] | None:
+        if "compatible" not in self.available:
+            return None
+        return frozenset(
+            hit.ash_id for hit, owners in self.owners.items() if hit.ash_id and weapon_id in owners
+        )
+
     def find(
         self, ids: set[str], mode: SkillOwnerMode,
     ) -> dict[str, tuple[SkillOwnerHit, ...]] | None:

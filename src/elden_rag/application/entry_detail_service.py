@@ -74,6 +74,7 @@ from elden_rag.domain.entry_detail import (
     EvidenceSection,
     GenericData,
     GenericSection,
+    GuideLinkedEntry,
     LocationData,
     LocationSection,
     MaterialData,
@@ -810,7 +811,40 @@ class EntryDetailService:
             weapon_affinities=self._weapon_affinities(entity),
             same_name_configurations=self._same_name_configurations(entity),
             remembrance_rewards=self._remembrance_rewards(request.entity_id),
+            guide_links=self._guide_links(entry, build_id),
         )
+
+    def _guide_links(self, entry: EntryIdentity, build_id: str) -> tuple[GuideLinkedEntry, ...]:
+        if entry.subcategory != "mod_guide" or self.is_public_profile:
+            return ()
+        repository = self.search_service.repository
+        if not getattr(repository, "is_mod_guide", False) or repository.build_id != build_id:
+            return ()
+        reader = getattr(repository, "guide_links", None)
+        if not callable(reader):
+            return ()
+        dataset = self.serving_dataset_id
+        if dataset and dataset != getattr(repository, "guide_dataset_id", None):
+            return ()
+        linked = []
+        for row in reader(entry.entity_id):
+            outgoing = row.source_id == entry.entity_id
+            if not outgoing and row.target_id != entry.entity_id:
+                continue
+            linked.append(GuideLinkedEntry(
+                entity_id=row.target_id if outgoing else row.source_id,
+                entity_type=row.target_type if outgoing else row.source_type,
+                name_zh=self._safe_text(row.target_name_zh if outgoing else row.source_name_zh),
+                name_en=self._safe_text(row.target_name_en if outgoing else row.source_name_en),
+                direction="outgoing" if outgoing else "incoming",
+                kind=row.kind,
+                evidence_id=row.evidence_id,
+                evidence_zh=self._safe_text(row.evidence_zh),
+                evidence_en=self._safe_text(row.evidence_en),
+                qualifier_zh=self._safe_text(row.qualifier_zh),
+                qualifier_en=self._safe_text(row.qualifier_en),
+            ))
+        return tuple(linked)
 
     def _weapon_affinities(self, entity: Mapping[str, Any]) -> WeaponAffinities | None:
         identity = str(entity.get("identity_id") or "")

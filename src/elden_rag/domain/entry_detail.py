@@ -16,13 +16,17 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StrictInt,
     StrictStr,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
 from elden_rag.domain.entry_images import EntryImage
+from elden_rag.domain.guide import GUIDE_LINK_TEXT_LIMIT, GuideLinkKind
+from elden_rag.domain.p0 import EntityType
 
 
 ENTRY_DETAIL_SCHEMA_VERSION = "entry-detail-v1"
@@ -1095,6 +1099,23 @@ class RemembranceReward(DetailModel):
     note: str | None = None
 
 
+class GuideLinkedEntry(DetailModel):
+    """A neighbouring article with a quotation from the indicated guide entry."""
+
+    entity_id: str = Field(pattern=r"^er:[^:]+:.+$")
+    entity_type: EntityType
+    name_zh: str = Field(min_length=1)
+    name_en: str = Field(min_length=1)
+    direction: Literal["outgoing", "incoming"]
+    kind: GuideLinkKind
+    source_type: Literal["mod_guide"] = "mod_guide"
+    evidence_id: str = Field(pattern=r"^er:[^:]+:.+$")
+    evidence_zh: str = Field(min_length=1, max_length=GUIDE_LINK_TEXT_LIMIT)
+    evidence_en: str = Field(min_length=1, max_length=GUIDE_LINK_TEXT_LIMIT)
+    qualifier_zh: str | None = Field(default=None, min_length=1, max_length=GUIDE_LINK_TEXT_LIMIT)
+    qualifier_en: str | None = Field(default=None, min_length=1, max_length=GUIDE_LINK_TEXT_LIMIT)
+
+
 class EntryDetail(DetailModel):
     """Stable typed detail envelope for one known entity."""
 
@@ -1111,6 +1132,14 @@ class EntryDetail(DetailModel):
     weapon_affinities: WeaponAffinities | None = None
     same_name_configurations: tuple[SameNameConfiguration, ...] = ()
     remembrance_rewards: tuple[RemembranceReward, ...] = ()
+    guide_links: tuple[GuideLinkedEntry, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_guide_links(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if not self.guide_links:
+            data.pop("guide_links", None)
+        return data
 
 
 # The design document uses both names in its diagrams; keep the response name
@@ -1168,6 +1197,7 @@ __all__ = [
     "EvidenceSection",
     "GenericData",
     "GenericSection",
+    "GuideLinkedEntry",
     "LocationData",
     "LocationSection",
     "MaterialData",
