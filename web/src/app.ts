@@ -617,7 +617,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     } else if (route.kind === "saved") {
       disposePage = renderSavedPage(content, library, dataset, compareEntry, api, {
         onSwitchDataset: switchDataset,
-        datasets: datasetChoices,
+        datasets: datasetRegistry.then(registry => registry?.datasets ?? null),
       });
     } else if (route.kind === "compare") {
       const parsedSlots = parseCompareSlots(route.query, dataset);
@@ -735,7 +735,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     host.replaceChildren();
     const current = api.datasetId ?? "eldenring";
     const active = datasetChoices.find(choice => choice.id === current);
-    if (datasetChoices.length < 2) {
+    if (!datasetChoices.length || (datasetChoices.length === 1 && active?.available)) {
       host.append(element("span", "dataset-label", datasetDisplayLabel(current, active?.label, active?.label_en)));
       return;
     }

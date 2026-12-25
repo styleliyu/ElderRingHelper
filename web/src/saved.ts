@@ -1,8 +1,10 @@
 import type { ApiClient } from "./api/client";
+import type { EntrySummaryItem } from "./api/types";
 import { isComparableType } from "./compare";
 import { entryThumbnail, hydrateEntryThumbnails } from "./components/entry-image";
 import { entryHash } from "./router";
-import { datasetDisplayLabel, ENTITY_TYPE_LABELS_EN, isEn, t } from "./i18n";
+import { ENTITY_TYPE_LABELS_EN, isEn, localizedName, t } from "./i18n";
+import { renderSavedContext, type SavedDatasets, type SavedPageOptions } from "./saved-context";
 import { ENTITY_TYPES, parseSearchState, searchHash } from "./search/state";
 
 export type SavedItem = { kind: "entry" | "search"; id: string; label: string; entryType?: string };
@@ -172,9 +174,60 @@ const ENTRY_TYPE_LABELS: Record<string, string> = {
   ammo: "箭与弩箭", skill: "战技", npc: "人物与生物", spell: "法术",
 };
 
-export interface SavedPageOptions {
-  onSwitchDataset?: (datasetId: string) => void;
-  datasets?: { id: string; label?: string; label_en?: string }[];
+export type { SavedPageOptions } from "./saved-context";
+
+interface SavedEntryTarget {
+  entityId: string;
+  host: HTMLElement;
+  label: string;
+  row: HTMLLIElement;
+  update: (summary: EntrySummaryItem) => void;
+}
+
+function disableSavedRow(row: HTMLElement): void {
+  const link = row.querySelector(".saved-item__link");
+  link?.removeAttribute("href");
+  link?.setAttribute("aria-disabled", "true");
+  const compare = row.querySelector<HTMLButtonElement>("button.compare-toggle");
+  if (compare) {
+    compare.disabled = true;
+    compare.title = t("暂不可用的词条无法对比", "Unavailable entries cannot be compared");
+  }
+}
+
+async function refreshSavedEntries(
+  targets: SavedEntryTarget[],
+  api: Partial<Pick<ApiClient, "entrySummaries" | "entrySummariesWithMissing">>,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!targets.length) return;
+  if (!api.entrySummariesWithMissing) {
+    if (api.entrySummaries) hydrateEntryThumbnails(targets, api as Pick<ApiClient, "entrySummaries">, signal);
+    return;
+  }
+  const { items, missingIds } = await api.entrySummariesWithMissing(targets.map(target => target.entityId), signal);
+  if (signal.aborted) return;
+  const missing = new Set(missingIds);
+  for (const target of targets) {
+    if (!target.row.parentElement) continue;
+    if (missing.has(target.entityId)) {
+      target.row.classList.add("saved-item--unavailable");
+      disableSavedRow(target.row);
+      const badge = document.createElement("span");
+      badge.className = "detail-tag saved-item__status";
+      badge.textContent = t("当前版本未收录", "Unavailable in this version");
+      const note = document.createElement("p");
+      note.className = "muted saved-item__note";
+      note.textContent = t(
+        "该词条可能在数据整理或版本更新后已移除，你可以保留记录或点击移除。",
+        "This entry may have been removed in a catalog update. You can keep or remove this record.",
+      );
+      target.host.append(badge, note);
+    } else {
+      const summary = items.get(target.entityId);
+      if (summary) target.update(summary);
+    }
+  }
 }
 
 export function renderSavedPage(
@@ -187,63 +240,11 @@ export function renderSavedPage(
 ): () => void {
   host.replaceChildren();
   const controller = new AbortController();
-  const thumbTargets: { entityId: string; host: HTMLElement; label: string; row: HTMLLIElement }[] = [];
-
-  const lookupLabel = (dsId: string): string => {
-    const found = options?.datasets?.find((d) => d.id === dsId);
-    return datasetDisplayLabel(dsId, found?.label, found?.label_en);
-  };
-
-  // Context banner: show active dataset and surface saved counts in other datasets.
+  const targets: SavedEntryTarget[] = [];
+  let datasetAvailable = true;
   const banner = document.createElement("div");
   banner.className = "saved-context-banner";
-  const currentNotice = document.createElement("p");
-  currentNotice.className = "saved-context-banner__current";
-  const currentLabel = lookupLabel(dataset);
-  currentNotice.textContent = isEn()
-    ? `Showing saved items for: ${currentLabel}`
-    : `当前显示：${currentLabel} 的收藏`;
-  banner.append(currentNotice);
-
-  const counts = library.countsByDataset();
-  const otherDatasets = [...counts.entries()].filter(([dsId, count]) => dsId !== dataset && count > 0);
-  if (otherDatasets.length > 0) {
-    const othersWrap = document.createElement("div");
-    othersWrap.className = "saved-context-banner__others";
-    for (const [otherId, count] of otherDatasets) {
-      const otherLabel = lookupLabel(otherId);
-      const itemWrap = document.createElement("span");
-      itemWrap.className = "saved-other-dataset";
-      const summaryText = isEn()
-        ? `${count} saved in ${otherLabel}`
-        : `${otherLabel}中还有 ${count} 条收藏`;
-      itemWrap.append(document.createTextNode(`${summaryText} · `));
-      if (options?.onSwitchDataset) {
-        const switchBtn = document.createElement("button");
-        switchBtn.type = "button";
-        switchBtn.className = "text-link saved-switch-dataset";
-        switchBtn.dataset.targetDataset = otherId;
-        switchBtn.textContent = t("切换查看", "Switch");
-        switchBtn.onclick = () => options.onSwitchDataset!(otherId);
-        itemWrap.append(switchBtn);
-      } else {
-        const switchLink = document.createElement("a");
-        switchLink.className = "text-link saved-switch-dataset";
-        switchLink.dataset.targetDataset = otherId;
-        const params = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
-        if (otherId === "eldenring") params.delete("dataset");
-        else params.set("dataset", otherId);
-        const search = params.size ? `?${params.toString()}` : "";
-        switchLink.href = `${typeof window !== "undefined" ? window.location.pathname : ""}${search}#/saved`;
-        switchLink.textContent = t("切换查看", "Switch");
-        itemWrap.append(switchLink);
-      }
-      othersWrap.append(itemWrap);
-    }
-    banner.append(othersWrap);
-  }
   host.append(banner);
-
   const grid = document.createElement("div");
   grid.className = "saved-grid";
   const allCurrentItems = library.list(dataset);
@@ -273,20 +274,9 @@ export function renderSavedPage(
       info.className = "saved-item__info";
       const link = document.createElement("a");
       link.className = "saved-item__link";
-      link.href = kind === "entry" ? entryHash(item.id) : item.id;
+      link.href = kind === "entry" ? entryHash(item.id) : savedSearch(new URLSearchParams(item.id.split("?")[1])).id;
       link.textContent = item.label;
       info.append(link);
-      if (kind === "entry") {
-        thumbTargets.push({ entityId: item.id, host: info, label: item.label, row });
-      }
-      if (kind === "entry" && item.entryType) {
-        const badge = document.createElement("span");
-        badge.className = "detail-tag";
-        badge.textContent = isEn()
-          ? (ENTITY_TYPE_LABELS_EN[item.entryType] ?? ENTRY_TYPE_LABELS[item.entryType] ?? item.entryType)
-          : (ENTRY_TYPE_LABELS[item.entryType] ?? item.entryType);
-        info.append(badge);
-      }
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "button button--quiet";
@@ -298,15 +288,43 @@ export function renderSavedPage(
         row.remove();
         const isEmptyNow = list.childElementCount === 0;
         status.textContent = [isEmptyNow ? empty : "", persisted ? "" : t("更改仅在本次使用中生效", "Saved for this session only")].filter(Boolean).join(isEn() ? ". " : "。 ");
-        if (isEmptyNow && !section.querySelector(".saved-empty-cta")) {
+        if (datasetAvailable && isEmptyNow && !section.querySelector(".saved-empty-cta")) {
           section.append(createEmptyCta());
         }
         if (next) next.focus(); else { title.tabIndex = -1; title.focus(); }
       };
       const actions = document.createElement("div");
       actions.className = "record-actions";
-      if (kind === "entry" && isComparableType(item.entryType) && compareEntry) actions.append(compareEntry(item.id, item.label, item.entryType));
       actions.append(remove);
+      if (kind === "entry") {
+        const renderMetadata = (label: string, type?: string): void => {
+          link.textContent = label;
+          remove.setAttribute("aria-label", `${t("移除：", "Remove: ")}${label}`);
+          if (type) {
+            const badge = document.createElement("span");
+            badge.className = "detail-tag";
+            badge.textContent = (isEn() ? ENTITY_TYPE_LABELS_EN[type] : undefined) ?? ENTRY_TYPE_LABELS[type] ?? type;
+            info.querySelector(".detail-tag")?.remove();
+            info.append(badge);
+          }
+          if (compareEntry && isComparableType(type)) {
+            actions.replaceChildren(compareEntry(item.id, label, type), remove);
+          }
+        };
+        renderMetadata(item.label, item.entryType);
+        targets.push({
+          entityId: item.id, host: info, label: item.label, row,
+          update: summary => {
+            const label = localizedName(summary.name_zh, summary.name_en, item.label, item.label);
+            if (label !== item.label || !item.entryType) {
+              if (label !== item.label) link.title = item.label;
+              renderMetadata(label, item.entryType ?? summary.entity_type);
+            }
+            const thumb = entryThumbnail(summary.image, label, "compact");
+            if (thumb) info.prepend(thumb);
+          },
+        });
+      }
       row.append(info, actions);
       list.append(row);
     }
@@ -318,46 +336,23 @@ export function renderSavedPage(
     grid.append(section);
   }
   host.append(grid);
-  if (api && typeof api.entrySummariesWithMissing === "function" && thumbTargets.length) {
-    const ids = [...new Set(thumbTargets.map((item) => item.entityId))];
-    void api.entrySummariesWithMissing(ids, controller.signal).then(({ items, missingIds }) => {
-      if (controller.signal.aborted) return;
-      const missingSet = new Set(missingIds);
-      for (const target of thumbTargets) {
-        if (!target.row.parentElement) continue;
-        if (missingSet.has(target.entityId)) {
-          target.row.classList.add("saved-item--unavailable");
-          if (!target.host.querySelector(".saved-item__status")) {
-            const badge = document.createElement("span");
-            badge.className = "detail-tag saved-item__status";
-            badge.textContent = t("当前版本未收录", "Unavailable in this version");
-            target.host.append(badge);
-          }
-          if (!target.host.querySelector(".saved-item__note")) {
-            const note = document.createElement("p");
-            note.className = "muted saved-item__note";
-            note.textContent = t(
-              "该词条可能在数据整理或版本更新后已移除，你可以保留记录或点击移除。",
-              "This entry may have been removed in a catalog update. You can remove it here.",
-            );
-            target.host.append(note);
-          }
-          const compareBtn = target.row.querySelector<HTMLButtonElement>("button.compare-toggle");
-          if (compareBtn) {
-            compareBtn.disabled = true;
-            compareBtn.title = t("当前版本未收录此词条，无法对比", "Unavailable entries cannot be compared");
-          }
-          continue;
-        }
-        if (!target.host.querySelector(".entry-thumbnail")) {
-          const summary = items.get(target.entityId);
-          const thumb = entryThumbnail(summary?.image, target.label, "compact");
-          if (thumb) target.host.prepend(thumb);
-        }
-      }
-    }).catch(() => { /* Keep saved entries usable even when summary check fails. */ });
-  } else if (api && typeof api.entrySummaries === "function") {
-    hydrateEntryThumbnails(thumbTargets, api as Pick<ApiClient, "entrySummaries">, controller.signal);
+  const resolveDatasets = (choices?: SavedDatasets): void => {
+    if (controller.signal.aborted) return;
+    datasetAvailable = renderSavedContext(banner, dataset, library.countsByDataset(), choices, options?.onSwitchDataset);
+    if (!datasetAvailable) {
+      for (const row of grid.querySelectorAll("li")) disableSavedRow(row);
+      for (const link of grid.querySelectorAll(".saved-empty-cta")) link.remove();
+    } else if (api) {
+      void refreshSavedEntries(targets, api, controller.signal).catch(() => {
+        // Keep the local labels and links when the summary service is offline.
+      });
+    }
+  };
+  const choices = options?.datasets;
+  if (choices && "then" in choices) {
+    void choices.then(resolveDatasets, () => resolveDatasets(null));
+  } else {
+    resolveDatasets(choices);
   }
   return () => controller.abort();
 }
