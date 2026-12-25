@@ -5,6 +5,7 @@ import pytest
 
 from elden_rag.domain.dataset import Address, Evidence, Icon, Mapping, Publication, Release
 from elden_rag.ingest.knowledge import Writer, create_store
+from elden_rag.storage.dataset_comparison import ComparisonReader
 
 
 def writer(db, name="eldenring", baseline=None):
@@ -27,8 +28,10 @@ def proof(w):
 def test_reviewed_split_and_merge_and_release_isolation(tmp_path):
     with create_store(tmp_path / "db") as db:
         base = writer(db)
+        mods = []
         for name in ["first", "second"]:
             mod = writer(db, name, base.pub.identity)
+            mods.append(mod.pub)
             for a, b in [("one", "one"), ("one", "two"), ("two", "one")]:
                 mod.map(Mapping(target=Address(owner=mod.pub.identity, entity=a),
                                 original=Address(owner=base.pub.identity, entity=b), status="matched", proof=proof(mod)))
@@ -36,6 +39,49 @@ def test_reviewed_split_and_merge_and_release_isolation(tmp_path):
                 mod.map(Mapping(target=Address(owner=mod.pub.identity, entity="one"), status="new", proof=proof(mod)))
         assert db.execute("SELECT count(*) FROM correspondences WHERE original='one'").fetchone()[0] == 4
         assert db.execute("SELECT count(*) FROM ambiguous_primaries").fetchone()[0] == 0
+        reader = ComparisonReader(db, base.pub, tuple(reversed(mods)))
+        original = Address(owner=base.pub.identity, entity="one")
+        links = reader.lookup(original)
+        assert [(link.target.owner.dataset, link.target.entity) for link in links] == [
+            ("first", "one"), ("first", "two"), ("second", "one"), ("second", "two")
+        ]
+        for link in links:
+            assert link in reader.lookup(link.target)
+        assert len(reader.lookup(links[0].target)) == 2
+
+
+def test_comparison_rejects_stale_publications_and_inactive_addresses(tmp_path):
+    with create_store(tmp_path / "db") as db:
+        base = writer(db)
+        mod = writer(db, "sample", base.pub.identity)
+        stale = base.pub.identity.model_copy(update={"release": "0"})
+        for change in ({"detail_sha256": "c"*64}, {"rag_sha256": "d"*64}, {"baseline": stale}):
+            with pytest.raises(ValueError):
+                ComparisonReader(db, base.pub, (mod.pub.model_copy(update=change),))
+        with pytest.raises(ValueError, match="duplicate"):
+            ComparisonReader(db, base.pub, (mod.pub, mod.pub))
+        reader = ComparisonReader(db, base.pub, (mod.pub,))
+        with pytest.raises(ValueError, match="inactive"):
+            reader.lookup(Address(owner=stale, entity="one"))
+
+
+def test_comparison_requires_review_and_keeps_removal_distinct(tmp_path):
+    with create_store(tmp_path / "db") as db:
+        base = writer(db)
+        mod = writer(db, "sample", base.pub.identity)
+        original = Address(owner=base.pub.identity, entity="one")
+        target = Address(owner=mod.pub.identity, entity="one")
+        reader = ComparisonReader(db, base.pub, (mod.pub,))
+        assert reader.lookup(original) == reader.lookup(target) == ()
+        db.execute("INSERT INTO correspondences VALUES(?,?,?,?,?,?)", (
+            mod.key, "one", base.key, "one", "candidate", mod.evidence([proof(mod).model_dump()])
+        ))
+        assert reader.lookup(original) == reader.lookup(target) == ()
+        removed = Address(owner=mod.pub.identity, entity="two")
+        mod.map(Mapping(target=removed, original=original, status="removed", proof=proof(mod)))
+        link, = reader.lookup(original)
+        assert link.status == "removed" and link.fields == () and link.proof
+        assert reader.lookup(removed) == (link,)
 
 
 def test_resource_binding_and_store_exclusivity(tmp_path):
@@ -101,6 +147,13 @@ def test_inheritance_binds_persisted_source_and_review(tmp_path):
         mod.resolve(altered, facts, [], [])
         assert {r[0] for r in db.execute("SELECT comparison FROM field_comparisons WHERE target='one'")} == {
             "modified", "uncompared"}
+        reader = ComparisonReader(db, base.pub, (mod.pub,))
+        changed, inherited = reader.lookup(original)
+        weight, missing = changed.fields
+        assert (weight.original_value, weight.target_value) == (0, 1)
+        assert weight.original_proof and weight.target_proof
+        assert missing.original_state is None and missing.comparison == "uncompared"
+        assert inherited.fields[0].inheritance_proof and inherited.fields[0].comparison == "inherited"
 
 
 def test_route_condition_rejects_unknown_and_fractional_quantities():

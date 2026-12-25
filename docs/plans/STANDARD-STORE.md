@@ -106,3 +106,11 @@ erDiagram
 - quests 用发布与任务 ID 定位。quest_members 仅记录任务涉及人物，不扩建人物关系。stages 保留两种语言的标题、进展、下一步、提示、警告与条件、状态变化、字段依据。展示序号不表示必经顺序。
 - transitions 两端必须属于同一发布和任务。normal、optional、exclusive、failure 均有目标，exclusive 必须有分支组，terminal 无目标。stage_locations 与 rewards 只使用明确映射，未映射的奖励保留原名。
 - [支线适配器](../../src/elden_rag/ingest/standard_quests.py)检查阶段及嵌套字段证据，仅将已有字段引用补入阶段来源包，单列受影响的阶段。按任务输出本地索引、地点、推进、风险、条件、状态变化、奖励及分支锚点。无入边时提示资料未连接。不自动拼阶段，不推断触发规则，不提高核验等级。
+
+## 多库对照读取（v0.5 准备）
+
+[ComparisonReader](../../src/elden_rag/storage/dataset_comparison.py) 在离线标准库内按原版和各 Mod 的 Publication 绑定发布号、范围、原版基线、检索库与详情库摘要。每个数据集只选一个活动版本。给定任一侧的 Address，lookup 按目标数据集和实体返回所有已核验的对应关系，双向均保持原版到 Mod 的字段方向和证据。未命中不能推断为新增或删除。
+
+- candidate 不产生跳转。removed 保留核验证据，展示时禁止链接到已删除的详情。
+- 空字段集不代表全部沿用。缺失值保留 uncompared，明确缺失状态 absent 与数值 0 分开。
+- 这是本地审核读取接口。面向玩家展示前仍需筛选可展示证据、处理字段白名单并检查目标详情可用性。原版详情和 SSR 保持现有隔离，独立对照入口按需查询。
