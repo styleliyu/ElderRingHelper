@@ -80,6 +80,22 @@ class PublicCatalog:
     release: str | None = None
     scope: str | None = None
     baseline: str | None = None
+    label_zh: str | None = None
+    label_en: str | None = None
+
+    @property
+    def is_guide(self) -> bool:
+        return self.scope == "excerpt" and self.dataset_id.endswith("-guide")
+
+    def label(self, lang: str) -> str:
+        localized = self.label_en if lang == "en" else self.label_zh
+        return localized or _dataset_label(self.dataset_id, lang)
+
+
+def _public_guide_label(label: str | None) -> str | None:
+    if not label or ".." in label or re.search(r"[a-f0-9]{16,}", label, re.I):
+        return None
+    return label if re.fullmatch(r"[\w .’'·()（）–-]{1,120}", label) else None
 
 
 def _public_release(release: str) -> str | None:
@@ -104,8 +120,11 @@ def mounted_catalogs(app: FastAPI) -> tuple[PublicCatalog, ...]:
             visible.append(PublicCatalog(key))
             continue
         baseline = publication.baseline
+        guide = publication.scope == "excerpt" and key.endswith("-guide")
         visible.append(PublicCatalog(
             key, _public_release(publication.identity.release), publication.scope,
             _public_release(baseline.release) if baseline else None,
+            _public_guide_label(getattr(child.state, "guide_label", None)) if guide else None,
+            _public_guide_label(publication.label_en) if guide else None,
         ))
     return tuple(visible)

@@ -32,7 +32,7 @@ from elden_rag.application.diff_presentation import (
 )
 from elden_rag.application.catalog import CatalogQuery, CatalogService
 from elden_rag.application.facade import EntryDetailRequest, FacadeErrorCode, KnowledgeFacadeError
-from elden_rag.interfaces.seo_publication import catalog_node, catalog_version, directory_schema
+from elden_rag.interfaces.seo_publication import catalog_node, catalog_version, directory_schema, guide_citations
 from elden_rag.interfaces.seo_urls import (
     PublicCatalog,
     _SITE_NAME,
@@ -274,9 +274,9 @@ def _render_shell(
     if alternate_en_url:
         hreflang_tags += f'<link rel="alternate" hreflang="en" href="{_escape(alternate_en_url)}" />'
     ld_html = _json_ld_script(json_ld) if json_ld else ""
-    ds_label = _dataset_label(dataset_id, lang)
+    ds_label = _current_publication(catalogs, dataset_id).label(lang)
     other_catalogs = "".join(
-        f'<a href="{_escape(_catalog_path(item.dataset_id, lang))}">{_escape(_dataset_label(item.dataset_id, lang))}</a>'
+        f'<a href="{_escape(_catalog_path(item.dataset_id, lang))}">{_escape(item.label(lang))}</a>'
         for item in catalogs if item.dataset_id != dataset_id
     )
     switch_href = alternate_zh_url if is_en else alternate_en_url
@@ -414,6 +414,8 @@ def _extract_english_description(
     sections: list[Any],
     entity_id: str,
     name_en: str,
+    *,
+    require_owner: bool = False,
 ) -> str:
     candidates: list[tuple[int, str]] = []
     for sec in sections:
@@ -429,7 +431,7 @@ def _extract_english_description(
             if not text_val:
                 continue
             owner = item.get("owner_entity_id")
-            if owner and str(owner) != entity_id:
+            if (owner or require_owner) and str(owner) != entity_id:
                 continue
             source_summary = str(item.get("source_summary") or "")
             evidence_kind = str(item.get("evidence_kind") or "")
@@ -812,7 +814,7 @@ def _render_entry_html(
     secondary_name = "" if (is_en and name_en) else (name_en if (not is_en and name_en and name_en != name_zh) else "")
     entity_type = entry.get("entity_type")
     type_label = _type_label(entity_type, lang)
-    ds_label = _dataset_label(dataset_id, lang)
+    ds_label = edition.label(lang)
     is_dlc = entry.get("is_dlc")
 
     zh_url = f"{base_url}{_entry_path(dataset_id, entity_id, 'zh')}"
@@ -823,8 +825,10 @@ def _render_entry_html(
 
     raw_desc = str(entry.get("description") or "").strip()
     sections = detail_dict.get("sections") or []
+    guide = edition.is_guide and entry.get("subcategory") == "mod_guide"
+    citations = guide_citations(sections) if guide else []
     if is_en:
-        en_desc = _extract_english_description(sections, entity_id, name_en)
+        en_desc = _extract_english_description(sections, entity_id, name_en, require_owner=guide)
         if en_desc:
             raw_desc = en_desc
     paired_link_html = ""
@@ -932,8 +936,19 @@ def _render_entry_html(
 
     section_html_parts: list[str] = []
     if raw_desc:
+        heading = "Description" if is_en else "物品说明"
+        if guide:
+            heading = "Gameplay notes" if is_en else "玩法说明"
         section_html_parts.append(
-            f'<section class="card"><h2>{"Description" if is_en else "物品说明"}</h2><p>{_escape(raw_desc).replace(chr(10), "<br />")}</p></section>'
+            f'<section class="card"><h2>{heading}</h2><p>{_escape(raw_desc).replace(chr(10), "<br />")}</p></section>'
+        )
+    if citations:
+        links = []
+        for ref in citations:
+            link_label = " · ".join(filter(None, (ref["name"], ref.get("version"))))
+            links.append(f'<li><a rel="noreferrer" href="{_escape(ref["url"])}">{_escape(link_label)}</a></li>')
+        section_html_parts.append(
+            f'<section class="card"><h2>{"Sources" if is_en else "资料来源"}</h2><ul>{"".join(links)}</ul></section>'
         )
 
     for sec in sections:
@@ -941,7 +956,7 @@ def _render_entry_html(
             continue
         kind = str(sec.get("kind") or "")
         avail = str(sec.get("availability") or "")
-        if kind == "acquisition" and avail == "no_data":
+        if not guide and kind == "acquisition" and avail == "no_data":
             section_html_parts.append(_render_acquisition_section(None, lang))
             continue
         if avail not in ("available", "partial"):
@@ -978,6 +993,7 @@ def _render_entry_html(
                 "mainEntityOfPage": canonical_url,
                 "articleSection": type_label,
                 "isPartOf": catalog_node(edition, base_url, lang),
+                **({"citation": citations} if citations else {}),
                 **({"version": edition.release} if edition.release else {}),
                 **({"image": og_image} if og_image else {}),
             },
@@ -1026,9 +1042,11 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
             raise HTTPException(status_code=503, detail="catalog is not ready")
         limit = 100
         offset = (page - 1) * limit
+        catalogs = getattr(request.app.state, "public_catalogs", ())
+        edition = _current_publication(catalogs, dataset_id)
         allowed_diff = (
             "all"
-            if dataset_id == "eldenring"
+            if dataset_id == "eldenring" or edition.is_guide
             else (mod_diff if mod_diff in ("all", "changed", "added", "modified", "unchanged", "partial") else "all")
         )
         query_obj = CatalogQuery(
@@ -1043,11 +1061,9 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         total_pages = max(1, (total + limit - 1) // limit)
         if page > total_pages:
             raise HTTPException(status_code=404, detail="catalog page not found")
-        catalogs = getattr(request.app.state, "public_catalogs", ())
-        edition = _current_publication(catalogs, dataset_id)
         version = catalog_version(edition, active_lang)
         base_url = _public_base_url(request)
-        ds_label = _dataset_label(dataset_id, active_lang)
+        ds_label = edition.label(active_lang)
 
         query_suffix_parts = []
         if entity_type:
@@ -1076,11 +1092,16 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         filter_links = [
             f'<a class="badge" href="{_escape(_with_lang(raw_catalog_path, active_lang))}">{"All" if is_en else "全部"} ({total})</a>',
         ]
-        for t_key in ("weapon", "armor", "talisman", "sorcery", "incantation", "ash_of_war", "spirit_ash", "boss", "character", "class"):
+        filter_types = ("weapon", "armor", "talisman", "sorcery", "incantation", "ash_of_war",
+                        "spirit_ash", "boss", "character", "class")
+        if edition.is_guide:
+            facets = (result.get("facets") or {}).get("types") or ()
+            filter_types = tuple(f["value"] for f in facets if f.get("count") and f.get("value") in _TYPE_LABELS_EN)
+        for t_key in filter_types:
             filter_links.append(
                 f'<a class="badge" href="{_escape(_with_lang(f"{raw_catalog_path}?type={t_key}", active_lang))}">{_escape(_type_label(t_key, active_lang))}</a>'
             )
-        if dataset_id != "eldenring":
+        if dataset_id != "eldenring" and not edition.is_guide:
             filter_links.append(
                 f'<a class="badge" href="{_escape(_with_lang(f"{raw_catalog_path}?mod_diff=changed", active_lang))}">{"Mod Added / Changed Only" if is_en else "只看 Mod 新增／改动"}</a>'
             )

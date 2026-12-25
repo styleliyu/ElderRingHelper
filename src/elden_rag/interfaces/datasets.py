@@ -196,6 +196,8 @@ def _open_child(app: FastAPI, entry: dict[str, Any], config_path: Path,
                 raise OverlayBaselineError("overlay dataset vector baseline failed verification")
             raise ValueError("registered dataset requires its bound vector runtime")
         metadata = _publication(child, key, publication) if publication else {}
+        if publication and publication.scope == "excerpt" and key.endswith("-guide"):
+            child.state.guide_label = entry["label"]
         child.state.dataset_owns_service = True
         resources.pop_all()
         return child, metadata

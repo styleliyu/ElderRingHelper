@@ -168,3 +168,50 @@ def test_unversioned_dataset_does_not_guess_the_base_version(monkeypatch):
     assert result.links["canonical"] == "https://test.local/entries/"
     assert "version" not in result.schema and "收录版本" not in response.text
     assert "convergence" not in response.text and _MOD not in response.text
+
+
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_guide_localizes_navigation_and_cites_only_public_overview_sources(lang):
+    key = "tidal-guide"
+    root, child = _application("eldenring"), _application(key)
+    root.state.dataset_apps = {key: child}
+    child.state.guide_label = "潮汐 · 玩法指南"
+    pub = _version(key, "guide-2026.1").model_copy(update={"label_en": "Tidal · Gameplay Guide"})
+    root.state.dataset_publications = {key: pub}
+    root.mount("/datasets/" + key, child)
+    root.state.public_catalogs = child.state.public_catalogs = mounted_catalogs(root)
+    safe = "https://docs.example.org/guide?tab=notes"
+    blocked = ["https://docs.example.org/?token=hidden", "file:///private", "https://user@docs.example.org/"]
+
+    def detail(request):
+        entry = dict(entity_id=request.entity_id, entity_type="mechanic", subcategory="mod_guide",
+                     name_zh=_ZH, name_en=_EN, description="敲钟改变潮位。")
+        refs = [{"url": link, "revision": "v2.1"} for link in [safe, *blocked, safe]]
+        sections = [
+            {"kind": "overview", "source_refs": refs},
+            {"kind": "evidence", "data": {"items": [
+                {"language": "en", "text": "Unbound article."},
+                {"language": "en", "text": "Foreign article.", "owner_entity_id": "other"},
+                {"language": "en", "text": "Ring to change the tide.", "owner_entity_id": request.entity_id},
+            ]}},
+        ]
+        return SimpleNamespace(model_dump=lambda **kwargs: {"entry": entry, "sections": sections})
+
+    child.state.knowledge_facade = SimpleNamespace(get_entry_detail=detail)
+    name = "Tidal · Gameplay Guide" if lang == "en" else "潮汐 · 玩法指南"
+    client = TestClient(root)
+    path = f"/datasets/{key}/entries/"
+    directory = client.get(path + "?mod_diff=changed&lang=" + lang)
+    assert directory.status_code == 200 and "mod_diff=" not in directory.text
+    assert name in directory.text and name in client.get("/entries/?lang=" + lang).text
+    page = client.get(path + quote(_ID, safe="") + "?lang=" + lang)
+    assert page.status_code == 200
+    head = _Head(page.text)
+    assert name in page.text and head.routes.count(safe) == 1
+    assert ("Ring to change the tide." if lang == "en" else "敲钟改变潮位。") in page.text
+    assert "Unbound article." not in page.text and "Foreign article." not in page.text
+    assert not any(link in page.text for link in blocked)
+    assert head.schema["@graph"][0]["citation"] == [
+        {"@type": "CreativeWork", "url": safe, "name": "docs.example.org", "version": "v2.1"},
+    ]
+    assert name in client.get("/llms.txt").text

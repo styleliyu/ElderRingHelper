@@ -20,7 +20,6 @@ from elden_rag.interfaces.seo_urls import (
     _SITE_NAME,
     _SITE_NAME_EN,
     _catalog_path,
-    _dataset_label,
     _entry_path,
     _public_base_url,
     _spa_home_url,
@@ -209,9 +208,11 @@ class _Sitemaps:
 def _catalog_link(base: str, public: PublicCatalog) -> str:
     key = public.dataset_id
     links = " · ".join(
-        f"[{_dataset_label(key, lang)}]({base}{_catalog_path(key, lang)})" for lang in ("zh", "en")
+        f"[{public.label(lang)}]({base}{_catalog_path(key, lang)})" for lang in ("zh", "en")
     )
     info = ["标准模式 / Standard mode"] if key == "the-hollow-throne" else []
+    if public.is_guide:
+        info.append("独立玩法摘录 / Independent gameplay guide")
     if public.release:
         info.append(public.release)
     if public.scope:
