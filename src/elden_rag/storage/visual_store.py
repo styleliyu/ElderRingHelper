@@ -40,15 +40,16 @@ class VisualEntry(StrictModel):
 
 
 class IconManifest(StrictModel):
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     build: VisualBuild
     model: Literal["google/siglip2-base-patch16-224"]
     revision: Key
     preprocessing: Literal["charcoal-34-bilinear-224-v1"]
     entries_sha256: Digest
     vectors_sha256: Digest
-    encoder_sha256: Digest
-    threshold: float = Field(ge=-1, le=1)
+    # Schema 2 stores 32 x 32 premultiplied RGBA thumbnails in the same order as vectors.
+    gallery_sha256: Digest
+    threshold: float = Field(gt=0, le=1)
 
 
 def verified_file(root: Path, filename: str, expected: str) -> Path:
@@ -128,3 +129,15 @@ class VisualStore:
                 or manifest.entries_sha256 != self.manifest.entries_sha256):
             raise ValueError("incompatible icon manifest")
         return manifest, _matrix(folder, manifest.vectors_sha256, len(self.keys))
+
+    def open_gallery(self, root: Path, manifest: IconManifest) -> Any:
+        import numpy as np
+
+        folder = (root / self.manifest.build.dataset_id).resolve(strict=True)
+        if not folder.is_relative_to(root.resolve()):
+            raise ValueError("gallery escapes configured root")
+        file = verified_file(folder, "gallery.npy", manifest.gallery_sha256)
+        gallery = np.load(file, allow_pickle=False, mmap_mode="r")
+        if not isinstance(gallery, np.ndarray) or gallery.dtype != np.uint8 or gallery.shape != (len(self.keys), 32, 32, 4):
+            raise ValueError("incompatible icon gallery")
+        return gallery

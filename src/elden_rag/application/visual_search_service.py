@@ -7,7 +7,8 @@ from threading import Lock
 from typing import Any
 
 from elden_rag.domain.multimodal import IconCatalog, IconHit
-from elden_rag.retrieval.visual import IconEncoder, IconNames, VisualEncoder, rank_icons
+from elden_rag.retrieval.icon_match import IconMatcher
+from elden_rag.retrieval.visual import IconNames, VisualEncoder, rank_icons
 from elden_rag.storage.entry_images import EntryImageStore
 from elden_rag.storage.visual_store import VisualEntry, VisualStore, verified_file
 
@@ -20,11 +21,6 @@ def _shared_encoder(root: Path, encoder_sha256: str, tokenizer_sha256: str) -> V
     model = verified_file(root, "int8.onnx", encoder_sha256)
     tokens = verified_file(root, "tokens.json", tokenizer_sha256)
     return VisualEncoder(model, tokens)
-
-
-@lru_cache(maxsize=1)
-def _icon_encoder(root: Path, digest: str) -> IconEncoder:
-    return IconEncoder(verified_file(root, "fp32.onnx", digest))
 
 
 class VisualSearchService:
@@ -83,39 +79,43 @@ class VisualSearchService:
         return cards
 
 
+_MATCH_LOCK = Lock()
+
+
 class IconSearchService:
-    def __init__(self, visual: VisualSearchService, root: Path, encoder_root: Path | None) -> None:
+    def __init__(self, visual: VisualSearchService, root: Path) -> None:
         self.visual = visual
         self.manifest, self.vectors = visual.store.open_icons(root)
-        self.encoder_root = encoder_root
+        self.matcher: IconMatcher | None = None
         self._primary = {
             r.entity_id: r.asset_sha256 for r in visual.store.entries if r.variant is None
         }
+
+    def enable_upload(self, root: Path) -> None:
+        self.matcher = IconMatcher(self.visual.store.open_gallery(root, self.manifest))
 
     def search(
         self, *, entity_id: str | None, pixels: bytes | None, allowed: frozenset[str], limit: int,
     ) -> list[dict[str, Any]]:
         keys = self.visual.store.keys
-        excluded: set[str] = set()
+        eligible = {r.asset_sha256 for r in self.visual.store.entries if r.entity_id in allowed}
+        if not eligible:
+            return []
         if entity_id is not None:
             source = self._primary.get(entity_id)
             if source is None:
                 return []
-            excluded = {r.asset_sha256 for r in self.visual.store.entries if r.entity_id == entity_id}
+            eligible.difference_update(r.asset_sha256 for r in self.visual.store.entries if r.entity_id == entity_id)
             vector = self.vectors[keys.index(source)].astype("float32")
             values = (self.vectors @ vector).tolist()
-        elif pixels is not None and self.encoder_root is not None:
-            with _LOAD_LOCK:
-                encoder = _icon_encoder(self.encoder_root, self.manifest.encoder_sha256)
-            values = encoder.scores(pixels, self.vectors)
+            pairs = [(s, k) for k, s in zip(keys, values, strict=True) if k in eligible]
+        elif pixels is not None and self.matcher is not None:
+            indices = [i for i, key in enumerate(keys) if key in eligible]
+            # Bound temporary window buffers across all datasets.
+            with _MATCH_LOCK:
+                scores = self.matcher.scores(pixels, indices)
+            pairs = [(s, keys[i]) for i, s in scores.items() if s >= self.manifest.threshold]
         else:
             raise ValueError("missing icon query")
-        eligible = {r.asset_sha256 for r in self.visual.store.entries if r.entity_id in allowed} - excluded
-        pairs = [(s, k) for k, s in zip(keys, values, strict=True) if k in eligible]
-        if not pairs or (pixels is not None and max(pairs)[0] < self.manifest.threshold):
-            return []
-        ranked = [
-            (key, None, pixels is not None and score >= self.manifest.threshold)
-            for score, key in sorted(pairs, reverse=True)[:limit]
-        ]
+        ranked = [(key, None, pixels is not None) for score, key in sorted(pairs, reverse=True)[:limit]]
         return self.visual.cards(ranked, allowed, limit)

@@ -10,42 +10,16 @@ from threading import Lock
 import unicodedata
 
 
-class _Encoder:
-    def __init__(self, model: Path) -> None:
+class VisualEncoder:
+    def __init__(self, model: Path, tokens: Path) -> None:
         import onnxruntime as ort
+        from tokenizers import Tokenizer
 
+        self._tokens = Tokenizer.from_file(str(tokens))
         options = ort.SessionOptions()
         options.intra_op_num_threads = options.inter_op_num_threads = 1
         self._session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
         self._lock = Lock()
-
-    def scores_for(self, inputs, matrix) -> list[float]:
-        import numpy as np
-
-        with self._lock:
-            vector = self._session.run(None, inputs)[0][0]
-            if vector.shape != (768,) or not np.isfinite(vector).all():
-                raise ValueError("invalid visual embedding")
-            return (matrix @ vector).tolist()
-
-
-class IconEncoder(_Encoder):
-    def scores(self, pixels: bytes, matrix) -> list[float]:
-        import numpy as np
-
-        rgb = np.frombuffer(pixels, dtype=np.uint8).reshape(224, 224, 3)
-        if np.all(rgb == rgb[0, 0]):
-            return [-1.0] * len(matrix)
-        tensor = rgb.transpose(2, 0, 1)[None].astype(np.float32) / 127.5 - 1
-        return self.scores_for({"pixels": tensor}, matrix)
-
-
-class VisualEncoder(_Encoder):
-    def __init__(self, model: Path, tokens: Path) -> None:
-        from tokenizers import Tokenizer
-
-        self._tokens = Tokenizer.from_file(str(tokens))
-        super().__init__(model)
 
     def scores(self, query: str, matrix) -> list[float]:
         import numpy as np
@@ -53,7 +27,12 @@ class VisualEncoder(_Encoder):
         ids = self._tokens.encode(query.lower()).ids
         if len(ids) != 64:
             raise ValueError("unexpected visual tokenizer length")
-        return self.scores_for({"ids": np.asarray([ids], dtype=np.int64)}, matrix)
+        inputs = {"ids": np.asarray([ids], dtype=np.int64)}
+        with self._lock:
+            vector = self._session.run(None, inputs)[0][0]
+            if vector.shape != (768,) or not np.isfinite(vector).all():
+                raise ValueError("invalid visual embedding")
+            return (matrix @ vector).tolist()
 
 
 def _normalized(value: str) -> str:

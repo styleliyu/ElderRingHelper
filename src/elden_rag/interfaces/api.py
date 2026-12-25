@@ -792,11 +792,16 @@ def create_app(
     icon_root = os.environ.get("ELDEN_RAG_ICON_ROOT")
     if icon_root and app.state.visual_search is not None:
         try:
-            vision = os.environ.get("ELDEN_RAG_ICON_ENCODER_ROOT")
-            vision_path = Path(vision) if vision and (Path(vision) / "fp32.onnx").is_file() else None
-            app.state.icon_search = IconSearchService(app.state.visual_search, Path(icon_root), vision_path)
+            icons = IconSearchService(app.state.visual_search, Path(icon_root))
+            app.state.icon_search = icons
         except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
             logging.getLogger(__name__).warning("Icon search disabled for %s", dataset_id)
+    gallery_root = os.environ.get("ELDEN_RAG_ICON_GALLERY_ROOT")
+    if gallery_root and app.state.icon_search is not None:
+        try:
+            app.state.icon_search.enable_upload(Path(gallery_root))
+        except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
+            logging.getLogger(__name__).warning("Image upload search disabled for %s", dataset_id)
     app.state.ui_default_active = ui_available and effective_ui_default_entry
     if app.state.ui_default_active:
 
@@ -1134,7 +1139,7 @@ def create_app(
     @app.post("/v1/icon-search")
     def icon_search(body: IconBody) -> dict[str, Any]:
         service = app.state.icon_search
-        if service is None or catalog_service is None or (body.rgb is not None and service.encoder_root is None):
+        if service is None or catalog_service is None or (body.rgb is not None and service.matcher is None):
             raise HTTPException(status_code=503, detail="图标检索暂不可用")
         if (body.entity_id is None) == (body.rgb is None) or body.query or body.offset or body.require_all_terms:
             raise HTTPException(status_code=422, detail="请提供一个词条或一张图标")

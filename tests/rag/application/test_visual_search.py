@@ -105,7 +105,7 @@ def test_appearance_words_cannot_override_visual_ranking(query):
     assert ranked[0] == ("c", None, True)
 
 
-def test_similar_icons_skip_shared_source_without_loading_tower(tmp_path, monkeypatch):
+def test_similar_icons_skip_shared_source_without_loading_tower(tmp_path):
     images = _package(tmp_path)
     store = VisualStore.open(tmp_path, images, "detail")
     sibling = VisualEntry(asset_sha256="f" * 64, name="另一把剑", entity_id="c", entity_type="weapon")
@@ -116,24 +116,59 @@ def test_similar_icons_skip_shared_source_without_loading_tower(tmp_path, monkey
     folder = tmp_path / images.dataset_id
     folder.mkdir(parents=True)
     np.save(folder / "vectors.npy", np.eye(2, 768, dtype=np.float16))
+    gallery = np.zeros((2, 32, 32, 3), dtype=np.uint8)
+    gallery[0, :16] = 200
+    gallery[1, :, :16] = 200
+    rgba = np.pad(gallery, ((0, 0), (0, 0), (0, 0), (0, 1)), constant_values=255)
+    np.save(folder / "gallery.npy", rgba)
     manifest = IconManifest(
-        schema_version=1, model=store.manifest.model, revision=store.manifest.revision,
+        schema_version=2, model=store.manifest.model, revision=store.manifest.revision,
         build=store.manifest.build, entries_sha256=store.manifest.entries_sha256,
-        preprocessing="charcoal-34-bilinear-224-v1", encoder_sha256="c" * 64,
+        preprocessing="charcoal-34-bilinear-224-v1", gallery_sha256=sha256((folder / "gallery.npy").read_bytes()).hexdigest(),
         vectors_sha256=sha256((folder / "vectors.npy").read_bytes()).hexdigest(), threshold=0.8,
     )
     path = folder / "icon-manifest.json"
     path.write_text(manifest.model_dump_json())
-    icons = service.IconSearchService(visual, tmp_path, None)
+    icons = service.IconSearchService(visual, tmp_path)
     cards = icons.search(entity_id="a", pixels=None, allowed=frozenset("abc"), limit=10)
     assert [[e["id"] for e in c["entries"]] for c in cards] == [["c"]]
     assert icons.search(entity_id="a", pixels=None, allowed=frozenset("ab"), limit=10) == []
     assert icons.search(entity_id="missing", pixels=None, allowed=frozenset("abc"), limit=10) == []
-    icons = service.IconSearchService(visual, tmp_path, tmp_path)
-    monkeypatch.setattr(service, "_icon_encoder", lambda *a: SimpleNamespace(scores=lambda *a: [0.95, 0.2]))
-    assert icons.search(entity_id=None, pixels=b"rgb", allowed=frozenset("c"), limit=5) == []
-    hits = icons.search(entity_id=None, pixels=b"rgb", allowed=frozenset("b"), limit=5)
+    with pytest.raises(FileNotFoundError):
+        icons.enable_upload(tmp_path / "missing")
+    assert icons.matcher is None
+    pixels = gallery[0].repeat(7, axis=0).repeat(7, axis=1).tobytes()
+    icons.enable_upload(tmp_path)
+    assert icons.search(entity_id=None, pixels=pixels, allowed=frozenset("c"), limit=5) == []
+    assert icons.search(entity_id=None, pixels=bytes(len(pixels)), allowed=frozenset("ab"), limit=5) == []
+    hits = icons.search(entity_id=None, pixels=pixels, allowed=frozenset("bc"), limit=5)
+    assert len(hits) == 1
     assert hits[0]["entries"][0]["id"] == "b"
     path.write_text(manifest.model_copy(update={"revision": "other"}).model_dump_json())
     with pytest.raises(ValueError, match="incompatible icon manifest"):
-        service.IconSearchService(visual, tmp_path, None)
+        service.IconSearchService(visual, tmp_path)
+
+def test_offset_crop_matches_within_selected_icons():
+    from elden_rag.retrieval.icon_match import IconMatcher
+
+    gallery = np.full((3, 32, 32, 3), 34, dtype=np.uint8)
+    gallery[1, 6:15, 12:23, 1] = 230
+    gallery[1, 14:23, 15:18, 0] = 180
+    gallery[2, 4:15, 4:12, 2] = 230
+    crop = gallery[1, 1:29, 3:31].repeat(8, axis=0).repeat(8, axis=1)
+    rgba = np.pad(gallery, ((0, 0), (0, 0), (0, 0), (0, 1)), constant_values=255)
+    scores = IconMatcher(rgba).scores(crop.tobytes(), [1, 2])
+    assert set(scores) == {1, 2}
+    assert scores[1] > 0.98 > scores[2]
+
+
+@pytest.mark.parametrize("level", [8, 34, 80])
+def test_transparent_gallery_adapts_to_flat_background(level):
+    from elden_rag.retrieval.icon_match import IconMatcher
+
+    gallery = np.zeros((1, 32, 32, 4), dtype=np.uint8)
+    gallery[0, 3:25, 10:18] = (90, 100, 20, 255)
+    gallery[0, 24:30, 7:20] = (30, 25, 5, 128)
+    rgb = gallery[0, ..., :3] + (1 - gallery[0, ..., 3:] / 255) * level
+    pixels = rgb.astype(np.uint8).repeat(7, axis=0).repeat(7, axis=1).tobytes()
+    assert IconMatcher(gallery).scores(pixels, [0])[0] > 0.99
