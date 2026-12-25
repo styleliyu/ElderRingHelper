@@ -103,6 +103,7 @@ def _repeat_bound_field(text: str) -> str:
 
 def parse_conditions(
     query: str, *, ignored: tuple[str, ...] = (), enabled: bool = True, manual_numeric: bool = False,
+    target_supplied: bool = False,
 ) -> QueryConditions:
     """Explain natural condition groups; unsupported requirements stay visible."""
     if not enabled:
@@ -114,7 +115,7 @@ def parse_conditions(
     for question, affirmative in (("有没有", "有"), ("能不能", "能"), ("可不可以", "可以"),
                                   ("会不会", "会"), ("是不是", "是")):
         text = text.replace(question, affirmative.rjust(len(question)))
-    route = acquisition_terms(text, ignored, weapon_targets=WEAPON_TARGETS)
+    route = acquisition_terms(text, ignored, weapon_targets=WEAPON_TARGETS, target_supplied=target_supplied)
     equipment = equipment_terms(route.text, ignored, weapon_targets=WEAPON_TARGETS)
     text = normalize_combat_effects(normalize_comparisons(equipment.text))
     if any(label in text for label in COMBAT_EFFECTS.values()):

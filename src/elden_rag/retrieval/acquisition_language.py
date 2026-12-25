@@ -54,6 +54,13 @@ _METHODS = {
     ),
 }
 _METHOD = re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in _METHODS.items()), re.I)
+_METHOD_NEGATION = re.compile(
+    r"(?:不能|无法|不会|没有|无需|不必|不需|并非|排除|(?<!解)除了?|不是|不要|不|非|别)"
+    r"(?:去|向|从|在|靠|通过|由|经由|用|需要)?(?:商人|商店)?$"
+)
+_DIRECTIONS = re.compile(
+    r"哪里|哪儿|何处|在哪|从哪|找谁|哪(?:位|家|个)(?:商人|商店)|怎么|如何|怎样|\b(?:where|how)\b", re.I,
+)
 _PREREQUISITE = re.compile(
     r'(?:前置(?:条件|要求)?(?:为|是|[:：])?|\b(?:requires?|prerequisite)\b:?)\s*'
     r'[「“"](?P<exact>[^」”"\n]{1,160})[」”"]|(?<!没)有(?:明确|已知)?前置(?:条件|说明|要求)'
@@ -92,6 +99,11 @@ _UNSUPPORTED = re.compile(
 def canonical_region(value: str) -> str:
     name = normalize_query(value)
     return _ALIASES.get(name, name)
+
+
+def _negated_method(method: re.Match[str]) -> bool:
+    prefix = method.string[max(0, method.start() - 32):method.start()]
+    return bool(_METHOD_NEGATION.search("".join(_REGION.sub("", prefix).split())))
 
 
 def route_conflict(
@@ -158,7 +170,7 @@ class AcquisitionTerms:
 
 
 def acquisition_terms(
-    text: str, ignored: tuple[str, ...], *, weapon_targets: Collection[str] = (),
+    text: str, ignored: tuple[str, ...], *, weapon_targets: Collection[str] = (), target_supplied: bool = False,
 ) -> AcquisitionTerms:
     selected, applied, issues = {}, [], []
     alternatives = 0
@@ -191,7 +203,7 @@ def acquisition_terms(
         residual = _PRICE.sub(price, residual)
     methods = tuple(_METHOD.finditer(residual))
     regions = tuple(_REGION.finditer(residual))
-    has_target = methods and (re.search(
+    has_target = methods and ((target_supplied and not _DIRECTIONS.search(residual)) or re.search(
         r"武器|护符|盾牌|防具|道具|物品|消耗品|材料|魔法|祷告|战灰|骨灰|有哪些|"
         r"\b(?:weapons?|talismans?|shields?|items?|armou?r|consumables?|materials?)\b",
         residual, re.I,
@@ -201,7 +213,11 @@ def acquisition_terms(
     ))
     if (selected or residual != text or (regions and (_ROUTE_CUES.search(residual) or methods))
             or (methods and (has_target or len(methods) > 1))):
-        residual = _METHOD.sub(lambda m: accept("method", m.lastgroup, m), residual)
+        # Removing a method first would turn "非商人出售" into a positive shop filter.
+        if "route:method" not in ignored and any(_negated_method(m) for m in methods):
+            issues.append("无法用缺失的获取记录排除某种来源，请改为指定希望核对的获取方式。")
+        else:
+            residual = _METHOD.sub(lambda m: accept("method", m.lastgroup, m), residual)
         residual = _REGION.sub(lambda m: accept("region", canonical_region(m[0]), m), residual)
         alternatives = len(re.findall(r"或|\bor\b", residual, re.I))
         if re.search(r"掉落|才能|前置|(?:售价|价格|标价)\s*\d"

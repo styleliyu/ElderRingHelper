@@ -43,7 +43,9 @@ _TARGET_NAMES = '|'.join(map(re.escape, sorted(_TARGETS, key=len, reverse=True))
 
 _TARGET_TOKEN = re.compile(_TARGET_NAMES)
 _CLASS_JOIN = r"(?:、|[,，]|或(?:者|是)?|和|与|及|以及)"
-_CLASS_LIST = re.compile(rf"(?:{_TARGET_NAMES})(?:\s*{_CLASS_JOIN}\s*(?:{_TARGET_NAMES}))+")
+_CLASS_TAIL = rf"(?:\s*{_CLASS_JOIN}\s*(?:{_TARGET_NAMES}))"
+_CLASS_LIST = re.compile(rf"(?:{_TARGET_NAMES}){_CLASS_TAIL}+")
+_CLASS_PREFIX = re.compile(rf"^((?:{_TARGET_NAMES}){_CLASS_TAIL}*)\s*(?=[,，;；]|$)")
 _FINAL = re.compile(rf"({_TARGET_NAMES})(?:是什么|叫什么|有哪些|是哪(?:一)?(?:个|种))?[?？。 ]*$")
 _POSSESSIVE = re.compile(rf"的({_TARGET_NAMES})(?=\s|[?？。]|$)")
 _INITIAL = re.compile(rf"^(?:查找|寻找|找|搜索)?\s*({_TARGET_NAMES})(?=[ ：:]|给|能|会|用来|用于|可以|让)")
@@ -79,6 +81,7 @@ def ungroup_annotations(text: str) -> str:
 def compact_target(description: str) -> str:
     """Discard counters and duplicate type words only in a complete class phrase."""
     value = _LEADING_COUNT.sub("", description).strip(" ,，、的")
+    value = re.sub(r"(?:(?:中|里)哪些)?是$", "", value)
     value = _SLOT_NOUN.sub(r"\1", value)
     value = re.sub(r"\b(and|or)\b", lambda m: "和" if m[1].casefold() == "and" else "或", value, flags=re.I)
     if _CLASS_LIST.fullmatch(value):
@@ -97,6 +100,15 @@ def only_condition_target(description: str) -> bool:
     return not _FILLER.sub("", description)
 
 
+def _branch_specific_classes(gaps: tuple[str, ...]) -> bool:
+    groups = [
+        {word for part in re.split(r"[,，;；]", gap) if only_condition_target(part)
+         for word in _TARGET_TOKEN.findall(part)}
+        for gap in gaps
+    ]
+    return sum(map(bool, groups)) > 1 and len(set().union(*groups)) > 1
+
+
 @dataclass(frozen=True, slots=True)
 class ConditionTarget:
     label: str = ""
@@ -111,10 +123,12 @@ def condition_target(
     description: str, *, filtered: bool, disjunction: bool, predicate_gaps: tuple[str, ...] = (),
 ) -> ConditionTarget:
     """A list of result nouns is a union independent of numeric alternatives."""
-    if filtered and _CLASS_LIST.fullmatch(description):
-        nouns = tuple(dict.fromkeys(_TARGET_TOKEN.findall(description)))
-        if disjunction and len(nouns) > 1 and sum(bool(_TARGET_TOKEN.search(gap)) for gap in predicate_gaps) > 1:
-            return ConditionTarget(issue="不同分支中的类别不能共用，请按类别分别查询。")
+    if disjunction and _branch_specific_classes(predicate_gaps):
+        return ConditionTarget(issue="不同分支中的类别不能共用，请按类别分别查询。")
+    prefix = _CLASS_PREFIX.match(_SLOT_NOUN.sub(r"\1", description)) if filtered else None
+    subject = prefix[1] if prefix else description
+    if filtered and _CLASS_LIST.fullmatch(subject):
+        nouns = tuple(dict.fromkeys(_TARGET_TOKEN.findall(subject)))
         types = tuple(dict.fromkeys(kind for name in nouns for kind in _TARGETS[name]))
         codes = tuple(dict.fromkeys(code for name in nouns for code in WEAPON_TARGETS.get(name, ())))
         slots = tuple(dict.fromkeys(ARMOR_TARGETS[name] for name in nouns if name in ARMOR_TARGETS))
@@ -122,11 +136,11 @@ def condition_target(
             return ConditionTarget(issue="请将具体防具部位和其他大类分开查询。")
         if codes and any(name not in WEAPON_TARGETS for name in nouns):
             return ConditionTarget(issue="请将具体武器类型和其他大类分开查询。")
-        return ConditionTarget("、".join(nouns), types, codes, description.count("或"), armor_slots=slots)
+        return ConditionTarget("、".join(nouns), types, codes, subject.count("或"), armor_slots=slots)
     if disjunction and only_condition_target(description) and len(set(_TARGET_TOKEN.findall(description))) > 1:
         return ConditionTarget(issue="不同分支中的类别不能共用，请按类别分别查询。")
 
-    target = _FINAL.search(description) or _POSSESSIVE.search(description) or _INITIAL.match(description)
+    target = _FINAL.search(description) or _POSSESSIVE.search(description) or prefix or _INITIAL.match(description)
     if not target:
         return ConditionTarget()
     name = target[1]

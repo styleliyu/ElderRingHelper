@@ -30,7 +30,7 @@ from elden_rag.retrieval.intent import (
     QueryRules,
     load_query_rules,
 )
-from elden_rag.retrieval.mention import MentionResolver
+from elden_rag.retrieval.mention import MentionMatch, MentionResolver
 from elden_rag.retrieval.tokenization import LexicalCandidate
 from elden_rag.retrieval.query import (
     clean_relation_terms,
@@ -312,6 +312,49 @@ class QueryPlan:
         }
 
 
+def _repeated_targets(
+    text: str, mentions: tuple[MentionMatch, ...], kept: tuple[MentionMatch, ...],
+    excluded: tuple[tuple[int, int], ...],
+) -> tuple[MentionMatch, ...]:
+    """An alias first seen in a quoted requirement may also name the reward."""
+    targets = list(kept)
+    occupied = [*excluded, *((m.start, m.end) for m in kept)]
+    for mention in mentions:
+        if mention in kept:
+            continue
+        alias = mention.normalized_text
+        start = text.find(alias, mention.end)
+        while start >= 0:
+            end = start + len(alias)
+            if not any(start < right and end > left for left, right in occupied):
+                targets.append(replace(mention, text=text[start:end], start=start, end=end))
+                occupied.append((start, end))
+                break
+            start = text.find(alias, end)
+    return tuple(sorted(targets, key=lambda m: m.start))
+
+
+def _condition_context(original: str, normalized: str, mentions: tuple[MentionMatch, ...]) -> str:
+    """Map name spans back across the punctuation gaps collapsed by normalize_user_query."""
+    text = normalize_query(original)
+    if not mentions:
+        return text
+    if text == normalized:
+        positions = range(len(text))
+    else:
+        positions = []
+        cursor = 0
+        for char in normalized:
+            if not char.isspace():
+                cursor = text.index(char, cursor) + 1
+            positions.append(cursor - 1)
+    for mention in reversed(mentions):
+        start = positions[mention.start]
+        end = positions[mention.end - 1] + 1
+        text = text[:start] + " " + text[end:]
+    return text
+
+
 class QueryPlanner:
     """Build a deterministic :class:`QueryPlan` from text or SearchRequest."""
 
@@ -406,6 +449,7 @@ class QueryPlanner:
                      or not any(start <= m.start and m.end <= end for start, end in qualifiers))
             )
             if kept != resolution.mentions:
+                kept = _repeated_targets(normalized, resolution.mentions, kept, (*retracted, *qualifiers))
                 resolution = replace(resolution, mentions=kept,
                     entity_anchor_ids=tuple(dict.fromkeys(eid for m in kept for eid in m.entity_ids)),
                     identity_anchor_ids=tuple(dict.fromkeys(eid for m in kept for eid in m.identity_ids)),
@@ -419,14 +463,12 @@ class QueryPlanner:
             context = context[:mention.start] + " " + context[mention.end:]
         context = normalize_user_query(context)
         full_name = any(match.start == 0 and match.end == len(normalized) for match in mentions)
-        condition_context = normalize_query(original)
-        for mention in mentions:
-            condition_context = condition_context.replace(mention.normalized_text, ' ')
         conditions = parse_conditions(
-            condition_context,
+            _condition_context(original, normalized, mentions),
             enabled=not full_name and (request.automatic_conditions if isinstance(request, SearchRequest) else True),
             ignored=request.ignored_conditions if isinstance(request, SearchRequest) else (),
             manual_numeric=manual_numeric,
+            target_supplied=bool(explicit_types or mentions),
         )
         classification_question = bool(mentions and re.search(
             r"分类|类别|类型|种类|属于哪类|哪一类", context,
