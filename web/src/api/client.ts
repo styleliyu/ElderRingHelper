@@ -13,6 +13,7 @@ import type {
   EntrySummaryItem,
   EntrySummaryResponse,
   HealthResponse,
+  PlayerSearchResponse,
   SearchRequest,
   SiteFeedbackBody,
 } from "./types";
@@ -179,8 +180,8 @@ export class ApiClient {
     });
   }
 
-  search<T>(body: SearchRequest, signal?: AbortSignal): Promise<T> {
-    return this.request<T>("/v1/search", {
+  search(body: SearchRequest, signal?: AbortSignal): Promise<PlayerSearchResponse> {
+    return this.request<PlayerSearchResponse>("/v1/search?view=player", {
       method: "POST",
       body: JSON.stringify(body),
       signal,

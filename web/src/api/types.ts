@@ -313,7 +313,7 @@ export interface SameNameConfiguration {
   stat?: DetailStat | null;
 }
 
-export interface SearchResult {
+export interface PlayerSearchResult {
   same_name_hint?: string | null;
   disambiguation_hint?: string | null;
   disambiguation_hint_en?: string | null;
@@ -324,11 +324,16 @@ export interface SearchResult {
   article_name?: string | null;
   equipment_hint?: EquipmentHint | null;
   image?: EntryImage | null;
-  preview?: { text: string; evidence_ids: string[]; kind: "description" | "effect" | "context" } | null;
   group_id: string;
   entity_id: string;
   entity_type: string;
   display_name: string;
+  hit_channels?: string[];
+  mod_diff?: "unchanged" | "modified" | "added" | "partial" | null;
+}
+
+export interface SearchResult extends PlayerSearchResult {
+  preview?: { text: string; evidence_ids: string[]; kind: "description" | "effect" | "context" } | null;
   score: number;
   channels: string[];
   matched_fields: string[];
@@ -336,44 +341,47 @@ export interface SearchResult {
   variants: Record<string, unknown>[];
   evidence: SearchEvidence[];
   canonical_key?: string | null;
-  hit_channels?: string[];
   source_refs?: SourceReference[];
-  mod_diff?: "unchanged" | "modified" | "added" | "partial" | null;
 }
 
-export interface SearchGroup {
+export interface SearchGroup<T extends PlayerSearchResult = SearchResult> {
   name: string;
   total: number;
-  results: SearchResult[];
+  results: T[];
 }
 
-export interface SearchResponse {
+export interface PlayerSearchResponse {
   query_conditions?: { applied?: { id: string; label: string }[]; issues?: string[]; notices?: string[]; disjunction?: boolean; retention_unavailable?: boolean;
     interpretation?: string; choices?: { id: string; label: string }[] };
-  result_scope?: string;
   ordered_result_ids?: string[] | null;
   schema_version: string;
   build_id: string;
   status: "ok" | "no_results" | "ambiguous";
-  request: Record<string, unknown>;
-  query_plan: Record<string, unknown>;
   total: number;
-  group_totals: Record<string, number>;
-  groups: SearchGroup[];
-  weak_total: number;
-  weak_results: SearchResult[];
+  groups: SearchGroup<PlayerSearchResult>[];
+  weak_results: PlayerSearchResult[];
   next_cursor?: string | null;
-  retrieval_profile?: string | null;
-  backend?: string | null;
-  channel_latency_ms?: Record<string, number>;
   degraded_reason?: string | null;
   facets?: Record<string, { value: string; count: number; label?: string }[]> | null;
   facet_scope?: "strong_matches" | "unavailable" | null;
   requested_scope?: "all" | "base" | "dlc" | null;
   effective_scope?: "all" | "base" | "dlc" | null;
   scope_adjusted?: boolean;
-  scope_adjusted_reason?: string | null;
   scope_capability?: ScopeCapability | null;
+}
+
+export interface SearchResponse extends PlayerSearchResponse {
+  groups: SearchGroup[];
+  weak_results: SearchResult[];
+  request: Record<string, unknown>;
+  query_plan: Record<string, unknown>;
+  group_totals: Record<string, number>;
+  weak_total: number;
+  result_scope?: string;
+  retrieval_profile?: string | null;
+  backend?: string | null;
+  channel_latency_ms?: Record<string, number>;
+  scope_adjusted_reason?: string | null;
 }
 
 export type DetailAvailability =

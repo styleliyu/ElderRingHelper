@@ -378,7 +378,7 @@ export function fixtureResponse(path: string, init?: RequestInit): unknown {
   if (path === "/v1/health") return fixtureHealth;
   if (path === "/v1/diagnostics") return fixtureDiagnostics;
   if (path === "/v1/catalog") return { build_id: "fixture-local-full", total: 0, offset: 0, limit: 30, items: [], facets: {} };
-  if (path === "/v1/search") return fixtureSearchResponse(fixtureRequest(init));
+  if (path === "/v1/search" || path === "/v1/search?view=player") return fixtureSearchResponse(fixtureRequest(init));
   if (path.startsWith("/v1/entities/random")) {
     const excluded = new URLSearchParams(path.split("?", 2)[1] ?? "").get("exclude_entity_id");
     const ids = Object.keys(DETAIL_FIXTURES).filter((id) => id !== excluded);

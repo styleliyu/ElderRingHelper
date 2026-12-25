@@ -4,7 +4,6 @@ import type {
   DetailStat,
   EnemyStat,
   EntryDetailResponse,
-  SearchResponse,
   SkillData,
   WeaponDetailData,
 } from "./api/types";
@@ -850,7 +849,7 @@ export function mountComparison(
         try {
           let candidates: { id: string; name: string; name_en?: string | null; type: string; disambig?: string | null }[] = [];
           if (queryStr && typeof targetApi.search === "function") {
-            const resp = await targetApi.search<SearchResponse>(
+            const resp = await targetApi.search(
               { query: queryStr, entity_types: allowedTypes, limit: 12, include_facets: false },
               ctrl.signal,
             );

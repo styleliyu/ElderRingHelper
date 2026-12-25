@@ -1,9 +1,9 @@
 import type { ApiClient } from "../api/client";
-import type { DiagnosticsResponse, SearchRequest, SearchResponse } from "../api/types";
+import type { DiagnosticsResponse, SearchRequest, PlayerSearchResponse } from "../api/types";
 
 type SearchApi = Pick<ApiClient, "search" | "diagnostics"> & { datasetId?: string };
-interface Cached { response: SearchResponse; expires: number; bytes: number }
-interface Pending { promise: Promise<SearchResponse>; controller: AbortController; users: number }
+interface Cached { response: PlayerSearchResponse; expires: number; bytes: number }
+interface Pending { promise: Promise<PlayerSearchResponse>; controller: AbortController; users: number }
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -45,7 +45,7 @@ export class SearchCache {
     this.pending.clear();
   }
 
-  saveView(key: string, response: SearchResponse, firstCursor: string | null): void {
+  saveView(key: string, response: PlayerSearchResponse, firstCursor: string | null): void {
     const bytes = new TextEncoder().encode(JSON.stringify(response)).byteLength;
     if (bytes > this.maxBytes) return;
     this.views.delete(key);
@@ -53,7 +53,7 @@ export class SearchCache {
     this.trim();
   }
 
-  readView(key: string, first: SearchResponse): SearchResponse | undefined {
+  readView(key: string, first: PlayerSearchResponse): PlayerSearchResponse | undefined {
     const view = this.views.get(key);
     if (!view || view.expires <= this.now() || view.response.build_id !== first.build_id
       || view.firstCursor !== (first.next_cursor ?? null)) { this.views.delete(key); return; }
@@ -68,7 +68,7 @@ export class SearchCache {
     }
   }
 
-  async search(api: SearchApi, request: SearchRequest, signal: AbortSignal, refresh = false): Promise<SearchResponse> {
+  async search(api: SearchApi, request: SearchRequest, signal: AbortSignal, refresh = false): Promise<PlayerSearchResponse> {
     // A failed or incomplete version check cannot serve old cached content.
     let version: string | null = null;
     let diagnostics: DiagnosticsResponse | null = null;
@@ -77,7 +77,7 @@ export class SearchCache {
     if (!version) {
       this.clear();
       this.version = null;
-      return api.search<SearchResponse>(request, signal);
+      return api.search(request, signal);
     }
     if (version !== this.version) { this.clear(); this.version = version; }
     const key = JSON.stringify([api.datasetId ?? "eldenring", version, canonical({
@@ -95,8 +95,8 @@ export class SearchCache {
     if (!pending) {
       const controller = new AbortController();
       const generation = this.generation;
-      const current: Pending = { controller, users: 0, promise: Promise.resolve(null as unknown as SearchResponse) };
-      current.promise = api.search<SearchResponse>(request, controller.signal).then((response) => {
+      const current: Pending = { controller, users: 0, promise: Promise.resolve(null as unknown as PlayerSearchResponse) };
+      current.promise = api.search(request, controller.signal).then((response) => {
         if (!controller.signal.aborted && generation === this.generation && response.build_id === diagnostics?.build_id) {
           const bytes = new TextEncoder().encode(key + JSON.stringify(response)).byteLength;
           if (bytes <= this.maxBytes) {
@@ -117,7 +117,7 @@ export class SearchCache {
     }
     const shared = pending;
     shared.users++;
-    return new Promise<SearchResponse>((resolve, reject) => {
+    return new Promise<PlayerSearchResponse>((resolve, reject) => {
       let finished = false;
       const release = (): boolean => {
         if (finished) return false;

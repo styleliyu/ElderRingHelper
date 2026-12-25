@@ -2,7 +2,7 @@ import { createSearchForm, stateFromForm } from "./filters";
 import { renderVisualResults, type VisualResponse } from "./visual";
 import { iconSearchButton } from "./icon-dialog";
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { ScopeCapability, SearchResponse, SearchResult } from "../api/types";
+import type { ScopeCapability, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { AFFINITY_LABELS_EN, isEn, MECHANIC_LABELS_EN, t } from "../i18n";
 import { SearchCache, type SearchPosition } from "./cache";
@@ -39,11 +39,11 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
   if (text !== undefined) node.textContent = text;
   return node;
 }
-function articleId(result: SearchResult): string {
+function articleId(result: PlayerSearchResult): string {
   return result.article_entity_id || result.entity_id;
 }
 
-function renderSearchResult(result: SearchResult, actions?: ResultActions, datasetId?: string): HTMLLIElement {
+function renderSearchResult(result: PlayerSearchResult, actions?: ResultActions, datasetId?: string): HTMLLIElement {
   const context = element("div");
   if (result.same_name_hint) context.append(element("p", "result-same-name-hint", `${t("同名词条说明：", "Same-name note: ")}${result.same_name_hint}`));
   if (result.article_name && result.article_name !== result.display_name) {
@@ -118,7 +118,7 @@ function statusNotice(kind: "ambiguous" | "degraded", title: string, message: st
 
 function renderResponse(
   target: HTMLElement,
-  response: SearchResponse,
+  response: PlayerSearchResponse,
   nextPage: (cursor: string) => void,
   actions?: ResultActions,
   searchedQuery = "",
@@ -132,7 +132,7 @@ function renderResponse(
   const ranked = ordered && ordered.length === byId.size && new Set(ordered).size === ordered.length && ordered.every(id => byId.has(id))
     ? ordered.map(id => byId.get(id)!) : rows;
   const seen = new Set<string>();
-  const unseen = (result: SearchResult): boolean => {
+  const unseen = (result: PlayerSearchResult): boolean => {
     const id = articleId(result);
     if (seen.has(id)) return false;
     seen.add(id);
@@ -212,7 +212,7 @@ function renderResponse(
   }
 }
 
-function mergeResponses(before: SearchResponse, after: SearchResponse): SearchResponse {
+function mergeResponses(before: PlayerSearchResponse, after: PlayerSearchResponse): PlayerSearchResponse {
   if (before.build_id !== after.build_id) throw new ApiClientError(t("资料已变化，请重新搜索。", "Dataset updated; please search again."), "http", 409, "cursor_mismatch");
   const seen = new Set(before.groups.flatMap(group => group.results).map(row => row.group_id));
   const groups = before.groups.map(group => ({ ...group, results: [...group.results] }));
@@ -222,7 +222,7 @@ function mergeResponses(before: SearchResponse, after: SearchResponse): SearchRe
     for (const result of group.results) if (!seen.has(result.group_id)) { seen.add(result.group_id); target.results.push(result); }
   }
   const articles = new Set(groups.flatMap(group => group.results).map(articleId));
-  const weak: SearchResult[] = [];
+  const weak: PlayerSearchResult[] = [];
   for (const result of [...before.weak_results, ...after.weak_results]) {
     const id = articleId(result);
     if (articles.has(id)) continue;
@@ -278,7 +278,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   let requestSequence = 0;
   let disposed = false;
   let numericTimer: ReturnType<typeof setTimeout> | undefined;
-  let displayed: SearchResponse | null = null;
+  let displayed: PlayerSearchResponse | null = null;
   let firstCursor: string | null = null;
 
   const workspace = element("div", "search-workspace");
@@ -615,7 +615,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       const searchRequest = toSearchRequest(nextState, includeFacets);
       let response = options.cache && options.api.diagnostics
         ? await options.cache.search(options.api as Pick<ApiClient, "search" | "diagnostics">, searchRequest, controller.signal, refresh)
-        : await options.api.search<SearchResponse>(searchRequest, controller.signal);
+        : await options.api.search(searchRequest, controller.signal);
       if (isStaleResponse(sequence, controller)) return;
       applyScopeCapability(response.scope_capability, response.scope_adjusted);
       if (response.scope_adjusted && state.contentScope !== "all") {
