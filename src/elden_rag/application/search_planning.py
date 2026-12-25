@@ -59,19 +59,25 @@ def _plan_query(request: SearchRequest, planner: QueryPlanner, detail: Any) -> Q
 def _weapon_scope(
     plan: QueryPlan, conditions: dict[str, Any], request: SearchRequest, detail: Any,
 ) -> QueryPlan:
-    if conditions.get('weapon_types'):
-        weapon_types = conditions['weapon_types']
-        matcher = getattr(detail, 'eligible_weapon_types', None)
-        if request.manual_weapon_types and not set(request.manual_weapon_types).intersection(weapon_types):
-            conditions['issues'] = [*conditions.get('issues', []), '输入中的武器类型与手动选择冲突，请调整其中一项。']
-        elif not callable(matcher):
-            conditions['issues'] = [*conditions.get('issues', []), '当前资料无法可靠核对该武器类型，请撤销自动条件或改写类别。']
-        elif plan.request is not None:
-            eligible = matcher(weapon_types)
-            if plan.request.allowed_entity_ids is not None:
-                eligible &= plan.request.allowed_entity_ids
-            plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible))
-    return plan
+    weapon_types = conditions.get("weapon_types")
+    if not weapon_types:
+        return plan
+    if request.manual_weapon_types:
+        manual = set(request.manual_weapon_types)
+        weapon_types = [kind for kind in weapon_types if kind in manual]
+        if not weapon_types:
+            conditions["issues"] = [*conditions.get("issues", ()), "输入中的武器类型与手动选择冲突，请调整其中一项。"]
+            return plan
+    matcher = getattr(detail, "eligible_weapon_types", None)
+    if not callable(matcher):
+        conditions["issues"] = [*conditions.get("issues", ()), "当前资料无法可靠核对该武器类型，请撤销自动条件或改写类别。"]
+        return plan
+    if plan.request is None:
+        return plan
+    eligible = matcher(weapon_types)
+    if plan.request.allowed_entity_ids is not None:
+        eligible &= plan.request.allowed_entity_ids
+    return replace(plan, request=replace(plan.request, allowed_entity_ids=eligible))
 
 
 def _route_scope(
