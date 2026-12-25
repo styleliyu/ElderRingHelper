@@ -49,3 +49,45 @@ def test_empty_window_batch_preserves_output_shape() -> None:
     images = np.empty((0, 32, 32, 3), dtype=np.float32)
     query = np.zeros(22 * 22 * 3, dtype=np.float32)
     assert icon_match._window_scores(images, 22, query).shape == (0, 11, 11)
+
+
+def _gallery() -> np.ndarray:
+    gallery = np.zeros((4, 32, 32, 4), dtype=np.uint8)
+    gallery[0, 3:21, 11:16] = (150, 128, 73, 255)
+    gallery[0, 20:23, 6:21] = (209, 159, 120, 255)
+    gallery[0, 23:29, 12:15] = (89, 74, 30, 255)
+    gallery[1] = gallery[0, ::-1]
+    gallery[2, 7:26, 9:22] = (95, 180, 120, 255)
+    gallery[3] = gallery[0]
+    gallery[3, :, :, :3] //= 2
+    gallery.flags.writeable = False
+    return gallery
+
+
+@pytest.mark.parametrize("mode", ["padding", "border", "light_gradient", "offset"])
+def test_verified_match_handles_menu_edges_without_promoting_wrong_color(mode: str) -> None:
+    gallery = _gallery()
+    y, x = np.indices((32, 32))
+    background = np.full((32, 32, 3), 34, dtype=np.float32)
+    if mode in {"light_gradient", "border"}:
+        background += (1.3 * x + y - 22)[..., None]
+    image = icon_match._compose(gallery[0], background).astype(np.uint8)
+    if mode == "padding":
+        image = np.pad(image, ((1, 3), (3, 1), (0, 0)), constant_values=34)
+    elif mode == "border":
+        image[[0, -1]] = (210, 180, 130)
+        image[:, [0, -1]] = (210, 180, 130)
+    elif mode == "offset":
+        image = image[1:27, 4:30]
+    ix = np.floor((np.arange(224) + 0.5) * len(image) / 224).astype(int)
+    query = image[ix[:, None], ix].tobytes()
+    matcher = icon_match.IconMatcher(gallery)
+    hits = matcher.match(query, [2, 3, 1, 0], threshold=0.98)
+    assert list(hits) == [0]
+    assert matcher.match(query, [2, 3, 1], threshold=0.98) == {}
+
+
+def test_verified_match_never_invents_a_candidate_on_empty_or_flat_queries() -> None:
+    matcher = icon_match.IconMatcher(_gallery())
+    assert matcher.match(bytes(224 * 224 * 3), [0, 1], threshold=0.98) == {}
+    assert matcher.match(bytes(224 * 224 * 3), [], threshold=0.98) == {}

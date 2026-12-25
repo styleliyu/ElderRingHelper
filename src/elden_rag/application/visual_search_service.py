@@ -113,8 +113,8 @@ class IconSearchService:
             indices = [i for i, key in enumerate(keys) if key in eligible]
             # Bound temporary window buffers across all datasets.
             with _MATCH_LOCK:
-                scores = self.matcher.scores(pixels, indices)
-            pairs = [(s, keys[i]) for i, s in scores.items() if s >= self.manifest.threshold]
+                scores = self.matcher.match(pixels, indices, threshold=self.manifest.threshold)
+            pairs = [(s, keys[i]) for i, s in scores.items()]
         else:
             raise ValueError("missing icon query")
         ranked = [(key, None, pixels is not None) for score, key in sorted(pairs, reverse=True)[:limit]]
