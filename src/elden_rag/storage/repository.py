@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import quote
 
+from elden_rag.domain.alias_keys import compact_alias_key
 from elden_rag.domain.vector import VectorQueryStore
 from elden_rag.storage.relation_reads import (
     build_remembrance_reward_index,
@@ -1124,9 +1125,7 @@ class ReadOnlyRepository:
         """Keep compact alias keys, decoding entity metadata only for actual matches."""
 
         self._validate_limit(limit)
-        normalized = "".join(
-            " ".join(unicodedata.normalize("NFKC", query).casefold().split()).split()
-        )
+        normalized = compact_alias_key(" ".join(unicodedata.normalize("NFKC", query).casefold().split()))
         if not normalized:
             return ()
         if getattr(self, "_overlay_mode", False) and not self.public_only:
@@ -1258,7 +1257,7 @@ class ReadOnlyRepository:
             (base_bid,),
         ):
             norm_s = str(r[3])
-            compact = norm_s.replace(" ", "")
+            compact = compact_alias_key(norm_s)
             if len(compact) < 2:
                 continue
             eid_s, a_val_s, a_type_s, aid_s = str(r[0]), str(r[1]), str(r[2]), str(r[4])
@@ -1271,7 +1270,7 @@ class ReadOnlyRepository:
             "SELECT entity_id, alias, alias_type, normalized_alias, alias_id FROM main.ov_alias_local"
         ):
             norm_s = str(r[3])
-            compact = norm_s.replace(" ", "")
+            compact = compact_alias_key(norm_s)
             if len(compact) < 2:
                 continue
             keys.append((compact, idx))
@@ -1291,7 +1290,7 @@ class ReadOnlyRepository:
             f"SELECT a.normalized_alias, a.alias_id FROM {source} WHERE a.build_id = ?{scope} ORDER BY a.alias_id",
             (self.build_id,),
         )
-        return tuple((compact, str(row[1])) for row in rows if len(compact := str(row[0]).replace(" ", "")) >= 2)
+        return tuple((compact, str(row[1])) for row in rows if len(compact := compact_alias_key(str(row[0]))) >= 2)
 
     def non_primary_form_entities(self) -> tuple[dict[str, Any], ...]:
         """Return compact metadata needed for derived form suffix mentions."""
@@ -1430,7 +1429,7 @@ class ReadOnlyRepository:
         keys = []
         for row in self.iter_alias_records():
             normalized = str(row["normalized_alias"])
-            compact = normalized.replace(" ", "")
+            compact = compact_alias_key(normalized)
             if len(compact) >= 2:
                 keys.append((compact, str(row["alias_id"])))
             yield row

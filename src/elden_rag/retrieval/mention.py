@@ -13,13 +13,12 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-import re
 from typing import Any
 
+from elden_rag.domain.alias_keys import CJK_CHAR, alias_text, compact_alias_key
 from elden_rag.retrieval.base import normalize_query
 
 
-_CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002FA1F]")
 _FORM_CONTEXT = frozenset({"形态", "形式", "状态", "身份", "本体", "名字是", "名称是"})
 _GENERIC_FORM_PREFIXES = (
     "魔女",
@@ -39,16 +38,12 @@ def _normalise(value: Any) -> str:
 
 
 def _is_short_alias(value: str) -> bool:
-    compact = "".join(value.split())
+    compact = compact_alias_key(value)
     if not compact:
         return True
-    if all(_CJK.fullmatch(character) for character in compact):
+    if all(CJK_CHAR.fullmatch(character) for character in compact):
         return len(compact) < 3
     return len(compact) < 4
-
-
-def _compact(value: str) -> str:
-    return "".join(value.split())
 
 
 def _inside_word(query: str, position: int) -> bool:
@@ -56,7 +51,7 @@ def _inside_word(query: str, position: int) -> bool:
     if position <= 0 or position >= len(query):
         return False
     pair = query[position - 1:position + 1]
-    return pair.isalnum() and not _CJK.search(pair)
+    return pair.isalnum() and not CJK_CHAR.search(pair)
 
 
 def _form_suffixes(name: str) -> tuple[str, ...]:
@@ -67,7 +62,7 @@ def _form_suffixes(name: str) -> tuple[str, ...]:
     ``魔女蕾娜`` -> ``蕾娜`` and is used for non-primary forms only.
     """
 
-    compact = _compact(name)
+    compact = "".join(name.split())
     values: list[str] = []
     for prefix in _GENERIC_FORM_PREFIXES:
         if compact.startswith(prefix) and len(compact) - len(prefix) >= 2:
@@ -266,7 +261,28 @@ class MentionResolver:
             for key, values in grouped.items()
             if key
         }
-        self._ordered_aliases = tuple(sorted(self._aliases, key=lambda value: (-len(_compact(value)), value)))
+        variants: dict[str, list[str]] = defaultdict(list)
+        for alias in self._aliases:
+            variants[compact_alias_key(alias)].append(alias)
+        self._ordered_aliases = tuple(
+            (key, tuple(sorted(variants[key]))) for key in sorted(variants, key=lambda value: (-len(value), value))
+        )
+
+    def _select_spelling(self, variants: tuple[str, ...], text: str) -> tuple[str, tuple[_AliasEntry, ...]]:
+        """Prefer the literal spelling. Preserve ties when punctuation erased a distinction."""
+        if text in variants:
+            return text, self._aliases[text]
+        if len(variants) > 1:
+            compact = text.replace(" ", "")
+            literal = tuple(name for name in variants if name.replace(" ", "") == compact)
+            if literal:
+                variants = literal
+            else:
+                ranges = alias_text(text).title_ranges
+                variants = tuple(name for name in variants if alias_text(name).title_ranges == ranges) or variants
+        if len(variants) == 1:
+            return variants[0], self._aliases[variants[0]]
+        return text, tuple(entry for name in variants for entry in self._aliases[name])
 
     def entities_for_ids(self, entity_ids: tuple[str, ...]) -> Mapping[str, Mapping[str, Any]]:
         if self._repository is not None:
@@ -296,7 +312,7 @@ class MentionResolver:
                 str(value["entity_id"]): value["entity"]
                 for value in matches
             }
-            compact_query = _compact(normalized_query)
+            compact_query = compact_alias_key(normalized_query)
             for suffix, entities in self._derived_form_entities.items():
                 if suffix in compact_query:
                     for entity in entities:
@@ -307,43 +323,45 @@ class MentionResolver:
                 min_short_alias_length=self.min_short_alias_length,
             )
             return resolver.resolve(normalized_query)
-        compact_query = _compact(normalized_query)
-        compact_positions = [
-            index
-            for index, character in enumerate(normalized_query)
-            if not character.isspace()
-        ]
+        source = alias_text(normalized_query)
+        compact_query = source.key
         form_context = any(term in normalized_query for term in _FORM_CONTEXT)
         matches: list[MentionMatch] = []
         occupied: list[tuple[int, int]] = []
-        for alias in self._ordered_aliases:
-            compact_alias = _compact(alias)
+        for compact_alias, variants in self._ordered_aliases:
             if len(compact_alias) < self.min_short_alias_length:
                 continue
-            if _is_short_alias(alias) and not form_context and alias not in {normalized_query, compact_query}:
+            if _is_short_alias(compact_alias) and not form_context and compact_alias != compact_query:
                 # Short aliases can still be exact whole-query anchors.
                 continue
             offset = compact_query.find(compact_alias)
+            matched_spellings: set[str] = set()
             while offset >= 0:
                 end = offset + len(compact_alias)
-                if (_inside_word(normalized_query, compact_positions[offset])
-                        or _inside_word(normalized_query, compact_positions[end - 1] + 1)):
+                span = source.span(offset, end)
+                if (span is None or _inside_word(normalized_query, span[0])
+                        or _inside_word(normalized_query, span[1])):
                     offset = compact_query.find(compact_alias, offset + 1)
                     continue
                 if not any(offset < right and end > left for left, right in occupied):
-                    entries = self._aliases[alias]
+                    left, right = span
+                    alias, entries = self._select_spelling(variants, normalized_query[left:right])
+                    if alias in matched_spellings:
+                        offset = compact_query.find(compact_alias, offset + 1)
+                        continue
                     match = self._make_match(
                         normalized_query,
                         alias,
-                        offset,
-                        end,
+                        left,
+                        right,
                         entries,
                         form_context=form_context,
-                        compact_positions=compact_positions,
                     )
                     matches.append(match)
                     occupied.append((offset, end))
-                    break
+                    if len(variants) == 1:
+                        break
+                    matched_spellings.add(alias)
                 offset = compact_query.find(compact_alias, offset + 1)
 
         matches.sort(key=lambda value: (value.start, -(value.end - value.start), value.normalized_text))
@@ -405,8 +423,9 @@ class MentionResolver:
         grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         for entity in self._repository.non_primary_form_entities():
             for suffix in _form_suffixes(str(entity.get("name_zh") or "")):
-                if len(suffix) >= self.min_short_alias_length:
-                    grouped[suffix].append(entity)
+                key = compact_alias_key(_normalise(suffix))
+                if len(key) >= self.min_short_alias_length:
+                    grouped[key].append(entity)
         return {key: tuple(values) for key, values in grouped.items()}
 
     def _make_match(
@@ -418,7 +437,6 @@ class MentionResolver:
         entries: Sequence[_AliasEntry],
         *,
         form_context: bool,
-        compact_positions: Sequence[int],
     ) -> MentionMatch:
         entity_ids = tuple(dict.fromkeys(entry.entity_id for entry in entries))
         identity_ids = tuple(dict.fromkeys(entry.identity_id for entry in entries if entry.identity_id))
@@ -437,7 +455,7 @@ class MentionResolver:
             kind = "form"
             confidence = "high" if "form_alias" in alias_types or not _is_short_alias(alias) else "medium"
             reason = f"explicit form alias matched: {alias}"
-        elif len(identities) == 1:
+        elif len(identities) == 1 and all(entry.identity_id for entry in entries):
             kind = "identity"
             confidence = "medium"
             reason = f"shared identity alias matched: {alias}"
@@ -457,17 +475,11 @@ class MentionResolver:
             kind = "form"
             confidence = "medium"
             reason = f"form context promoted an unambiguous alias: {alias}"
-        if compact_positions and start < len(compact_positions) and end > 0:
-            original_start = compact_positions[start]
-            original_end = compact_positions[min(end, len(compact_positions)) - 1] + 1
-        else:
-            original_start = start
-            original_end = end
         return MentionMatch(
-            text=query[original_start:original_end],
+            text=query[start:end],
             normalized_text=alias,
-            start=original_start,
-            end=original_end,
+            start=start,
+            end=end,
             entity_ids=entity_ids,
             identity_ids=identity_ids,
             form_ids=form_ids,
