@@ -58,8 +58,8 @@ def _plan_query(
 ) -> QueryPlan:
     plan = planner.plan(request)
     if plan.skill is not None:
-        return focus_skill(plan, request, guide=planner.guide_text)
-    if classifier is not None and (request.automatic_conditions or planner.guide_text):
+        return focus_skill(plan, request, guide=planner.guide_text is True)
+    if classifier is not None and (request.automatic_conditions or planner.guide_text is True):
         plan = assist_question(plan, request, classifier, vector)
         if plan.diagnostics.get("question_stopped"):
             return plan
@@ -174,7 +174,7 @@ def prepare_query(
         timing.end("configuration_filtering", configurations_started)
         return PreparedQuery(plan, conditions, request.limit, stopped="conditions")
     configuration_query = None
-    if planner.guide_text and not conditions.get("issues"):
+    if planner.guide_text is True and not conditions.get("issues"):
         if issue := guide_configuration_issue(request, conditions):
             conditions.update(issues=[issue[0]], issues_en=[issue[1]])
     subjects = tuple(plan.diagnostics.get("condition_subject_ids") or ())
@@ -198,7 +198,7 @@ def prepare_query(
         plan = _equipment_subject_scope(plan, conditions, subjects, retrievers["structured"])
     skills = None
     if plan.skill is not None and not conditions.get("issues"):
-        plan, skills = skill_scope(plan, detail, retrievers["structured"], guide=planner.guide_text)
+        plan, skills = skill_scope(plan, detail, retrievers["structured"], guide=planner.guide_text is True)
         conditions = dict(plan.diagnostics["query_conditions"])
         if plan.diagnostics.get("question_stopped") or not skills:
             timing.end("configuration_filtering", configurations_started)
