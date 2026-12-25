@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+from pathlib import Path
 from time import perf_counter
 from typing import Any
 
@@ -22,6 +23,60 @@ class Probe:
 
 def selected(mode: str) -> tuple[str, ...]:
     return MODES[1:MODES.index(mode) + 1]
+
+
+def expected_models(spec: dict, mode: str, pins: dict[str, str]) -> dict[str, list[str]]:
+    names = sorted(spec.keys() - {"baseline"})
+    main = [name for name in names if "publication" not in spec[name]]
+    return {
+        "intent": names if "intent" in pins else [],
+        "scaling": main if "scaling" in pins else [],
+        "encoder_layout": main if "encoder_layout" in pins and "text" in selected(mode) else [],
+    }
+
+
+def _check_intent(service: Any, classifier: Any, pin: str | None) -> None:
+    if not pin or classifier.sha256 != pin:
+        raise ValueError("loaded intent classifier differs from approval")
+    if classifier.features == "text-bge":
+        from elden_rag.retrieval.intent_classifier import BGE_MODEL, BGE_REVISION, DIMENSIONS
+
+        adapter = getattr(service.vector_retriever, "adapter", None)
+        candidate = getattr(adapter, "candidate", None)
+        if (getattr(candidate, "model_id", None) != BGE_MODEL
+                or candidate.revision != BGE_REVISION or candidate.embedding_dimension != DIMENSIONS):
+            raise ValueError("loaded classifier cannot use the mounted embedding model")
+
+
+def loaded_models(app: Any, bundle: Path, spec: dict, pins: dict[str, str]) -> dict[str, list[str]]:
+    """Observe the services that serve searches, including optional fallback paths."""
+    children = app.state.dataset_apps
+    if children.keys() != spec.keys() - {"eldenring", "baseline"}:
+        raise ValueError("unexpected application mounts for model checks")
+    loaded: dict[str, list[str]] = {"intent": [], "scaling": [], "encoder_layout": []}
+    for name, active in sorted({"eldenring": app, **children}.items()):
+        service = active.state.search_service
+        if service is None:
+            raise ValueError(f"{name}: search service unavailable")
+        classifier = service.intent_classifier
+        if classifier is not None:
+            _check_intent(service, classifier, pins.get("intent"))
+            loaded["intent"].append(name)
+        detail = service.quest_projection_repository
+        index = getattr(detail, "_scaling_index", None)
+        if index is not None:
+            build, source = spec[name]["detail"]
+            if (index._db is None or index._path != bundle / "scaling" / (source + ".sqlite3")
+                    or detail.build_id != build or index._repository_db is not detail._connection):
+                raise ValueError(f"{name}: unexpected scaling index binding")
+            loaded["scaling"].append(name)
+        visual = active.state.visual_search
+        if visual is not None and visual.encoders.layout_sha256 is not None:
+            if (visual.encoders.layout_sha256 != pins.get("encoder_layout")
+                    or visual.encoder_root != bundle / "encoder"):
+                raise ValueError(f"{name}: unexpected visual encoder layout")
+            loaded["encoder_layout"].append(name)
+    return loaded
 
 
 def requests_for(mode: str, sample: str, *, gate: bool = False, guide: dict | None = None) -> dict[str, Probe]:

@@ -6,6 +6,7 @@ from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 
 from scripts.visual_capacity_probes import selected
@@ -13,6 +14,17 @@ from scripts.visual_capacity_probes import selected
 
 RELEASE = "player-v4"
 CATALOG_VERSIONS = (RELEASE, "player-v5")
+MODEL_FILES = {
+    "encoder_layout": "encoder/encoder-layout.json",
+    "intent": "intent/model.json",
+    "scaling": "scaling/scaling-manifest.json",
+}
+
+
+def checked_pin(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+        raise ValueError("expected a lowercase SHA-256")
+    return value
 
 
 def digest(path: Path) -> str:
@@ -53,7 +65,9 @@ def guide_paths(bundle: Path, paths: tuple[Path, ...]) -> tuple[Path, ...]:
         candidate = bundle / path
         pin = _location(bundle, candidate)
         if (pin != candidate or not pin.is_file() or not _read_only(pin)
-                or pin.relative_to(bundle).parts[0] in {"release", "data", "images", "m1", "m2", "bge", "encoder"}):
+                or pin.relative_to(bundle).parts[0] in {
+                    "release", "data", "images", "m1", "m2", "bge", "encoder", "intent", "scaling",
+                }):
             raise ValueError("use an independent read-only guide pin outside the runtime assets")
         resolved.append(pin)
     return tuple(resolved)
@@ -104,11 +118,52 @@ def input_digests(bundle: Path, spec: dict, guide_pins: tuple[Path, ...]) -> dic
     return result
 
 
-def _unique_keys(pairs: list[tuple[str, Any]]) -> dict:
+def _unique_keys(pairs: list[tuple[str, Any]], kind: str = "registry") -> dict:
     fields = dict(pairs)
     if len(fields) != len(pairs):
-        raise ValueError("duplicate registry field")
+        raise ValueError(f"duplicate {kind} field")
     return fields
+
+
+def _model_file(bundle: Path, item: str) -> Path:
+    requested = bundle / item
+    path = _location(bundle, requested)
+    if (path != requested or requested.is_symlink() or not path.is_file()
+            or not _read_only(bundle) or not _read_only(path)):
+        raise ValueError("expected a regular model file on the read-only bundle")
+    return path
+
+
+def model_digests(bundle: Path, spec: dict, pins: dict[str, str]) -> dict[str, str]:
+    """Verify independent approvals before any worker opens the optional inputs."""
+    files = {}
+    for name, pin in pins.items():
+        item = MODEL_FILES[name]
+        if checked_pin(pin) != digest(_model_file(bundle, item)):
+            raise ValueError(f"{name} differs from approved SHA-256")
+        files[item] = pin
+    if "encoder_layout" in pins:
+        # The runtime verifies the layout and all three hashes against each M1 catalog.
+        for name in ("int8.onnx", "tokens.json", "tokens.u8"):
+            _model_file(bundle, f"encoder/{name}")
+    if "scaling" in pins:
+        from elden_rag.storage.scaling_bundle import BUNDLE_FORMAT
+
+        manifest = bundle / MODEL_FILES["scaling"]
+        if manifest.stat().st_size > 64 * 1024:
+            raise ValueError("oversized scaling manifest")
+        data = json.loads(manifest.read_bytes(), object_pairs_hook=lambda pairs: _unique_keys(pairs, "scaling"))
+        sources = {checked_pin(row["detail"][1]) for name, row in spec.items()
+                   if name != "baseline" and "publication" not in row}
+        if (not isinstance(data, dict) or data.keys() != {"format", "indexes"} or data["format"] != BUNDLE_FORMAT
+                or not isinstance(data["indexes"], dict) or data["indexes"].keys() != sources):
+            raise ValueError("scaling manifest does not match the selected detail builds")
+        for source, pin in data["indexes"].items():
+            item = f"scaling/{source}.sqlite3"
+            if checked_pin(pin) != digest(_model_file(bundle, item)):
+                raise ValueError("scaling index differs from the approved manifest")
+            files[item] = pin
+    return files
 
 
 def registry(bundle: Path, out: Path, *, catalog_version: str = RELEASE, guide_pins: tuple[Path, ...] = ()) -> Path:
@@ -158,7 +213,7 @@ def registry(bundle: Path, out: Path, *, catalog_version: str = RELEASE, guide_p
     return target
 
 
-def bind(bundle: Path, mode: str, spec: dict) -> None:
+def bind(bundle: Path, mode: str, spec: dict, pins: dict[str, str] | None = None) -> None:
     for key in tuple(os.environ):
         if key.startswith("ELDEN_RAG_"):
             del os.environ[key]
@@ -168,13 +223,25 @@ def bind(bundle: Path, mode: str, spec: dict) -> None:
         "VECTOR_MANIFEST": rag / "hybrid/vector-manifest.json",
         "ONNX_MANIFEST": bundle / "bge/runtime-manifest.json",
     }
+    pins = pins or {}
+    approved = {}
+    if "intent" in pins:
+        locations["INTENT_MODEL"] = _model_file(bundle, MODEL_FILES["intent"])
+        approved["INTENT_SHA256"] = checked_pin(pins["intent"])
+    if "scaling" in pins:
+        locations["SCALING_MANIFEST"] = _model_file(bundle, MODEL_FILES["scaling"])
+        approved["SCALING_SHA256"] = checked_pin(pins["scaling"])
     if "text" in selected(mode):
         locations.update(VISUAL_ROOT=bundle / "m1", VISUAL_ENCODER_ROOT=bundle / "encoder")
+        if "encoder_layout" in pins:
+            _model_file(bundle, MODEL_FILES["encoder_layout"])
+            approved["VISUAL_ENCODER_LAYOUT_SHA256"] = checked_pin(pins["encoder_layout"])
     if "similar" in selected(mode):
         locations["ICON_ROOT"] = bundle / "m2"
     if "upload" in selected(mode):
         locations["ICON_GALLERY_ROOT"] = bundle / "m2"
     os.environ.update({"ELDEN_RAG_" + key: str(_location(bundle, path)) for key, path in locations.items()})
+    os.environ.update({"ELDEN_RAG_" + key: value for key, value in approved.items()})
 
 
 def application(bundle: Path, out: Path) -> Any:

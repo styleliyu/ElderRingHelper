@@ -20,11 +20,11 @@ from time import perf_counter, sleep
 from typing import Any
 
 from scripts.visual_capacity_inputs import (
-    CATALOG_VERSIONS, RELEASE, application, bind, control_digests, digest, guide_paths, input_digests,
-    registry, sample_rgb, source_digest,
+    CATALOG_VERSIONS, MODEL_FILES, RELEASE, application, bind, checked_pin, control_digests, digest,
+    guide_paths, input_digests, model_digests, registry, sample_rgb, source_digest,
 )
 from scripts.visual_capacity_metrics import counters, delta, isolated, measures
-from scripts.visual_capacity_probes import execute, mounted, requests_for, verify_first
+from scripts.visual_capacity_probes import execute, expected_models, loaded_models, mounted, requests_for, verify_first
 
 
 CGROUP = Path("/sys/fs/cgroup")
@@ -39,6 +39,9 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
                         help=f"Single catalog release matching the rehearsal bundle (default: {RELEASE})")
     parser.add_argument("--guide-pin", type=Path, action="append",
                         help="Independent approved guide pin in the read-only bundle (repeatable)")
+    for name, path in MODEL_FILES.items():
+        parser.add_argument(f"--{name.replace('_', '-')}-sha256", type=checked_pin, action="append",
+                            help=f"Independent approved lowercase SHA-256 of {path}")
     parser.add_argument("--run", required=True)
     parser.add_argument("--rounds", type=int, default=24)
     parser.add_argument("--concurrency", type=int, default=4)
@@ -50,11 +53,21 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("select exactly one catalog version")
     args.catalog_version = args.catalog_version[0] if args.catalog_version else RELEASE
     args.guide_pin = tuple(args.guide_pin or ())
+    for name in MODEL_FILES:
+        key = name + "_sha256"
+        values = getattr(args, key)
+        if values and len(values) != 1:
+            parser.error(f"provide only one approval for {MODEL_FILES[name]}")
+        setattr(args, key, values[0] if values else None)
     if not args.run.isascii() or not args.run.replace("-", "").isalnum():
         parser.error("use an ASCII alphanumeric run ID with optional hyphens")
     if min(args.rounds, args.concurrency, args.memory_mib) < 1 or args.idle < 0 or args.timeout <= args.idle:
         parser.error("require positive sizes and a worker timeout longer than the idle interval")
     return args
+
+
+def _pins(args: argparse.Namespace) -> dict[str, str]:
+    return {key: value for key in MODEL_FILES if (value := getattr(args, key + "_sha256", None)) is not None}
 
 
 def validate_calls(rows: list[dict], known: dict[str, str]) -> None:
@@ -142,16 +155,28 @@ def _run(args: argparse.Namespace, out: Path, name: str, mode: str, known: dict[
 
     spec = expectations(catalog_version, guide_pins=args.guide_pin)
     spec.pop("baseline", None)
-    bind(args.bundle, mode, spec)
+    pins = _pins(args)
+    bind(args.bundle, mode, spec, pins)
     sample = sample_rgb(args.bundle)
-    with TestClient(application(args.bundle, out)) as client:
+    app = application(args.bundle, out)
+    receipt = {}
+    with TestClient(app) as client:
         _checkpoint(log, "startup", start, before, catalog_version)
+        if pins:
+            loaded = loaded_models(app, args.bundle, spec, pins)
+            receipt = {"model_sha256": pins, "loaded_models": loaded}
+            _append(log, catalog_version, {"phase": "models", **receipt})
+            if loaded != expected_models(spec, mode, pins):
+                raise ValueError("optional model activation differs from approvals")
         exercise(client, spec, mode, sample, args, log, known)
+        if pins and loaded_models(app, args.bundle, spec, pins) != receipt["loaded_models"]:
+            raise ValueError("model activation changed during rehearsal")
     _checkpoint(log, "lifetime", start, before, catalog_version)
-    _append(log, catalog_version, {"phase": "complete", "signatures": known})
+    _append(log, catalog_version, {"phase": "complete", "signatures": known, **receipt})
 
 
-def _start(args: argparse.Namespace, out: Path, name: str, mode: str, known: dict[str, str]) -> None:
+def _start(args: argparse.Namespace, out: Path, name: str, mode: str,
+           known: dict[str, str]) -> dict[str, list[str]] | None:
     catalog_version = getattr(args, "catalog_version", RELEASE)
     ctx = multiprocessing.get_context("spawn")
     worker = ctx.Process(target=_run, args=(args, out, name, mode, known))
@@ -181,7 +206,14 @@ def _start(args: argparse.Namespace, out: Path, name: str, mode: str, known: dic
         raise ValueError("incomplete worker report")
     if any(event.get("catalog_version") != catalog_version for event in events):
         raise ValueError("worker report catalog version mismatch")
+    pins = _pins(args)
+    if pins:
+        mounts = [event for event in events if event["phase"] == "models"]
+        if (len(mounts) != 1 or mounts[0].get("model_sha256") != pins or events[-1].get("model_sha256") != pins
+                or not mounts[0].get("loaded_models") or mounts[0]["loaded_models"] != events[-1].get("loaded_models")):
+            raise ValueError("worker model approvals or mounts mismatch")
     known.update(events[-1]["signatures"])
+    return events[-1].get("loaded_models")
 
 
 def main() -> None:
@@ -203,9 +235,13 @@ def main() -> None:
 
     args.guide_pin = guide_paths(args.bundle, args.guide_pin)
     controls = control_digests(args.bundle, args.guide_pin)
-    registered = registry(args.bundle, out, catalog_version=args.catalog_version, guide_pins=args.guide_pin)
     spec = expectations(args.catalog_version, guide_pins=args.guide_pin)
+    pins = _pins(args)
+    approved = model_digests(args.bundle, spec, pins)
+    controls.update({args.bundle / MODEL_FILES[key]: pin for key, pin in pins.items()})
+    registered = registry(args.bundle, out, catalog_version=args.catalog_version, guide_pins=args.guide_pin)
     inputs = input_digests(args.bundle, spec, args.guide_pin)
+    inputs.update(approved)
     code_digest, registry_digest = source_digest(Path.cwd()), digest(registered)
     if controls:
         controls[registered] = registry_digest
@@ -217,17 +253,23 @@ def main() -> None:
         "packages": {name: version(name) for name in ("fastapi", "onnxruntime", "numpy", "tokenizers")},
         "expected": expected, "runtime": sys.version, "machine": platform.machine(),
         "kernel": platform.release(), "threads": 1, "cpus": 2, "swap_mib": 848,
-        "options": {k: v for k, v in vars(args).items() if k not in {"bundle", "guide_pin"}},
+        "options": {k: v for k, v in vars(args).items() if k not in {"bundle", "guide_pin"} and v is not None},
     })
     known = {}
+    mounts = {}
     for name, mode in PLAN:
-        if any(digest(path) != expected_sha for path, expected_sha in controls.items()):
-            raise ValueError("guide pin or registry changed before worker startup")
-        _start(args, out, name, mode, known)
+        if any(path.resolve(strict=True) != path or digest(path) != sha for path, sha in controls.items()):
+            raise ValueError("approved inputs or registry changed before worker startup")
+        loaded = _start(args, out, name, mode, known)
+        if pins:
+            if loaded != expected_models(spec, mode, pins):
+                raise ValueError("worker report missing required model mounts")
+            mounts[name] = loaded
     if (digest(registered) != registry_digest or source_digest(Path.cwd()) != code_digest
             or any(digest(args.bundle / item) != value for item, value in inputs.items())):
         raise ValueError("inputs changed during rehearsal")
-    _append(out / "workers.jsonl", args.catalog_version, {"phase": "complete", "status": "checked"})
+    summary = {"model_sha256": pins, "loaded_models": mounts} if pins else {}
+    _append(out / "workers.jsonl", args.catalog_version, {"phase": "complete", "status": "checked", **summary})
     print("ASGI rehearsal complete. Review latency, swap and cgroup events before making capacity decisions.")
 
 
