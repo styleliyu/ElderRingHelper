@@ -90,3 +90,16 @@ def test_family_and_alias_evidence_survive_rejection_but_fragments_do_not():
     assert [row[0] for row in ranked("石像鬼的那把大剑")] == ["a", "b"]
     assert ranked("STONE BLADE")[0] == ("a", "1", True)
     assert ranked("黄金圆环") == []
+
+
+@pytest.mark.parametrize("query", ["金色手镯", "silver bracelet", "一个带银环的手镯"])
+def test_appearance_words_cannot_override_visual_ranking(query):
+    names = IconNames([
+        ("a", "1", "金色盔甲", ("Silver Armor", "银环盔甲")),
+        ("b", "2", "金色大剑", ("Silver Sword", "银环大剑")),
+    ])
+    matches = names.search(query, frozenset("12"))
+    assert matches and not any(match.family for match in matches)
+    assert rank_icons(dict(a=0.1, b=0.10000001), matches, threshold=0.1, strong_threshold=0.2) == []
+    ranked = rank_icons(dict(a=0.2, b=0.21, c=0.25), matches, threshold=0.1, strong_threshold=0.2)
+    assert ranked[0] == ("c", None, True)

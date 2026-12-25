@@ -36,7 +36,20 @@ class VisualEncoder:
 
 
 def _normalized(value: str) -> str:
-    return unicodedata.normalize("NFKC", value).casefold().strip()
+    return unicodedata.normalize("NFKC", value).casefold().strip().replace("’", "'")
+
+
+_DESCRIPTORS = frozenset(
+    "red green blue gold golden silver white black dark yellow orange brown grey gray purple pink "
+    "small large long short thin round square metal steel iron wooden leather stone "
+    "黄金 白银 金属 皮革 石质 木制 圆形 方形 长柄 大盾 大剑 长剑 短剑".split()
+)
+
+
+def _family_cue(query: str, term: str) -> bool:
+    if not query.startswith(term) or term in _DESCRIPTORS or term.endswith("色"):
+        return False
+    return not term.isascii() or len(term) == len(query) or not query[len(term)].isalnum()
 
 
 def _terms(value: str) -> set[str]:
@@ -85,9 +98,10 @@ class IconNames:
             if any(term != other and term in other for other in terms):
                 continue
             rows = self._index[term]
-            starts = {i for i in rows if any(n.startswith(term) for n in self._entries[i][2])}
-            if len({self._entries[i][1] for i in starts}) >= 2:
-                prefix.update(starts)
+            if _family_cue(query, term):
+                starts = {i for i in rows if any(n.startswith(term) for n in self._entries[i][2])}
+                if len({self._entries[i][1] for i in starts}) >= 2:
+                    prefix.update(rows)
             for i in rows:
                 weights[i] += min(6, len(term))
         found: dict[str, NameMatch] = {}
@@ -106,9 +120,10 @@ def rank_icons(
     ranked: Counter[str] = Counter()
     matches = {item.asset: item for item in names if item.asset in scores}
     for i, item in enumerate(list(matches.values())[:80]):
-        if item.exact or item.family or scores[item.asset] >= threshold:
-            ranked[item.asset] += (2 if item.exact else 0.3 if item.family else 0) + 1 / (8 + i)
-    if max(scores.values()) >= threshold:
+        if item.exact or item.family:
+            ranked[item.asset] += (2 if item.exact else 0.3) + 1 / (8 + i)
+    # Batched calibration and single-query FP32 dot products can differ by a few ULPs.
+    if max(scores.values()) > threshold + 1e-7:
         for i, key in enumerate(sorted(scores, key=scores.__getitem__, reverse=True)[:80]):
             ranked[key] += 1 / (8 + i)
     result = []
