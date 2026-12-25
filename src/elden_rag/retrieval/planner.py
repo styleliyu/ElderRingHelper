@@ -15,6 +15,7 @@ from typing import Any
 
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters, content_scope_allows
 from elden_rag.retrieval.base import normalize_query
+from elden_rag.retrieval.acquisition_language import route_qualifier_spans
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
 from elden_rag.retrieval.condition_vocabulary import plural_class_spans
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects
@@ -373,10 +374,16 @@ class QueryPlanner:
         )
         if resolution is not None:
             retracted = tuple(m.span() for m in re.finditer(r'(?:不是|并非).*?而是', normalized))
-            if (resolution.mentions and re.search(r"\d", normalized)
-                    and (not isinstance(request, SearchRequest) or request.automatic_conditions)):
-                retracted += plural_class_spans(normalized)
-            kept = tuple(m for m in resolution.mentions if not any(m.start < end and m.end > start for start, end in retracted))
+            qualifiers = ()
+            if resolution.mentions and (not isinstance(request, SearchRequest) or request.automatic_conditions):
+                qualifiers = route_qualifier_spans(normalized)
+                if qualifiers or re.search(r"\d", normalized):
+                    qualifiers += plural_class_spans(normalized)
+            kept = tuple(
+                m for m in resolution.mentions
+                if not any(m.start < end and m.end > start for start, end in retracted)
+                and not any(start <= m.start and m.end <= end for start, end in qualifiers)
+            )
             if kept != resolution.mentions:
                 resolution = replace(resolution, mentions=kept,
                     entity_anchor_ids=tuple(dict.fromkeys(eid for m in kept for eid in m.entity_ids)),
@@ -541,7 +548,8 @@ class QueryPlanner:
             final_types = explicit_types
         if conditions.disjunction and conditions.branches and not condition_issues:
             descriptive = True
-        if (conditions.branches or conditions.equipment) and only_condition_target(conditions.description) and not mentions:
+        if ((conditions.branches or conditions.equipment or conditions.route)
+                and only_condition_target(conditions.description) and not mentions):
             decision = IntentDecision(QueryIntent.STRUCTURED_FILTER, normalized, decision.matched_rules, decision.reasons)
         purpose_queries = tuple(' '.join(dict.fromkeys(
             {'hp': '恢复血量', 'fp': '恢复专注值'}[atom['effect']]
@@ -592,7 +600,7 @@ class QueryPlanner:
         if descriptive and decision.intent is QueryIntent.ENTITY_DETAIL and not explicit_filters.values():
             channels = ("exact", "bm25")
         partial_english_name = bool(
-            decision.intent is QueryIntent.EXACT_ENTITY and mentions and not full_name
+            decision.intent is QueryIntent.EXACT_ENTITY and mentions and not full_name and not conditions.route
             and re.search(r"[a-z]", normalized) and not re.search(r"[\u3400-\u9fff]", normalized)
         )
         diagnostics = {

@@ -14,7 +14,7 @@ import math
 import unicodedata
 from typing import Any, Literal, Protocol
 
-from elden_rag.retrieval.conditions import NumericPredicate
+from elden_rag.domain.equipment import NumericPredicate
 
 
 Channel = Literal["exact", "structured", "bm25", "vector"]

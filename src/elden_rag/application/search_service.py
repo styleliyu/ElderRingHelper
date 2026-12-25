@@ -19,6 +19,8 @@ from typing import Any, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from elden_rag import __version__
+from elden_rag.application.acquisition_search import RouteMatches, RouteQuery
+from elden_rag.application.condition_candidates import condition_candidates
 from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.search_projection import (
@@ -679,6 +681,7 @@ class SearchService:
         planning_started = timing.begin()
         plan = self.planner.plan(request)
         if (plan.request is not None and not plan.diagnostics.get("query_conditions", {}).get("issues")
+                and not plan.diagnostics.get("query_conditions", {}).get("route")
                 and not request.filters.values() and not request.numeric_conditions and not request.condition_branches
                 and (not request.entity_types or "location" in request.entity_types)):
             place = directional_place_lookup(plan, self.quest_projection_repository)
@@ -691,6 +694,7 @@ class SearchService:
                     "directional_place_match": entity_id,
                 })
         timing.end("planning", planning_started)
+        configurations_started = timing.begin()
         conditions = dict(plan.diagnostics.get('query_conditions') or {})
         configuration_query = None
         if (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions
@@ -712,9 +716,24 @@ class SearchService:
                 if plan.request.allowed_entity_ids is not None:
                     eligible &= plan.request.allowed_entity_ids
                 plan = replace(plan, request=replace(plan.request, allowed_entity_ids=eligible))
-        if conditions.get('issues'):
+        routes = None
+        if plan.request is not None and not conditions.get("issues"):
+            route_started = timing.begin()
+            try:
+                route_query = RouteQuery.from_request(request, conditions.get("route") or {})
+            except ValueError as exc:
+                conditions["issues"] = [*conditions.get("issues", ()), str(exc)]
+            else:
+                if route_query is not None:
+                    routes = RouteMatches.find(route_query, plan.request, self.retrievers["structured"])
+                    plan = replace(plan, request=replace(plan.request, allowed_entity_ids=frozenset(routes.by_owner)))
+                    if not routes.by_owner:
+                        conditions["notices"] = [*conditions.get("notices", ()), "没有一条有来源的获取记录同时满足全部路线条件。"]
+            timing.end_sub("configuration_filtering", "acquisition", route_started)
+        if conditions.get('issues') or routes is not None:
             plan = replace(plan, diagnostics={**plan.diagnostics, 'query_conditions': conditions})
         if plan.is_empty or (plan.request is not None and plan.request.allowed_entity_ids == frozenset()) or conditions.get('issues'):
+            timing.end("configuration_filtering", configurations_started)
             projection_started = timing.begin()
             query_plan = self._plan_dict(plan.as_dict())
             response = SearchResponse(
@@ -745,7 +764,6 @@ class SearchService:
             self._attach_timing(response.query_plan, timing)
             return response
         assert plan.request is not None
-        configurations_started = timing.begin()
         matched = None
         matching_configurations = {}
         if configuration_query:
@@ -779,29 +797,25 @@ class SearchService:
         )
         p1_started = timing.begin()
         raw: dict[str, list[Candidate]] = defaultdict(list)
-        numeric_only = bool(configuration_query) and only_condition_target(str(conditions.get('description') or '')) and not plan.entity_anchor_ids and not plan.form_anchor_ids
-        if numeric_only:
-            identities = defaultdict(list)
-            for eid in sorted(matching_configurations):
-                metadata = self.retrievers['structured'].entity_metadata(eid)
-                identities[metadata.get('identity_id') or eid].append(eid)
-            selected_members = list(identities.values())[:retained_limit]
-            assert matched is not None
-            matched.load(eid for members in selected_members for eid in members)
-            for members in selected_members:
-                eid = min(members, key=lambda member: (not self.retrievers['structured'].entity_metadata(member).get('identity_primary'), member))
-                own_configs = matching_configurations[eid]
-                configs = tuple(dict(row, entity_id=member,
-                    entity_name=self.retrievers['structured'].entity_metadata(member).get('name_zh'))
-                    for member in members for row in matching_configurations[member])[:8]
-                matching_configurations[eid] = configs
-                raw['structured'].append(Candidate(
-                    eid, 'structured', ('numeric_conditions',), 1.0,
-                    (own_configs[0]['stat_id'],) if own_configs[0].get('stat_id') else (), self.build_id,
-                    reasons=('同一有据配置满足本次全部条件',),
-                    diagnostics={'entity_type': self.retrievers['structured'].entity_metadata(eid).get('entity_type', 'unknown'),
-                                 'admission_class': 'hard_anchor'},
-                ))
+        condition_only = bool(configuration_query or routes) and (
+            only_condition_target(str(conditions.get("description") or ""))
+            and not (plan.entity_anchor_ids or plan.form_anchor_ids or plan.identity_anchor_ids)
+            and not (plan.filters.theme or plan.filters.relation or plan.filters.subtype)
+        )
+        if condition_only:
+            direct, count = condition_candidates(
+                self.retrievers["structured"], configurations=matched, routes=routes,
+                build_id=self.build_id, limit=retained_limit,
+            )
+            raw["structured"].extend(direct)
+            if count > retained_limit:
+                conditions["notices"] = [
+                    *conditions.get("notices", ()),
+                    f"共有 {count} 个候选词条，本次最多保留 {retained_limit} 个。可添加条件缩小范围。",
+                ]
+                conditions["matched_identity_count"] = count
+                conditions["retained_limit"] = retained_limit
+                plan = replace(plan, diagnostics={**plan.diagnostics, "query_conditions": conditions})
         quest_projection_count = 0
         p25_relation_supplement = bool(
             self.hybrid_engine is not None
@@ -851,12 +865,12 @@ class SearchService:
             and not plan.diagnostics.get("explicit_entity_types")
             and not plan.entity_anchor_ids
         )
-        channels = () if numeric_only else plan.channels
+        channels = () if condition_only else plan.channels
         if literal_location_lookup:
             channels = ("exact", "bm25")
         if relation_candidates:
             channels = ()
-        elif plan.intent.value == "multi_keyword" and not numeric_only and not plan.diagnostics.get('descriptive_context'):
+        elif plan.intent.value == "multi_keyword" and not condition_only and not plan.diagnostics.get('descriptive_context'):
             # Multi-keyword intersection is ranked from lexical term coverage.
             # Structured rows describe one field at a time and add broad theme
             # noise while repeating a full table scan for every fallback pass.
@@ -1048,7 +1062,7 @@ class SearchService:
                 break
         acquisition_matches = ()
         acquisition_reader = getattr(self.retrievers.get("structured"), "acquisition_keyword_matches", None)
-        if (callable(acquisition_reader) and plan.intent.value == "multi_keyword" and not numeric_only
+        if (callable(acquisition_reader) and plan.intent.value == "multi_keyword" and not condition_only
                 and not request.filters.values() and not branches
                 and not plan.diagnostics.get("descriptive_context") and not form_boundary_ids):
             acquisition_matches = acquisition_reader(plan.request, plan.keywords)
@@ -1150,7 +1164,7 @@ class SearchService:
                     "hard_anchor_rrf",
                 }
                 vector_allowed = (
-                    not numeric_only
+                    not condition_only
                     and not literal_location_lookup
                     and vector_route_allowed(plan, self.hybrid_engine.config)
                     and (p22_admission or not bool(raw["exact"]))
@@ -1239,11 +1253,11 @@ class SearchService:
             ]
 
         fusion_started = timing.begin()
-        if request.allowed_entity_ids is not None:
+        if plan.request.allowed_entity_ids is not None:
             for channel, values in raw.items():
-                raw[channel] = [c for c in values if c.entity_id in request.allowed_entity_ids]
+                raw[channel] = [c for c in values if c.entity_id in plan.request.allowed_entity_ids]
         if self.hybrid_engine is not None:
-            if plan.diagnostics.get('descriptive_context') and not numeric_only:
+            if plan.diagnostics.get('descriptive_context') and not condition_only:
                 raw = {channel: [replace(c, diagnostics={**c.diagnostics, 'admission_class': 'competitive'})
                                  for c in candidates] for channel, candidates in raw.items()}
             # Description support and player ranking must see the bounded
@@ -1251,7 +1265,7 @@ class SearchService:
             # Otherwise a lexical match below RRF's output limit never gets
             # its owned prose checked, even when almost all earlier hits fail.
             fusion_limit = (max(retained_limit, len({c.entity_id for candidates in raw.values() for c in candidates}))
-                            if self.player_results_enabled and plan.diagnostics.get('descriptive_context') and not numeric_only
+                            if self.player_results_enabled and plan.diagnostics.get('descriptive_context') and not condition_only
                             else retained_limit)
             engine = (HybridEngine(replace(self.hybrid_engine.config, output_k=fusion_limit, fetch_k=max(retained_limit, self.hybrid_engine.config.fetch_k)))
                       if fusion_limit > self.hybrid_engine.config.output_k else self.hybrid_engine)
@@ -1286,6 +1300,10 @@ class SearchService:
         hydration = None
         unavailable_evidence = {}
         hydration_started = timing.begin()
+        allow_routes = evidence_contract is None or "acquisition" in evidence_contract.evidence_types
+        if routes is not None:
+            main_candidates = routes.bind(main_candidates, allow_routes=allow_routes)
+            weak_candidates = routes.bind(weak_candidates, allow_routes=allow_routes)
         if (
             self.hybrid_engine is not None
             and fusion.enabled
@@ -1297,7 +1315,7 @@ class SearchService:
             if self.detailed_timing and _accepts_keyword(hydration_callable, "collect_timings"):
                 hydration_kwargs["collect_timings"] = True
             hydration_contract = evidence_contract
-            if hydration_contract is None and acquisition_matches:
+            if hydration_contract is None and (acquisition_matches or routes is not None):
                 default_contract = evidence_contract_for_plan(plan)
                 hydration_contract = replace(default_contract, evidence_types=tuple(dict.fromkeys(
                     ("acquisition", *default_contract.evidence_types),
@@ -1323,6 +1341,9 @@ class SearchService:
                 for candidate in weak_candidates
                 if candidate.entity_id in accepted
             )
+            if routes is not None:
+                main_candidates = routes.bind(main_candidates, allow_routes=allow_routes)
+                weak_candidates = routes.bind(weak_candidates, allow_routes=allow_routes)
             if hydration.rejected:
                 unavailable_evidence = hydration_failures(self.repository, hydration, candidates_to_hydrate)
                 if unavailable_evidence and degraded_reason is None:
@@ -1367,7 +1388,7 @@ class SearchService:
             weak_candidates = tuple(c for c in weak_candidates if matching_clauses(c))
         unsupported_descriptions = ()
         if hydration is not None and plan.diagnostics.get('descriptive_context'):
-            unsupported_descriptions = tuple(candidate for candidate in main_candidates if not numeric_only and not semantic_conditions and not description_has_subject_support(
+            unsupported_descriptions = tuple(candidate for candidate in main_candidates if not condition_only and not semantic_conditions and not description_has_subject_support(
                 plan, candidate, hydration.evidence_rows_by_id,
                 entity=self.retrievers['structured'].entity_metadata(candidate.entity_id),
             ))
@@ -1499,7 +1520,7 @@ class SearchService:
         weak_folded = replace(weak_folded, groups=tuple(
             group for group in weak_folded.groups if group.group_id not in main_group_ids
         ))
-        if self.player_results_enabled and plan.diagnostics.get('descriptive_context') and not numeric_only:
+        if self.player_results_enabled and plan.diagnostics.get('descriptive_context') and not condition_only:
             folded = replace(folded, groups=tuple(sorted(folded.groups, key=player_sort_key)[:retained_limit]))
             weak_folded = replace(weak_folded, groups=tuple(sorted(weak_folded.groups, key=player_sort_key)[:retained_limit]))
         grouped: dict[str, tuple[Any, ...]] = folded.by_type()
@@ -1668,7 +1689,7 @@ class SearchService:
                     main_candidates=main_candidates,
                     weak_candidates=weak_candidates,
                     stage_timings_ms=response.query_plan.get("diagnostics", {}).get("stage_timings_ms"),
-                    has_numeric_conditions=bool(numeric_only or branches),
+                    has_numeric_conditions=configuration_query is not None,
                 )
             )
         return response
