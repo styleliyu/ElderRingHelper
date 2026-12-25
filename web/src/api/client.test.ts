@@ -71,6 +71,33 @@ describe("ApiClient", () => {
     } satisfies Partial<ApiClientError>);
   });
 
+  it.each([
+    { dataset_id: "convergence" },
+    { schema_version: "unknown" },
+    { build_id: "" },
+    { items: [{ entity_id: "other" }] },
+    { items: [{ entity_id: "one" }, { entity_id: "one" }] },
+    { missing_ids: ["one"] },
+    { missing_ids: ["other"] },
+  ])("rejects a mismatched entry summary %j", async overrides => {
+    const api = new ApiClient({ fetcher: async () => response({
+      schema_version: "entry-summary-v1", dataset_id: "eldenring", build_id: "detail",
+      items: [{ entity_id: "one", entity_type: "weapon" }], missing_ids: [],
+      ...overrides,
+    }) });
+    await expect(api.entrySummariesWithMissing(["one"])).rejects.toMatchObject({ kind: "invalid-response" });
+  });
+
+  it("rejects mixed builds across summary batches", async () => {
+    let i = 0;
+    const api = new ApiClient({ fetcher: async () => response({
+      schema_version: "entry-summary-v1", dataset_id: "eldenring", build_id: String(++i),
+      items: [], missing_ids: [],
+    }) });
+    await expect(api.entrySummaries(Array.from({ length: 101 }, (_, id) => String(id))))
+      .rejects.toMatchObject({ kind: "invalid-response" });
+  });
+
   it("supports an offline public fixture without issuing a request", async () => {
     const fetcher = vi.fn<typeof fetch>();
     const client = new ApiClient({ mode: "fixture", fetcher });

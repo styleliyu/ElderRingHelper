@@ -210,6 +210,7 @@ export class ApiClient {
   async entrySummariesWithMissing(
     entityIds: readonly string[],
     signal?: AbortSignal,
+    expectedBuild?: string,
   ): Promise<{ items: Map<string, EntrySummaryItem>; missingIds: string[] }> {
     const unique = [...new Set(entityIds.map((id) => id.trim()).filter(Boolean))];
     const map = new Map<string, EntrySummaryItem>();
@@ -228,19 +229,31 @@ export class ApiClient {
         }),
       ),
     );
-    for (const res of responses) {
-      for (const item of res.items ?? []) {
+    const build = expectedBuild ?? responses[0]?.build_id;
+    const invalidSummary = () => new ApiClientError(
+      t("词条摘要与当前资料库不匹配。", "Entry summaries do not match the current dataset."), "invalid-response",
+    );
+    for (const [index, res] of responses.entries()) {
+      if (res.schema_version !== "entry-summary-v1" || res.dataset_id !== this.datasetId ||
+          typeof build !== "string" || !build.trim() || res.build_id !== build ||
+          !Array.isArray(res.items) || !Array.isArray(res.missing_ids)) {
+        throw invalidSummary();
+      }
+      const remaining = new Set(chunks[index]);
+      for (const item of res.items) {
+        if (!remaining.delete(item?.entity_id)) throw invalidSummary();
         map.set(item.entity_id, item);
       }
-      for (const missing of res.missing_ids ?? []) {
-        if (!missingIds.includes(missing)) missingIds.push(missing);
+      for (const missing of res.missing_ids) {
+        if (!remaining.delete(missing)) throw invalidSummary();
+        missingIds.push(missing);
       }
     }
     return { items: map, missingIds };
   }
 
-  async entrySummaries(entityIds: readonly string[], signal?: AbortSignal): Promise<Map<string, EntrySummaryItem>> {
-    const { items } = await this.entrySummariesWithMissing(entityIds, signal);
+  async entrySummaries(entityIds: readonly string[], signal?: AbortSignal, expectedBuild?: string): Promise<Map<string, EntrySummaryItem>> {
+    const { items } = await this.entrySummariesWithMissing(entityIds, signal, expectedBuild);
     return items;
   }
 

@@ -3,6 +3,7 @@ import type { AnswerEvidence, AnswerResponse, AnsweringSettingsResponse, Diagnos
 import { createStatePanel } from "../components/state-panel";
 import { isEn, t } from "../i18n";
 import { DEFAULT_PREFERENCES, type BrowserPreferences } from "../settings/preferences";
+import { bindCitationLinks, type CitationContext } from "./citations";
 
 interface IntegrationsPageOptions {
   api: ApiClient;
@@ -51,7 +52,7 @@ function appendMessage(
   thread: HTMLElement,
   role: "assistant" | "user",
   text: string,
-  options: { pending?: boolean; response?: AnswerResponse } = {},
+  options: { pending?: boolean; response?: AnswerResponse; citations?: CitationContext } = {},
 ): HTMLElement {
   const row = element("article", `chat-message chat-message--${role}`);
   row.dataset.role = role;
@@ -76,12 +77,14 @@ function appendMessage(
       const disclosure = element("details", "chat-evidence");
       disclosure.append(element("summary", undefined, isEn() ? `View Sources (${evidence.length})` : `查看依据（${evidence.length}）`));
       const list = element("ol", "chat-evidence__list");
-      for (const item of evidence) {
+      const rows = evidence.map(item => {
         const entry = element("li");
         entry.append(element("strong", undefined, sourceLabel(item)));
         if (item.text) entry.append(element("p", undefined, item.text));
         list.append(entry);
-      }
+        return { item, entry };
+      });
+      if (options.citations) bindCitationLinks(disclosure, rows, response, options.citations);
       disclosure.append(list);
       body.append(disclosure);
     }
@@ -140,6 +143,8 @@ function renderChat(
   options: IntegrationsPageOptions,
 ): () => void {
   const diagnostics = answeringDiagnostics(response);
+  const { datasetId } = api;
+  let citations = new AbortController();
   let ready = diagnostics.status === "ready";
   const shell = element("div", ready ? "chat-page" : "chat-page chat-page--unconfigured");
 
@@ -217,11 +222,15 @@ function renderChat(
   settingsButton.addEventListener("click", openSettings);
 
   reset.addEventListener("click", () => {
+    citations.abort();
+    citations = new AbortController();
     for (const controller of controllers) controller.abort();
     controllers.clear();
     thread.replaceChildren();
     appendMessage(thread, "assistant", welcome);
     textarea.value = "";
+    textarea.disabled = !ready;
+    submit.disabled = !ready;
     textarea.focus();
   });
 
@@ -237,8 +246,12 @@ function renderChat(
     controllers.add(controller);
     try {
       const answer = await api.answer({ query: question }, controller.signal);
+      if (controller.signal.aborted || api.datasetId !== datasetId) return;
       pending.remove();
-      appendMessage(thread, "assistant", responseText(answer), { response: answer });
+      appendMessage(thread, "assistant", responseText(answer), {
+        response: answer,
+        citations: { api, diagnostics: response, signal: citations.signal },
+      });
     } catch (error) {
       pending.remove();
       if (!controller.signal.aborted) {
@@ -249,10 +262,11 @@ function renderChat(
         );
       }
     } finally {
-      controllers.delete(controller);
-      textarea.disabled = !ready;
-      submit.disabled = !ready;
-      if (ready) textarea.focus();
+      if (controllers.delete(controller) && !controllers.size) {
+        textarea.disabled = !ready;
+        submit.disabled = !ready;
+        if (ready) textarea.focus();
+      }
     }
   };
 
@@ -282,6 +296,7 @@ function renderChat(
   ));
   target.replaceChildren(shell);
   return () => {
+    citations.abort();
     unsubscribeSettings?.();
     unsubscribePreferences?.();
   };

@@ -195,11 +195,22 @@ export interface AnswerClaim {
 
 export interface AnswerEvidence {
   evidence_id: string;
+  entity_id?: string | null;
+  entity_ids?: string[];
+  chunk_id?: string | null;
+  build_id?: string | null;
   evidence_type: string;
   evidence_kind?: string | null;
   text?: string | null;
   structured_fact?: Record<string, unknown> | null;
   source_refs: SourceReference[];
+}
+
+interface CitationTarget {
+  dataset_id: string;
+  build_id: string;
+  entity_id: string;
+  chunk_id: string | null;
 }
 
 export interface AnswerError {
@@ -217,6 +228,10 @@ export interface AnswerResponse {
   answer?: string | null;
   evidence: AnswerEvidence[];
   claims: AnswerClaim[];
+  retrieval_diagnostics?: {
+    dataset_id?: string;
+    citation_targets?: Record<string, CitationTarget>;
+  };
   confidence: "supported" | "qualified" | "uncertain";
   model?: {
     provider_id: string;
