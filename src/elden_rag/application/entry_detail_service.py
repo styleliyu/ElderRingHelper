@@ -631,7 +631,8 @@ class EntryDetailService:
                 entity,
             )
         )
-        skill_section = self._skill_section(request, entity)
+        is_guide = getattr(self.search_service.repository, "is_mod_guide", False) is True
+        skill_section = None if is_guide else self._skill_section(request, entity)
         if skill_section is not None:
             sections_by_kind["skill"] = skill_section
         drop_section = self._drop_relation_section(request, entity)
@@ -660,6 +661,8 @@ class EntryDetailService:
         )
 
         default_kinds = list(self.section_kinds_for_entity(entity_type, subcategory))
+        if is_guide and "skill" in default_kinds:
+            default_kinds.remove("skill")
         if entity_type == 'character' and entity.get('identity_primary') and entity.get('identity_id'):
             enemy = self._enemy_section(request)
             if enemy.availability in {'available', 'partial'}:
