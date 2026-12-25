@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 import sqlite3
 from typing import Literal
 
-from elden_rag.domain.dataset import Address, Publication, Slot
+from elden_rag.domain.dataset import Address, Evidence, Publication, Release, Slot
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,35 @@ class ComparisonReader:
                     fields=self._fields(key, original, target) if status == "matched" else (),
                 ))
         return tuple(results)
+
+    def displayable(self, owner: Release, bundle: str | None) -> bool:
+        """Only accept a complete, reviewed evidence bundle from the bound release."""
+        if not bundle:
+            return False
+        if owner == self._base:
+            key = self._base_key
+        else:
+            active = self._mods.get(owner.dataset)
+            if not active or active[0] != owner:
+                return False
+            key = active[1]
+        rows = self._db.execute(
+            """SELECT s.digest, s.metadata FROM evidence_sources es
+               JOIN sources s ON es.release=s.release AND es.source=s.digest
+               WHERE es.release=? AND es.bundle=? ORDER BY s.metadata""",
+            (key, bundle),
+        )
+        payload = []
+        for digest, raw in rows:
+            if sha256(raw.encode()).hexdigest() != digest:
+                return False
+            try:
+                Evidence.model_validate_json(raw).require(owner, "display")
+            except ValueError:
+                return False
+            payload.append(raw)
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+        return bool(payload) and sha256(encoded).hexdigest() == bundle
 
     def _fields(self, key: str, original: str, target: str) -> tuple[ComparedField, ...]:
         rows = self._db.execute(

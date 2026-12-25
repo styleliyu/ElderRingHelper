@@ -3,6 +3,7 @@ import sqlite3
 
 import pytest
 
+from elden_rag.application.dataset_comparison import ComparisonService
 from elden_rag.domain.dataset import Address, Evidence, Icon, Mapping, Publication, Release
 from elden_rag.ingest.knowledge import Writer, create_store
 from elden_rag.storage.dataset_comparison import ComparisonReader
@@ -82,6 +83,8 @@ def test_comparison_requires_review_and_keeps_removal_distinct(tmp_path):
         link, = reader.lookup(original)
         assert link.status == "removed" and link.fields == () and link.proof
         assert reader.lookup(removed) == (link,)
+        visible, = ComparisonService(reader, lambda item: item == original, set()).compare(original)
+        assert visible.status == "removed" and visible.target_link is None and not visible.fields
 
 
 def test_fourth_dataset_can_be_withdrawn_without_changing_existing_links(tmp_path):
@@ -176,6 +179,35 @@ def test_inheritance_binds_persisted_source_and_review(tmp_path):
         assert weight.original_proof and weight.target_proof
         assert missing.original_state is None and missing.comparison == "uncompared"
         assert inherited.fields[0].inheritance_proof and inherited.fields[0].comparison == "inherited"
+        public = ComparisonService(reader, lambda item: True, {slot}).compare(original)
+        assert len(public) == 2
+        assert [len(row.fields) for row in public] == [1, 1]
+        assert public[0].fields[0].original_value == 0
+        assert public[1].fields[0].comparison == "inherited"
+        assert public[1].target_link == mapping.target
+        assert not hasattr(public[0].fields[0], "original_proof")
+        assert all(not row.fields for row in ComparisonService(reader, lambda item: True, set()).compare(original))
+        assert not ComparisonService(reader, lambda item: item == original, {slot}).compare(original)
+
+
+def test_local_or_incomplete_evidence_never_generates_player_links(tmp_path):
+    with create_store(tmp_path / "db") as db:
+        base = writer(db)
+        mod = writer(db, "mod", base.pub.identity)
+        original = Address(owner=base.pub.identity, entity="one")
+        local = proof(mod).model_copy(update={"uses": ("local",)})
+        mod.map(Mapping(target=Address(owner=mod.pub.identity, entity="one"), original=original,
+                        status="matched", proof=local))
+        reader = ComparisonReader(db, base.pub, (mod.pub,))
+        assert len(reader.lookup(original)) == 1
+        assert ComparisonService(reader, lambda item: True, set()).compare(original) == ()
+        mixed = mod.evidence([proof(mod).model_dump(), local.model_dump()])
+        assert not reader.displayable(mod.pub.identity, mixed)
+        public = mod.evidence([proof(mod).model_dump()])
+        assert reader.displayable(mod.pub.identity, public)
+        assert not reader.displayable(base.pub.identity, public)
+        db.execute("DELETE FROM evidence_sources WHERE release=? AND bundle=?", (mod.key, public))
+        assert not reader.displayable(mod.pub.identity, public)
 
 
 def test_route_condition_rejects_unknown_and_fractional_quantities():
