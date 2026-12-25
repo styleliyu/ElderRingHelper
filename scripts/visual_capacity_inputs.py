@@ -1,4 +1,4 @@
-"""Bind the read-only player-v4 rehearsal folder to a disposable, local runtime."""
+"""Bind a read-only rehearsal folder to a disposable, local runtime."""
 from __future__ import annotations
 
 import base64
@@ -12,6 +12,7 @@ from scripts.visual_capacity_probes import selected
 
 
 RELEASE = "player-v4"
+CATALOG_VERSIONS = (RELEASE, "player-v5")
 
 
 def digest(path: Path) -> str:
@@ -110,22 +111,24 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict:
     return fields
 
 
-def registry(bundle: Path, out: Path, *, guide_pins: tuple[Path, ...] = ()) -> Path:
+def registry(bundle: Path, out: Path, *, catalog_version: str = RELEASE, guide_pins: tuple[Path, ...] = ()) -> Path:
     """Rewrite only a new registry. Runtime inputs are fixed to the same rehearsal tree."""
     from elden_rag.evaluation.catalog_release import check_registry, expectations, serving_order
 
+    if catalog_version not in CATALOG_VERSIONS:
+        raise ValueError("unsupported rehearsal catalog version")
     root = _location(bundle, bundle / "release")
     source = _location(bundle, root / "registry.json")
     data = json.loads(source.read_bytes(), object_pairs_hook=_unique_keys)
     if not isinstance(data, dict) or data.get("schema_version") != 2 or not isinstance(data.get("datasets"), list):
         raise ValueError("expected versioned registry")
     options = {"guide_pins": guide_paths(bundle, guide_pins)} if guide_pins else {}
-    spec = expectations(RELEASE, **options)
+    spec = expectations(catalog_version, **options)
     expected = spec.keys() - {"baseline", "eldenring"}
     if (len(data["datasets"]) != len(expected)
             or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in data["datasets"])
             or {row["id"] for row in data["datasets"]} != expected):
-        raise ValueError("expected player-v4 mods and exactly the pinned guides")
+        raise ValueError(f"expected {catalog_version} mods and exactly the pinned guides")
     serving_order(root, spec)
     for row in data["datasets"]:
         name = row["id"]
@@ -151,7 +154,7 @@ def registry(bundle: Path, out: Path, *, guide_pins: tuple[Path, ...] = ()) -> P
     target = out / "registry.json"
     with target.open("x", encoding="utf-8") as stream:
         json.dump(data, stream, ensure_ascii=False)
-    check_registry(target, catalog_version=RELEASE, **options)
+    check_registry(target, catalog_version=catalog_version, **options)
     return target
 
 

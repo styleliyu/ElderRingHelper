@@ -117,6 +117,17 @@ def test_cli_refuses_remote_target_and_invalid_rounds(tmp_path, monkeypatch):
         verify.arguments(["--bundle", "input", "--run", "../old"])
 
 
+def test_rehearsal_accepts_exactly_one_supported_catalog_version():
+    args = ["--bundle", "input", "--run", "sample"]
+    assert verify.arguments(args).catalog_version == "player-v4"
+    for version in ("player-v4", "player-v5"):
+        assert verify.arguments([*args, "--catalog-version", version]).catalog_version == version
+    for flags in (["--catalog-version", "player-v3"], ["--catalog-version", "unknown"],
+                  ["--catalog-version", "player-v4", "--catalog-version", "player-v5"]):
+        with pytest.raises(SystemExit):
+            verify.arguments([*args, *flags])
+
+
 def test_rehearsal_binds_a_fresh_registry_without_touching_source(tmp_path, monkeypatch):
     from elden_rag.evaluation import catalog_release
 
@@ -190,6 +201,37 @@ def test_timed_out_worker_is_stopped_and_never_counts_as_complete(group, monkeyp
     assert json.loads((group / "workers.jsonl").read_text(encoding="utf-8"))["phase"] == "start"
 
 
+@pytest.mark.parametrize("recorded", ["player-v5", "player-v4", None])
+def test_spawn_and_all_worker_events_must_agree_with_parent(group, monkeypatch, recorded):
+    monkeypatch.setattr(verify, "CGROUP", group)
+    args = SimpleNamespace(timeout=30, catalog_version="player-v5")
+    known = {}
+
+    def process(*, target, args):
+        options, out, name, mode, _ = args
+        assert target is verify._run and options.catalog_version == "player-v5"
+        first = {"phase": "before", "mode": mode}
+        if recorded:
+            first["catalog_version"] = recorded
+        last = {"phase": "complete", "catalog_version": "player-v5", "signatures": {"sample": "ok"}}
+        live = iter([True, True, False, False])
+        return SimpleNamespace(
+            start=lambda: (out / f"{name}.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(last)),
+            is_alive=lambda: next(live), join=lambda timeout: None, close=lambda: None, exitcode=0,
+        )
+
+    monkeypatch.setattr(verify.multiprocessing, "get_context", lambda _: SimpleNamespace(Process=process))
+    if recorded == "player-v5":
+        verify._start(args, group, "restart", "upload", known)
+        assert known == {"sample": "ok"}
+    else:
+        with pytest.raises(ValueError, match="catalog version mismatch"):
+            verify._start(args, group, "restart", "upload", known)
+        assert not known
+    for name in ("workers", "samples"):
+        assert json.loads((group / f"{name}.jsonl").read_bytes())["catalog_version"] == "player-v5"
+
+
 def test_event_stream_detects_missing_or_changed_signatures():
     rows = [{"key": "eldenring/catalog", "ok": True, "signature": "a"}]
     known = {}
@@ -201,8 +243,11 @@ def test_event_stream_detects_missing_or_changed_signatures():
         verify.validate_calls([{**rows[0], "ok": False}], known)
 
 
-@pytest.mark.parametrize("guides", [(), ("tidal-guide", "mist-guide", "garden-guide")])
-def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypatch, guides):
+@pytest.mark.parametrize("guides,catalog_version", [
+    ((), "player-v4"), (("tidal-guide", "mist-guide", "garden-guide"), "player-v4"),
+    (("tidal-guide", "mist-guide", "garden-guide", "fourth-guide"), "player-v5"),
+])
+def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypatch, guides, catalog_version):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -288,6 +333,8 @@ def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypa
         return app
 
     options = SimpleNamespace(rounds=1, concurrency=2, idle=0)
+    if catalog_version == "player-v5":
+        options.catalog_version = catalog_version
     known = {}
     assert [mode for _, mode in verify.PLAN] == ["off", "upload", "similar", "text", "off", "upload"]
     for stage, mode in verify.PLAN:
@@ -295,6 +342,7 @@ def test_synthetic_asgi_activation_fallback_rollback_and_restart(group, monkeypa
         with TestClient(setup(mode)) as client:
             verify.exercise(client, spec, mode, sample, options, log, known)
         stages = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        assert all(event["catalog_version"] == catalog_version for event in stages)
         loads = [event for event in stages if "requests" in event]
         assert [event["phase"] for event in loads] == ["first", "warm", "concurrent", "wake"]
         assert loads[0]["requests"] == 18 + len(guides) * 3

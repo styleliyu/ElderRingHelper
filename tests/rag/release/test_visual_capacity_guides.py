@@ -49,11 +49,17 @@ def _guide(bundle, ds):
 
 
 @pytest.fixture
-def bundle(tmp_path, monkeypatch):
+def catalog_version():
+    return inputs.RELEASE
+
+
+@pytest.fixture
+def bundle(tmp_path, monkeypatch, catalog_version):
     root, out = tmp_path / "bundle", tmp_path / "out"
     out.mkdir()
     monkeypatch.setattr(inputs, "_read_only", lambda path: True)
-    spec = catalog_release.expectations(inputs.RELEASE)
+    versions = {key: catalog_release.expectations(key) for key in inputs.CATALOG_VERSIONS}
+    spec = versions[catalog_version]
     base = {layer + "_sha256": spec["eldenring"][layer][1] for layer in ("rag", "detail")}
     rows = []
     for name in spec.keys() - {"baseline"}:
@@ -68,7 +74,7 @@ def bundle(tmp_path, monkeypatch):
         (root / "release" / name / "detail").mkdir()
         rows.append(dict(id=name, rag_build_id=item["rag"][0], detail_build_id=item["detail"][0],
                          publication={layer + "_sha256": item[layer][1] for layer in ("rag", "detail")}))
-    monkeypatch.setattr(catalog_release, "MANIFEST", _write(tmp_path / "catalog.json", {inputs.RELEASE: spec}))
+    monkeypatch.setattr(catalog_release, "MANIFEST", _write(tmp_path / "catalog.json", versions))
     (root / "data").mkdir()
     _write(root / "bge/runtime-manifest.json", {})
     (root / "sample.rgb").write_bytes(bytes(224 * 224 * 3))
@@ -123,6 +129,17 @@ def test_registry_is_relocated_without_inventing_images_or_changing_source(bundl
     assert original.read_bytes() == before
 
 
+@pytest.mark.parametrize("catalog_version", ["player-v4", "player-v5"])
+def test_other_catalog_is_rejected_even_when_both_build_directories_exist(bundle, catalog_version):
+    root, out, pins = bundle
+    other = "player-v4" if catalog_version == "player-v5" else "player-v5"
+    for name in ("convergence", "the-hollow-throne"):
+        build = catalog_release.expectations(other)[name]["rag"][0]
+        _write(root / "release" / name / "rag" / build / "hybrid/vector-manifest.json", {})
+    with pytest.raises(ValueError, match="eldenring/rag: base mismatch"):
+        inputs.registry(root, out, guide_pins=pins, catalog_version=other)
+
+
 def test_registry_rejects_ambiguous_keys_before_any_copy(bundle):
     root, out, pins = bundle
     path = root / "release/registry.json"
@@ -160,12 +177,17 @@ def test_reject_swapped_database_or_foreign_vectors_even_with_matching_registry(
         inputs.input_digests(root, spec, pins)
 
 
-@pytest.mark.parametrize("change", [None, "pin", "source", "registered", "projection"])
-def test_cli_pins_are_rechecked_and_private_probes_stay_out_of_reports(bundle, monkeypatch, change):
+@pytest.mark.parametrize("catalog_version,change", [
+    ("player-v4", None), ("player-v5", None), ("player-v4", "pin"), ("player-v4", "source"),
+    ("player-v4", "registered"), ("player-v4", "projection"),
+])
+def test_cli_pins_are_rechecked_and_private_probes_stay_out_of_reports(bundle, monkeypatch, change, catalog_version):
     root, _, pins = bundle
     monkeypatch.chdir(root.parent)
     argv = ["--bundle", str(root), "--run", "demo"]
     assert verify.arguments(argv).guide_pin == ()
+    if catalog_version == "player-v5":
+        argv.extend(("--catalog-version", catalog_version))
     for pin in pins:
         argv.extend(("--guide-pin", str(pin)))
     monkeypatch.setattr(verify, "arguments", lambda parse=verify.arguments: parse(argv))
@@ -180,6 +202,7 @@ def test_cli_pins_are_rechecked_and_private_probes_stay_out_of_reports(bundle, m
 
     def start(args, out, name, mode, known):
         assert args.guide_pin == pins
+        assert args.catalog_version == catalog_version
         stages.append(name)
         if len(stages) == 1 and change:
             path = {"pin": pins[0], "source": root / "release/registry.json", "registered": out / "registry.json",
@@ -196,6 +219,10 @@ def test_cli_pins_are_rechecked_and_private_probes_stay_out_of_reports(bundle, m
     log = root.parent / "artifacts/rag/capacity/demo/workers.jsonl"
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     assert (events[-1]["phase"] == "complete") == (change is None)
+    assert all(event["catalog_version"] == catalog_version for event in events)
+    assert events[0]["options"]["catalog_version"] == catalog_version
+    for dataset, expected in catalog_release.expectations(catalog_version).items():
+        assert events[0]["expected"][dataset] == expected
     hashes = events[0]["sha256"]
     assert hashes["pins/island-guide.json"] == pin_sha
     assert len([name for name in hashes if name.startswith(("m1/", "m2/"))]) == 6
@@ -203,11 +230,12 @@ def test_cli_pins_are_rechecked_and_private_probes_stay_out_of_reports(bundle, m
     assert not any(word in json.dumps(events, ensure_ascii=False) for word in ("潮钟", "er:mechanic:", str(root)))
 
 
-def test_worker_opens_all_pinned_releases_and_excludes_baseline_from_probes(bundle, monkeypatch):
+@pytest.mark.parametrize("catalog_version", ["player-v4", "player-v5"])
+def test_worker_opens_all_pinned_releases_and_excludes_baseline_from_probes(bundle, monkeypatch, catalog_version):
     from fastapi import FastAPI
 
     root, out, pins = bundle
-    expected = catalog_release.expectations(inputs.RELEASE, guide_pins=pins)
+    expected = catalog_release.expectations(catalog_version, guide_pins=pins)
     expected.pop("baseline")
     monkeypatch.setattr(verify, "counters", lambda *_: {})
     monkeypatch.setattr(verify, "_checkpoint", lambda *_: None)
@@ -220,9 +248,14 @@ def test_worker_opens_all_pinned_releases_and_excludes_baseline_from_probes(bund
         tested.append(mode)
 
     monkeypatch.setattr(verify, "exercise", exercise)
-    verify._run(SimpleNamespace(bundle=root, guide_pin=pins), out, "restart", "upload", {})
+    args = SimpleNamespace(bundle=root, guide_pin=pins)
+    if catalog_version == "player-v5":
+        args.catalog_version = catalog_version
+    verify._run(args, out, "restart", "upload", {})
     assert tested == ["upload"]
-    assert json.loads((out / "restart.jsonl").read_bytes().splitlines()[-1])["phase"] == "complete"
+    events = [json.loads(line) for line in (out / "restart.jsonl").read_bytes().splitlines()]
+    assert events[-1]["phase"] == "complete"
+    assert all(event["catalog_version"] == catalog_version for event in events)
 
 
 @pytest.mark.parametrize("key", ["icon_search", "visual_search", "similar_icons", "dataset_comparison"])

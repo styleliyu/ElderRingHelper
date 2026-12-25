@@ -20,8 +20,8 @@ from time import perf_counter, sleep
 from typing import Any
 
 from scripts.visual_capacity_inputs import (
-    RELEASE, application, bind, control_digests, digest, guide_paths, input_digests, registry, sample_rgb,
-    source_digest,
+    CATALOG_VERSIONS, RELEASE, application, bind, control_digests, digest, guide_paths, input_digests,
+    registry, sample_rgb, source_digest,
 )
 from scripts.visual_capacity_metrics import counters, delta, isolated, measures
 from scripts.visual_capacity_probes import execute, mounted, requests_for, verify_first
@@ -35,6 +35,8 @@ PLAN = (("baseline", "off"), ("candidate", "upload"), ("no-upload", "similar"),
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--catalog-version", choices=CATALOG_VERSIONS, action="append",
+                        help=f"Single catalog release matching the rehearsal bundle (default: {RELEASE})")
     parser.add_argument("--guide-pin", type=Path, action="append",
                         help="Independent approved guide pin in the read-only bundle (repeatable)")
     parser.add_argument("--run", required=True)
@@ -44,6 +46,9 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--memory-mib", type=int, default=1200)
     args = parser.parse_args(argv)
+    if args.catalog_version and len(args.catalog_version) > 1:
+        parser.error("select exactly one catalog version")
+    args.catalog_version = args.catalog_version[0] if args.catalog_version else RELEASE
     args.guide_pin = tuple(args.guide_pin or ())
     if not args.run.isascii() or not args.run.replace("-", "").isalnum():
         parser.error("use an ASCII alphanumeric run ID with optional hyphens")
@@ -80,12 +85,13 @@ def _stage(client: Any, spec: dict, mode: str, sample: str, *, gate: bool, round
         return [row for _ in range(rounds) for row in pool.map(run, jobs)]
 
 
-def _append(path: Path, data: dict) -> None:
+def _append(path: Path, catalog_version: str, data: dict) -> None:
     with path.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(data, sort_keys=True) + "\n")
+        stream.write(json.dumps(dict(catalog_version=catalog_version, **data), sort_keys=True) + "\n")
 
 
-def _checkpoint(log: Path, phase: str, start: float, before: dict, rows: list[dict] | None = None) -> None:
+def _checkpoint(log: Path, phase: str, start: float, before: dict, catalog_version: str = RELEASE,
+                *, rows: list[dict] | None = None) -> None:
     elapsed = round((perf_counter() - start) * 1000, 3)
     now = counters(CGROUP)
     event = dict(phase=phase, elapsed_ms=elapsed, cgroup=now)
@@ -97,11 +103,12 @@ def _checkpoint(log: Path, phase: str, start: float, before: dict, rows: list[di
     try:
         event["delta"] = delta(before, now)
     finally:
-        _append(log, event)
+        _append(log, catalog_version, event)
 
 
 def exercise(client: Any, spec: dict, mode: str, sample: str, args: argparse.Namespace,
              log: Path, known: dict[str, str]) -> None:
+    catalog_version = getattr(args, "catalog_version", RELEASE)
     guides = frozenset(name for name, release in spec.items() if "publication" in release)
     rows = mounted(client, set(spec), mode, guides=guides)
     for phase, count, workers in (
@@ -112,38 +119,40 @@ def exercise(client: Any, spec: dict, mode: str, sample: str, args: argparse.Nam
             before = counters(CGROUP)
             start = perf_counter()
             sleep(args.idle)
-            _checkpoint(log, "idle", start, before)
+            _checkpoint(log, "idle", start, before, catalog_version)
         before = counters(CGROUP)
         start = perf_counter()
         samples = {name: {} for name in guides} if phase == "first" else {}
         results = _stage(client, spec, mode, sample, gate=phase == "first", rounds=count,
                          workers=workers, samples=samples)
-        _checkpoint(log, phase, start, before, results)
+        _checkpoint(log, phase, start, before, catalog_version, rows=results)
         validate_calls(results, known)
         if phase == "first" and (guides or mode != "off"):
             verify_first(client, rows, spec, mode, samples)
 
 
 def _run(args: argparse.Namespace, out: Path, name: str, mode: str, known: dict[str, str]) -> None:
+    catalog_version = getattr(args, "catalog_version", RELEASE)
     start = perf_counter()
     before = counters(CGROUP)
     log = out / (name + ".jsonl")
-    _append(log, dict(phase="before", mode=mode, cgroup=before))
+    _append(log, catalog_version, dict(phase="before", mode=mode, cgroup=before))
     from elden_rag.evaluation.catalog_release import expectations
     from fastapi.testclient import TestClient
 
-    spec = expectations(RELEASE, guide_pins=args.guide_pin)
+    spec = expectations(catalog_version, guide_pins=args.guide_pin)
     spec.pop("baseline", None)
     bind(args.bundle, mode, spec)
     sample = sample_rgb(args.bundle)
     with TestClient(application(args.bundle, out)) as client:
-        _checkpoint(log, "startup", start, before)
+        _checkpoint(log, "startup", start, before, catalog_version)
         exercise(client, spec, mode, sample, args, log, known)
-    _checkpoint(log, "lifetime", start, before)
-    _append(log, {"phase": "complete", "signatures": known})
+    _checkpoint(log, "lifetime", start, before, catalog_version)
+    _append(log, catalog_version, {"phase": "complete", "signatures": known})
 
 
 def _start(args: argparse.Namespace, out: Path, name: str, mode: str, known: dict[str, str]) -> None:
+    catalog_version = getattr(args, "catalog_version", RELEASE)
     ctx = multiprocessing.get_context("spawn")
     worker = ctx.Process(target=_run, args=(args, out, name, mode, known))
     before = counters(CGROUP)
@@ -156,21 +165,23 @@ def _start(args: argparse.Namespace, out: Path, name: str, mode: str, known: dic
                 raise TimeoutError(f"{name} exceeded its timeout")
             worker.join(min(1, remaining))
             if worker.is_alive():
-                _checkpoint(out / "samples.jsonl", name, start, before)
+                _checkpoint(out / "samples.jsonl", name, start, before, catalog_version)
     finally:
         if worker.is_alive():
             worker.kill()
             worker.join()
         code = worker.exitcode
         worker.close()
-        _checkpoint(out / "workers.jsonl", name, start, before)
+        _checkpoint(out / "workers.jsonl", name, start, before, catalog_version)
     if code != 0:
         raise RuntimeError(f"{name} worker failed ({code})")
     report = out / (name + ".jsonl")
-    last = json.loads(report.read_text(encoding="utf-8").splitlines()[-1])
-    if last["phase"] != "complete":
+    events = [json.loads(line) for line in report.read_text(encoding="utf-8").splitlines()]
+    if not events or events[-1]["phase"] != "complete":
         raise ValueError("incomplete worker report")
-    known.update(last["signatures"])
+    if any(event.get("catalog_version") != catalog_version for event in events):
+        raise ValueError("worker report catalog version mismatch")
+    known.update(events[-1]["signatures"])
 
 
 def main() -> None:
@@ -192,15 +203,15 @@ def main() -> None:
 
     args.guide_pin = guide_paths(args.bundle, args.guide_pin)
     controls = control_digests(args.bundle, args.guide_pin)
-    registered = registry(args.bundle, out, guide_pins=args.guide_pin)
-    spec = expectations(RELEASE, guide_pins=args.guide_pin)
+    registered = registry(args.bundle, out, catalog_version=args.catalog_version, guide_pins=args.guide_pin)
+    spec = expectations(args.catalog_version, guide_pins=args.guide_pin)
     inputs = input_digests(args.bundle, spec, args.guide_pin)
     code_digest, registry_digest = source_digest(Path.cwd()), digest(registered)
     if controls:
         controls[registered] = registry_digest
     expected = {name: {k: v for k, v in release.items() if k in {"rag", "detail", "total", "aliases_sha256"}}
                 for name, release in spec.items()}
-    _append(out / "workers.jsonl", {
+    _append(out / "workers.jsonl", args.catalog_version, {
         "phase": "inputs", "sha256": inputs, "registry_sha256": registry_digest,
         "source_sha256": code_digest,
         "packages": {name: version(name) for name in ("fastapi", "onnxruntime", "numpy", "tokenizers")},
@@ -216,7 +227,7 @@ def main() -> None:
     if (digest(registered) != registry_digest or source_digest(Path.cwd()) != code_digest
             or any(digest(args.bundle / item) != value for item, value in inputs.items())):
         raise ValueError("inputs changed during rehearsal")
-    _append(out / "workers.jsonl", {"phase": "complete", "status": "checked"})
+    _append(out / "workers.jsonl", args.catalog_version, {"phase": "complete", "status": "checked"})
     print("ASGI rehearsal complete. Review latency, swap and cgroup events before making capacity decisions.")
 
 
