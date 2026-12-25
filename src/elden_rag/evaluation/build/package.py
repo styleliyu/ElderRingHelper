@@ -12,6 +12,7 @@ from elden_rag.evaluation.baseline.inputs import digest, write
 from elden_rag.evaluation.build.derived import PROJECT_ROOT, build_vector_index, prepare_fuzzy
 from elden_rag.evaluation.player_coverage import require_ignored
 from elden_rag.ingest.knowledge import Writer, create_store
+from elden_rag.storage.guide_snapshot import write_guide_snapshot_pair
 from elden_rag.storage.snapshot_writer import write_snapshot_pair
 
 
@@ -44,7 +45,8 @@ def build_package(
                 writer, snapshot, counts = populate(db)
                 dataset = writer.pub.identity.dataset
                 release = writer.pub.identity.release
-                rag, detail = write_snapshot_pair(
+                project = write_guide_snapshot_pair if "guide_links" in snapshot else write_snapshot_pair
+                rag, detail = project(
                     root, snapshot=snapshot, dataset_id=dataset, release_version=release,
                     data_version=f"sha256:{transfer_sha256}", category_label=category,
                     chunk_version=chunk_version, bindings={"transfer_sha256": transfer_sha256},

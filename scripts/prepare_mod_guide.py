@@ -9,12 +9,13 @@ import sqlite3
 from elden_rag.evaluation.baseline.inputs import digest, read
 from elden_rag.evaluation.build.mod_guide import build_guide, check_guide, pin_guide, stage_guide, withdraw_guide
 from elden_rag.evaluation.build.package import require_private_output
-from elden_rag.ingest.mod_guide import GuideEntry, GuideManifest, load_guide
+from elden_rag.ingest.mod_guide import GuideEntry, GuideLink, GuideManifest, load_guide
 
 
 def _run(args: argparse.Namespace) -> dict:
     if args.command == "schema":
-        return {"manifest": GuideManifest.model_json_schema(), "entry": GuideEntry.model_json_schema()}
+        return {"manifest": GuideManifest.model_json_schema(), "entry": GuideEntry.model_json_schema(),
+                "link": GuideLink.model_json_schema()}
     if args.command == "pin":
         require_private_output(args.output)
         pin_guide(args.package, args.source, args.output, approval=args.approval)
@@ -30,7 +31,8 @@ def _run(args: argparse.Namespace) -> dict:
     if args.command == "inspect":
         guide = load_guide(args.source)
         return {"dataset": guide.manifest.dataset, "edition": guide.manifest.edition,
-                "purpose": guide.manifest.purpose, "entries": len(guide.rows), "transfer_sha256": guide.digest}
+                "purpose": guide.manifest.purpose, "entries": len(guide.rows), "transfer_sha256": guide.digest,
+                **guide.link_summary}
     if args.command == "build":
         require_private_output(args.package)
         settings = read(args.vector_config) if args.vector_config else None

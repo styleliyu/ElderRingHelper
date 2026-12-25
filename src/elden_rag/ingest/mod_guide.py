@@ -1,6 +1,7 @@
 """Read an independently written, reviewed reference collection without inferring game data."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
@@ -11,13 +12,18 @@ from urllib.parse import urlsplit
 from pydantic import Field, model_validator
 
 from elden_rag.domain.dataset import Digest, Release, ReleaseSpec
-from elden_rag.domain.guide import guide_id, public_guide_host, public_guide_url
+from elden_rag.domain.guide import (
+    GUIDE_LINK_TEXT_LIMIT, GuideLinkKind, guide_id, guide_link_evidence, guide_link_types,
+    public_guide_host, public_guide_url,
+)
 from elden_rag.domain.p0 import EntityType, StrictModel
 from elden_rag.ingest.review_input import parse_review, placeholder
 
 
 Text = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")]
 Summary = Annotated[str, Field(min_length=1, max_length=1500, pattern=r"^[^\x00-\x1f\x7f]+$")]
+LinkText = Annotated[str, Field(min_length=1, max_length=GUIDE_LINK_TEXT_LIMIT, pattern=r"^[^\x00-\x1f\x7f]+$")]
+Slug = Annotated[str, Field(max_length=80, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")]
 
 
 def _require_text(*fields: str) -> None:
@@ -42,6 +48,7 @@ class GuideManifest(StrictModel):
     uses: tuple[Literal["local", "display"], ...]
     reviewed: bool
     entries_sha256: Digest
+    links_sha256: Digest | None = None
 
     @model_validator(mode="after")
     def check_review(self) -> GuideManifest:
@@ -73,7 +80,7 @@ class GuideSource(StrictModel):
 
 
 class GuideEntry(StrictModel):
-    slug: str = Field(max_length=80, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    slug: Slug
     kind: EntityType
     zh: Text
     en: Text
@@ -93,11 +100,57 @@ class GuideEntry(StrictModel):
         return self
 
 
+class GuideLink(StrictModel):
+    from_slug: Slug
+    to_slug: Slug
+    kind: GuideLinkKind
+    reviewed: bool = Field(strict=True)
+    evidence_slug: Slug
+    evidence_zh: LinkText
+    evidence_en: LinkText
+    qualifier_zh: LinkText | None = None
+    qualifier_en: LinkText | None = None
+
+    @model_validator(mode="after")
+    def check_link(self) -> GuideLink:
+        if not self.reviewed or self.from_slug == self.to_slug:
+            raise ValueError("expected a reviewed directed link between different entries")
+        if self.evidence_slug not in (self.from_slug, self.to_slug):
+            raise ValueError("link evidence must belong to an endpoint")
+        _require_text(self.evidence_zh, self.evidence_en)
+        if (self.qualifier_zh is None) != (self.qualifier_en is None):
+            raise ValueError("qualifications must be bilingual")
+        if self.qualifier_zh is not None and self.qualifier_en is not None:
+            _require_text(self.qualifier_zh, self.qualifier_en)
+        return self
+
+    def check_entries(self, entries: dict[str, GuideEntry], line: int) -> None:
+        if self.from_slug not in entries or self.to_slug not in entries:
+            raise ValueError(f"links:{line}: unknown guide endpoint")
+        if not guide_link_types(self.kind, entries[self.from_slug].kind, entries[self.to_slug].kind):
+            raise ValueError(f"links:{line}: invalid endpoint type")
+        witness = entries[self.evidence_slug]
+        if not guide_link_evidence(self.evidence_zh, self.evidence_en, witness.summary_zh, witness.summary_en):
+            raise ValueError(f"links:{line}: evidence must quote the same entry in both languages")
+
+
 @dataclass(frozen=True)
 class Guide:
     manifest: GuideManifest
     rows: tuple[GuideEntry, ...]
     digest: str
+    links: tuple[GuideLink, ...] = ()
+
+    def __post_init__(self) -> None:
+        if bool(self.links) != bool(self.manifest.links_sha256):
+            raise ValueError("guide links require a corresponding reviewed digest")
+
+    @property
+    def link_summary(self) -> dict:
+        if not self.links:
+            return {}
+        return dict(links=len(self.links), links_sha256=self.manifest.links_sha256,
+                    link_kinds=dict(Counter(link.kind for link in self.links)))
 
 
 def _read_file(folder: Path, filename: str) -> bytes:
@@ -105,6 +158,31 @@ def _read_file(folder: Path, filename: str) -> bytes:
     if path.is_symlink() or path.resolve().parent != folder.resolve():
         raise ValueError("guide content must be within its review folder")
     return path.read_bytes()
+
+
+def _load_links(folder: Path, digest: str | None, rows: list[GuideEntry]) -> tuple[GuideLink, ...]:
+    path = folder / "links.jsonl"
+    if digest is None:
+        if path.exists() or path.is_symlink():
+            raise ValueError("guide links file has no reviewed digest")
+        return ()
+    if not path.is_file():
+        raise ValueError("missing guide links file")
+    contents = _read_file(folder, "links.jsonl")
+    if sha256(contents).hexdigest() != digest:
+        raise ValueError("guide links digest mismatch")
+    entries = {row.slug: row for row in rows}
+    links: dict[tuple[str, str, str], GuideLink] = {}
+    for line, raw in enumerate(contents.splitlines(), 1):
+        link = parse_review(raw, GuideLink, f"links:{line}")
+        link.check_entries(entries, line)
+        key = (link.from_slug, link.to_slug, link.kind)
+        if key in links:
+            raise ValueError(f"links:{line}: duplicate guide link")
+        links[key] = link
+    if not links:
+        raise ValueError("empty guide links file")
+    return tuple(links.values())
 
 
 def load_guide(folder: Path) -> Guide:
@@ -125,4 +203,5 @@ def load_guide(folder: Path) -> Guide:
         rows.append(entry)
     if not rows:
         raise ValueError("guide has no entries")
-    return Guide(manifest=manifest, rows=tuple(rows), digest=sha256(raw).hexdigest())
+    return Guide(manifest=manifest, rows=tuple(rows), digest=sha256(raw).hexdigest(),
+                 links=_load_links(folder, manifest.links_sha256, rows))
