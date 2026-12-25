@@ -703,11 +703,15 @@ export function mountComparison(
   let loadController: AbortController | null = null;
   const searchControllers: [AbortController | null, AbortController | null] = [null, null];
   const searchTimers: [ReturnType<typeof setTimeout> | null, ReturnType<typeof setTimeout> | null] = [null, null];
+  const cancelDebounce = (side: 0 | 1): void => {
+    const timer = searchTimers[side];
+    if (timer !== null) clearTimeout(timer);
+    searchTimers[side] = null;
+  };
   const cancelPicker = (side: 0 | 1): void => {
+    cancelDebounce(side);
     searchControllers[side]?.abort();
     searchControllers[side] = null;
-    if (searchTimers[side] !== null) clearTimeout(searchTimers[side]!);
-    searchTimers[side] = null;
   };
 
   // Weapon & enemy per-session control states
@@ -932,8 +936,8 @@ export function mountComparison(
         searchTimers[side] = setTimeout(() => { void runSearch(); }, 220);
       });
       inputEl.addEventListener("focus", () => {
-        if (!dropdown.childElementCount && !inputEl.value.trim()) void runSearch();
-        else if (dropdown.childElementCount) dropdown.hidden = false;
+        if (dropdown.childElementCount) dropdown.hidden = false;
+        else if (searchTimers[side] === null) void runSearch();
       });
       dsSelect.addEventListener("change", () => {
         const wasOpen = !dropdown.hidden;
@@ -1344,6 +1348,8 @@ export function mountComparison(
   }
 
   const closeAllDropdowns = (): void => {
+    cancelDebounce(0);
+    cancelDebounce(1);
     for (const ul of workbench.querySelectorAll<HTMLElement>(".compare-picker__results")) {
       ul.hidden = true;
     }

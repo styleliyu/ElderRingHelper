@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiClient, ApiClientError } from "./api/client";
+import { fixtureSearchResponse } from "./api/fixtures";
 import { createApp } from "./app";
 
 const base = { id: "eldenring", label: "游戏原版", available: true };
@@ -22,6 +23,7 @@ function visit(hash: string): void {
 
 afterEach(() => {
   dispose?.();
+  vi.useRealTimers();
   root.replaceChildren();
   root.remove();
   history.replaceState(null, "", "/ui/#/search");
@@ -119,4 +121,69 @@ it("clears closed candidate lists and cancels in-flight suggestions when changin
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   select.value = base.id; select.dispatchEvent(new Event("change"));
   expect(pending.mock.calls[0]?.[1]?.aborted).toBe(true);
+});
+
+it("reuses visible candidates but searches the new dataset once when refocusing the same text", async () => {
+  const api = new ApiClient({ mode: "fixture" });
+  vi.spyOn(api, "datasets").mockResolvedValue({ default: base.id, datasets: [base, mod] });
+  const child = api.forDataset(mod.id);
+  vi.spyOn(api, "forDataset").mockReturnValue(child);
+  const original = vi.spyOn(api, "search"), switched = vi.spyOn(child, "search");
+  start(api, "#/compare");
+  await vi.waitFor(() => expect(root.querySelector(".compare-picker__input")).not.toBeNull());
+  const input = root.querySelector<HTMLInputElement>(".compare-picker__input")!;
+  const select = root.querySelector<HTMLSelectElement>(".compare-slot-card__dataset")!;
+  const list = root.querySelector<HTMLUListElement>(".compare-picker__results")!;
+  const escape = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  vi.useFakeTimers();
+  input.focus();
+  input.value = "blade"; input.dispatchEvent(new Event("input"));
+  input.blur(); input.focus();
+  await vi.advanceTimersByTimeAsync(219);
+  expect(original).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(original).toHaveBeenCalledOnce();
+  expect(list.querySelector(".compare-picker__option")).not.toBeNull();
+  escape();
+  select.focus(); input.focus();
+  expect(list.hidden).toBe(false);
+  expect(original).toHaveBeenCalledOnce();
+  escape();
+  select.focus(); select.value = mod.id; select.dispatchEvent(new Event("change"));
+  expect(input.value).toBe("blade");
+  expect(switched).not.toHaveBeenCalled();
+  input.focus();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(switched).toHaveBeenCalledOnce();
+  expect(switched.mock.calls[0]?.[0].query).toBe("blade");
+  expect(list.querySelector(".compare-picker__option")).not.toBeNull();
+});
+
+it("keeps suggestions closed after Escape during a debounce or an in-flight search", async () => {
+  const api = new ApiClient({ mode: "fixture" });
+  let finish!: () => void;
+  const search = vi.spyOn(api, "search").mockImplementation(body => new Promise(resolve => {
+    finish = () => resolve(fixtureSearchResponse(body));
+  }));
+  start(api, "#/compare");
+  await vi.waitFor(() => expect(root.querySelector(".compare-picker__input")).not.toBeNull());
+  const input = root.querySelector<HTMLInputElement>(".compare-picker__input")!;
+  const list = root.querySelector<HTMLUListElement>(".compare-picker__results")!;
+  const escape = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  vi.useFakeTimers();
+  input.focus();
+  input.value = "blade"; input.dispatchEvent(new Event("input"));
+  escape();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(search).not.toHaveBeenCalled();
+  expect(list.hidden).toBe(true);
+  input.blur(); input.focus();
+  expect(search).toHaveBeenCalledOnce();
+  escape(); finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(list.hidden).toBe(true);
+  input.blur(); input.focus();
+  expect(search).toHaveBeenCalledOnce();
+  expect(list.hidden).toBe(false);
+  expect(list.querySelector(".compare-picker__option")).not.toBeNull();
 });
