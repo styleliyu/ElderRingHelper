@@ -19,7 +19,7 @@
 | `m2/<库 ID>/` | 三份主库的同版图标向量、选区图库和 `icon-manifest.json` |
 | `sample.rgb` | 使用本机已核验的石像鬼大剑图标准备 224 × 224 的 RGB8 行优先数据，150,528 字节，不带文件头。三库预期首组含 `er:weapon:3190000` |
 
-镜像和包先分别核对来源及版本。用 `scripts/check_serving_tree.py` 的 `--catalog-version player-v4 --check-visual upload` 及 `--registry`、`--runtime-manifest`、`--visual-base-images`、`--report` 和环境中的四个视觉目录在独立副本上做完整性检查。每份指南都加上 `--guide-pin "$BUNDLE/pins/<指南 ID>.json"`。该检查读取注册表中的本地绝对图片路径，需指向同一份可读材料。默认确认八个读取投影均已挂载，每份指南另加两个，三主库和三指南合计十四个。搬迁选项 `--verify-relocation` 会移动文件夹，只能对另一个可写的专用副本使用。不要在训练机、开发机与正式主机之间自动传输任何资料。
+镜像和包先分别核对来源及版本。用 `scripts/check_serving_tree.py` 的 `--catalog-version player-v4 --check-visual upload` 及 `--registry`、`--runtime-manifest`、`--visual-base-images`、`--report` 和环境中的四个视觉目录在独立副本上做完整性检查。每份指南都加上 `--guide-pin "$BUNDLE/pins/<指南 ID>.json"`。该检查读取注册表中的本地绝对图片路径，需指向同一份可读材料。默认确认八个读取投影均已挂载，每份指南另加两个，三主库和四份指南合计十六个。搬迁选项 `--verify-relocation` 会移动文件夹，只能对另一个可写的专用副本使用。不要在训练机、开发机与正式主机之间自动传输任何资料。
 
 ## 隔离运行
 
@@ -41,13 +41,14 @@ docker --host unix:///var/run/docker.sock run --rm --pull=never \
   --bundle /bench --run visual-01 --rounds 24 --concurrency 4 --idle 15 --timeout 900
 ```
 
-六库验收时使用已登记三份指南的独立 `$BUNDLE`，保留上述容器限制，将最后一行替换为以下参数。请按实际核验文件名填写，容器中的绝对路径须落在 `/bench` 内，相对路径从 `--bundle` 解析。
+七库验收时使用已登记四份指南的独立 `$BUNDLE`，保留上述容器限制，将最后一行替换为以下参数。请按实际核验文件名填写，容器中的绝对路径须落在 `/bench` 内，相对路径从 `--bundle` 解析。
 
 ```bash
   --bundle /bench --run visual-guides-01 --rounds 24 --concurrency 4 --idle 15 --timeout 900 \
   --guide-pin /bench/pins/reforged-guide.json \
   --guide-pin /bench/pins/graceborne-guide.json \
-  --guide-pin /bench/pins/clever-guide.json
+  --guide-pin /bench/pins/clever-guide.json \
+  --guide-pin /bench/pins/onimusha-guide.json
 ```
 
 启用指南时会检查包和核验文件所在挂载均为只读。核验文件必须是普通文件，不接受符号链接或置于 `release/`、`data/`、图片与模型目录中的文件。漏传、重复、额外注册或版本不一致都会中止。指南身份、构建、两个数据库摘要、向量清单及发布范围通过核对后才启动应用。只在新报告目录生成容器内使用的注册表和每库独立的反馈目录。

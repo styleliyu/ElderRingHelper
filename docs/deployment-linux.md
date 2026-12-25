@@ -10,7 +10,7 @@
 
 按[玩法指南的构建与撤回演练](guides/MOD-GUIDES.md)准备候选。四份指南分别使用独立目录和反馈路径，共用已核准的 BGE 运行时。每份核验文件单独保存在只读发布树外，并按获准的摘要确认。同名指南换版时先在新文件撤回旧登记。三库和七库注册表分别留存。
 
-以下为隔离环境的 bash 示例。`TREE` 是可整体移动的专用副本，`PINS` 是独立核验目录，`RUNTIME` 是 BGE 运行时清单，`REPORTS` 是新建的报告目录，`URL` 指向由该副本启动的环回服务。先完成目录检查，再启动隔离服务。只挂载部分指南时删去未用文件对应的参数。纯三库省略全部指南参数。
+以下为隔离环境的 bash 示例。`TREE` 是可整体移动的专用副本，`PINS` 是独立核验目录，`RUNTIME` 是 BGE 运行时清单，`REPORTS` 是新建的报告目录，`URL` 指向由该副本启动的环回服务。先完成目录检查，再启动隔离服务。只挂载部分指南时，为该组合另备独立目录与注册表，仅保留入选库及依赖的读取文件，传入匹配的核验文件。纯三库可直接使用留存的三库副本并省略全部指南参数。
 
 ```bash
 pins=(--guide-pin "$PINS/reforged-guide.json"
@@ -110,7 +110,7 @@ ss -ltnp | grep '127.0.0.1:18081'
 | 图片上传检索 | 在相似图标基础上配置 `ELDEN_RAG_ICON_GALLERY_ROOT`，逐库核对图库摘要。停上传时只移除图库开关并重启 |
 | 跨库对照 | `ELDEN_RAG_COMPARISON_ROOT` 与已批准的 `ELDEN_RAG_COMPARISON_SHA256` 成对设置，核对清单与对照数据库摘要 |
 
-配置与挂载由私有组合显式提供。启用前按[视觉容量演练](guides/VISUAL-REHEARSAL.md)在隔离副本完成 `player-v4` 八个读取投影、迁移、降级与撤回验证。目录搬迁只在专用可写副本执行。旧 `scripts/verify_linux_capacity.sh` 是 v0.3.1 演练，依赖开发工具与旧包。当前隔离入口使用 `scripts/verify_visual_capacity.py`，无需给生产镜像增加开发依赖。
+配置与挂载由私有组合显式提供。启用前按[视觉容量演练](guides/VISUAL-REHEARSAL.md)在隔离副本确认 `player-v4` 的 8 份读取投影和每份指南新增的 2 份投影，验证迁移、降级与撤回。按[公开页面检查](guides/PUBLIC-PAGES.md)复验站点地图、双语链接、出处和撤回后的目录。目录搬迁只在专用可写副本执行。旧 `scripts/verify_linux_capacity.sh` 是 v0.3.1 演练，依赖开发工具与旧包。当前隔离入口使用 `scripts/verify_visual_capacity.py`，无需给生产镜像增加开发依赖。
 
 Linux 示例限制内存为 1200 MiB，内存加 Swap 总额为 2048 MiB，对应 848 MiB Swap。按 2 vCPU 检查独立 Linux cgroup 的配额、内存峰值、交换与 OOM 事件。缺少实测结果或超限时保留已验收的组合，按需撤回上传、相似或全部视觉能力。源码发布不会自动提高限额。
 
