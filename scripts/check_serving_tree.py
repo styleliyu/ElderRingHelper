@@ -13,17 +13,21 @@ from elden_rag.evaluation.catalog_release import (
     available_versions,
     expectations,
     inspect_serving_tree_subprocess,
+    serving_order,
 )
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
 from elden_rag.storage.overlay import sha256_file
 from elden_rag.storage.serving_reads import prepare, prepare_overlay
 
 
-def copy_serving_inputs(root: Path, dest: Path, *, catalog_version: str) -> None:
+def copy_serving_inputs(
+    root: Path, dest: Path, *, catalog_version: str, guide_pins: tuple[Path, ...] = (),
+) -> None:
     """Copy both layers and their shared baseline attestation into a fresh tree."""
     root, dest = root.resolve(), dest.resolve()
     if dest.is_relative_to(root) or root.is_relative_to(dest):
         raise ValueError("source and destination must be separate serving trees")
+    names = serving_order(root, expectations(catalog_version, guide_pins=guide_pins))
     baseline = root / "baseline" / "baseline-manifest.json"
     for layer in ("rag", "detail"):
         mod = root / "the-hollow-throne" / layer
@@ -45,7 +49,7 @@ def copy_serving_inputs(root: Path, dest: Path, *, catalog_version: str) -> None
         if "baseline_manifest_sha256" in binding and sha256_file(baseline) != binding["baseline_manifest_sha256"]:
             raise ValueError(f"{layer}: baseline manifest digest mismatch")
     dest.mkdir(parents=True, exist_ok=False)
-    for name in expectations(catalog_version):
+    for name in names:
         for layer in ("rag", "detail"):
             shutil.copytree(
                 root / name / layer,
@@ -56,15 +60,18 @@ def copy_serving_inputs(root: Path, dest: Path, *, catalog_version: str) -> None
         shutil.copy2(baseline, dest / "baseline" / baseline.name)
 
 
-def build_serving_reads(root: Path, *, catalog_version: str = "player-v3") -> None:
-    """Rebuild all 8 serving-reads.sqlite3 files in-place inside an isolated tree."""
-    spec = expectations(catalog_version)
+def build_serving_reads(
+    root: Path, *, catalog_version: str = "player-v3", guide_pins: tuple[Path, ...] = (),
+) -> None:
+    """Rebuild both serving projections per dataset inside an isolated tree."""
+    spec = expectations(catalog_version, guide_pins=guide_pins)
+    names = serving_order(root.resolve(), spec)
     for layer, cls in (
         ("rag", ReadOnlyRepository),
         ("detail", DetailReadOnlyRepository),
     ):
         base_target: Path | None = None
-        for name in ("baseline", "eldenring", "convergence", "the-hollow-throne"):
+        for name in names:
             directory = root / name / layer
             expected_id, expected_sha = spec[name][layer]
             overlay = name == "the-hollow-throne"
@@ -125,6 +132,7 @@ def main() -> int:
     parser.add_argument("root", type=Path)
     parser.add_argument("--build-to", type=Path)
     parser.add_argument("--registry", type=Path)
+    parser.add_argument("--guide-pin", type=Path, action="append", help="Pin an additional text-only guide (repeatable)")
     parser.add_argument("--runtime-manifest", type=Path)
     parser.add_argument(
         "--catalog-version", choices=available_versions(), default="player-v3"
@@ -134,13 +142,14 @@ def main() -> int:
     parser.add_argument("--check-visual", choices=("text", "similar", "upload"))
     parser.add_argument("--visual-base-images", type=Path)
     args = parser.parse_args()
+    guide_pins = tuple(pin.resolve() for pin in args.guide_pin or ())
     if args.check_visual and not (args.registry and args.visual_base_images):
         parser.error("--check-visual requires --registry and --visual-base-images")
     root = args.root.resolve()
     if args.build_to:
         dest = args.build_to.resolve()
-        copy_serving_inputs(root, dest, catalog_version=args.catalog_version)
-        build_serving_reads(dest, catalog_version=args.catalog_version)
+        copy_serving_inputs(root, dest, catalog_version=args.catalog_version, guide_pins=guide_pins)
+        build_serving_reads(dest, catalog_version=args.catalog_version, guide_pins=guide_pins)
         root = dest
 
     report = inspect_serving_tree_subprocess(
@@ -148,6 +157,7 @@ def main() -> int:
         registry_path=args.registry,
         runtime_manifest_path=args.runtime_manifest,
         catalog_version=args.catalog_version,
+        guide_pins=guide_pins,
         execute_probes=True,
     )
 
@@ -165,6 +175,9 @@ def main() -> int:
             prefix=".reloc-check-", dir=root.parent
         ) as reloc_parent:
             moved = Path(reloc_parent) / "relocated-tree"
+            relocated_pins = tuple(
+                moved / pin.relative_to(root) if pin.is_relative_to(root) else pin for pin in guide_pins
+            )
             shutil.move(str(root), str(moved))
             try:
                 reloc_report = inspect_serving_tree_subprocess(
@@ -172,6 +185,7 @@ def main() -> int:
                     registry_path=None,
                     runtime_manifest_path=args.runtime_manifest,
                     catalog_version=args.catalog_version,
+                    guide_pins=relocated_pins,
                     execute_probes=True,
                 )
                 report["relocation_verified"] = bool(reloc_report["ok"])

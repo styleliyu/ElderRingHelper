@@ -27,11 +27,21 @@ def available_versions() -> tuple[str, ...]:
     return tuple(json.loads(MANIFEST.read_bytes()).keys())
 
 
-def expectations(version: str = "player-v3") -> dict[str, Any]:
+def expectations(
+    version: str = "player-v3", *, guide_pins: tuple[Path, ...] = (),
+) -> dict[str, Any]:
     raw = json.loads(MANIFEST.read_bytes())
     if version not in raw:
         raise ValueError(f"unknown catalog release version: {version}")
-    return dict(raw[version])
+    spec = dict(raw[version])
+    if guide_pins:
+        from elden_rag.evaluation.guide_release import guide_expectations
+
+        guides = guide_expectations(guide_pins)
+        if "baseline" not in spec or spec.keys() & guides.keys():
+            raise ValueError("guides require a full release with separate dataset IDs")
+        spec.update(guides)
+    return spec
 
 
 def catalog_total(version: str) -> int:
@@ -43,8 +53,9 @@ def violations(
     max_skipped: int,
     *,
     catalog_version: str = "player-v3",
+    guide_pins: tuple[Path, ...] = (),
 ) -> list[str]:
-    expected = expectations(catalog_version)
+    expected = expectations(catalog_version, guide_pins=guide_pins)
     expected.pop("baseline", None)
     datasets = report["datasets"]
     errors: list[str] = []
@@ -77,7 +88,19 @@ def violations(
             errors.append(f"{name}/coverage")
         if scan["skipped_count"] > max_skipped:
             errors.append(f"{name}/skipped")
-        if row["image_http_spot_check"]["failed"]:
+        if "publication" in expected[name]:
+            entity = expected[name]["entity_id"]
+            probe = row["search_probes"].get(expected[name]["query"], {})
+            hits = probe.get("top3")
+            if (row.get("dataset_id") != name or entity not in cat["ids"]
+                    or not isinstance(hits, list) or entity not in hits[:3]):
+                errors.append(f"{name}/probe")
+            images = row.get("image_http_spot_check", {})
+            coverage = row.get("image_coverage_by_type", {})
+            if (images.get("checked") or images.get("ok") or images.get("failed")
+                    or any(item.get("with_image") for item in coverage.values())):
+                errors.append(f"{name}/image")
+        elif row["image_http_spot_check"]["failed"]:
             errors.append(f"{name}/image")
         if ssr["hits"] or any(row["findings_by_section_and_reason"].values()):
             errors.append(f"{name}/content")
@@ -94,18 +117,21 @@ def check_registry(
     path: Path,
     *,
     catalog_version: str = "player-v3",
+    guide_pins: tuple[Path, ...] = (),
     raise_on_error: bool = True,
 ) -> dict[str, Any]:
-    """Validate private three-dataset registry bindings and image-alias manifests."""
-    spec = expectations(catalog_version)
+    """Validate each registered release and the image aliases of the two visual mods."""
+    spec = expectations(catalog_version, guide_pins=guide_pins)
     registry = json.loads(path.read_bytes())
     errors: list[str] = []
     image_mapping: dict[str, dict[str, Any]] = {}
     bindings: dict[str, dict[str, Any]] = {}
 
     mods = registry.get("datasets") or []
-    expected_mods = {"convergence", "the-hollow-throne"}
-    actual_mod_ids = [row.get("id") for row in mods]
+    expected_mods = set(spec) - {"eldenring", "baseline"}
+    if guide_pins and registry.get("schema_version") != 2:
+        errors.append("guides require a v2 registry")
+    actual_mod_ids = [row.get("id") if isinstance(row.get("id"), str) else None for row in mods]
     if len(mods) != len(expected_mods) or set(actual_mod_ids) != expected_mods:
         errors.append("dataset_set: missing or duplicate dataset")
 
@@ -125,9 +151,9 @@ def check_registry(
 
     for row in mods:
         name = str(row.get("id") or "")
-        if name not in spec:
+        if name not in expected_mods:
             continue
-        pub = row.get("publication") or {}
+        pub = row.get("publication") if isinstance(row.get("publication"), dict) else {}
         for layer in ("rag", "detail"):
             exp = list(spec[name][layer])
             act = [row.get(layer + "_build_id"), pub.get(layer + "_sha256")]
@@ -140,6 +166,21 @@ def check_registry(
             }
             if not loaded:
                 errors.append(f"{name}/{layer}: binding mismatch")
+        if "publication" in spec[name]:
+            publication = spec[name]["publication"]
+            if (row.get("label") != spec[name]["label"]
+                    or row.get("version") != publication["identity"]["release"]):
+                errors.append(f"{name}: guide label or version mismatch")
+            if pub != publication:
+                errors.append(f"{name}: guide publication mismatch")
+            if any(row.get(key) is not None for key in ("images_root", "image_mapping_manifest")):
+                errors.append(f"{name}: guide images forbidden")
+            if ("overlay_base" in row or row.get("overlay") or row.get("overlay_isolated")
+                    or row.get("isolate_overlay_failure") or row.get("baseline") is not None):
+                errors.append(f"{name}: guide overlay forbidden")
+            if row.get("require_hybrid", True) is not True:
+                errors.append(f"{name}: guide requires hybrid search")
+            continue
         exp_alias_sha = spec[name].get("aliases_sha256")
         raw_alias = row.get("image_mapping_manifest")
         alias_path = Path(raw_alias) if isinstance(raw_alias, str) and raw_alias else None
@@ -174,15 +215,96 @@ def check_registry(
     return result
 
 
+def serving_order(root: Path, spec: dict[str, Any]) -> tuple[str, ...]:
+    """Reject unpinned layers before copying, and mount the baseline before overlays."""
+    root = root.resolve()
+    for path in root.iterdir():
+        if path.name not in spec and any((path / layer).is_dir() for layer in ("rag", "detail")):
+            raise ValueError(f"{path.name}: unexpected serving dataset")
+    for name, release in spec.items():
+        if "publication" not in release:
+            continue
+        package = root / name
+        if package.resolve() != package or (package / "images").exists():
+            raise ValueError(f"{name}: guide requires an independent text-only directory")
+        for layer in ("rag", "detail"):
+            directory = package / layer
+            build, sha = release[layer]
+            pointer = directory / "current-manifest.json"
+            if not pointer.is_file():
+                raise ValueError(f"{name}/{layer}: missing guide manifest")
+            if directory.resolve() != directory or any(p.is_symlink() for p in directory.rglob("*")):
+                raise ValueError(f"{name}/{layer}: guide layer must be self-contained")
+            manifest = json.loads(pointer.read_bytes())
+            if not isinstance(manifest, dict):
+                raise ValueError(f"{name}/{layer}: invalid guide manifest")
+            if "images_root" in manifest or "image_mapping_manifest" in manifest:
+                raise ValueError(f"{name}/{layer}: guide images forbidden")
+            if ("overlay_base" in manifest
+                    or any((directory / build / f"{kind}-overlay.json").exists()
+                           for kind in ("fuzzy", "structured"))):
+                raise ValueError(f"{name}/{layer}: guide overlay forbidden")
+            if (manifest.get("database_path") != f"{build}/knowledge.sqlite3"
+                    or manifest.get("active_build_id") != build
+                    or manifest.get("database_sha256") != sha):
+                raise ValueError(f"{name}/{layer}: guide source mismatch")
+            if layer == "detail" and manifest.get("rag_baseline") != {
+                "build_id": release["rag"][0], "database_sha256": release["rag"][1],
+            }:
+                raise ValueError(f"{name}/detail: guide rag binding mismatch")
+    return tuple(sorted(spec, key=lambda name: name != "baseline"))
+
+
+def _guide_vector_binding(path: Path, repo: Any, release: dict[str, Any]) -> tuple[str | None, str | None]:
+    from elden_rag.storage.vector_store import NumpyVectorStore, VectorStoreError
+
+    identity = release["publication"]["identity"]
+    try:
+        with NumpyVectorStore.open(path) as store:
+            actual = store.manifest.get("database_sha256")
+            if actual != release["rag"][1]:
+                return actual, "database_sha256_mismatch"
+            if (store.build_id != repo.build_id
+                    or store.manifest.get("selection", {}).get("dataset_id") != identity["dataset"]
+                    or store.manifest.get("plan_id") != identity["release"]):
+                return actual, "guide_vector_binding_mismatch"
+            links = {row["chunk_id"]: set(row["entity_ids"]) for row in repo.iter_chunks()}
+            if set(store.chunk_ids) != links.keys() or len(links) != 2 * release["total"]:
+                return actual, "guide_vector_coverage_mismatch"
+            for chunk, payload in zip(store.chunk_ids, store.payloads, strict=True):
+                if (payload["chunk_id"] != chunk
+                        or {r["entity_id"] for r in payload["entity_records"]} != links[chunk]):
+                    return actual, "guide_vector_links_mismatch"
+            return actual, None
+    except (VectorStoreError, OSError, ValueError, KeyError, AttributeError, TypeError, EOFError):
+        return None, "guide_vector_invalid"
+
+
+def _vector_status(repo: Any, release: dict[str, Any], runtime: Path | None) -> dict[str, Any]:
+    path = repo.database_path.parent / "hybrid/vector-manifest.json"
+    expected = release["rag"][1]
+    if not path.is_file():
+        actual, reason = None, "file_missing"
+    elif "publication" in release:
+        actual, reason = _guide_vector_binding(path, repo, release)
+    else:
+        actual = json.loads(path.read_bytes()).get("database_sha256")
+        reason = None if actual == expected else "database_sha256_mismatch"
+    if reason is None and runtime is not None and not runtime.is_file():
+        reason = "runtime_manifest_missing"
+    return {"expected": expected, "actual": actual, "loaded": reason is None, "fallback_reason": reason}
+
+
 def inspect_serving_tree(
     root: Path,
     *,
     registry_path: Path | None = None,
     runtime_manifest_path: Path | None = None,
     catalog_version: str = "player-v3",
+    guide_pins: tuple[Path, ...] = (),
     execute_probes: bool = True,
 ) -> dict[str, Any]:
-    """Verify source DB hashes and actual projection loading across the 4-tree layout.
+    """Verify source DB hashes and projection loading for all pinned datasets.
 
     Reports expected / actual / loaded / fallback_reason for serving_reads, catalog,
     structured_search, fuzzy, vector, image_mapping, and overlay bindings.
@@ -193,21 +315,28 @@ def inspect_serving_tree(
     from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
     from elden_rag.storage.serving_reads import _RULES
 
-    spec = expectations(catalog_version)
+    spec = expectations(catalog_version, guide_pins=guide_pins)
     fuzzy_cfg = FuzzySearchConfig.from_toml(REPO_ROOT / "config/rag/fuzzy.toml")
     root = root.resolve()
     errors: list[str] = []
     files: list[dict[str, Any]] = []
     datasets_report: dict[str, dict[str, Any]] = {}
     baseline_targets: dict[str, tuple[Path, str]] = {}
+    try:
+        names = serving_order(root, spec)
+    except ValueError as exc:
+        errors.append(str(exc))
+        names = ()
 
     for layer, cls in (
         ("rag", ReadOnlyRepository),
         ("detail", DetailReadOnlyRepository),
     ):
-        for name in ("baseline", "eldenring", "convergence", "the-hollow-throne"):
+        for name in names:
             directory = root / name / layer
             expected_id, expected_sha = spec[name][layer]
+            guide = "publication" in spec[name]
+            probe_id = spec[name]["entity_id"] if guide else "er:weapon:9060000"
             overlay = name == "the-hollow-throne"
             detail = layer == "detail"
             ds_entry = datasets_report.setdefault(name, {})
@@ -235,6 +364,7 @@ def inspect_serving_tree(
                         meta.get("kind") != layer
                         or meta.get("rules") != _RULES
                         or bool(meta.get("overlay")) != overlay
+                        or (guide and "overlay_base" in meta)
                     ):
                         errors.append(f"{name}/{layer}: projection metadata mismatch")
                     if name == "baseline" and sr_sha is not None:
@@ -323,6 +453,8 @@ def inspect_serving_tree(
                     }
                     if not struct_ok and name != "baseline":
                         errors.append(f"{name}/rag: structured_search fallback")
+                    if guide and execute_probes and not structured.entity_metadata(probe_id):
+                        errors.append(f"{name}/rag: structured probe missing")
 
                     # fuzzy
                     fuzzy_index = FuzzyAliasIndex(repo, fuzzy_cfg)
@@ -340,42 +472,23 @@ def inspect_serving_tree(
                     if not fuzzy_ok and name != "baseline":
                         errors.append(f"{name}/rag: fuzzy cache fallback")
 
-                    # vector
-                    vec_manifest_path = repo.database_path.parent / "hybrid/vector-manifest.json"
-                    if vec_manifest_path.is_file():
-                        vec_meta = json.loads(vec_manifest_path.read_bytes())
-                        vec_db_sha = vec_meta.get("database_sha256")
-                        vec_ok = vec_db_sha == expected_sha
-                        vec_reason = None if vec_ok else "database_sha256_mismatch"
-                        if vec_ok and runtime_manifest_path is not None and name != "baseline":
-                            if not runtime_manifest_path.is_file():
-                                vec_ok = False
-                                vec_reason = "runtime_manifest_missing"
-                        ds_entry["vector"] = {
-                            "expected": expected_sha,
-                            "actual": vec_db_sha,
-                            "loaded": vec_ok,
-                            "fallback_reason": vec_reason,
-                        }
-                        if not vec_ok and name != "baseline":
-                            errors.append(f"{name}/rag: vector manifest mismatch ({vec_reason})")
-                    else:
-                        ds_entry["vector"] = {
-                            "expected": expected_sha,
-                            "actual": None,
-                            "loaded": False,
-                            "fallback_reason": "file_missing",
-                        }
-                        if name != "baseline":
-                            errors.append(f"{name}/rag: vector manifest missing")
+                    runtime = None if name == "baseline" else runtime_manifest_path
+                    ds_entry["vector"] = _vector_status(repo, spec[name], runtime)
+                    reason = ds_entry["vector"]["fallback_reason"]
+                    if reason and name != "baseline":
+                        detail_text = "missing" if reason == "file_missing" else f"mismatch ({reason})"
+                        errors.append(f"{name}/rag: vector manifest {detail_text}")
 
                     if execute_probes and name != "baseline":
-                        probe_chunks = repo.chunks_for_entities(("er:weapon:9060000",), limit=2)
+                        chunks = repo.chunks_for_entities((probe_id,), limit=2).get(probe_id, ())
                         ds_entry["rag_probe"] = {
-                            "entity_id": "er:weapon:9060000",
-                            "chunks": len(probe_chunks.get("er:weapon:9060000", ())),
+                            "entity_id": probe_id,
+                            "chunks": len(chunks),
                             "serving_reads_active": repo._serving_reads is not None,
                         }
+                        if guide and ({c.get("language") for c in chunks} != {"zh-CN", "en"}
+                                      or any(probe_id not in c.get("entity_ids", ()) for c in chunks)):
+                            errors.append(f"{name}/rag: guide probe missing bilingual chunks")
                 else:
                     if name != "baseline":
                         cat_path = repo.database_path.with_name("catalog.sqlite3")
@@ -386,6 +499,9 @@ def inspect_serving_tree(
                                 if execute_probes
                                 else None
                             )
+                            if (guide and execute_probes
+                                    and probe_id not in catalog.eligible_entity_ids(CatalogQuery())):
+                                errors.append(f"{name}/detail: guide catalog probe missing")
                         row["total"] = cat_total
                         exp_total = spec[name]["total"]
                         cat_ok = cat_loaded and (
@@ -414,20 +530,23 @@ def inspect_serving_tree(
                         if not cat_ok:
                             errors.append(f"{name}/detail: catalog check failed ({cat_total} vs {exp_total})")
                         if execute_probes:
-                            ent = repo.get_entity("er:weapon:9060000")
+                            ent = repo.get_entity(probe_id)
                             ds_entry["detail_probe"] = {
-                                "entity_id": "er:weapon:9060000",
+                                "entity_id": probe_id,
                                 "found": ent is not None,
                                 "prepared_equipment_filtering": bool(
                                     repo.prepared_equipment_filtering
                                 ),
                             }
+                            if guide and (not ent or ent.get("entity_id") != probe_id
+                                          or ent.get("name_zh") != spec[name]["query"]):
+                                errors.append(f"{name}/detail: guide probe missing")
                 files.append(row)
 
     image_mapping: dict[str, Any] | None = None
     if registry_path is not None:
         reg_check = check_registry(
-            registry_path, catalog_version=catalog_version, raise_on_error=False
+            registry_path, catalog_version=catalog_version, guide_pins=guide_pins, raise_on_error=False
         )
         image_mapping = reg_check["image_mapping"]
         if not reg_check["ok"]:
@@ -451,6 +570,7 @@ def inspect_serving_tree_subprocess(
     registry_path: Path | None = None,
     runtime_manifest_path: Path | None = None,
     catalog_version: str = "player-v3",
+    guide_pins: tuple[Path, ...] = (),
     execute_probes: bool = True,
 ) -> dict[str, Any]:
     """Run inspect_serving_tree inside a fresh Python process to prevent cached false positives."""
@@ -463,6 +583,7 @@ def inspect_serving_tree_subprocess(
         "registry_path=Path(p['registry']) if p['registry'] else None, "
         "runtime_manifest_path=Path(p['runtime']) if p['runtime'] else None, "
         "catalog_version=p['version'], "
+        "guide_pins=tuple(Path(pin) for pin in p['guide_pins']), "
         "execute_probes=p['probes']); "
         "print(json.dumps(res, ensure_ascii=False))"
     )
@@ -471,6 +592,7 @@ def inspect_serving_tree_subprocess(
         "registry": str(registry_path.resolve()) if registry_path else None,
         "runtime": str(runtime_manifest_path.resolve()) if runtime_manifest_path else None,
         "version": catalog_version,
+        "guide_pins": [str(pin.resolve()) for pin in guide_pins],
         "probes": execute_probes,
     }
     proc = subprocess.run(

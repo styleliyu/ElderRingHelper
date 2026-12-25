@@ -599,6 +599,7 @@ def _audit_dataset(
     *,
     workers: int,
     max_linked_extra: int,
+    guide: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     ds_id = str(ds["id"])
     prefix = str(ds.get("api_prefix") or "")
@@ -672,7 +673,7 @@ def _audit_dataset(
                     ("unchanged", {"mod_diff": "unchanged"}),
                     ("partial", {"mod_diff": "partial"}),
                 )
-                if ds_id != "eldenring"
+                if ds_id != "eldenring" and not guide
                 else ()
             ),
         ):
@@ -684,7 +685,7 @@ def _audit_dataset(
         category_matrix[cat_id] = row
 
     # Search reachability probe for key terms & mechanic queries
-    search_probes = ("百相化身", "万能商人", "装备重量", "镰型刀", "火花调香瓶", "众使者的扇形笛子", "命定之死")
+    search_probes = (guide["query"],) if guide else ("百相化身", "万能商人", "装备重量", "镰型刀", "火花调香瓶", "众使者的扇形笛子", "命定之死")
     search_extra_ids: set[str] = set()
     search_summary: dict[str, Any] = {}
     for q in search_probes:
@@ -785,7 +786,7 @@ def _audit_dataset(
         _process_batch(extra_links)
 
     # 4. SSR spot-check: regression samples + up to 2 samples per hit reason + normal controls
-    ssr_ids: list[str] = list(REGRESSION_SAMPLES.get(ds_id, ()))
+    ssr_ids: list[str] = [guide["entity_id"]] if guide else list(REGRESSION_SAMPLES.get(ds_id, ()))
     for reason_map in by_section_reason.values():
         for eids in reason_map.values():
             for eid in sorted(set(eids))[:2]:
@@ -877,12 +878,18 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--max-linked-extra", type=int, default=2000)
     parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--guide-pin", type=Path, action="append", default=[])
     parser.add_argument("--max-skipped", type=int, default=0)
     parser.add_argument("--catalog-version", choices=available_versions(), default="player-v3")
     args = parser.parse_args()
     if args.max_skipped < 0 or args.max_linked_extra < 0:
         parser.error("limits must be non-negative")
 
+    guides = {}
+    if args.guide_pin:
+        from elden_rag.evaluation.guide_release import guide_expectations
+
+        guides = guide_expectations(tuple(args.guide_pin))
     pool = _HttpPool(args.base_url)
     st, ds_payload = pool.get_json("/v1/datasets")
     if st != 200 or not isinstance(ds_payload, dict):
@@ -909,6 +916,7 @@ def main() -> int:
             ds,
             workers=args.workers,
             max_linked_extra=args.max_linked_extra,
+            **({"guide": guides[ds_id]} if ds_id in guides else {}),
         )
         report["datasets"][ds_id] = ds_report
         print(
@@ -921,7 +929,7 @@ def main() -> int:
         )
 
     report["violations"] = violations(
-        report, args.max_skipped, catalog_version=args.catalog_version
+        report, args.max_skipped, catalog_version=args.catalog_version, guide_pins=tuple(args.guide_pin)
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

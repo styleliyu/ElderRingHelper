@@ -54,12 +54,42 @@ def verify_visual_api(
             raise ValueError(f"{name}: blank icon probe failed")
 
 
+def verify_guide_api(row: dict, expected: dict, catalog: dict, search: dict, detail: dict) -> None:
+    """A guide must return its own reviewed entry and support both display languages."""
+    name, pub = row["id"], expected["publication"]
+    caps = row.get("capabilities") or {}
+    if (row.get("release") != pub["identity"] or row.get("version") != pub["identity"]["release"]
+            or row.get("scope") != "excerpt" or row.get("baseline") is not None
+            or row.get("languages") != pub["languages"] or row.get("label_en") != pub["label_en"]
+            or row.get("label") != expected["label"]):
+        raise ValueError(f"{name}: guide release mismatch")
+    if (catalog.get("mod_diff_applicable") or detail.get("image")
+            or any(not caps.get(key) for key in ("detail", "hybrid", "catalog"))
+            or any(caps.get(key) for key in ("visual_search", "similar_icons", "icon_search", "dataset_comparison"))):
+        raise ValueError(f"{name}: unexpected guide capabilities")
+    sections = {s["kind"]: s for s in detail.get("sections") or []}
+    entry = detail.get("entry") or {}
+    if (expected["entity_id"] not in (search.get("ordered_result_ids") or [])[:3]
+            or detail.get("build_id") != expected["detail"][0]
+            or entry.get("name_zh") != expected["query"] or not entry.get("name_en")
+            or not entry.get("description") or entry.get("subcategory") != "mod_guide"
+            or "dataset_diff" in sections):
+        raise ValueError(f"{name}: missing guide entry or description")
+    refs = (sections.get("overview") or {}).get("source_refs") or []
+    evidence = ((sections.get("evidence") or {}).get("data") or {}).get("items") or []
+    if (not refs or not all((ref.get("url") or "").startswith("https://") and ref.get("revision") for ref in refs)
+            or not any(item.get("language") == "en" and item.get("text")
+                       and item.get("owner_entity_id") == expected["entity_id"] for item in evidence)):
+        raise ValueError(f"{name}: guide translation or source missing")
+
+
 def smoke(
     base_url: str,
     *,
     catalog_version: str = "player-v3",
     check_images: bool = False,
     check_visual: str | None = None,
+    guide_pins: tuple[Path, ...] = (),
 ) -> dict:
     base = base_url.rstrip("/")
 
@@ -72,7 +102,7 @@ def smoke(
         with urlopen(req, timeout=60) as response:
             return json.load(response)
 
-    spec = expectations(catalog_version)
+    spec = expectations(catalog_version, guide_pins=guide_pins)
     spec.pop("baseline", None)
     mounted = request_json("/v1/datasets")["datasets"]
     if len(mounted) != len(spec) or {row["id"] for row in mounted} != set(spec):
@@ -84,7 +114,10 @@ def smoke(
         if not row["available"] or row["api_prefix"] != prefix:
             raise ValueError(f"{name}: unavailable or incorrect prefix")
         catalog = request_json(prefix + "/v1/catalog", {"limit": 1})
-        search = request_json(prefix + "/v1/search", {"query": "Moonveil"})
+        expected = spec[name]
+        guide = "publication" in expected
+        query = expected["query"] if guide else "Moonveil"
+        search = request_json(prefix + "/v1/search", {"query": query})
         if (
             catalog["total"] != spec[name]["total"]
             or catalog["build_id"] != spec[name]["detail"][0]
@@ -106,11 +139,14 @@ def smoke(
             except HTTPError as err:
                 if err.code != 422:
                     raise ValueError(f"{name}: strict_scope=True expected HTTP 422, got {err.code}") from None
-        detail = request_json(prefix + "/v1/entries/er:weapon:9060000/detail")
-        if detail.get("entry", {}).get("entity_id") != "er:weapon:9060000":
+        entity_id = expected["entity_id"] if guide else "er:weapon:9060000"
+        detail = request_json(f"{prefix}/v1/entries/{entity_id}/detail")
+        if detail.get("entry", {}).get("entity_id") != entity_id:
             raise ValueError(f"{name}: detail identity mismatch")
         image_ok = None
-        if check_images:
+        if guide:
+            verify_guide_api(row, expected, catalog, search, detail)
+        if check_images and not guide:
             img_url = (
                 (detail.get("image") or {}).get("detail") or {}
             ).get("url")
@@ -121,7 +157,7 @@ def smoke(
                 if img_resp.status != 200 or raw[:4] != b"RIFF":
                     raise ValueError(f"{name}: invalid webp response for {img_url}")
             image_ok = True
-        if check_visual:
+        if check_visual and not guide:
             verify_visual_api(request_json, row, catalog["build_id"], check_visual)
         summary[name] = {
             "total": catalog["total"],
@@ -139,6 +175,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base_url")
     parser.add_argument("--registry", type=Path)
+    parser.add_argument("--guide-pin", action="append", type=Path, default=[])
     parser.add_argument(
         "--catalog-version", choices=available_versions(), default="player-v3"
     )
@@ -146,10 +183,11 @@ if __name__ == "__main__":
     parser.add_argument("--check-visual", choices=("text", "similar", "upload"))
     args = parser.parse_args()
     if args.registry:
-        check_registry(args.registry, catalog_version=args.catalog_version)
+        check_registry(args.registry, catalog_version=args.catalog_version, guide_pins=tuple(args.guide_pin))
     smoke(
         args.base_url,
         catalog_version=args.catalog_version,
         check_images=args.check_images,
         check_visual=args.check_visual,
+        guide_pins=tuple(args.guide_pin),
     )
