@@ -2,22 +2,17 @@
 
 The model is not trusted to decide whether its own citations are valid.  This
 module checks the provider output against the exact ``EvidenceBundle`` that
-was sent to it.  The default rules are deliberately structural: evidence
-strength, conflict membership and source presence are facts the program can
-prove.  ``strict_text_support`` adds a conservative lexical rule for offline
-fixtures and review tooling; it is not presented as semantic entailment.
+was sent to it.  Local checks cover evidence strength, conflict membership,
+source presence and literal contradictions.  ``strict_text_support`` adds a
+lexical probe for offline review.  Semantic support still needs review.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from decimal import Decimal
 import hashlib
 import json
-import math
-import re
-import unicodedata
 from typing import Any, Literal
 
 from elden_rag.domain.answer import (
@@ -28,9 +23,10 @@ from elden_rag.domain.answer import (
 )
 
 from .evidence_scope import claim_scope_failures, conflict_key
+from .text_support import answer_numbers_supported, claim_text_supported, contradicts_literal_stat
 
 
-CITATION_AUDIT_VERSION = "p3-citation-audit-v2"
+CITATION_AUDIT_VERSION = "p3-citation-audit-v3"
 CitationAuditStatus = Literal["passed", "failed", "skipped"]
 ClaimAuditStatus = Literal["supported", "qualified", "uncertain", "failed"]
 
@@ -290,76 +286,6 @@ def _conflict_groups(bundle: EvidenceBundle) -> dict[str, frozenset[str]]:
     return result
 
 
-def _scalar_values(value: Any) -> tuple[str, ...]:
-    values: list[str] = []
-    if isinstance(value, Mapping):
-        for key, item in value.items():
-            if str(key).endswith(("_id", "_version")):
-                continue
-            values.extend(_scalar_values(key))
-            values.extend(_scalar_values(item))
-    elif isinstance(value, (list, tuple, set, frozenset)):
-        for item in value:
-            values.extend(_scalar_values(item))
-    elif isinstance(value, bool):
-        values.append(str(value).casefold())
-    elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        if math.isfinite(float(value)):
-            values.append(str(value))
-    elif isinstance(value, str) and value.strip():
-        values.append(value.strip())
-    return tuple(values)
-
-
-def _normalise_text(value: str) -> str:
-    return "".join(
-        char
-        for char in unicodedata.normalize("NFKC", value).casefold()
-        if char.isalnum() or char.isspace()
-    )
-
-
-def _numbers(text: str) -> set[Decimal]:
-    normalized = unicodedata.normalize("NFKC", text).replace("−", "-")
-    return {Decimal(n) for n in re.findall(r"[-+]?\d+(?:\.\d+)?", normalized)}
-
-
-def _lexically_supports(claim_text: str, evidence: Evidence) -> bool:
-    """Conservative support probe used only when strict fixture mode is on."""
-
-    claim = _normalise_text(claim_text)
-    if not claim:
-        return False
-    values = evidence.text or ""
-    if evidence.structured_fact is not None:
-        # A numeric value is an especially important boundary: a different
-        # number must not pass merely because the field name was cited.
-        values = " ".join(_scalar_values(evidence.structured_fact))
-        claim_numbers = _numbers(claim_text)
-        if claim_numbers and not claim_numbers <= _numbers(values):
-            return False
-        scalar_values = tuple(_normalise_text(item) for item in _scalar_values(evidence.structured_fact))
-        scalar_values = tuple(item for item in scalar_values if item)
-        if any(len(item) >= 2 and item in claim for item in scalar_values):
-            return True
-        if claim_numbers:
-            return True
-    elif not _numbers(claim_text) <= _numbers(values):
-        return False
-    evidence_text = _normalise_text(values)
-    if not evidence_text:
-        return False
-    if evidence_text in claim or claim in evidence_text:
-        return True
-    claim_tokens = set(re.findall(r"[a-z0-9]+", claim))
-    evidence_tokens = set(re.findall(r"[a-z0-9]+", evidence_text))
-    if claim_tokens & evidence_tokens:
-        return True
-    claim_cjk = {claim[index : index + 2] for index in range(max(len(claim) - 1, 0)) if all("\u3400" <= char <= "\u9fff" for char in claim[index : index + 2])}
-    evidence_cjk = {evidence_text[index : index + 2] for index in range(max(len(evidence_text) - 1, 0)) if all("\u3400" <= char <= "\u9fff" for char in evidence_text[index : index + 2])}
-    return bool(claim_cjk & evidence_cjk)
-
-
 def _coerce_output(value: ProviderOutput | AnswerResponse | Mapping[str, Any]) -> tuple[str, str | None, tuple[Any, ...]]:
     if isinstance(value, ProviderOutput):
         return value.status, value.answer, value.claims
@@ -423,7 +349,7 @@ def audit_citations(
         raise TypeError("citation audit requires an EvidenceBundle")
     if output is None:
         raise TypeError("citation audit requires provider output")
-    status, _answer, claims = _coerce_output(output)  # type: ignore[arg-type]
+    status, answer, claims = _coerce_output(output)  # type: ignore[arg-type]
     selected_policy = _coerce_policy(
         policy,
         required_evidence_ids=required_evidence_ids,
@@ -461,7 +387,6 @@ def audit_citations(
     forbidden_ids: set[str] = set()
     missing_claims: list[str] = []
     failures: list[str] = []
-    review_required = False
     seen_claims: set[str] = set()
     for claim in claims:
         claim_id = str(getattr(claim, "claim_id", "<missing-claim-id>"))
@@ -506,16 +431,11 @@ def audit_citations(
         if selected_policy.require_direct_for_supported and claim_confidence == "supported":
             if any(item.strength != "direct" for item in evidence_items):
                 reasons.append("weak_evidence_presented_as_supported")
+        if contradicts_literal_stat(claim.text, evidence_items):
+            reasons.append("claim_contradicts_stat_value")
         if selected_policy.strict_text_support and evidence_items:
-            if not any(_lexically_supports(str(getattr(claim, "text", "")), item) for item in evidence_items):
+            if not claim_text_supported(claim.text, evidence_items):
                 reasons.append("claim_not_supported_by_text")
-        if evidence_items and any(
-            item.text and not selected_policy.strict_text_support for item in evidence_items
-        ):
-            # A direct prose citation is structurally auditable but semantic
-            # paraphrase still needs human review.  This flag is informational;
-            # it never turns a failed boundary check into a pass.
-            review_required = True
 
         if reasons:
             status_value: ClaimAuditStatus = "failed"
@@ -542,6 +462,12 @@ def audit_citations(
         )
 
     cited_set = set(cited_ids)
+    if not failures:
+        cited_items = [by_id[key] for key in cited_ids]
+        if selected_policy.strict_text_support and not answer_numbers_supported(answer or "", claims, cited_items):
+            failures.append("answer_not_supported_by_claims")
+        elif contradicts_literal_stat(answer or "", cited_items):
+            failures.append("answer_contradicts_stat_value")
     missing_required = tuple(
         item for item in selected_policy.required_evidence_ids if item not in cited_set
     )
@@ -574,7 +500,8 @@ def audit_citations(
         missing_required_evidence_ids=missing_required,
         failure_codes=tuple(dict.fromkeys(failures)),
         claims=tuple(claim_audits),
-        review_required=review_required,
+        # Neither a valid source pointer nor a lexical match proves the prose.
+        review_required=bool(claim_audits),
     )
 
 

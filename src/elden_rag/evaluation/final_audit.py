@@ -55,11 +55,17 @@ P3_CODE_PATHS = (
     "src/elden_rag/answering/provenance.py",
     "src/elden_rag/answering/providers/base.py",
     "src/elden_rag/answering/providers/fake.py",
+    "src/elden_rag/answering/text_support.py",
     "src/elden_rag/answering/token_budget.py",
+    "src/elden_rag/application/acquisition_search.py",
     "src/elden_rag/domain/answer.py",
+    "src/elden_rag/domain/equipment.py",
+    "src/elden_rag/domain/search_scope.py",
     "src/elden_rag/evaluation/answer_metrics.py",
     "src/elden_rag/evaluation/answer_replay.py",
     "src/elden_rag/evaluation/final_audit.py",
+    "src/elden_rag/retrieval/acquisition_language.py",
+    "src/elden_rag/retrieval/base.py",
 )
 P3_REQUIRED_DESIGN_IDS = (
     "REQ-001",
@@ -188,6 +194,17 @@ def _code_binding(root: Path) -> dict[str, Any]:
         "sha256": hashlib.sha256(serialized).hexdigest(),
         "inputs": inputs,
     }
+
+
+def _p3_code_matches(root: Path, report: Mapping[str, Any]) -> bool:
+    """Recompute only the local allowlist. Report paths never select files to read."""
+    bindings = report.get("bindings")
+    if not isinstance(bindings, Mapping) or not isinstance(bindings.get("code"), Mapping):
+        return False
+    try:
+        return bindings["code"] == _code_binding(root)
+    except OSError:
+        return False
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -644,6 +661,7 @@ def _check_final_inputs(root: Path, p3_report: Mapping[str, Any]) -> tuple[list[
         _Check("formal_profile_p1", isinstance(p2_decision, Mapping) and p2_decision.get("formal_profile") == "p1", "Formal retrieval profile remains P1"),
         _Check("hybrid_disabled", hybrid_config.get("enabled") is False, "Formal Hybrid configuration remains disabled"),
         _Check("p3_acceptance", p3_report.get("status") == "passed", "P3 frozen answer acceptance passed"),
+        _Check("p3_code_binding", _p3_code_matches(root, p3_report), "P3 code and inputs match this checkout"),
         _Check("release_boundary", release.ok, "Public-demo release audit passed"),
         _Check("design_fingerprint", recorded_hash == design_hash, "Recorded design fingerprint matches DESIGN.md"),
         _Check("design_id_coverage", not missing_design_ids, "All P3-T7 design IDs are traced in the final report"),
