@@ -12,6 +12,18 @@ from elden_rag.evaluation.answer_metrics import evaluate_answer_case
 CASE = {"case_id": "replay-binding", "expected_status": "ok"}
 
 
+def test_report_code_binding_includes_selection_and_replay_rules():
+    from elden_rag.evaluation.final_audit import P3_CODE_PATHS
+
+    assert {
+        "src/elden_rag/answering/evidence_scope.py",
+        "src/elden_rag/answering/evidence_selector.py",
+        "src/elden_rag/answering/provenance.py",
+        "src/elden_rag/answering/token_budget.py",
+        "src/elden_rag/evaluation/answer_replay.py",
+    } <= set(P3_CODE_PATHS)
+
+
 @pytest.fixture
 def replay():
     evidence = Evidence(
