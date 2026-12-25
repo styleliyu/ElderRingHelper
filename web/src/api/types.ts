@@ -314,12 +314,22 @@ export interface SameNameConfiguration {
   stat?: DetailStat | null;
 }
 
+export interface MatchedConfiguration {
+  context?: string;
+  affinity?: string | null;
+  upgrade_level?: number | null;
+  entity_name?: string;
+  branches?: number[];
+  values?: Record<string, unknown>;
+  is_max_upgrade?: boolean;
+  scaling_grades?: Record<string, string>;
+}
+
 export interface PlayerSearchResult {
   same_name_hint?: string | null;
   disambiguation_hint?: string | null;
   disambiguation_hint_en?: string | null;
-  matching_configurations?: { context?: string; affinity?: string; upgrade_level?: number;
-    entity_name?: string; branches?: number[]; values?: Record<string, unknown> }[];
+  matching_configurations?: MatchedConfiguration[];
   name_en?: string | null;
   article_entity_id?: string | null;
   article_name?: string | null;
@@ -362,7 +372,8 @@ export interface SearchQuestion {
 }
 
 export interface PlayerSearchResponse {
-  query_conditions?: { applied?: { id: string; label: string }[]; issues?: string[]; notices?: string[]; disjunction?: boolean; retention_unavailable?: boolean;
+  query_conditions?: { applied?: { id: string; label: string; label_en?: string }[]; issues?: string[]; issues_en?: string[];
+    notices?: string[]; disjunction?: boolean; retention_unavailable?: boolean;
     interpretation?: string; choices?: { id: string; label: string }[]; question?: SearchQuestion };
   ordered_result_ids?: string[] | null;
   schema_version: string;

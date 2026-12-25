@@ -4,7 +4,8 @@ import { iconSearchButton } from "./icon-dialog";
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { DiagnosticsResponse, ScopeCapability, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
-import { AFFINITY_LABELS_EN, isEn, MECHANIC_LABELS_EN, t } from "../i18n";
+import { isEn, t } from "../i18n";
+import { matchingConfigurations } from "./configurations";
 import { SearchCache, type SearchPosition } from "./cache";
 import { bindingLabel, originalQueryButton, prepareSearchPresentation, renderQuestionNotice, type SearchPresentation } from "./question";
 import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse, type ResultActions } from "./catalog";
@@ -56,47 +57,7 @@ function renderSearchResult(
     context.append(element("p", "muted result-matched-configuration", `${t("匹配配置：", "Matched config: ")}${result.display_name}`));
   }
   if (result.matching_configurations?.length) {
-    const configurations = element("details", "result-matched-configuration");
-    configurations.append(element("summary", undefined, t("匹配配置", "Matching Configurations")));
-    for (const row of result.matching_configurations) {
-      const affinityZh: Record<string, string> = {
-        standard: "普通", heavy: "厚重", keen: "锋利", quality: "优质", fire: "火焰",
-        flame_art: "焰术", lightning: "雷电", sacred: "神圣", magic: "魔力", cold: "寒冷", poison: "毒", blood: "血", occult: "神秘",
-      };
-      const affinity = row.affinity
-        ? (isEn() ? (AFFINITY_LABELS_EN[row.affinity] ?? affinityZh[row.affinity]) : affinityZh[row.affinity])
-        : undefined;
-      const contextLabel = row.context === "pvp" ? "PvP" : row.context === "pve" ? "PvE" : t("通用数值", "General Stats");
-      const label = `${row.entity_name && row.entity_name !== result.display_name ? row.entity_name + " · " : ""}${affinity ?? (row.affinity ? t("匹配配置", "Matched Config") : t("原始配置", "Base Config"))}${row.upgrade_level == null ? "" : ` +${row.upgrade_level}`} · ${contextLabel}`;
-      const namesZh: Record<string, string> = {
-        weight: "重量", fp_cost: "专注值消耗", stamina_cost: "精力消耗",
-        strength: "力量", dexterity: "灵巧", intelligence: "智力", faith: "信仰", arcane: "感应",
-        bleed: "出血", frost: "冻伤", poison: "中毒", scarlet_rot: "猩红腐败", sleep: "催眠", madness: "发狂", death_blight: "死诞",
-      };
-      const namesEn: Record<string, string> = {
-        weight: "Weight", fp_cost: "FP Cost", stamina_cost: "Stamina Cost",
-        ...MECHANIC_LABELS_EN,
-      };
-      const fieldName = (k: string): string => (isEn() ? (namesEn[k] ?? k) : (namesZh[k] ?? k));
-      const values = Object.entries(row.values ?? {}).flatMap(([key, value]) => {
-        if (value == null) return [];
-        if (typeof value === "object") {
-          return Object.entries(value)
-            .filter(([, n]) => typeof n === "number")
-            .map(([field, n]) => isEn()
-              ? `${fieldName(field)} ${key === "requirements" ? "Req" : "Buildup"} ${n}`
-              : `${fieldName(field)}${key === "requirements" ? "需求" : "积累"} ${n}`);
-        }
-        return [`${fieldName(key)} ${value}`];
-      });
-      const branch = row.branches?.length
-        ? (isEn()
-          ? ` · Matched auto-filter branch ${row.branches.map(i => i + 1).join(", ")}`
-          : ` · 命中自动条件分支 ${row.branches.map(i => i + 1).join("、")}`)
-        : "";
-      configurations.append(element("p", "muted", `${label}${branch}${isEn() ? ": " : "："}${values.join(" · ")}`));
-    }
-    context.append(configurations);
+    context.append(matchingConfigurations(result.matching_configurations, result.display_name));
   }
   const row = renderCatalogItem({
     id: articleId(result),
@@ -745,8 +706,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           ));
           const chips = element("div", "automatic-condition-chips");
           for (const condition of conditions.applied) {
-            const remove = element("button", "filter-chip", `${condition.label} ×`); remove.type = "button";
-            remove.setAttribute("aria-label", isEn() ? `Remove auto condition: ${condition.label}` : `撤销自动条件：${condition.label}`);
+            const label = isEn() && condition.label_en ? condition.label_en : condition.label;
+            const remove = element("button", "filter-chip", `${label} ×`); remove.type = "button";
+            remove.setAttribute("aria-label", t(`撤销自动条件：${label}`, `Remove auto condition: ${label}`));
             remove.onclick = () => { const next = { ...baseState, ignoredConditions: [...(baseState.ignoredConditions ?? []), condition.id] };
               navigate(next); void run(next, true); };
             chips.append(remove);
@@ -755,7 +717,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         }
         if (conditions?.issues?.length) {
           automatic.append(element("strong", undefined, t("这些条件尚未执行", "These conditions were not applied")));
-          for (const issue of conditions.issues) automatic.append(element("p", undefined, issue));
+          const issues = isEn() && conditions.issues_en?.length === conditions.issues.length
+            ? conditions.issues_en : conditions.issues;
+          for (const issue of issues) automatic.append(element("p", undefined, issue));
           const prose = element("button", "button button--secondary", t("撤销自动条件，仅按描述搜索", "Disable auto conditions and search as text")); prose.type = "button";
           prose.onclick = () => { const next = { ...baseState, automaticConditions: false }; navigate(next); void run(next, true); };
           automatic.append(prose);

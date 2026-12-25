@@ -36,6 +36,52 @@ function mount(query: string, api: SearchApi = resolvedApi(), guideDataset?: str
   return { container, navigate, copyText, dispose };
 }
 
+describe("verified weapon scaling", () => {
+  afterEach(() => setLocale("zh", false));
+
+  it.each(["zh", "en"] as const)("shows the grade, level and requirements separately in %s", async locale => {
+    setLocale(locale, false);
+    const response = fixtureSearchResponse({ query: "moon" });
+    response.groups[0]!.results[0]!.matching_configurations = [{
+      affinity: "standard", context: "pvp", upgrade_level: 15, is_max_upgrade: true,
+      scaling_grades: { faith: "S+", intelligence: "B" },
+      values: { requirements: { faith: 11 }, weight: 6, status_buildup: { frost: 23 } },
+    }];
+    const view = mount("q=moon", apiFrom(async () => response));
+    await tick();
+    const config = view.container.querySelector("details.result-matched-configuration");
+    const line = config?.querySelector("p")?.textContent;
+    for (const token of locale === "en"
+      ? ["Standard +15", "highest recorded upgrade", "PvP", "Faith scaling S+", "Intelligence scaling B", "Faith Req 11"]
+      : ["普通 +15", "已收录最高强化", "PvP", "信仰补正 S+", "智力补正 B", "信仰需求 11"]) {
+      expect(line).toContain(token);
+    }
+    expect(line).not.toContain("undefined");
+    view.dispose();
+  });
+
+  it("keeps the full query and removes only the requested scaling filter", async () => {
+    setLocale("en", false);
+    const query = "faith scaling S";
+    const response = fixtureSearchResponse({ query });
+    response.query_conditions = {
+      applied: [{ id: "equipment:scaling:faith", label: "信仰补正 S", label_en: "Faith scaling S" }],
+      issues: ["分级表不可用"], issues_en: ["The grade table is unavailable."],
+    };
+    const search = vi.fn(async () => response);
+    const view = mount("q=faith+scaling+S", apiFrom(search));
+    await tick();
+    expect(view.container.textContent).toContain("The grade table is unavailable.");
+    expect(view.container.textContent).not.toContain("分级表不可用");
+    view.container.querySelector<HTMLButtonElement>('[aria-label="Remove auto condition: Faith scaling S"]')!.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      query, ignored_conditions: ["equipment:scaling:faith"],
+    }), expect.any(AbortSignal));
+    view.dispose();
+  });
+});
+
 describe("search question feedback", () => {
   afterEach(() => setLocale("zh", false));
 
