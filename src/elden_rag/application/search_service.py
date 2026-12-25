@@ -1302,6 +1302,8 @@ class SearchService:
         hydration = None
         unavailable_evidence = {}
         hydration_started = timing.begin()
+        clauses = conditions.get("clauses") or ()
+        semantic_conditions = any(atom["kind"] == "effect" for clause in clauses for atom in clause)
         allow_routes = evidence_contract is None or "acquisition" in evidence_contract.evidence_types
         if routes is not None:
             minimum = evidence_contract.minimum_evidence_count if evidence_contract is not None else 1
@@ -1309,7 +1311,7 @@ class SearchService:
             weak_candidates = routes.bind(weak_candidates, allow_routes=allow_routes, minimum=minimum)
         hybrid_hydration = (self.hybrid_engine is not None and fusion.enabled
                             and self.hybrid_engine.config.evidence_hydration and self.evidence_hydrator is not None)
-        if hybrid_hydration or (routes is not None and evidence_contract is not None):
+        if hybrid_hydration or semantic_conditions or (routes is not None and evidence_contract is not None):
             # Exact condition requests deliberately skip vectors. An explicit
             # evidence contract still applies to this structured-only path.
             hydrator = self.evidence_hydrator or EvidenceHydrator(self.repository, cache_size=0)
@@ -1323,13 +1325,20 @@ class SearchService:
                 hydration_contract = replace(default_contract, evidence_types=tuple(dict.fromkeys(
                     ("acquisition", *default_contract.evidence_types),
                 )))
+            elif hydration_contract is None and semantic_conditions and all(
+                any(atom["kind"] == "effect" for atom in clause) for clause in clauses
+            ):
+                hydration_contract = EvidenceContract("entity_detail", ("description",))
             if hydration_contract is not None:
                 if not _accepts_keyword(hydration_callable, "contract"):
                     raise TypeError("evidence hydrator does not accept an explicit contract")
                 hydration_kwargs["contract"] = hydration_contract
             candidates_to_hydrate = (*main_candidates, *weak_candidates)
+            evidence_query = " ".join(dict.fromkeys(
+                atom["label"] for clause in clauses for atom in clause if atom["kind"] == "effect"
+            ))
             hydration = hydration_callable(
-                plan,
+                replace(plan, normalized_query=evidence_query) if evidence_query else plan,
                 candidates_to_hydrate,
                 **hydration_kwargs,
             )
@@ -1377,12 +1386,16 @@ class SearchService:
         folding_started = timing.begin()
         if matched is not None:
             matched.load(c.entity_id for c in (*main_candidates, *weak_candidates))
-        clauses = conditions.get('clauses') or ()
-        semantic_conditions = any(atom['kind']=='effect' for clause in clauses for atom in clause)
+        effect_entities = {}
+        if semantic_conditions and hydration is not None:
+            effect_entities = self.repository.get_entities_many(
+                tuple(dict.fromkeys(c.entity_id for c in (*main_candidates, *weak_candidates)))
+            )
         if clauses and hydration is not None:
             def matching_clauses(candidate):
                 hits = description_clause_hits(clauses, candidate, hydration.evidence_rows_by_id,
-                    entity=self.retrievers['structured'].entity_metadata(candidate.entity_id))
+                    entity=effect_entities.get(candidate.entity_id)
+                    or self.retrievers['structured'].entity_metadata(candidate.entity_id))
                 if configuration_query and configuration_query.automatic:
                     rows = matching_configurations.get(candidate.entity_id, ())
                     rows = tuple({**row, 'branches': sorted(set(row['branches']) & hits)} for row in rows
@@ -1435,7 +1448,9 @@ class SearchService:
         all_candidates = tuple((*main_candidates, *weak_candidates))
         entity_ids = tuple(dict.fromkeys(candidate.entity_id for candidate in all_candidates))
         get_entities_many = getattr(self.repository, "get_entities_many", None)
-        if callable(get_entities_many):
+        if effect_entities:
+            entities = {eid: effect_entities.get(eid) for eid in entity_ids}
+        elif callable(get_entities_many):
             entities = get_entities_many(entity_ids)
         else:
             entities = {

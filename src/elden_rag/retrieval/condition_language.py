@@ -4,10 +4,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from elden_rag.retrieval.combat_effects import COMBAT_EFFECTS, COMBAT_PATTERNS, normalize_combat_effects
+
 
 EFFECTS = {
     'hp': ('恢复生命', r'回血|恢复(?:生命(?:值)?|血量|hp)'),
     'fp': ('恢复专注', r'回蓝|恢复(?:专注值|专注|fp)'),
+    **{key: (label, COMBAT_PATTERNS[key]) for key, label in COMBAT_EFFECTS.items()},
 }
 EFFECT_PATTERN = re.compile('|'.join(f'(?P<{key}>{pattern})' for key, (_, pattern) in EFFECTS.items()))
 
@@ -71,6 +74,7 @@ _STATUS_REFERENCE = re.compile(
 
 def normalize_effect_text(value: str) -> str:
     """Share effect vocabulary between player phrasing and source passages."""
+    value = normalize_combat_effects(value)
     value = re.sub(_ANY_HEIGHT + rf"(?=\s*{_FALL})", "任何高度", value)
     return _EFFECT_PATTERN.sub(lambda match: match.lastgroup, value)
 
@@ -150,6 +154,8 @@ def grouped_branches(text: str, spans: list[tuple[int, int, dict[str, Any]]], *,
         if isinstance(token, str) and token in ('and', 'or', 'sentence'):
             if not cleaned or cleaned[-1] == '(':
                 continue
+            if cleaned[-1] == 'sentence' and token == 'and':
+                continue
         if cleaned and (isinstance(cleaned[-1], dict) or cleaned[-1] == ')') and (isinstance(token, dict) or token == '('):
             cleaned.append('and')
         cleaned.append(token)
@@ -202,6 +208,17 @@ def grouped_branches(text: str, spans: list[tuple[int, int, dict[str, Any]]], *,
     tree = parse()
     if at != len(cleaned):
         raise ValueError('条件分组的括号没有配对。')
+    # A removed condition still occupies its position while parsing. Prune
+    # afterwards so cancelling B in A, (B or C) leaves A and C.
+    def prune(node):
+        if node[0] == 'atom':
+            return None if node[1]['kind'] == 'ignored' else node
+        left, right = prune(node[1]), prune(node[2])
+        return (node[0], left, right) if left and right else left or right
+    if any(atom['kind'] == 'ignored' for _, _, atom in spans):
+        tree = prune(tree)
+        if tree is None:
+            return (), '', False
     def expand(node):
         if node[0] == 'atom':
             return [[node[1]]]

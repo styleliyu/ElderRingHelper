@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 
 
 _ENGLISH_STATS = {
@@ -61,6 +62,14 @@ _FILLER = re.compile(
 def plural_class_spans(text: str) -> tuple[tuple[int, int], ...]:
     """A plural noun such as 'Great Katanas' is not a singular proper name."""
     return tuple(m.span() for m in _EN_NOUN.finditer(text) if m[2])
+
+
+def has_english_target(text: str, targets: Collection[str]) -> bool:
+    return any(_ENGLISH_NOUNS[m[1].casefold()] in targets for m in _EN_NOUN.finditer(text))
+
+
+def starts_english_comparison(text: str) -> bool:
+    return _EN_BOUND.match(text.lstrip()) is not None
 
 
 def normalize_comparisons(text: str) -> str:

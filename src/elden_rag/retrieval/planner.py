@@ -16,6 +16,8 @@ from typing import Any
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters, content_scope_allows
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.acquisition_language import route_qualifier_spans
+from elden_rag.retrieval.combat_effects import combat_spans
+from elden_rag.retrieval.equipment_language import equipment_spans
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
 from elden_rag.retrieval.condition_vocabulary import plural_class_spans
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects
@@ -376,13 +378,14 @@ class QueryPlanner:
             retracted = tuple(m.span() for m in re.finditer(r'(?:不是|并非).*?而是', normalized))
             qualifiers = ()
             if resolution.mentions and (not isinstance(request, SearchRequest) or request.automatic_conditions):
-                qualifiers = route_qualifier_spans(normalized)
+                qualifiers = route_qualifier_spans(normalized) + equipment_spans(normalized) + combat_spans(normalized)
                 if qualifiers or re.search(r"\d", normalized):
                     qualifiers += plural_class_spans(normalized)
             kept = tuple(
                 m for m in resolution.mentions
                 if not any(m.start < end and m.end > start for start, end in retracted)
-                and not any(start <= m.start and m.end <= end for start, end in qualifiers)
+                and (m.normalized_text == normalized
+                     or not any(start <= m.start and m.end <= end for start, end in qualifiers))
             )
             if kept != resolution.mentions:
                 resolution = replace(resolution, mentions=kept,
@@ -552,7 +555,7 @@ class QueryPlanner:
                 and only_condition_target(conditions.description) and not mentions):
             decision = IntentDecision(QueryIntent.STRUCTURED_FILTER, normalized, decision.matched_rules, decision.reasons)
         purpose_queries = tuple(' '.join(dict.fromkeys(
-            {'hp': '恢复血量', 'fp': '恢复专注值'}[atom['effect']]
+            {'hp': '恢复血量', 'fp': '恢复专注值'}.get(atom['effect'], atom['label'])
             for atom in clause if atom['kind']=='effect')) for clause in conditions.clauses)
         semantic_queries = tuple(dict.fromkeys(
             [part for part in purpose_queries if part] + [part.strip() for part in

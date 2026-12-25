@@ -8,6 +8,7 @@ from typing import Any
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate
 from elden_rag.retrieval.acquisition_language import acquisition_terms
+from elden_rag.retrieval.combat_effects import COMBAT_EFFECTS, negated_action, normalize_combat_effects
 from elden_rag.retrieval.condition_language import EFFECT_PATTERN, EFFECTS, chinese_numbers, grouped_branches, normalize_effect_text
 from elden_rag.retrieval.condition_vocabulary import condition_residue, normalize_comparisons
 from elden_rag.retrieval.equipment_language import equipment_terms
@@ -98,8 +99,10 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
     # A correction retracts a proposed interpretation, not an absolute effect.
     text = chinese_numbers(re.sub(r"(?:不是|并非).*?而是", "", query))
     route = acquisition_terms(text, ignored)
-    equipment = equipment_terms(route.text, ignored)
-    text = normalize_comparisons(equipment.text)
+    equipment = equipment_terms(route.text, ignored, weapon_targets=_WEAPON_TARGETS)
+    text = normalize_combat_effects(normalize_comparisons(equipment.text))
+    if any(label in text for label in COMBAT_EFFECTS.values()):
+        text = re.sub(r"\b(and|or)\b", lambda m: "和" if m[1].casefold() == "and" else "或", text, flags=re.I)
     text = re.sub(r'恢复(生命值|生命|血量|hp)(\s*(?:或者|或|和|及)\s*)(专注值|专注|fp)', r'恢复\1\2恢复\3', text)
     recovery = r'(?:回血|回蓝|恢复(?:生命值|生命|血量|hp|专注值|专注|fp))'
     text = re.sub(rf'({recovery})\s*(?:和|与|及)\s*({recovery})\s*(?:都可以|均可|任选其一|任意一种|有一个就行)', r'\1或者\2', text)
@@ -113,7 +116,7 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
         text = text.replace(question, affirmative.ljust(len(question)))
     matches = sorted([*list(_COMPARISON.finditer(text)), *list(_EXCLUSION.finditer(text))], key=lambda m: m.start())
     applied = [*route.applied, *equipment.applied]
-    issues, parsed = [*route.issues, *equipment.issues], []
+    issues, parsed, removed = [*route.issues, *equipment.issues], [], []
     masked = list(text)
     if any(left.end() > right.start() for left, right in zip(matches, matches[1:])):
         issues.append('排除要求与数值条件重叠，请分别写清条件。')
@@ -142,22 +145,28 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
         if key not in ignored and predicate is not None:
             parsed.append((match.start(), match.end(), predicate))
             applied.append({"id": key, "label": label})
+        elif key in ignored:
+            removed.append((match.start(), match.end(), {"kind": "ignored"}))
         masked[match.start():match.end()] = ' ' * (match.end()-match.start())
     spans = [(start, end, {'kind': 'numeric', 'predicate': p.as_dict(),
                          'label': text[start:end]}) for start, end, p in parsed]
     effect_matches = list(EFFECT_PATTERN.finditer(text))
     soft = re.search(r'(?:重量)?(?:别太重|不要太重|不太重|轻一点|轻一些|轻些|尽量轻|越轻越好)', text)
-    use_effects = bool(matches or soft or len(effect_matches)>1 or re.search(r'或者|或是|或|并且|同时|都要|都可以|均可|任意一种', text))
+    combat = any(m.lastgroup in COMBAT_EFFECTS for m in effect_matches)
+    use_effects = bool(combat or matches or soft or len(effect_matches)>1 or re.search(r'或者|或是|或|并且|同时|都要|都可以|均可|任意一种', text))
     if use_effects:
         for match in effect_matches:
-            if re.search(r'不要|不带|没有|不能|不需要|不$', text[max(0, match.start()-6):match.start()]):
-                issues.append('无法仅凭缺少描述确认不具备该恢复效果。')
+            if negated_action(text, match.start()) or re.search(r'不带|不需要', text[max(0, match.start()-6):match.start()]):
+                issues.append('无法仅凭缺少描述确认不具备该效果。')
                 continue
             key = 'condition:' + str(match.start())
             if key not in ignored:
                 spans.append((match.start(), match.end(), {'kind': 'effect', 'effect': match.lastgroup,
                               'label': EFFECTS[match.lastgroup][0]}))
                 applied.append({'id': key, 'label': EFFECTS[match.lastgroup][0]})
+            else:
+                removed.append((match.start(), match.end(), {"kind": "ignored"}))
+                masked[match.start():match.end()] = ' ' * (match.end()-match.start())
     preferences = ()
     if soft and 'preference:weight' not in ignored:
         preferences = ('weight_asc',)
@@ -178,7 +187,7 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
                  r"|(?:^|(?<=[\s，,。；;]))别|别(?=带|用|要|选|加|放|出|给|推荐|显示|包含|出现|算|混)"
                  r"|避免|不会|不能|不消耗|不造成|不增加|不恢复|不具备|不附带|不属于", normalize_effect_text(remainder).strip()):
         issues.append("现有资料或规则无法可靠核对这部分要求，尚未执行；可撤销自动条件后按完整描述搜索。")
-    if matches or equipment.selected or route.selected:
+    if matches or equipment.selected or route.selected or combat:
         remainder = condition_residue(remainder)
     target = re.search(r"(" + _TARGET_NAMES + r")(?:是什么|叫什么|有哪些|是哪(?:一)?(?:个|种))?[?？。 ]*$", remainder)
     if not target:
@@ -192,6 +201,7 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
     types = _TARGETS[target[1]] if target and 'type' not in ignored else ()
     if types:
         applied.append({"id": "type", "label": target[1]})
+    spans.extend(removed)
     spans.sort(key=lambda value: value[0])
     clauses, interpretation, ambiguous = (), '', False
     if spans:
@@ -218,7 +228,7 @@ def parse_conditions(query: str, *, ignored: tuple[str, ...] = (), enabled: bool
     description = ''.join(masked)
     if soft:
         description = description[:soft.start()] + ' '*(soft.end()-soft.start()) + description[soft.end():]
-    if matches or equipment.selected or route.selected:
+    if matches or equipment.selected or route.selected or combat:
         description = condition_residue(description)
     description = re.sub(r"[()（）]", ' ', description)
     description = re.sub(r"^\s*(?:并且|同时|并|且|或|和|与|及|的)\s*", "", description).strip(' ，,、。')

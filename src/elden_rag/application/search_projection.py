@@ -12,6 +12,7 @@ import unicodedata
 
 from elden_rag.retrieval.query import description_text
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects, supports_effects
+from elden_rag.retrieval.combat_effects import COMBAT_PATTERNS, negated_action
 from elden_rag.retrieval.base import content_scope_allows
 
 
@@ -391,15 +392,23 @@ def description_clause_hits(clauses: Sequence[Sequence[Mapping[str, Any]]], cand
         'hp': r'恢复(?:全部|所有|大量|少量|一定量的|部分)?(?:血量|生命值|生命|hp)|(?:restore|replenish)\w*.{0,16}(?:hp|health)',
         'fp': r'恢复(?:全部|所有|大量|少量|一定量的|部分)?(?:专注值|专注|fp)|(?:restore|replenish)\w*.{0,16}fp',
     }
-    texts = _description_texts(candidate, rows, entity, include_dialogue=False)
+    combat = any(atom.get("effect") in COMBAT_PATTERNS for clause in clauses for atom in clause)
+    texts = _description_texts(candidate, rows, entity, include_dialogue=False, descriptions_only=combat)
+    primary = (entity or {}).get("description")
+    primary = description_text(primary.casefold()) if primary and combat else ""
     texts = tuple(re.sub(r'(不会|不能|无法|没有|不)?恢复(?:全部|所有)?(血量|生命值|生命)(?:、|和|与|及)(专注值|专注)',
                          lambda m: (m[1] or '')+'恢复'+m[2]+'，'+(m[1] or '')+'恢复'+m[3], text) for text in texts)
     def supports(text, effect):
-        return any(not re.search(r'不|没有|无法|不能', re.split(r'[，,。;；\n]', text[max(0,m.start()-8):m.start()])[-1])
-                   for m in re.finditer(patterns[effect], text))
-    return frozenset(i for i, clause in enumerate(clauses)
-                     if any(all(supports(text, atom['effect']) for atom in clause if atom['kind']=='effect')
-                            for text in texts) or not any(atom['kind']=='effect' for atom in clause))
+        pattern = COMBAT_PATTERNS.get(effect) or patterns[effect]
+        return any(not negated_action(text, match.start()) for match in re.finditer(pattern, text))
+    def satisfies(clause):
+        effects = [atom["effect"] for atom in clause if atom["kind"] == "effect"]
+        if not effects:
+            return True
+        if primary and not all(supports(primary, key) for key in effects if key in COMBAT_PATTERNS):
+            return False
+        return any(all(supports(text, key) for key in effects) for text in texts)
+    return frozenset(i for i, clause in enumerate(clauses) if satisfies(clause))
 
 
 def _name_match_records(candidate: Any) -> tuple[Mapping[str, Any], ...]:
