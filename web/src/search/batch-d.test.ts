@@ -79,8 +79,8 @@ describe("Batch D: dynamic search facets, cursor preservation, and zero-count re
     const catalogMock = vi.fn().mockResolvedValue({
       total: 99,
       offset: 0,
-      limit: 30,
-      items: [],
+      limit: 1,
+      items: [{ id: "er:weapon:99", name: "目录独有物品", type: "weapon", dlc: 0 }],
       facets: { weapon_types: [{ value: "13", count: 99 }] },
       numeric_fields: { weapon: ["weight"] },
       category_labels: {},
@@ -109,6 +109,9 @@ describe("Batch D: dynamic search facets, cursor preservation, and zero-count re
 
     await vi.waitFor(() => expect(host.textContent).toContain("刀 (2)"));
     expect(searchMock.mock.calls[0]![0]).toMatchObject({ include_facets: true });
+    await vi.waitFor(() => expect(host.querySelector(".numeric-shortcuts button")).not.toBeNull());
+    expect(catalogMock.mock.calls[0]![0]).toMatchObject({ limit: 1, offset: 0 });
+    expect(host.textContent).not.toContain("目录独有物品");
     // Metadata fetch must NOT overwrite dynamic strong-match count (2) with catalog global count (99)!
     expect(host.textContent).not.toContain("刀 (99)");
 
@@ -118,6 +121,7 @@ describe("Batch D: dynamic search facets, cursor preservation, and zero-count re
     expect(searchMock.mock.calls[1]![0]).toMatchObject({ cursor: "cur-2", include_facets: false });
     expect(host.textContent).toContain("刀 (2)");
     expect(host.textContent).toContain("血河二号");
+    expect(catalogMock).toHaveBeenCalledOnce();
 
     dispose();
     host.remove();
@@ -168,6 +172,7 @@ describe("Batch D: dynamic search facets, cursor preservation, and zero-count re
     });
 
     await vi.waitFor(() => expect(host.textContent).toContain("直剑 (10)"));
+    expect(catalogMock.mock.calls[0]![0]).toMatchObject({ limit: 30, offset: 0 });
     host.querySelector<HTMLInputElement>('input[name="effects"][value="bleed"]')!.click();
     await vi.waitFor(() => expect(host.textContent).toContain("直剑 (4)"));
     dispose();

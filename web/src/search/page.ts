@@ -491,7 +491,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     const sequence = requestSequence;
     if (!controller || controller.signal.aborted || !options.api.catalog) return;
     if (metaOnly && metaLoaded) return;
-    void options.api.catalog<CatalogResponse>(toCatalogRequest({ ...state, offset: 0 }), controller.signal)
+    const request = toCatalogRequest({ ...state, offset: 0 });
+    if (metaOnly) request.limit = 1;
+    void options.api.catalog<CatalogResponse>(request, controller.signal)
       .then((data) => {
         if (isStaleResponse(sequence, controller)) return;
         updateFacets(metaOnly && lastDynamicFacets ? { ...data, facets: lastDynamicFacets } : data);

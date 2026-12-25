@@ -136,9 +136,11 @@ it("cancels a previous catalog facet lookup and ignores its late fallback on a n
   });
   try {
     await vi.waitFor(() => expect(catalog).toHaveBeenCalledTimes(1));
+    expect(catalog.mock.calls[0]?.[0]).toMatchObject({ limit: 30, offset: 0 });
     root.querySelector<HTMLInputElement>("[name=query]")!.value = "新";
     root.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(root.textContent).toContain("刀 (2)"));
+    expect(catalog.mock.calls[1]?.[0]).toMatchObject({ limit: 1, offset: 0 });
     finish({ ...page, facets: { weapon_types: [{ value: "13", count: 987 }] } });
     await Promise.resolve();
     expect(root.textContent).not.toContain("刀 (987)");
