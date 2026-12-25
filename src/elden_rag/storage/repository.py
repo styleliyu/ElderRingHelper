@@ -50,6 +50,30 @@ def _hash_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+_IDENTITY_MEMBER_LIMIT = 8192
+_IDENTITY_TEXT_LIMIT = 1024 * 1024
+
+
+def _load_identity_members(
+    db: sqlite3.Connection, build_id: str,
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Index immutable article groups once. Oversized builds retain the exact SQL lookup."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    characters = 0
+    with closing(db.execute(
+        "SELECT identity_id, entity_type, entity_id FROM entities "
+        "WHERE build_id = ? AND identity_id GLOB 'er:identity:entry:*' "
+        "ORDER BY entity_id LIMIT ?",
+        (build_id, _IDENTITY_MEMBER_LIMIT + 1),
+    )) as rows:
+        for count, (identity, kind, eid) in enumerate(rows, 1):
+            characters += len(identity) + len(kind) + len(eid)
+            if count > _IDENTITY_MEMBER_LIMIT or characters > _IDENTITY_TEXT_LIMIT:
+                return {}
+            groups.setdefault((identity, kind), []).append(eid)
+    return {key: tuple(ids) for key, ids in groups.items()}
+
+
 class ReadOnlyRepository:
     """A query-only repository bound to one immutable build manifest.
 
@@ -142,6 +166,7 @@ class ReadOnlyRepository:
         self._owner_tid = threading.get_ident()
         self._conn_tls = threading.local()
         self._conn_lock = threading.Lock()
+        self._identity_members: dict[tuple[str, str], tuple[str, ...]] | None = None
         self._extra_connections: list[sqlite3.Connection] = []
         self._closed = False
         self._serving_reads = None
@@ -367,6 +392,7 @@ class ReadOnlyRepository:
         if conn_lock is not None and extra_conns is not None:
             with conn_lock:
                 self._closed = True
+                self._identity_members = None
                 for extra in extra_conns:
                     try:
                         extra.close()
@@ -827,6 +853,15 @@ class ReadOnlyRepository:
         identity = str((entity or {}).get('identity_id') or '')
         if self.public_only or not identity.startswith('er:identity:entry:'):
             return (entity_id,)
+        if not self._overlay_mode:
+            with self._conn_lock:
+                if self._closed:
+                    raise RepositoryVersionError("identity lookup on a closed repository")
+                if self._identity_members is None:
+                    self._identity_members = _load_identity_members(self._connection, self.build_id)
+                members = self._identity_members.get((identity, entity["entity_type"]))
+                if members is not None:
+                    return members
         return tuple(row[0] for row in self._connection.execute(
             'SELECT entity_id FROM entities WHERE build_id=? AND identity_id=? AND entity_type=? ORDER BY entity_id',
             (self.build_id, identity, entity['entity_type']),
@@ -2216,7 +2251,9 @@ class ReadOnlyRepository:
             return {entity_id: tuple(grouped[entity_id]) for entity_id in ids}
 
         for batch in self._batches(ids):
-            placeholders = ",".join("?" for _ in batch)
+            # A single literal lets SQLite walk the build in chunk order. A one-row
+            # subquery allows the existing (build_id, entity_id) index to seek instead.
+            placeholders = "SELECT ?" if len(batch) == 1 else ",".join("?" for _ in batch)
             rows = self._connection.execute(
                 f"""
                 SELECT ce.entity_id AS linked_entity_id, c.*
