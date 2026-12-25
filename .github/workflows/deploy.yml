@@ -179,15 +179,19 @@ jobs:
             tests/rag/release/test_visual_capacity.py \
             tests/rag/release/test_visual_capacity_guides.py \
             tests/rag/retrieval/test_acquisition_conditions.py \
+            tests/rag/retrieval/test_acquisition_routes.py \
             tests/rag/retrieval/test_advanced_conditions.py \
             tests/rag/retrieval/test_armor_conditions.py \
             tests/rag/retrieval/test_channel_admission.py \
             tests/rag/retrieval/test_combat_effects.py \
+            tests/rag/retrieval/test_combat_phrasing.py \
             tests/rag/retrieval/test_condition_composition.py \
             tests/rag/retrieval/test_condition_frames.py \
             tests/rag/retrieval/test_condition_paraphrases.py \
             tests/rag/retrieval/test_condition_labels.py \
             tests/rag/retrieval/test_condition_subjects.py \
+            tests/rag/retrieval/test_content_scope_language.py \
+            tests/rag/retrieval/test_equipment_category_phrasing.py \
             tests/rag/retrieval/test_equipment_paraphrases.py \
             tests/rag/retrieval/test_guide_evidence.py \
             tests/rag/retrieval/test_guide_text.py \
@@ -203,6 +207,7 @@ jobs:
             tests/rag/retrieval/test_route_query_frames.py \
             tests/rag/retrieval/test_scaling_language.py \
             tests/rag/retrieval/test_search_read_performance.py \
+            tests/rag/retrieval/test_status_exclusions.py \
             tests/rag/retrieval/test_structured_projection.py \
             tests/rag/retrieval/test_vector_contract.py \
             tests/rag/storage/test_configuration_filtering.py \
