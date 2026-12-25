@@ -17,6 +17,7 @@ from elden_rag.domain.search_scope import allowed_stat_contexts
 from elden_rag.retrieval.base import SearchRequest, StructuredFilters, content_scope_allows
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.acquisition_language import route_conflict, route_qualifier_spans
+from elden_rag.retrieval.route_locations import verified_locations
 from elden_rag.retrieval.combat_effects import combat_spans
 from elden_rag.retrieval.equipment_language import equipment_spans
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
@@ -340,10 +341,12 @@ def _repeated_targets(
     return tuple(sorted(targets, key=lambda m: m.start))
 
 
-def _condition_context(original: str, normalized: str, mentions: tuple[MentionMatch, ...]) -> str:
+def _condition_context(
+    original: str, normalized: str, mentions: tuple[MentionMatch, ...], locations: tuple[MentionMatch, ...] = (),
+) -> str:
     """Map name spans back across the punctuation gaps collapsed by normalize_user_query."""
     text = normalize_query(original)
-    if not mentions:
+    if not mentions and not locations:
         return text
     if text == normalized:
         positions = range(len(text))
@@ -354,10 +357,13 @@ def _condition_context(original: str, normalized: str, mentions: tuple[MentionMa
             if not char.isspace():
                 cursor = text.index(char, cursor) + 1
             positions.append(cursor - 1)
-    for mention in reversed(mentions):
+    # Feed verified place names through the same literal slot as quoted locations.
+    spans = sorted((*mentions, *locations), key=lambda m: m.start) if locations else mentions
+    for mention in reversed(spans):
         start = positions[mention.start]
         end = positions[mention.end - 1] + 1
-        text = text[:start] + " " + text[end:]
+        replacement = f"「{text[start:end]}」" if mention in locations else " "
+        text = text[:start] + replacement + text[end:]
     return text
 
 
@@ -446,11 +452,16 @@ class QueryPlanner:
             else None
         )
         weapon_names = ()
+        locations = ()
         if resolution is not None:
             retracted = tuple(m.span() for m in re.finditer(r'(?:不是|并非).*?而是', normalized))
             qualifiers = ()
-            if resolution.mentions and automatic:
+            if resolution.mentions and automatic and self.mention_resolver is not None:
                 qualifiers = route_qualifier_spans(normalized) + equipment_spans(normalized) + combat_spans(normalized)
+                locations = verified_locations(
+                    normalized, resolution.mentions, self.mention_resolver, (*retracted, *qualifiers),
+                )
+                qualifiers += tuple((m.start, m.end) for m in locations)
                 if qualifiers or manual_numeric or re.search(r"\d", normalized):
                     qualifiers += plural_class_spans(normalized) + explicit_class_spans(normalized)
                     qualifiers += framed_classes(normalized, resolution.mentions)
@@ -478,7 +489,7 @@ class QueryPlanner:
         context = normalize_user_query(context)
         full_name = any(match.start == 0 and match.end == len(normalized) for match in mentions)
         conditions = parse_conditions(
-            _condition_context(original, normalized, mentions),
+            _condition_context(original, normalized, mentions, locations),
             enabled=not full_name and automatic,
             ignored=request.ignored_conditions if isinstance(request, SearchRequest) else (),
             manual_numeric=manual_numeric,

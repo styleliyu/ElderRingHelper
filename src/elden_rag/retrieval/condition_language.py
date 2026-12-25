@@ -145,6 +145,13 @@ def _decimal(text: str) -> str:
     return whole + ('.' + ''.join(str(_DIGITS[c]) for c in decimal) if decimal else '')
 
 
+def chinese_integer(text: str) -> int:
+    """Convert a bounded integer literal already isolated from a unit or name."""
+    if not 1 <= len(text) <= 12 or any(char not in _DIGITS and char not in _UNITS for char in text):
+        raise ValueError("请指定整数。")
+    return int(_decimal(text))
+
+
 def chinese_numbers(text: str) -> str:
     """Normalize numerals only in explicit comparison and upgrade positions."""
     def number(value: str) -> str:

@@ -49,6 +49,7 @@ class RouteQuery:
     location: str
     price: Mapping[str, Any] | None
     prerequisite: bool | str | None
+    additional_location: str = ""
 
     @classmethod
     def from_request(cls, request: SearchRequest, route: Mapping[str, Any]) -> RouteQuery | None:
@@ -68,15 +69,20 @@ class RouteQuery:
             frozenset({route["method"]}) if "method" in route else frozenset(),
             frozenset({"merchant"}) if route.get("price") else frozenset(),
         )
-        return cls(regions, methods, normalize_query(manual.location or ""),
-                   route.get("price"), route.get("prerequisite"))
+        manual_place = normalize_query(manual.location or "")
+        parsed_place = normalize_query(route.get("location") or "")
+        return cls(regions, methods, manual_place or parsed_place, route.get("price"),
+                   route.get("prerequisite"), parsed_place if manual_place else "")
 
     def metadata_matches(self, row: Mapping[str, Any]) -> bool:
         if self.methods and row.get("acquisition_type") not in self.methods:
             return False
         if self.regions and canonical_region(row.get("region") or "") not in self.regions:
             return False
-        return not self.location or self.location in normalize_query(row.get("location") or "")
+        if not self.location:
+            return True
+        location = normalize_query(row.get("location") or "")
+        return self.location in location and self.additional_location in location
 
     def matches(self, row: Mapping[str, Any]) -> bool:
         if not any(isinstance(ref, Mapping) and ref for ref in row.get("source_refs") or ()):
@@ -86,8 +92,13 @@ class RouteQuery:
             return False
         if self.price:
             prices = _prices(cleaned.get("requirements"))
-            compare = _PRICE_COMPARATORS[self.price["operator"]]
-            if len(prices) != 1 or not compare(next(iter(prices)), self.price["value"]):
+            if len(prices) != 1:
+                return False
+            amount = next(iter(prices))
+            if self.price["operator"] == "between":
+                if not self.price["value"] <= amount <= self.price["upper"]:
+                    return False
+            elif not _PRICE_COMPARATORS[self.price["operator"]](amount, self.price["value"]):
                 return False
         if self.prerequisite:
             texts = _prerequisite_texts(cleaned.get("prerequisites") or ())

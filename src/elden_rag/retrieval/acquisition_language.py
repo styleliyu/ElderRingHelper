@@ -9,6 +9,17 @@ from typing import Any
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.condition_targets import ARMOR_TARGETS
 from elden_rag.retrieval.condition_vocabulary import has_english_target, plural_class_spans
+from elden_rag.retrieval.route_frames import (
+    ACQUISITION,
+    DIRECTIONS,
+    METHOD,
+    METHODS,
+    excluded,
+    off_topic,
+    remove_frame,
+    unsupported_prerequisite,
+)
+from elden_rag.retrieval.route_prices import CURRENCY, PRICE, parse_price
 
 
 _REGIONS = {
@@ -30,80 +41,43 @@ _REGION = re.compile(
     r"(?<![a-z])(?:" + "|".join(map(re.escape, sorted(_ALIASES, key=len, reverse=True))) + r")(?![a-z])",
     re.IGNORECASE,
 )
-_METHODS = {
-    "merchant": (
-        r"(?:可以|能|可)?(?:从|向)?商人(?:处|那里|售卖|出售|贩卖)|"
-        r"(?:可以|能|可)?(?:在商店)?(?:买到|购买|购入)|售卖|出售|贩卖|"
-        r"\b(?:sold(?: by (?:merchants?|vendors?))?|from (?:merchants?|vendors?)|purchasable|for sale|"
-        r"(?:buy|purchased?)(?: from (?:merchants?|vendors?))?)\b"
-    ),
-    "enemy_drop": (
-        r"(?:能|可以)?(?:击败|从)?(?:敌人|小怪|怪物)(?:后|身上)?(?:掉落|刷到)|"
-        r"\b(?:enemy drops?|(?:dropped by|drops? from) (?:enemies|(?:an )?enemy|monsters?))\b"
-    ),
-    "boss_reward": r"(?:首领|头目|boss)(?:战)?奖励|\bboss rewards?\b",
-    "chest": (
-        r"(?:开|打开)?宝箱(?:里|中)?(?:获得|开出)?|"
-        r"\b(?:from )?chests?\b(?!\s+(?:(?:and|or)\s+\w+\s+)?(?:armou?r|pieces?|plates?|slots?)\b)"
-    ),
-    "pickup": r"(?:可以|能)?(?:拾取|捡到|捡取)|\b(?:pickups?|pick(?:ed)? up)\b",
-    "quest_reward": r"(?:任务|支线)(?:的)?奖励|\bquest rewards?\b",
-    "remembrance_exchange": (
-        r"(?:能|可(?:以)?)?(?:用|以)?追忆(?:交换|兑换|换取)|"
-        r"\b(?:remembrance exchanges?|(?:by )?(?:exchanging|trading in) (?:a )?remembrances?)\b"
-    ),
-}
-_METHOD = re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in _METHODS.items()), re.I)
-_METHOD_NEGATION = re.compile(
-    r"(?:不能|无法|不会|没有|无需|不必|不需|并非|排除|(?<!解)除了?|不是|不要|不|非|别)"
-    r"(?:去|向|从|在|靠|通过|由|经由|用|需要)?(?:商人|商店)?$"
+_PREREQUISITE = (
+    r"(?:要求|需要|有)?前置(?:条件|要求|任务)?(?:为|是|[:：])?|"
+    r"\b(?:(?:with|has|have|having|requires?|requiring) (?:an? )?)?"
+    r"(?:documented )?prerequisites?(?: of| is|:)?|\b(?:requires?|requiring)\b:?"
 )
-_DIRECTIONS = re.compile(
-    r"哪里|哪儿|何处|在哪|从哪|找谁|哪(?:位|家|个)(?:商人|商店)|怎么|如何|怎样|\b(?:where|how)\b", re.I,
+_LOCATION = r"(?:获取)?地点(?:为|是|[:：])?|\blocation(?: is|:)?"
+_QUOTED = re.compile(
+    rf"(?:(?P<prerequisite>{_PREREQUISITE})|(?P<location>{_LOCATION})|"
+    r"(?P<at>(?:可以|能够?|可|能否)?在|于|\bat\b|\bin\b))"
+    r'\s*(?P<open>[「“"『])(?P<exact>[^」”"』\n]{1,160})(?P<close>[」”"』])', re.I,
 )
-_PREREQUISITE = re.compile(
-    r'(?:前置(?:条件|要求)?(?:为|是|[:：])?|\b(?:requires?|prerequisite)\b:?)\s*'
-    r'[「“"](?P<exact>[^」”"\n]{1,160})[」”"]|(?<!没)有(?:明确|已知)?前置(?:条件|说明|要求)'
-    r'|\b(?:with|has|have) (?:documented )?prerequisites?\b', re.I,
+_CLOSERS = {"「": "」", "“": "”", '"': '"', "『": "』"}
+_EXCLUSION_ISSUE = "无法用缺失的获取记录排除某种来源，请改为指定希望核对的获取方式。"
+_UNCONFIRMED_ISSUE = "获取方式、价格或前置条件尚未明确，请分开查询或指定一条路线。"
+_QUOTES_ISSUE = "请用成对的引号写明获取地点或前置条件。"
+_DOCUMENTED = re.compile(
+    r"(?:(?<!没)有(?:明确|已知)?|需要(?:满足)?)前置(?:条件|说明|要求|(?=的|[?？,， ]|$))|"
+    r"\b(?:with|has|have|having) (?:an? )?(?:documented )?prerequisites?\b"
+    r"(?=\s*(?:[,.?!;]|$|\b(?:and|in|from|at|sold)\b))", re.I,
 )
-_PRICE_BOUNDS = {
-    "lt": ("低于", "小于", "不到", "少于", "<", "under", "below", "less than", "fewer than"),
-    "le": ("不超过", "不高于", "不多于", "小于等于", "小于或等于", "最多", "至多", "<=", "≤",
-           "at most", "no more than", "up to", "less than or equal to", "at or below"),
-    "gt": ("高于", "超过", "大于", ">", "over", "above", "more than"),
-    "ge": ("不低于", "不少于", "大于等于", "大于或等于", "至少", ">=", "≥", "at least", "no less than",
-           "no fewer than", "greater than or equal to", "at or above"),
-    "eq": ("等于", "=", "exactly"),
-}
-_OPERATORS = {alias: key for key, terms in _PRICE_BOUNDS.items() for alias in terms}
-_PRICE = re.compile(
-    r"(?P<label>售价|标价|价格|卖价|花费|\b(?:costs?|costing|priced(?: at(?=\s*\d))?)\b)?\s*"
-    r"(?P<op>" + "|".join(map(re.escape, sorted(_OPERATORS, key=len, reverse=True))) + r")?"
-    r"\s*(?P<n>[0-9]{1,3}(?:,[0-9]{3}){1,3}|[0-9]{1,12})\s*(?:卢恩|盧恩|runes?\b)"
-    r"(?P<suffix>以内|以下|以上|\s+or (?:less|fewer|more)\b)?", re.I,
+_INCOMPLETE = re.compile(rf'(?:{_PREREQUISITE}|{_LOCATION})\s*[「“"『]', re.I)
+_INCOMPLETE_LOCATION = re.compile(r'(?:在|于|\bat\b|\bin\b)\s*[「“"『]|地点(?:为|是|[:：])', re.I)
+_UNCONFIRMED = re.compile(
+    r"(?:首领|头目|boss)(?:会)?掉落|(?:敌人|小怪|怪物)(?:不|无法|不会)掉落|不(?:用|需要)?买|"
+    r"\b(?:(?:drops? from|dropped by) (?:a |the )?boss(?:es)?|"
+    r"(?:enemies|mobs|monsters) (?:never|do not|don['’]t) drop|"
+    r"(?:with|has|have|having) (?:an? )?prerequisites?)\b", re.I,
 )
-_PRICE_SUFFIXES = {"以内": "le", "以下": "le", "以上": "ge", "or less": "le", "or fewer": "le", "or more": "ge"}
-_ROUTE_FRAME = re.compile(
-    r"(?:可以|能|可)?(?:获得|获取)|(?:可以|能|可)?(?:在|从|向|通过|来自)(?=\s)|(?<=\s)(?:里|内)(?=\s)|"
-    r"\b(?:(?:i can|can i|could i)(?: (?:get|obtain|find|acquire))?|can be|"
-    r"(?:available|acquired|obtained|found|obtainable)(?: (?:as|by|from))?|from)\b", re.I,
-)
-_ROUTE_CUES = re.compile(r"获得|获取|捡到|买|卖|商人|掉落|出售|\b(?:obtain|acquire|buy|sold|merchants?)\b", re.I)
-_UNSUPPORTED = re.compile(
-    r"无(?:需)?前置|没有前置|不需要前置|前置(?:条件|要求)?(?:为|是|[:：])|"
-    r"(?:击败|打倒|完成).{1,35}(?:之后|以后|才能|方可)|"
-    r"\b(?:without|no) (?:any )?prerequisites?\b", re.I,
+_TARGET = re.compile(
+    r"武器|护符|盾牌|防具|道具|物品|消耗品|材料|魔法|祷告|战灰|骨灰|有哪些|"
+    r"\b(?:weapons?|talismans?|shields?|items?|armou?r|consumables?|materials?)\b", re.I,
 )
 
 
 def canonical_region(value: str) -> str:
     name = normalize_query(value)
     return _ALIASES.get(name, name)
-
-
-def _negated_method(method: re.Match[str]) -> bool:
-    prefix = method.string[max(0, method.start() - 32):method.start()]
-    return bool(_METHOD_NEGATION.search("".join(_REGION.sub("", prefix).split())))
 
 
 def route_conflict(
@@ -117,10 +91,10 @@ def route_conflict(
             names = {canonical_region(value) for value in values}
             if names and names <= _REGIONS.keys() and wanted not in names:
                 return "输入中的获取区域与手动筛选冲突，请调整其中一项。"
-    wanted = route.get("method")
-    if wanted in _METHODS:
+    wanted = "merchant" if route.get("price") else route.get("method")
+    if wanted in METHODS:
         for values in (catalog_methods, (method,) if method else ()):
-            if values and set(values) <= _METHODS.keys() and wanted not in values:
+            if values and set(values) <= METHODS and wanted not in values:
                 return "输入中的获取方式与手动筛选冲突，请调整其中一项。"
     return None
 
@@ -150,14 +124,43 @@ def canonical_catalog_regions(
     return resolved
 
 
+def _region_query(text: str, has_method: bool) -> bool:
+    if has_method:
+        return True
+    return bool(ACQUISITION.search(text) and not DIRECTIONS.search(text))
+
+
 def route_qualifier_spans(text: str) -> tuple[tuple[int, int], ...]:
-    """Region and prerequisite mentions identify a route, not its reward."""
-    spans = [m.span() for m in _PREREQUISITE.finditer(text)]
-    if plural_class_spans(text):
-        spans.extend(m.span() for m in _METHOD.finditer(text))
-    if spans or _ROUTE_CUES.search(text) or _METHOD.search(text) or _PRICE.search(text):
+    """An explicit place or prerequisite identifies a route, not its reward."""
+    quoted = tuple(_QUOTED.finditer(text)) if any(c in text for c in _CLOSERS) else ()
+    surface = _QUOTED.sub(lambda m: " " * len(m[0]), text) if quoted else text
+    if off_topic(surface):
+        return ()
+    methods = tuple(METHOD.finditer(surface))
+    on_route = _region_query(surface, bool(methods))
+    spans = [m.span() for m in quoted if not m["at"] or on_route]
+    if methods and plural_class_spans(surface):
+        spans.extend(m.span() for m in methods)
+    if spans or on_route or (CURRENCY.search(surface) and PRICE.search(surface)):
         spans.extend(m.span() for m in _REGION.finditer(text))
     return tuple(spans)
+
+
+def _has_target(text: str, supplied: bool, weapon_targets: Collection[str]) -> bool:
+    return bool((supplied and not DIRECTIONS.search(text)) or _TARGET.search(text)
+                or plural_class_spans(text) or has_english_target(text, ARMOR_TARGETS) or any(
+                    text.startswith(label) or f"的{label}" in text or f"些{label}" in text
+                    for label in (*weapon_targets, *ARMOR_TARGETS)
+                ))
+
+
+def _negated(match: re.Match[str]) -> bool:
+    before = match.string[max(0, match.start() - 88):match.start()]
+    if match.re is METHOD:
+        before = _REGION.sub("", before)
+    elif match.re is _REGION:
+        before = METHOD.sub("", before)
+    return excluded(before, match.string[match.end():])
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,56 +175,84 @@ class AcquisitionTerms:
 def acquisition_terms(
     text: str, ignored: tuple[str, ...], *, weapon_targets: Collection[str] = (), target_supplied: bool = False,
 ) -> AcquisitionTerms:
-    selected, applied, issues = {}, [], []
+    has_quotes = any(c in text for c in _CLOSERS)
+    surface = _QUOTED.sub(" ", text) if has_quotes else text
+    if off_topic(surface):
+        return AcquisitionTerms(text, {}, (), ())
+    selected: dict[str, Any] = {}
+    applied: list[dict[str, str]] = []
+    issues: list[str] = []
     alternatives = 0
+    currency = CURRENCY.search(surface) is not None
+    merchant = currency and any(m.lastgroup == "merchant" for m in METHOD.finditer(surface))
+    literal_place = has_quotes and _region_query(surface, bool(METHOD.search(surface)))
 
-    def accept(key: str, value: Any, match: re.Match[str]) -> str:
+    def accept(key: str, value: Any, match: re.Match[str], english: str = "") -> str:
         token = "route:" + key
-        if token not in ignored:
-            if key in selected and selected[key] != value:
-                issues.append("同一获取路线包含多个不同条件，请分别查询。")
-            elif key not in selected:
-                selected[key] = value
-                applied.append({"id": token, "label": match[0].strip()})
+        if token in ignored:
+            return " "
+        if key != "method" and _negated(match):
+            issues.append(_EXCLUSION_ISSUE)
+        elif key in selected and selected[key] != value:
+            issues.append("同一获取路线包含多个不同条件，请分别查询。")
+        elif key not in selected:
+            selected[key] = value
+            applied.append({"id": token, "label": match[0].strip(), **({"label_en": english} if english else {})})
         return " "
 
-    def price(match: re.Match[str]) -> str:
-        if not (match["label"] or match["op"] or match["suffix"] or _METHOD.search(text)):
+    def qualifier(match: re.Match[str]) -> str:
+        if match["at"] and not literal_place:
             return match[0]
-        if re.search(r"[-+\d.]$|\d,$", match.string[:match.start()]):
-            issues.append("请用非负整数指定卢恩价格。")
-        if match["op"] and match["suffix"]:
-            issues.append("请只指定一个价格比较方式。")
-        suffix = _PRICE_SUFFIXES.get((match["suffix"] or "").casefold().strip(), "eq")
-        op = _OPERATORS.get((match["op"] or "").casefold(), suffix)
-        return accept("price", {"operator": op, "value": int(match["n"].replace(",", ""))}, match)
+        value = match["exact"].strip()
+        if not value or _CLOSERS[match["open"]] != match["close"]:
+            issues.append(_QUOTES_ISSUE)
+            return " "
+        if match["prerequisite"]:
+            return accept("prerequisite", value, match)
+        if match["at"] and canonical_region(value) in _REGIONS:
+            return accept("region", canonical_region(value), match)
+        return accept("location", value, match)
 
-    residual = _PREREQUISITE.sub(lambda m: accept("prerequisite", m["exact"] or True, m), text)
-    if _UNSUPPORTED.search(residual):
+    def price(match: re.Match[str]) -> str:
+        try:
+            value = parse_price(match, merchant=merchant)
+        except ValueError as exc:
+            if "route:price" not in ignored:
+                issues.append(str(exc))
+            return " "
+        if not value:
+            return match[0]
+        english = f"{value['value']} ≤ Price ≤ {value['upper']} runes" if "upper" in value else ""
+        return accept("price", value, match, english)
+
+    residual = _QUOTED.sub(qualifier, text) if surface != text else text
+    if has_quotes and _INCOMPLETE.search(residual):
+        issues.append(_QUOTES_ISSUE)
+    else:
+        residual = _DOCUMENTED.sub(lambda m: accept("prerequisite", True, m), residual)
+    if unsupported_prerequisite(residual):
         issues.append("无法从缺失记录推断前置条件，请指定前置原文或查询有前置说明的路线。")
-    if re.search(r"卢恩|盧恩|\brunes?\b", residual, re.I):
-        residual = _PRICE.sub(price, residual)
-    methods = tuple(_METHOD.finditer(residual))
-    regions = tuple(_REGION.finditer(residual))
-    has_target = methods and ((target_supplied and not _DIRECTIONS.search(residual)) or re.search(
-        r"武器|护符|盾牌|防具|道具|物品|消耗品|材料|魔法|祷告|战灰|骨灰|有哪些|"
-        r"\b(?:weapons?|talismans?|shields?|items?|armou?r|consumables?|materials?)\b",
-        residual, re.I,
-    ) or plural_class_spans(residual) or has_english_target(residual, ARMOR_TARGETS) or any(
-        residual.startswith(label) or f"的{label}" in residual or f"些{label}" in residual
-        for label in (*weapon_targets, *ARMOR_TARGETS)
-    ))
-    if (selected or residual != text or (regions and (_ROUTE_CUES.search(residual) or methods))
-            or (methods and (has_target or len(methods) > 1))):
-        # Removing a method first would turn "非商人出售" into a positive shop filter.
-        if "route:method" not in ignored and any(_negated_method(m) for m in methods):
-            issues.append("无法用缺失的获取记录排除某种来源，请改为指定希望核对的获取方式。")
+    if currency:
+        residual = PRICE.sub(price, residual)
+    methods = tuple(METHOD.finditer(residual))
+    if _UNCONFIRMED.search(residual) and _has_target(residual, target_supplied, weapon_targets):
+        issues.append(_UNCONFIRMED_ISSUE)
+    if (selected or residual != text or (_region_query(residual, bool(methods)) and _REGION.search(residual))
+            or (methods and (_has_target(residual, target_supplied, weapon_targets) or len(methods) > 1))):
+        if _INCOMPLETE_LOCATION.search(residual):
+            issues.append(_QUOTES_ISSUE)
+        # A single negative can govern a whole phrase, e.g. "不从商人处购买".
+        if "route:method" not in ignored and any(_negated(m) for m in methods):
+            issues.append(_EXCLUSION_ISSUE)
         else:
-            residual = _METHOD.sub(lambda m: accept("method", m.lastgroup, m), residual)
+            residual = METHOD.sub(lambda m: accept("method", m.lastgroup, m), residual)
         residual = _REGION.sub(lambda m: accept("region", canonical_region(m[0]), m), residual)
         alternatives = len(re.findall(r"或|\bor\b", residual, re.I))
         if re.search(r"掉落|才能|前置|(?:售价|价格|标价)\s*\d"
                      r"|-?\d\s*(?:卢恩|盧恩|runes?\b)", residual, re.I):
-            issues.append("获取方式、价格或前置条件尚未明确，请分开查询或指定一条路线。")
-        residual = _ROUTE_FRAME.sub(" ", residual)
-    return AcquisitionTerms(residual, selected, tuple(applied), tuple(issues), alternatives)
+            issues.append(_UNCONFIRMED_ISSUE)
+        if "price" in selected and selected.get("method", "merchant") != "merchant":
+            issues.append("卢恩售价仅对应商人出售的获取路线。")
+        from_shop = "price" in selected or any(m.lastgroup == "merchant" for m in methods)
+        residual = remove_frame(residual, merchant=from_shop)
+    return AcquisitionTerms(residual, selected, tuple(applied), tuple(dict.fromkeys(issues)), alternatives)
