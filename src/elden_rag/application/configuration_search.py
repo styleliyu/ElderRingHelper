@@ -16,6 +16,28 @@ _Rows = tuple[dict[str, Any], ...]
 _Branches = tuple[tuple[NumericPredicate, ...], ...]
 
 
+def restrict_equipment_subjects(
+    request: SearchRequest, structured: StructuredRetriever, resolved: tuple[str, ...],
+    mentions: tuple[Mapping[str, Any], ...],
+) -> frozenset[str]:
+    """Expand a shared name within the selected edition, never a specific form."""
+    subjects = frozenset(resolved)
+    eligible = structured.eligible_entity_ids(request)
+    identities = {
+        identity
+        for mention in mentions if mention.get("kind") == "identity"
+        for eid in mention.get("entity_ids", ()) if eid in subjects
+        if (identity := structured.entity_metadata(eid).get("identity_id"))
+        and identity in mention.get("identity_ids", ())
+    }
+    if not identities:
+        return subjects & eligible
+    return frozenset(
+        eid for eid in eligible
+        if eid in subjects or structured.entity_metadata(eid).get("identity_id") in identities
+    )
+
+
 def configuration_issue(error: ScalingUnavailable) -> tuple[str, str]:
     if str(error) == "unsupported_scaling_grade":
         return (
@@ -129,7 +151,8 @@ class ConfigurationMatches:
             self.deferred.difference_update(pending)
 
     def _equipment(self, ids: frozenset[str], include: bool) -> tuple[dict[str, _Rows], frozenset[str]]:
-        return self.detail.matching_equipment_configurations(
+        rows, owners = self.detail.matching_equipment_configurations(
             branches=self.query.branches, manual=self.query.manual, contexts=self.query.contexts,
             entity_ids=ids, include_configurations=include, selected=self.query.selected,
         )
+        return {eid: row for eid, row in rows.items() if eid in ids}, owners & ids

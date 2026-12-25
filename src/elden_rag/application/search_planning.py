@@ -5,7 +5,9 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from elden_rag.application.acquisition_search import RouteMatches
-from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery, configuration_issue
+from elden_rag.application.configuration_search import (
+    ConfigurationMatches, ConfigurationQuery, configuration_issue, restrict_equipment_subjects,
+)
 from elden_rag.application.intent_routing import assist_question
 from elden_rag.application.search_projection import directional_place_lookup
 from elden_rag.application.search_subjects import focus_question
@@ -43,7 +45,9 @@ class PreparedQuery:
             return True
         return bool(self.configurations or self.routes) and (
             only_condition_target(str(self.conditions.get("description") or ""))
-            and not (plan.entity_anchor_ids or plan.form_anchor_ids or plan.identity_anchor_ids)
+            and (plan.diagnostics.get("condition_subject_ids") or not (
+                plan.entity_anchor_ids or plan.form_anchor_ids or plan.identity_anchor_ids
+            ))
             and not (plan.filters.theme or plan.filters.relation or plan.filters.subtype)
         )
 
@@ -115,6 +119,29 @@ def _subtype_scope(
     return replace(plan, request=replace(plan.request, allowed_entity_ids=eligible))
 
 
+def _equipment_subject_scope(
+    plan: QueryPlan, conditions: dict[str, Any], subjects: tuple[str, ...], structured: Any,
+) -> QueryPlan:
+    request = plan.request
+    if request is None or "equipment:subject" in request.ignored_conditions:
+        return plan
+    mentions = tuple(plan.diagnostics.get("condition_subject_mentions") or plan.mention_matches)
+    eligible = restrict_equipment_subjects(request, structured, subjects, mentions)
+    names = list(plan.diagnostics["condition_subject_names"])
+    conditions["equipment_subjects"] = names
+    label = {
+        "id": "equipment:subject",
+        "label": "只核对" + "、".join(f"「{name}」" for name in names),
+        "label_en": "Check only " + ", ".join(f"“{name}”" for name in names),
+    }
+    conditions["applied"] = [label, *conditions.get("applied", ())]
+    if not eligible:
+        conditions["notices"] = ["指定装备不在当前筛选范围内。"]
+        conditions["notices_en"] = ["The named equipment is outside the selected filters."]
+    return replace(plan, request=replace(request, allowed_entity_ids=eligible),
+                   diagnostics={**plan.diagnostics, "query_conditions": conditions})
+
+
 def _route_scope(
     plan: QueryPlan, conditions: dict[str, Any], request: SearchRequest,
     retrievers: dict[str, Any], timing: SearchTiming,
@@ -161,8 +188,11 @@ def prepare_query(
     if planner.guide_text and requires_source_rows(conditions.get("equipment")) and not conditions.get("issues"):
         zh, en = configuration_issue(ScalingUnavailable("no_equipment_source"))
         conditions.update(issues=[zh], issues_en=[en])
-    numeric_skill = plan.skill is not None and (request.filters.stat_min is not None or request.filters.stat_max is not None)
-    if (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions or numeric_skill
+    subjects = tuple(plan.diagnostics.get("condition_subject_ids") or ())
+    numeric_subject = bool(plan.skill or subjects) and (
+        request.filters.stat_min is not None or request.filters.stat_max is not None
+    )
+    if (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions or numeric_subject
             or request.condition_branches) and plan.request is not None:
         try:
             configuration_query = ConfigurationQuery.from_request(plan.request, conditions)
@@ -174,6 +204,9 @@ def prepare_query(
     plan = _weapon_scope(plan, conditions, request, detail)
     plan = _subtype_scope(plan, conditions, conditions.get("armor_slots"), request.manual_armor_slots,
                           getattr(detail, "eligible_armor_slots", None), "防具部位")
+    if (subjects and configuration_query and plan.request is not None and not conditions.get("issues")
+            and plan.skill is None and not plan.relationship_enabled):
+        plan = _equipment_subject_scope(plan, conditions, subjects, retrievers["structured"])
     skills = None
     if plan.skill is not None and not conditions.get("issues"):
         plan, skills = skill_scope(plan, detail, retrievers["structured"], guide=planner.guide_text)
@@ -207,7 +240,11 @@ def prepare_query(
                        diagnostics={**plan.diagnostics, "numeric_eligible_count": len(eligible)})
         if not eligible:
             timing.end("configuration_filtering", configurations_started)
-            conditions["notices"] = ["没有符合全部条件的词条，请调整筛选条件。"]
+            if conditions.get("equipment_subjects"):
+                conditions["notices"] = ["没有可核实的配置同时满足这些条件。"]
+                conditions["notices_en"] = ["No verified configuration meets all of these conditions."]
+            else:
+                conditions["notices"] = ["没有符合全部条件的词条，请调整筛选条件。"]
             return PreparedQuery(plan, conditions, request.limit, stopped="configurations")
     elif plan.filters.stat_min is not None or plan.filters.stat_max is not None:
         eligible = retrievers["structured"].eligible_numeric_entities(plan.request)
