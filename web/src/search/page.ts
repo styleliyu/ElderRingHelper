@@ -6,7 +6,7 @@ import type { DiagnosticsResponse, ScopeCapability, PlayerSearchResponse, Player
 import { createStatePanel } from "../components/state-panel";
 import { AFFINITY_LABELS_EN, isEn, MECHANIC_LABELS_EN, t } from "../i18n";
 import { SearchCache, type SearchPosition } from "./cache";
-import { originalQueryButton, prepareSearchPresentation, renderQuestionNotice, type SearchPresentation } from "./question";
+import { bindingLabel, originalQueryButton, prepareSearchPresentation, renderQuestionNotice, type SearchPresentation } from "./question";
 import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse, type ResultActions } from "./catalog";
 import { type SavedLibrary, savedSearch, savedToggle } from "../saved";
 import {
@@ -46,8 +46,11 @@ function articleId(result: PlayerSearchResult): string {
   return result.article_entity_id || result.entity_id;
 }
 
-function renderSearchResult(result: PlayerSearchResult, actions?: ResultActions, datasetId?: string): HTMLLIElement {
+function renderSearchResult(
+  result: PlayerSearchResult, actions?: ResultActions, datasetId?: string, binding?: string,
+): HTMLLIElement {
   const context = element("div");
+  if (binding) context.append(element("p", "muted result-skill-binding", binding));
   if (result.same_name_hint) context.append(element("p", "result-same-name-hint", `${t("同名词条说明：", "Same-name note: ")}${result.same_name_hint}`));
   if (result.article_name && result.article_name !== result.display_name) {
     context.append(element("p", "muted result-matched-configuration", `${t("匹配配置：", "Matched config: ")}${result.display_name}`));
@@ -189,7 +192,10 @@ function renderResponse(
   } else {
     const groups = element("div", "result-groups");
     const list = element("ul", "catalog-results");
-    for (const result of main) list.append(renderSearchResult(result, actions, datasetId));
+    for (const result of main) {
+      const binding = bindingLabel(presentation.conditions?.question, result.entity_id);
+      list.append(renderSearchResult(result, actions, datasetId, binding));
+    }
     groups.append(list);
     target.append(groups);
   }

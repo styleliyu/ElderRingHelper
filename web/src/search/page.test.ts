@@ -39,6 +39,21 @@ function mount(query: string, api: SearchApi = resolvedApi(), guideDataset?: str
 describe("search question feedback", () => {
   afterEach(() => setLocale("zh", false));
 
+  it("shows the applicable binding on each result in a mixed skill search", async () => {
+    const result = fixtureSearchResponse({ query: "moon" });
+    const first = result.groups[0]?.results[0];
+    if (!first) throw new Error("Expected at least one fixture result");
+    result.query_conditions = { question: {
+      kind: "skill", goals: ["filter"], subjects: ["飞鸟斩"],
+      bindings: { [first.entity_id]: ["default_skill", "compatible_ash"] },
+    } };
+    const view = mount("q=moon", apiFrom(async () => result));
+    await tick();
+    expect(view.container.querySelector(".result-skill-binding")?.textContent).toContain("自带此战技，也可装配");
+    expect(view.container.querySelectorAll(".result-skill-binding")).toHaveLength(1);
+    view.dispose();
+  });
+
   it("retries the original wording with only the inferred question removed", async () => {
     const search = vi.fn(async (body: SearchRequest) => ({
       ...fixtureSearchResponse(body),
@@ -79,6 +94,8 @@ describe("search question feedback", () => {
     ["en", "default_skill", "lookup", "default skill"],
     ["zh", "compatible", "lookup", "可装配战灰"],
     ["en", "compatible", "lookup", "can take the"],
+    ["zh", "weapon_ashes", "filter", "筛选可装在"],
+    ["en", "weapon_ashes", "filter", "Ashes of War compatible with"],
     ["zh", "skill", "lookup", "或可装配对应战灰"],
     ["en", "skill", "lookup", "or can take its Ash of War"],
   ] as const)("explains %s %s %s without claiming a result", async (locale, kind, goal, expected) => {

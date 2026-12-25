@@ -25,12 +25,24 @@ function describeLookup(question: SearchQuestion): string | undefined {
     }
     case "default_skill":
       return t(`按自带战技${names}筛选。`, `Filtered by default skill ${names}.`);
+    case "weapon_ashes":
+      return t(`筛选可装在${names}上的战灰。`, `Filtered for Ashes of War compatible with ${names}.`);
     case "compatible":
       return t(`筛选可装配战灰${names}的装备。`, `Filtered for equipment that can take the ${names} Ash of War.`);
     case "skill":
       return t(`筛选自带战技${names}或可装配对应战灰的装备。`,
         `Filtered for equipment that starts with ${names} or can take its Ash of War.`);
   }
+}
+
+export function bindingLabel(question: SearchQuestion | undefined, entityId: string): string | undefined {
+  const fields = question?.bindings?.[entityId];
+  if (question?.kind !== "skill" || !Array.isArray(fields)) return;
+  if (fields.includes("default_skill") && fields.includes("compatible_ash")) {
+    return t("自带此战技，也可装配对应战灰", "Default skill and compatible Ash of War");
+  }
+  if (fields.includes("default_skill")) return t("自带此战技", "Default skill");
+  if (fields.includes("compatible_ash")) return t("可装配对应战灰", "Compatible Ash of War");
 }
 
 export function prepareSearchPresentation(response: PlayerSearchResponse): SearchPresentation {

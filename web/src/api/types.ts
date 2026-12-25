@@ -352,6 +352,7 @@ export interface SearchGroup<T extends PlayerSearchResult = SearchResult> {
 }
 
 export interface SearchQuestion {
+  bindings?: Record<string, ("default_skill" | "compatible_ash")[]>;
   kind: string;
   subjects: string[];
   goals: string[];
