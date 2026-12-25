@@ -1074,7 +1074,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
     ) -> HTMLResponse:
         active_lang = "en" if lang == "en" else "zh"
         is_en = active_lang == "en"
-        catalog: CatalogService | None = getattr(app.state, "catalog_service", None)
+        catalog: CatalogService | None = getattr(request.app.state, "catalog_service", None)
         if catalog is None:
             raise HTTPException(status_code=503, detail="catalog is not ready")
         limit = 100
@@ -1202,7 +1202,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
     ) -> HTMLResponse:
         active_lang = "en" if lang == "en" else "zh"
         is_en = active_lang == "en"
-        facade = getattr(app.state, "knowledge_facade", None)
+        facade = getattr(request.app.state, "knowledge_facade", None)
         if facade is None:
             raise HTTPException(status_code=503, detail="knowledge service is not ready")
         base_url = _public_base_url(request)
@@ -1229,7 +1229,7 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
                 return HTMLResponse(not_found_html, status_code=404)
             raise HTTPException(status_code=503, detail=exc.message) from exc
 
-        image_store = getattr(app.state, "entry_images", None)
+        image_store = getattr(request.app.state, "entry_images", None)
         if image_store is not None:
             detail = detail.model_copy(
                 update={"image": image_store.get(detail.entry.entity_id, build_id=detail.build_id)}
@@ -1248,9 +1248,9 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         def dynamic_dataset_sitemap(target_dataset: str, request: Request) -> Response:
             base_url = _public_base_url(request)
             if target_dataset == "eldenring":
-                target_app = app
+                target_app = request.app
             else:
-                dataset_apps = getattr(app.state, "dataset_apps", {})
+                dataset_apps = getattr(request.app.state, "dataset_apps", {})
                 target_app = dataset_apps.get(target_dataset)
                 if target_app is None:
                     raise HTTPException(status_code=404, detail="dataset sitemap not found")
@@ -1272,10 +1272,10 @@ def install_seo_routes(app: FastAPI, *, dataset_id: str) -> None:
         @app.get("/sitemap.xml", include_in_schema=False)
         def dynamic_root_sitemap(request: Request) -> Response:
             base_url = _public_base_url(request)
-            catalog: CatalogService | None = getattr(app.state, "catalog_service", None)
+            catalog: CatalogService | None = getattr(request.app.state, "catalog_service", None)
             if catalog is None:
                 raise HTTPException(status_code=503, detail="catalog is not ready")
-            dataset_apps = getattr(app.state, "dataset_apps", {})
+            dataset_apps = getattr(request.app.state, "dataset_apps", {})
             if dataset_apps:
                 sitemap_urls = [f"{base_url}/sitemap-eldenring.xml"]
                 for key in sorted(dataset_apps.keys()):

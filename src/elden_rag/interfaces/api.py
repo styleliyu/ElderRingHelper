@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from collections.abc import Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
@@ -11,6 +10,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any, Callable, Literal
+from weakref import proxy
 from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest, urlopen
 
@@ -39,8 +39,6 @@ from elden_rag.application import (
     EntryDetailService,
     RelationGraphService,
 )
-from elden_rag.application.visual_search_service import IconSearchService, VisualSearchService
-from elden_rag.storage.visual_store import VisualStore
 from elden_rag.config import (
     ConfigurationError,
     DetailConfig,
@@ -78,6 +76,7 @@ from elden_rag.domain.scope import (
 from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
 from elden_rag.storage.entry_images import EntryImageStore
+from .catalog_routes import install_catalog_routes
 from .feedback import create_feedback_router
 
 from .answer_sessions import (
@@ -109,15 +108,6 @@ class FilterBody(BaseModel):
     stat_field: str | None = None
     stat_min: float | None = None
     stat_max: float | None = None
-
-
-class CatalogBody(CatalogQuery):
-    strict_scope: bool = False
-
-
-class IconBody(CatalogBody):
-    entity_id: str | None = Field(default=None, min_length=1, max_length=256)
-    rgb: str | None = Field(default=None, min_length=200704, max_length=200704)
 
 
 class SearchBody(BaseModel):
@@ -381,12 +371,6 @@ class _CachedUiStaticFiles(StaticFiles):
             elif normalized in {"", ".", "index.html"}:
                 response.headers.setdefault("Cache-Control", "no-cache")
         return response
-
-
-def _normalize_catalog_query(body: CatalogQuery, *, dataset_id: str) -> CatalogQuery:
-    if dataset_id == "eldenring" and body.mod_diff != "all":
-        return body.model_copy(update={"mod_diff": "all"})
-    return body
 
 
 def _normalize_search_body(body: SearchBody, *, dataset_id: str) -> tuple[SearchBody, dict[str, Any]]:
@@ -776,32 +760,6 @@ def create_app(
     app.state.ui_available = ui_available
     app.state.ui_answering_enabled = effective_ui_answering_enabled
     app.state.entry_images = image_store
-    app.state.visual_search = None
-    app.state.icon_search = None
-    visual_root = os.environ.get("ELDEN_RAG_VISUAL_ROOT")
-    encoder_root = os.environ.get("ELDEN_RAG_VISUAL_ENCODER_ROOT")
-    if visual_root and encoder_root and image_store is not None and catalog_service is not None:
-        try:
-            encoder_path = Path(encoder_root).resolve(strict=True)
-            if not all((encoder_path / name).is_file() for name in ("int8.onnx", "tokens.json")):
-                raise ValueError("missing visual encoder")
-            store = VisualStore.open(Path(visual_root), image_store, catalog_service.build_id)
-            app.state.visual_search = VisualSearchService(store, image_store, encoder_path)
-        except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
-            logging.getLogger(__name__).warning("Visual search disabled for %s", dataset_id)
-    icon_root = os.environ.get("ELDEN_RAG_ICON_ROOT")
-    if icon_root and app.state.visual_search is not None:
-        try:
-            icons = IconSearchService(app.state.visual_search, Path(icon_root))
-            app.state.icon_search = icons
-        except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
-            logging.getLogger(__name__).warning("Icon search disabled for %s", dataset_id)
-    gallery_root = os.environ.get("ELDEN_RAG_ICON_GALLERY_ROOT")
-    if gallery_root and app.state.icon_search is not None:
-        try:
-            app.state.icon_search.enable_upload(Path(gallery_root))
-        except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
-            logging.getLogger(__name__).warning("Image upload search disabled for %s", dataset_id)
     app.state.ui_default_active = ui_available and effective_ui_default_entry
     if app.state.ui_default_active:
 
@@ -855,17 +813,20 @@ def create_app(
         app.add_middleware(_McpNoSlashMiddleware, mcp_app=mcp_http_app)
         app.mount(MCP_HTTP_PATH, mcp_http_app, name="mcp")
 
+    # The framework caches endpoint functions beyond the ASGI lifespan. The app owns its state.
+    app_state = proxy(app.state)
+
     def require_facade() -> KnowledgeFacade:
-        active = app.state.knowledge_facade
+        active = app_state.knowledge_facade
         if active is None:
             raise HTTPException(
                 status_code=503,
-                detail=app.state.startup_error or "search index is not ready",
+                detail=app_state.startup_error or "search index is not ready",
             )
         return active
 
     feedback_directory = (Path(project_root) / feedback_config.directory).resolve()
-    app.state.feedback_directory = feedback_directory
+    app_state.feedback_directory = feedback_directory
     if feedback_config.enabled:
         root = Path(project_root).resolve()
         protected = [root / name for name in ("web", "src", "data", "config", "schemas", "deploy", "demo", "docs", "tests", ".git")]
@@ -907,7 +868,7 @@ def create_app(
             if runtime_config is not None
             else active_facade.profile
         )
-        if profile != Profile.LOCAL_FULL.value or bool(getattr(getattr(service, "repository", None), "public_only", False)):
+        if profile != Profile.LOCAL_FULL.value or bool(getattr(getattr(active_facade.search_service, "repository", None), "public_only", False)):
             raise HTTPException(
                 status_code=403,
                 detail="answering settings are available only in local-full mode",
@@ -929,7 +890,7 @@ def create_app(
         required: bool = False,
     ) -> tuple[SessionLookupStatus, AnswerSessionConfig | None]:
         session_id = request.cookies.get(SESSION_COOKIE_NAME)
-        status, config = app.state.answer_sessions.resolve(session_id)
+        status, config = app_state.answer_sessions.resolve(session_id)
         if required and status != "active":
             code = (
                 "answer_session_expired"
@@ -949,13 +910,13 @@ def create_app(
         search_service = active_facade.search_service
         if search_service is None:
             raise HTTPException(status_code=503, detail="search index is not ready")
-        startup_runtime = app.state.startup_answer_runtime
+        startup_runtime = app_state.startup_answer_runtime
         retry_policy = (
             startup_runtime.retry_policy
             if startup_runtime is not None
             else RetryPolicy()
         )
-        factory = app.state.answer_session_runtime_factory
+        factory = app_state.answer_session_runtime_factory
         if factory is not None:
             return factory(config, search_service, retry_policy)
         return AnswerRuntime.from_openai_compatible(
@@ -972,7 +933,7 @@ def create_app(
         active_facade = require_facade()
         search_ready = active_facade.search_service is not None
         session_status, session_config = resolve_answer_session(request)
-        runtime = app.state.startup_answer_runtime
+        runtime = app_state.startup_answer_runtime
         answering: dict[str, Any] = {}
         if runtime is not None:
             try:
@@ -1021,7 +982,7 @@ def create_app(
         )
 
     def active_build_id() -> str | None:
-        active = app.state.knowledge_facade
+        active = app_state.knowledge_facade
         return active.build_id if active is not None else None
 
     @app.exception_handler(KnowledgeFacadeError)
@@ -1116,98 +1077,13 @@ def create_app(
         503: {"model": ErrorResponse, "description": "Index not ready"},
     }
 
-    @app.post("/v1/visual-search")
-    def visual_search(body: CatalogBody) -> dict[str, Any]:
-        visual = app.state.visual_search
-        if visual is None or catalog_service is None:
-            raise HTTPException(status_code=503, detail="外观检索暂不可用")
-        query = body.query.strip()
-        if not query or body.offset or body.require_all_terms:
-            raise HTTPException(status_code=422, detail="请输入外观描述，外观检索不支持分页或全部词命中")
-        scope = resolve_scope_request(body.scope, scope_capability, strict=body.strict_scope)
-        filters = CatalogQuery.model_validate({
-            **body.model_dump(exclude={"strict_scope"}), "query": "", "scope": scope.effective_scope,
-        })
-        allowed = catalog_service.eligible_entity_ids(_normalize_catalog_query(filters, dataset_id=dataset_id))
-        try:
-            cards = visual.search(query, allowed, min(30, body.limit))
-        except Exception as exc:
-            logging.getLogger(__name__).warning("Visual encoder unavailable for %s", dataset_id)
-            raise HTTPException(status_code=503, detail="外观检索暂不可用") from exc
-        return {"dataset_id": dataset_id, "build_id": catalog_service.build_id, "cards": cards}
-
-    @app.post("/v1/icon-search")
-    def icon_search(body: IconBody) -> dict[str, Any]:
-        service = app.state.icon_search
-        if service is None or catalog_service is None or (body.rgb is not None and service.matcher is None):
-            raise HTTPException(status_code=503, detail="图标检索暂不可用")
-        if (body.entity_id is None) == (body.rgb is None) or body.query or body.offset or body.require_all_terms:
-            raise HTTPException(status_code=422, detail="请提供一个词条或一张图标")
-        pixels = None
-        if body.rgb is not None:
-            try:
-                pixels = base64.b64decode(body.rgb, validate=True)
-                if len(pixels) != 224 * 224 * 3:
-                    raise ValueError("incorrect pixel count")
-            except ValueError as exc:
-                raise HTTPException(status_code=422, detail="图标像素格式无效") from exc
-        scope = resolve_scope_request(body.scope, scope_capability, strict=body.strict_scope)
-        filters = CatalogQuery.model_validate({
-            **body.model_dump(exclude={"strict_scope", "entity_id", "rgb"}), "scope": scope.effective_scope,
-        })
-        allowed = catalog_service.eligible_entity_ids(_normalize_catalog_query(filters, dataset_id=dataset_id))
-        try:
-            cards = service.search(entity_id=body.entity_id, pixels=pixels, allowed=allowed, limit=min(12, body.limit))
-        except Exception as exc:
-            logging.getLogger(__name__).warning("Icon encoder unavailable for %s", dataset_id)
-            raise HTTPException(status_code=503, detail="图标检索暂不可用") from exc
-        return {"dataset_id": dataset_id, "build_id": catalog_service.build_id, "cards": cards}
-
-    @app.post("/v1/catalog")
-    def catalog(body: CatalogBody) -> dict[str, Any]:
-        if catalog_service is None:
-            raise HTTPException(status_code=503, detail="词条目录暂不可用")
-        scope_res = resolve_scope_request(body.scope, scope_capability, strict=body.strict_scope)
-        base_query = CatalogQuery.model_validate(
-            {**body.model_dump(exclude={"strict_scope"}), "scope": scope_res.effective_scope}
-        )
-        normalized_body = _normalize_catalog_query(base_query, dataset_id=dataset_id)
-        response = catalog_service.browse(normalized_body)
-        if dataset_id == "eldenring":
-            facets = dict(response.get("facets") or {})
-            facets.pop("mod_diff", None)
-            response = {
-                **response,
-                "facets": facets,
-                "items": [{k: v for k, v in item.items() if k != "mod_diff"} for item in response["items"]],
-            }
-        else:
-            for item in response["items"]:
-                if item["id"] in catalog_service.equipment_hints:
-                    item["equipment_hint"] = catalog_service.equipment_hints[item["id"]]
-        if image_store is not None:
-            for item in response["items"]:
-                image = image_store.get(item["id"], build_id=catalog_service.build_id)
-                if image is not None:
-                    item["image"] = image.model_dump(mode="json")
-        response["requested_scope"] = scope_res.requested_scope
-        response["effective_scope"] = scope_res.effective_scope
-        response["scope_adjusted"] = scope_res.adjusted
-        response["scope_adjusted_reason"] = scope_res.reason
-        response["scope_capability"] = scope_capability.to_dict()
-        return response
-
-    @app.get("/media/entry-images/{version}/{kind}/{filename}", include_in_schema=False)
-    def entry_image_file(version: str, kind: str, filename: str) -> FileResponse:
-        path = image_store.file(version, kind, filename) if image_store is not None else None
-        if path is None:
-            raise HTTPException(status_code=404, detail="图片不可用")
-        return FileResponse(path, media_type="image/webp", headers={
-            "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff",
-        })
+    install_catalog_routes(app)
 
     @app.post("/v1/search", response_model=SearchResponse, responses=error_responses)
     def search(body: SearchBody) -> SearchResponse:
+        service = app_state.search_service
+        catalog_service = app_state.catalog_service
+        image_store = app_state.entry_images
         scope_res = resolve_scope_request(body.content_scope, scope_capability, strict=body.strict_scope)
         scoped_body = body.model_copy(update={"content_scope": scope_res.effective_scope})
         normalized_body, active_catalog_filters = _normalize_search_body(scoped_body, dataset_id=dataset_id)
@@ -1434,6 +1310,10 @@ def create_app(
         responses={422: error_responses[422], 503: error_responses[503]},
     )
     def entries_summary(body: EntrySummaryRequest) -> EntrySummaryResponse:
+        service = app_state.search_service
+        detail_projection_service = app_state.detail_projection_service
+        catalog_service = app_state.catalog_service
+        image_store = app_state.entry_images
         repo = None
         if detail_projection_service is not None and callable(getattr(getattr(detail_projection_service, "repository", None), "get_entities_many", None)):
             repo = detail_projection_service.repository
@@ -1515,6 +1395,7 @@ def create_app(
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             response = require_facade().get_entry_detail(request)
+            image_store = app_state.entry_images
             if image_store is not None:
                 response = response.model_copy(update={"image": image_store.get(response.entry.entity_id, build_id=response.build_id)})
             return response
@@ -1594,7 +1475,7 @@ def create_app(
             else active_facade.profile
         )
         answering = dict(payload.get("answering") or {})
-        answering["ui_enabled"] = bool(app.state.ui_answering_enabled)
+        answering["ui_enabled"] = bool(app_state.ui_answering_enabled)
         if profile == Profile.LOCAL_FULL.value:
             session_status, session_config = resolve_answer_session(request)
             answering["session_status"] = session_status
@@ -1612,19 +1493,19 @@ def create_app(
                 **payload,
                 "answering": answering,
                 "profile": profile,
-                "detail": app.state.detail_diagnostics,
+                "detail": app_state.detail_diagnostics,
                 "capabilities": {
                     "rest": True,
                     "quest_player_enabled": bool(
                         ui_config.quest_player_enabled and effective_detail_enabled
-                        and getattr(service, "quest_enabled", False)
+                        and getattr(app_state.search_service, "quest_enabled", False)
                     ),
-                    "detail": app.state.detail_enabled,
-                    "ui_enabled": app.state.ui_enabled,
-                    "ui_available": app.state.ui_available,
-                    "mcp_enabled": app.state.mcp_enabled,
-                    "mcp_http": app.state.mcp_http_enabled,
-                    "mcp_stdio": app.state.mcp_stdio_enabled,
+                    "detail": app_state.detail_enabled,
+                    "ui_enabled": app_state.ui_enabled,
+                    "ui_available": app_state.ui_available,
+                    "mcp_enabled": app_state.mcp_enabled,
+                    "mcp_http": app_state.mcp_http_enabled,
+                    "mcp_stdio": app_state.mcp_stdio_enabled,
                     "random_entry": effective_random_enabled and effective_detail_enabled,
                     "entry_feedback": feedback_config.enabled and effective_detail_enabled,
                     "site_feedback": feedback_config.enabled,
@@ -1655,18 +1536,18 @@ def create_app(
         if active_facade.search_service is None:
             raise HTTPException(status_code=503, detail="search index is not ready")
         old_session_id = request.cookies.get(SESSION_COOKIE_NAME)
-        session_id = app.state.answer_sessions.create(
+        session_id = app_state.answer_sessions.create(
             AnswerSessionConfig(
                 provider="deepseek",
                 model=body.model,
                 credential=body.credential.get_secret_value(),
             )
         )
-        app.state.answer_sessions.delete(old_session_id)
+        app_state.answer_sessions.delete(old_session_id)
         response.set_cookie(
             SESSION_COOKIE_NAME,
             session_id,
-            max_age=int(app.state.answer_sessions.absolute_ttl_seconds),
+            max_age=int(app_state.answer_sessions.absolute_ttl_seconds),
             path="/v1" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/v1",
             secure=True,
             httponly=True,
@@ -1684,7 +1565,7 @@ def create_app(
         _, config = resolve_answer_session(request, required=True)
         assert config is not None
         try:
-            app.state.answer_provider_probe(config)
+            app_state.answer_provider_probe(config)
         except Exception:
             return AnsweringSettingsTestResponse(
                 model=config.model,
@@ -1706,7 +1587,7 @@ def create_app(
         response: Response,
     ) -> AnsweringSettingsResponse:
         require_answering_settings_access(request, mutation=True)
-        app.state.answer_sessions.delete(request.cookies.get(SESSION_COOKIE_NAME))
+        app_state.answer_sessions.delete(request.cookies.get(SESSION_COOKIE_NAME))
         response.delete_cookie(
             SESSION_COOKIE_NAME,
             path="/v1" if dataset_id == "eldenring" else f"/datasets/{dataset_id}/v1",
