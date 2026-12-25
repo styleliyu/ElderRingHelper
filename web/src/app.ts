@@ -4,7 +4,7 @@ import { createStatePanel, type ViewState } from "./components/state-panel";
 import { viewStateFixtures } from "./fixtures/view-states";
 import { mountEntryDetailPage } from "./entry-detail/page";
 import { mountIntegrationsPage } from "./integrations/page";
-import { applyRouteRedirect, resolveRoute, type Route } from "./router";
+import { applyRouteRedirect, datasetHref, resolveRoute, type Route } from "./router";
 import { mountSearchPage } from "./search/page";
 import { SearchCache, type SearchPosition } from "./search/cache";
 import { parseSearchState, searchHash } from "./search/state";
@@ -126,6 +126,17 @@ function isLoopbackHost(hostname: string): boolean {
   return !host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
 }
 
+function cachedRequest<T>(cache: Map<string, Promise<T>>, dataset: string, start: () => Promise<T>): Promise<T> {
+  const existing = cache.get(dataset);
+  if (existing) return existing;
+  const pending = start();
+  cache.set(dataset, pending);
+  void pending.catch(() => {
+    if (cache.get(dataset) === pending) cache.delete(dataset);
+  });
+  return pending;
+}
+
 export function createApp(root: HTMLElement, dependencies: AppDependencies = {}): () => void {
   const location = dependencies.location ?? window.location;
   const history = dependencies.history ?? window.history;
@@ -161,28 +172,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   let compareSelections: ComparisonEntry[] = [];
   const settingsListeners = new Set<(state: AnsweringSettingsResponse) => void>();
   const settingsHost = element("div", "settings-host");
+  const lifecycle = new AbortController();
   const diagnosticsCache = new Map<string, Promise<DiagnosticsResponse>>();
   const healthCache = new Map<string, Promise<HealthResponse>>();
-  const resolvedEntryFeedback = new Map<string, boolean>();
-  const getCachedDiagnostics = (datasetKey: string): Promise<DiagnosticsResponse> => {
-    const existing = diagnosticsCache.get(datasetKey);
-    if (existing) return existing;
-    const pending = api.diagnostics();
-    diagnosticsCache.set(datasetKey, pending);
-    void pending.then(
-      (result) => { resolvedEntryFeedback.set(datasetKey, result.capabilities.entry_feedback === true); },
-      () => { diagnosticsCache.delete(datasetKey); },
-    );
-    return pending;
-  };
-  const getCachedHealth = (datasetKey: string): Promise<HealthResponse> => {
-    const existing = healthCache.get(datasetKey);
-    if (existing) return existing;
-    const pending = api.health();
-    healthCache.set(datasetKey, pending);
-    void pending.catch(() => { healthCache.delete(datasetKey); });
-    return pending;
-  };
   const switchLocale = (nextLocale: Locale): void => {
     setLocale(nextLocale, true);
     const query = new URLSearchParams(location.search);
@@ -262,9 +254,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         return;
       }
       searchCache.clear();
-      diagnosticsCache.delete(dataset);
-      healthCache.delete(dataset);
-      resolvedEntryFeedback.delete(dataset);
+      diagnosticsCache.clear();
+      healthCache.clear();
       const savedSearch = datasetSearchPositions.get(dataset);
       lastSearchHash = savedSearch?.hash ?? "#/search"; lastSearchPosition = savedSearch?.position ?? null;
       settings = makeSettings();
@@ -475,7 +466,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       history.pushState({ p10Navigation: ++navigationId }, "", `${location.pathname}${location.search}#/entry/${encodeURIComponent(id)}`);
       render(); root.querySelector<HTMLElement>("#main-content")?.focus();
     });
-    void getCachedDiagnostics(dataset).then(diagnostics => {
+    const diagnosticsRequest = cachedRequest(diagnosticsCache, dataset, () => api.diagnostics(lifecycle.signal));
+    void diagnosticsRequest.then(diagnostics => {
       if (disposed || root.firstElementChild !== shell) return;
       const serverAllowsUiAnswering = diagnostics.answering?.ui_enabled !== false
         && (localHost || diagnostics.answering?.status !== "disabled");
@@ -569,7 +561,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         currentUrl: () => location.href,
         saveEntry,
         compareEntry,
-        entryFeedbackEnabled: resolvedEntryFeedback.get(dataset),
+        entryFeedbackEnabled: diagnosticsRequest.then(result => result.capabilities.entry_feedback === true, () => false),
         returnSearchHash: lastSearchHash,
         readQuestPosition: () => history.state?.p10Quest ?? null,
         writeQuestPosition: (position: QuestPosition) => {
@@ -619,8 +611,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     } else if (route.kind === "feedback") {
       const search = route.query.get("search");
       const reference = search?.startsWith("#/search?") && search.length < 1400
-        ? new URL(`${location.pathname}${location.search}${search}`, location.href).href : undefined;
-      disposePage = mountFeedbackPage(content, api, reference);
+        ? new URL(datasetHref(dataset, searchHash(parseSearchState(resolveRoute(search).route.query))), location.href).href
+        : undefined;
+      disposePage = mountFeedbackPage(content, api, reference, diagnosticsRequest);
     } else if (route.kind === "saved") {
       disposePage = renderSavedPage(content, library, dataset, compareEntry, api, {
         onSwitchDataset: switchDataset,
@@ -654,6 +647,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     } else if (route.kind === "integrations" && uiAnsweringEnabled) {
       disposePage = mountIntegrationsPage(content, {
         api,
+        diagnostics: diagnosticsRequest,
         preferences,
         openSettings: () => settings.open("api"),
         subscribeSettings: (listener) => {
@@ -686,7 +680,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     root.append(shell);
     if (uiAnsweringEnabled && route.kind === "integrations" && route.query.get("settings") === "1") settings.open("api");
 
-    void getCachedHealth(dataset).then(
+    void cachedRequest(healthCache, dataset, () => api.health(lifecycle.signal)).then(
       (health) => {
         if (disposed || !service.isConnected) return;
         service.textContent = serviceLabel(health);
@@ -709,6 +703,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     let hash = location.hash;
     if (route.kind === "dataset-comparisons") {
       hash = "#/search";
+    } else if (route.kind === "feedback") {
+      hash = "#/feedback";
     } else if (route.kind === "search") {
       const params = new URLSearchParams(route.query);
       params.delete("offset");
@@ -733,8 +729,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   }
 
   let datasetChoices: DatasetChoice[] = [];
-  // Initial render selects the URL dataset, which aborts requests on the previous dataset.
-  const datasetRegistry = Promise.resolve().then(() => typeof api.datasets === "function" ? api.datasets() : null)
+  const datasetRegistry = Promise.resolve().then(() => !disposed && typeof api.datasets === "function" ? api.datasets(lifecycle.signal) : null)
     .catch(() => null);
   function updateDatasetSelector(host: HTMLElement): void {
     host.replaceChildren();
@@ -781,6 +776,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
 
   return () => {
     disposed = true;
+    lifecycle.abort();
     settings.dispose();
     preferences.dispose();
     settingsListeners.clear();

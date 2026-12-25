@@ -8,7 +8,7 @@ export function mountEntryFeedback(
   entityId: string,
   buildId: string,
   sections: HTMLElement[] = [],
-  enabled?: boolean,
+  enabled?: boolean | Promise<boolean>,
 ): () => void {
   const controller = new AbortController();
   let disposed = false;
@@ -41,9 +41,10 @@ export function mountEntryFeedback(
   };
   if (enabled === true) {
     mount();
-  } else if (enabled === undefined) {
-    void Promise.resolve().then(() => api.diagnostics(controller.signal)).then((diagnostics) => {
-      if (disposed || diagnostics.capabilities.entry_feedback !== true) return;
+  } else if (enabled !== false) {
+    const capability = enabled ?? Promise.resolve().then(() => api.diagnostics(controller.signal));
+    void capability.then(value => {
+      if (disposed || !(typeof value === "boolean" ? value : value.capabilities.entry_feedback === true)) return;
       mount();
     }).catch(() => { /* Keep default-off entry corrections hidden. */ });
   }

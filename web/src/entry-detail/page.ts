@@ -42,7 +42,7 @@ interface EntryDetailPageOptions {
   currentUrl: () => string;
   saveEntry?: (id: string, label: string, entryType: string) => HTMLElement;
   compareEntry?: (id: string, label: string, entryType?: string) => HTMLElement;
-  entryFeedbackEnabled?: boolean;
+  entryFeedbackEnabled?: boolean | Promise<boolean>;
   returnSearchHash?: string;
   returnToSearch?: () => void;
   readQuestPosition?: () => QuestPosition | null;
@@ -695,7 +695,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         container.querySelector(".detail-sections")?.prepend(field);
       }
 
-      // Spirit Ash reinforcement selector: embed inside Equipment card header with in-place refresh when possible.
+      // Each Spirit Ash level owns a separate entry, including its feedback and saved actions.
       if (response.reinforcement && response.reinforcement.variants.length > 1) {
         const equipSectionEl = container.querySelector<HTMLElement>('[data-section-kind="equipment"]');
         const field = element("label", equipSectionEl ? "stat-toolbar__field reinforcement-selector" : "field reinforcement-selector");
@@ -708,54 +708,15 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           option.selected = variant.entity_id === response.entry.entity_id;
           select.append(option);
         }
+        select.addEventListener("change", () => options.navigate(entryHash(select.value)));
+        field.append(select);
         if (equipSectionEl) {
           const toolbar = element("div", "stat-toolbar");
           toolbar.append(field);
           appendToolbarToSection(equipSectionEl, toolbar);
-          select.addEventListener("change", async () => {
-            const targetId = select.value;
-            statRefreshController?.abort();
-            const refreshCtrl = new AbortController();
-            statRefreshController = refreshCtrl;
-            equipSectionEl.setAttribute("aria-busy", "true");
-            equipSectionEl.classList.add("is-updating");
-            try {
-              const updated = await options.api.entryDetail<EntryDetailResponse>(
-                targetId,
-                new URLSearchParams({ include: "equipment" }),
-                refreshCtrl.signal,
-              );
-              if (disposed || refreshCtrl.signal.aborted) return;
-              const nextEquip = updated.sections.find((item) => item.kind === "equipment");
-              if (nextEquip) {
-                const oldBody = equipSectionEl.querySelector(":scope > .mechanic-list, :scope > p.muted");
-                const nextBody = renderMechanicBody(nextEquip);
-                if (oldBody) oldBody.replaceWith(nextBody);
-                else equipSectionEl.append(nextBody);
-              }
-              if (typeof window !== "undefined") {
-                comparison.href = datasetComparisonHash(targetId);
-                window.history.replaceState(
-                  window.history.state,
-                  "",
-                  `${window.location.pathname}${window.location.search}${entryHash(targetId)}`,
-                );
-              }
-            } catch {
-              if (!refreshCtrl.signal.aborted) options.navigate(entryHash(targetId));
-            } finally {
-              if (!refreshCtrl.signal.aborted) {
-                equipSectionEl.setAttribute("aria-busy", "false");
-                equipSectionEl.classList.remove("is-updating");
-              }
-            }
-          });
         } else {
-          select.addEventListener("change", () => options.navigate(entryHash(select.value)));
-          field.append(select);
           container.querySelector(".detail-sections")?.prepend(field);
         }
-        if (equipSectionEl) field.append(select);
       }
       renderedResponse = response;
       if (options.returnToQuest) {

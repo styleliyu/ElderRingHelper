@@ -2,11 +2,129 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiClient } from "./api/client";
 import { createApp } from "./app";
 import { datasetDisplayLabel, setLocale } from "./i18n";
-import { fixtureEntryDetail } from "./api/fixtures";
+import { fixtureDiagnostics, fixtureEntryDetail, fixtureHealth } from "./api/fixtures";
+import { SavedLibrary } from "./saved";
 
 const response = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 
 describe("dataset boundaries", () => {
+  it("keeps the fresh shell cache after late failures during an A-B-A switch", async () => {
+    history.replaceState(null, "", "/ui/#/saved");
+    const api = new ApiClient({ mode: "fixture" });
+    let failOldDiagnostics!: () => void;
+    let failOldHealth!: () => void;
+    const diagnostics = vi.spyOn(api, "diagnostics").mockResolvedValue(fixtureDiagnostics)
+      .mockImplementationOnce(() => new Promise((_, reject) => { failOldDiagnostics = () => reject(new Error("cancelled")); }));
+    const health = vi.spyOn(api, "health").mockResolvedValue(fixtureHealth)
+      .mockImplementationOnce(() => new Promise((_, reject) => { failOldHealth = () => reject(new Error("cancelled")); }));
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    const visit = (url: string): void => {
+      history.pushState(null, "", url);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    };
+    try {
+      visit("/ui/?dataset=convergence#/saved");
+      visit("/ui/#/saved");
+      failOldDiagnostics();
+      failOldHealth();
+      await Promise.resolve();
+      visit("/ui/#/saved?refresh=1");
+      expect(diagnostics).toHaveBeenCalledTimes(3);
+      expect(health).toHaveBeenCalledTimes(3);
+    } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+
+  it("cancels registry discovery when disposing the app", async () => {
+    history.replaceState(null, "", "/ui/#/saved");
+    const api = new ApiClient({ mode: "fixture" });
+    const registry = vi.spyOn(api, "datasets").mockReturnValue(new Promise(() => {}));
+    const dispose = createApp(document.createElement("div"), { api });
+    await Promise.resolve();
+    dispose();
+    expect(registry.mock.calls[0]?.[0]?.aborted).toBe(true);
+  });
+
+  it("does not reattribute a search reference on a feedback dataset switch", async () => {
+    history.replaceState(null, "", "/ui/?lang=zh&other=private#/feedback?search=%23%2Fsearch%3Fq%3Dtest");
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets: [
+      { id: "eldenring", label: "游戏原版", available: true }, { id: "convergence", label: "法魂 Mod", available: true },
+    ] });
+    const diagnostics = vi.spyOn(api, "diagnostics").mockResolvedValue({
+      ...fixtureDiagnostics, capabilities: { ...fixtureDiagnostics.capabilities, site_feedback: true },
+    });
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    const reference = () => root.querySelector<HTMLTextAreaElement>("[name=feedback-urls]")?.value;
+    try {
+      await vi.waitFor(() => expect(reference()).toContain("#/search?q=test"));
+      const select = root.querySelector<HTMLSelectElement>(".dataset-selector select")!;
+      const first = reference()!;
+      select.value = "convergence";
+      select.dispatchEvent(new Event("change"));
+      await vi.waitFor(() => expect(reference()).toBe(""));
+      expect(location.hash).toBe("#/feedback");
+      expect(first).not.toContain("other=private");
+      expect(diagnostics).toHaveBeenCalledTimes(2);
+    } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+  });
+
+  it.each(["integrations", "feedback", "entry/er%3Aweapon%3Adark-moon-greatsword"])(
+    "shares one diagnostics request between the shell and %s", async route => {
+      history.replaceState(null, "", "/ui/#/" + route);
+      const api = new ApiClient({ mode: "fixture" });
+      const diagnostics = vi.spyOn(api, "diagnostics").mockResolvedValue({
+        ...fixtureDiagnostics, capabilities: { ...fixtureDiagnostics.capabilities, site_feedback: true, entry_feedback: true },
+      });
+      const root = document.createElement("div"); document.body.append(root);
+      const dispose = createApp(root, { api });
+      try {
+        await vi.waitFor(() => expect(root.querySelector(".content-panel form")).not.toBeNull());
+        expect(diagnostics).toHaveBeenCalledTimes(1);
+      } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
+    },
+  );
+
+  it("binds saved and feedback actions to the selected spirit upgrade inside equipment", async () => {
+    history.replaceState(null, "", "/ui/?dataset=convergence#/entry/er%3Agoods%3A100");
+    const api = new ApiClient({ mode: "fixture" });
+    vi.spyOn(api, "diagnostics").mockResolvedValue({
+      ...fixtureDiagnostics, capabilities: { ...fixtureDiagnostics.capabilities, entry_feedback: true },
+    });
+    const report = vi.spyOn(api, "entryFeedback").mockResolvedValue({ receipt_id: "r", status: "submitted" });
+    vi.spyOn(api, "entryDetail").mockImplementation(async id => {
+      const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+      const level = id.endsWith("110") ? 10 : 0;
+      detail.entry.entity_id = id;
+      detail.entry.detail_kind = "spirit_ash";
+      detail.entry.name_zh = "测试骨灰+" + level;
+      detail.sections = [{ ...detail.sections[0]!, kind: "equipment",
+        data: { equipment_type: "spirit_ash", stats: [{ fp_cost: 7, upgrade_level: level }] } }];
+      detail.reinforcement = { canonical_entity_id: "er:goods:100", selected_level: level, source_refs: [],
+        variants: [{ entity_id: "er:goods:100", upgrade_level: 0 }, { entity_id: "er:goods:110", upgrade_level: 10 }] };
+      return detail as never;
+    });
+    const root = document.createElement("div"); document.body.append(root);
+    const dispose = createApp(root, { api });
+    try {
+      const selector = '.detail-section .reinforcement-selector select';
+      await vi.waitFor(() => expect(root.querySelector(selector)).not.toBeNull());
+      const select = root.querySelector<HTMLSelectElement>(selector)!;
+      select.value = "er:goods:110"; select.dispatchEvent(new Event("change"));
+      await vi.waitFor(() => expect(location.hash).toContain("110"));
+      await vi.waitFor(() => expect(root.querySelector(".entry-feedback form")).not.toBeNull());
+      root.querySelector<HTMLButtonElement>(".entry-actions .save-toggle")!.click();
+      root.querySelector<HTMLTextAreaElement>(".entry-feedback textarea")!.value = "请核对强化等级";
+      root.querySelector(".entry-feedback form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      expect(report.mock.calls[0]?.[0].entity_id).toBe("er:goods:110");
+      expect(new SavedLibrary().list("convergence").map(item => item.id)).toEqual(["er:goods:110"]);
+      expect(root.querySelector(".entry-heading h1")?.textContent).toContain("+10");
+    } finally {
+      dispose(); root.remove(); localStorage.clear(); history.replaceState(null, "", "/ui/#/search");
+    }
+  });
+
   it("uses the registered English label for a third dataset", () => {
     setLocale("en", false);
     try {

@@ -1,14 +1,17 @@
 import type { ApiClient } from "../api/client";
+import type { DiagnosticsResponse } from "../api/types";
 import { datasetDisplayLabel, isEn, t } from "../i18n";
 import { mountFeedbackForm } from "./form";
 
-export function mountFeedbackPage(root: HTMLElement, api: ApiClient, searchLink?: string): () => void {
+export function mountFeedbackPage(
+  root: HTMLElement, api: ApiClient, searchLink?: string, diagnosticsRequest?: Promise<DiagnosticsResponse>,
+): () => void {
   const controller = new AbortController();
   let disposed = false;
   let disposeForm: (() => void) | undefined;
   const status = document.createElement("p"); status.setAttribute("role", "status");
   status.textContent = t("正在检查反馈入口…", "Checking feedback availability…"); root.append(status);
-  void api.diagnostics(controller.signal).then(diagnostics => {
+  void (diagnosticsRequest ?? api.diagnostics(controller.signal)).then(diagnostics => {
     if (disposed) return;
     if (diagnostics.capabilities.site_feedback !== true) {
       status.textContent = t("反馈入口暂未开放，请稍后再试。", "Feedback is currently unavailable."); return;

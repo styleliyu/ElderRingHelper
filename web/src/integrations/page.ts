@@ -7,6 +7,7 @@ import { bindCitationLinks, type CitationContext } from "./citations";
 
 interface IntegrationsPageOptions {
   api: ApiClient;
+  diagnostics?: Promise<DiagnosticsResponse>;
   openSettings?: () => void;
   preferences?: BrowserPreferences;
   subscribeSettings?: (listener: (state: AnsweringSettingsResponse) => void) => () => void;
@@ -316,7 +317,7 @@ export function mountIntegrationsPage(container: HTMLElement, options: Integrati
   }));
   container.append(workspace);
 
-  void options.api.diagnostics(diagnosticsController.signal).then(
+  void (options.diagnostics ?? options.api.diagnostics(diagnosticsController.signal)).then(
     (response) => {
       if (disposed) return;
       workspace.setAttribute("aria-busy", "false");
