@@ -80,6 +80,12 @@ def canonical_region(value: str) -> str:
     return _ALIASES.get(name, name)
 
 
+def region_names(value: str) -> tuple[str, ...]:
+    """Return the canonical key and its known aliases, or no names for an unknown region."""
+    key = canonical_region(value)
+    return (key, *_REGIONS[key]) if key in _REGIONS else ()
+
+
 def route_conflict(
     route: Mapping[str, Any], *, region: str | None, method: str | None,
     catalog_regions: tuple[str, ...], catalog_methods: tuple[str, ...],

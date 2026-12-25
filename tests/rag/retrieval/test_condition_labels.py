@@ -7,11 +7,12 @@ import pytest
 
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate
 from elden_rag.retrieval import QueryPlanner, SearchRequest
-from elden_rag.retrieval.condition_labels import numeric_label, target_chip
+from elden_rag.retrieval.condition_labels import numeric_label, qualifier_chip, target_chip
 from elden_rag.retrieval.condition_language import group_conditions, grouped_branches
 from elden_rag.retrieval.condition_targets import ARMOR_TARGETS, WEAPON_TARGETS, ConditionTarget, condition_target
 from elden_rag.retrieval.conditions import parse_conditions
 from elden_rag.retrieval.mention import MentionResolver
+from elden_rag.retrieval.route_frames import METHODS
 
 
 def test_named_weapon_comparison_preserves_chinese_and_reversible_condition_id():
@@ -154,4 +155,63 @@ def test_partial_translation_is_not_presented_as_a_complete_condition():
     assert partial.interpretation == "(甲 或 乙)" and not partial.interpretation_en
     assert grouped_branches("甲或乙", spans) == (partial.clauses, partial.interpretation, False)
     assert "interpretation_en" not in parse_conditions("重量介于7和5").as_dict()
-    assert "label_en" not in parse_conditions("前置「玩家输入」").applied[0]
+    unknown = {"id": "route:method", "label": "未知途径"}
+    assert qualifier_chip(unknown, {"method": "unregistered"}) == unknown
+
+
+@pytest.mark.parametrize(("place", "english"), [
+    ("巨人山顶", "Mountaintops of the Giants"),
+    ("史东薇尔城", "Stormveil Castle"),
+    ("利耶尼亚", "Liurnia of the Lakes"),
+    ("幽影亚坛", "Scadu Altus"),
+    ("Crumbling Farum Azula", "Crumbling Farum Azula"),
+    ("Weeping", "Weeping Peninsula"),
+])
+def test_region_chips_expand_known_names_without_rewriting_the_matched_text(place, english):
+    parsed = parse_conditions(f"在「{place}」可以买到的武器")
+    region, = (item for item in parsed.applied if item["id"] == "route:region")
+    assert region == {"id": "route:region", "label": f"在「{place}」", "label_en": f"Region “{english}”"}
+
+
+def test_route_chips_explain_all_five_filters_and_cancel_only_the_selected_one():
+    query = "Weapons sold at “Kestrel HQ” in Mt Gelmir for 80–90 runes with prerequisite “Visit Camp B”"
+    parsed = parse_conditions(query)
+    assert not parsed.issues
+    labels = {item["id"]: item["label_en"] for item in parsed.applied}
+    assert labels == {
+        "route:region": "Region “Mt. Gelmir”", "route:location": "Location contains “Kestrel HQ”",
+        "route:price": "80 ≤ Price ≤ 90 runes", "route:method": "Sold by a merchant",
+        "route:prerequisite": "Prerequisite is “Visit Camp B”", "type": "Weapon",
+    }
+    removed = parse_conditions(query, ignored=("route:location",))
+    assert removed.route == {k: v for k, v in parsed.route.items() if k != "location"}
+    assert list(removed.applied) == [item for item in parsed.applied if item["id"] != "route:location"]
+
+
+def test_literal_places_and_prerequisites_are_not_translated_as_regions_or_generic_requirements():
+    parsed = parse_conditions("武器，地点「幽影亚坛」，前置「持有苔色信物」")
+    assert parsed.route == {"location": "幽影亚坛", "prerequisite": "持有苔色信物"}
+    assert [item["label_en"] for item in parsed.applied] == [
+        "Location contains “幽影亚坛”", "Prerequisite is “持有苔色信物”", "Weapon",
+    ]
+    generic = parse_conditions("weapons with a documented prerequisite")
+    assert generic.applied[0]["label_en"] == "Documented prerequisite"
+    unknown = qualifier_chip({"id": "route:region", "label": "在夜雀桥"}, {"region": "夜雀桥 HQ"})
+    assert unknown["label_en"] == "Region “夜雀桥 HQ”"
+
+
+def test_verified_and_quoted_places_display_the_same_selected_location_value():
+    planner = QueryPlanner(mention_resolver=MentionResolver(entities={
+        "port": {"entity_id": "port", "name_en": "Gull Pier", "name_zh": "白鸥渡口", "entity_type": "location"},
+    }))
+    for query in ("在白鸥渡口可以买到的武器", "Weapons sold at Gull Pier", 'Weapons sold at "Gull Pier"'):
+        result = planner.plan(query).diagnostics["query_conditions"]
+        place = result["route"]["location"]
+        label, = (item for item in result["applied"] if item["id"] == "route:location")
+        assert label["label_en"] == f"Location contains “{place}”"
+
+
+def test_each_supported_acquisition_method_has_a_distinct_english_label():
+    item = {"id": "route:method", "label": "来源"}
+    labels = {qualifier_chip(item, {"method": method})["label_en"] for method in METHODS}
+    assert len(labels) == len(METHODS) and all(label.isascii() for label in labels)

@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from elden_rag.domain.equipment import NumericPredicate
+from elden_rag.retrieval.acquisition_language import region_names
 from elden_rag.retrieval.condition_targets import ConditionTarget
 
 
@@ -97,6 +98,18 @@ def numeric_label(
     return f"{field} {sign} {value}" if sign else None
 
 
+def _region_name_en(value: str) -> str:
+    names = region_names(value)
+    if not names:
+        return value
+    key = names[0]
+    # Prefer the full English name over a catalogue abbreviation such as "weeping".
+    for alias in names[1:]:
+        if alias.isascii() and len(alias) > len(key):
+            return alias
+    return " ".join(word if word in {"of", "the"} else word.capitalize() for word in key.split())
+
+
 def qualifier_chip(item: dict[str, str], selected: Mapping[str, Any]) -> dict[str, str]:
     if item.get("label_en"):
         return item
@@ -113,6 +126,14 @@ def qualifier_chip(item: dict[str, str], selected: Mapping[str, Any]) -> dict[st
             english = f"Price {sign} {value} " + ("rune" if value == 1 else "runes")
     elif key == "route:method":
         english = _METHODS.get(selected.get("method"))
-    elif key == "route:prerequisite" and selected.get("prerequisite") is True:
-        english = "Documented prerequisite"
+    elif key == "route:region" and isinstance(region := selected.get("region"), str) and region:
+        english = f"Region “{_region_name_en(region)}”"
+    elif key == "route:location" and isinstance(place := selected.get("location"), str) and place:
+        english = f"Location contains “{place}”"
+    elif key == "route:prerequisite":
+        prerequisite = selected.get("prerequisite")
+        if prerequisite is True:
+            english = "Documented prerequisite"
+        elif isinstance(prerequisite, str) and prerequisite:
+            english = f"Prerequisite is “{prerequisite}”"
     return {**item, "label_en": english} if english else item
