@@ -4,7 +4,7 @@
 
 ## 独立玩法指南
 
-本地候选单列[法环重铸、GRACEBORNE 和 Clever 招式包](../guides/MOD-GUIDES.md)，共 184 条双语摘录，以 `-guide` 与 `scope=excerpt` 区分完整数据集。每份指南独立生成标准库、检索和详情快照、全文和向量索引。只显示有引用的整理内容，不推断基线关系。完整 Mod 另行核对[上游版本](../guides/MOD-VERSIONS.md)、授权、差异和对应实体。
+本地候选单列[法环重铸、GRACEBORNE、Clever 招式包和鬼武者](../guides/MOD-GUIDES.md)，共 238 条双语摘录，以 `-guide` 与 `scope=excerpt` 区分完整数据集。每份指南独立生成标准库、检索和详情快照、全文和向量索引。只显示有引用的整理内容，不推断基线关系。完整 Mod 另行核对[上游版本](../guides/MOD-VERSIONS.md)、授权、差异和对应实体。
 
 ## 法环重铸接入核验（2026-12-25）
 

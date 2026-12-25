@@ -6,7 +6,7 @@
 
 | 脚本 | 用途 |
 |---|---|
-| `check_serving_tree.py` | 独立子进程核验三库 8 份或含三份指南的 14 份 `serving-reads.sqlite3`、7 类运行产物绑定与整体目录搬迁（`--verify-relocation`） |
+| `check_serving_tree.py` | 独立子进程核验三库 8 份或含四份指南的 16 份 `serving-reads.sqlite3`、7 类运行产物绑定与整体目录搬迁（`--verify-relocation`） |
 | `smoke_catalog_release.py` | 只读端到端冒烟，挂载独立指南时逐份传入 `--guide-pin`（目录数、`content_scope` 能力与 422 严格模式、详情与 WebP 图片 200） |
 | `benchmark_serving_pair.py` | 双进程交替 HTTP A/B 性能与业务 JSON 逐字段等价校验 |
 | `audit_player_catalog_repair.py` | 玩家侧目录严格审计（schema v2，`--strict`、`--max-skipped`、空内容与错绑定校验） |

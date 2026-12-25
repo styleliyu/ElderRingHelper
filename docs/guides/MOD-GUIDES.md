@@ -4,15 +4,18 @@
 
 ## 首批收录
 
-2026-12-25 的候选包含以下三份独立整理的双语资料。一个词条的两种语言只计一次，来源数按逐条引文计，同一网页可能支持多项内容。
+2026-12-25 的候选包含以下四份独立整理的双语资料。一个词条的两种语言只计一次，来源数按逐条引文计，同一网页可能支持多项内容。
 
 | 资料库 | 覆盖内容 | 词条 | 别名 | 引文 | 示例 |
 |---|---|---:|---:|---:|---|
 | 法环重铸 `reforged-guide` | 格挡、命运系统、首领武器等。社区资料保留自身修订日期 | 71 | 352 | 108 | 完美格挡 / Perfect Deflect |
 | GRACEBORNE `graceborne-guide` | Alpha 阶段的武器、枪反和玩法。跨版信息按条目核对 | 51 | 176 | 149 | 捕人斧 / Man Catcher |
 | Clever’s Moveset Modpack `clever-guide` | 26.2 招式包中的武器、战技、战灰与相关角色 | 62 | 201 | 132 | 银牙 / Silverfang |
+| 艾尔登法环 × 鬼武者 `onimusha-guide` | 第 10 版的出身、武器、防具、护符、战技、敌人和设置 | 54 | 214 | 87 | 雷斩刀 / Raizan |
 
-三份指南合计 184 条，和 `player-v4` 的 14,034 个目录主条分库检索。指南使用独立中文译名，部分名称与第三方汉化可能不同。摘录覆盖范围取决于其引用的资料，作者公告和社区观察应分别核对。新发布、简中翻译与本站收录日期分别见[版本记录](MOD-VERSIONS.md)。正文引用见[公开页面](PUBLIC-PAGES.md)。
+四份指南合计 238 条、943 个别名和 476 条来源标注，和 `player-v4` 的 14,034 个目录主条分库检索。指南使用独立中文译名，部分名称与第三方汉化可能不同。摘录覆盖范围取决于其引用的资料，作者公告和社区观察应分别核对。新发布、简中翻译与本站收录日期分别见[版本记录](MOD-VERSIONS.md)。正文引用见[公开页面](PUBLIC-PAGES.md)。
+
+鬼武者的装备与玩法依据[作者发布记录](https://www.nexusmods.com/eldenring/mods/4757?tab=description)和 [Elden Ring × Onimusha Wiki 贡献者](https://eronimusha.wiki.gg/wiki/Changelog)整理。按已发布的第 10 版收录。社区资料标注 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)，每条指南保留引用页面与查询日期。中英文摘要独立撰写。
 
 - 指南身份包含 `-guide` 后缀、独立版次和 `scope=excerpt`。它不继承原版物品、图标、掉落、数值或对照关系。完整 Mod 接入仍遵循[独立的数据集契约](../plans/DATASET-CONTRACT.md)。
 - 搜索使用中英文标题、别名、全文和向量索引。问“银牙战技是什么”仍可找到武器正文。手动类别会限制结果。指南正文中的价格、数值和路线没有自动转换成精确筛选条件。
@@ -48,7 +51,7 @@ uv run python $tool withdraw --registry $Next --dataset $Dataset --output $Resto
 
 - `pin` 将核准的两个数据库摘要、版次、目录总数和实际查找样例写到独立的核验文件。随包另存其摘要。导入多个库时，每次将上一步的候选注册表作为下一次输入，完整保留各版核验文件。
 - `withdraw` 从指定注册表派生一份不含该指南的文件。若要升级同名指南，先撤回旧登记，再登记新目录。逐个撤回后，对比保留的发布身份、路径和反馈隔离，重启隔离实例检查旧链接与目录。
-- `check_serving_tree.py`、`smoke_catalog_release.py`、`audit_player_catalog_repair.py` 需要为每份在选的指南各传一次 `--guide-pin`。未提供时仍按原有三库核验。三份均启用时校验 14 份读取投影，含重回巅峰依赖的 2 份原版基线投影。
+- `check_serving_tree.py`、`smoke_catalog_release.py`、`audit_player_catalog_repair.py` 需要为每份在选的指南各传一次 `--guide-pin`。未提供时仍按原有三库核验。四份均启用时校验 16 份读取投影，含重回巅峰依赖的 2 份原版基线投影。
 - 版本跟踪、指南登记、运行服务各自独立。正式更新时按[上线与恢复](../deployment-linux.md)另行验证内存、模型绑定和回退。
 
 定向回归可运行 `uv run python -m pytest -q tests/rag/ingest/test_mod_guide.py tests/rag/release/test_guide_tree.py tests/rag/interfaces/test_seo_publication.py tests/test_check_mod_versions.py`。

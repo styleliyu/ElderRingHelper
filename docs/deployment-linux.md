@@ -8,14 +8,15 @@
 
 ## 额外挂载玩法指南
 
-按[玩法指南的构建与撤回演练](guides/MOD-GUIDES.md)准备候选。三份指南分别使用独立目录和反馈路径，共用已核准的 BGE 运行时。每份核验文件单独保存在只读发布树外，并按获准的摘要确认。同名指南换版时先在新文件撤回旧登记。三库和六库注册表分别留存。
+按[玩法指南的构建与撤回演练](guides/MOD-GUIDES.md)准备候选。四份指南分别使用独立目录和反馈路径，共用已核准的 BGE 运行时。每份核验文件单独保存在只读发布树外，并按获准的摘要确认。同名指南换版时先在新文件撤回旧登记。三库和七库注册表分别留存。
 
 以下为隔离环境的 bash 示例。`TREE` 是可整体移动的专用副本，`PINS` 是独立核验目录，`RUNTIME` 是 BGE 运行时清单，`REPORTS` 是新建的报告目录，`URL` 指向由该副本启动的环回服务。先完成目录检查，再启动隔离服务。只挂载部分指南时删去未用文件对应的参数。纯三库省略全部指南参数。
 
 ```bash
 pins=(--guide-pin "$PINS/reforged-guide.json"
       --guide-pin "$PINS/graceborne-guide.json"
-      --guide-pin "$PINS/clever-guide.json")
+      --guide-pin "$PINS/clever-guide.json"
+      --guide-pin "$PINS/onimusha-guide.json")
 uv run python scripts/check_serving_tree.py "$TREE" --catalog-version player-v4 \
   --registry "$TREE/registry.json" --runtime-manifest "$RUNTIME" "${pins[@]}" \
   --report "$REPORTS/tree.json" --verify-relocation
