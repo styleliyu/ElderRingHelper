@@ -151,6 +151,8 @@ def test_missing_ui_build_never_breaks_rest(
     diagnostics = client.get("/v1/diagnostics")
     assert diagnostics.status_code == 200
     assert diagnostics.json()["profile"] == "local-full"
+    scope = client.app.state.scope_capability
+    assert scope.total_entities > 0
     assert diagnostics.json()["capabilities"] == {
         "quest_player_enabled": False,
         "rest": True,
@@ -163,6 +165,8 @@ def test_missing_ui_build_never_breaks_rest(
         "random_entry": True,
         "entry_feedback": False,
         "site_feedback": False,
+        "content_scope_supported": scope.supported,
+        "content_scope": scope.to_dict(),
     }
     assert str(tmp_path) not in diagnostics.text
 

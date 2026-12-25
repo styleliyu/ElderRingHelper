@@ -31,7 +31,7 @@
   "baseline_report": {
     "path": "evals/p1/legacy-baseline.json",
     "records": 160,
-    "sha256": "c2058b1855fc7d3b146373421ebc0c60a00813c788ac233ae745e8212d60e387"
+    "sha256": "c8cc220742001596c7e2a075b41eeaa7fa62433c295a00ecb6947afcddc2a340"
   },
   "baseline_semantics": "legacy_behavior_reference_only_not_new_application_metrics"
 }
