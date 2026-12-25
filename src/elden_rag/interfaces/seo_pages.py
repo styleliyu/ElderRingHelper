@@ -32,6 +32,7 @@ from elden_rag.application.diff_presentation import (
 )
 from elden_rag.application.catalog import CatalogQuery, CatalogService
 from elden_rag.application.facade import EntryDetailRequest, FacadeErrorCode, KnowledgeFacadeError
+from elden_rag.interfaces.seo_guide_links import EXCERPT_ID, GUIDE_LINK_STYLE, render_guide_links
 from elden_rag.interfaces.seo_publication import catalog_node, catalog_version, directory_schema, guide_citations
 from elden_rag.interfaces.seo_urls import (
     PublicCatalog,
@@ -935,13 +936,18 @@ def _render_entry_html(
     )
 
     section_html_parts: list[str] = []
+    guide_links = ""
     if raw_desc:
         heading = "Description" if is_en else "物品说明"
         if guide:
             heading = "Gameplay notes" if is_en else "玩法说明"
+            guide_links = render_guide_links(detail_dict, dataset_id, lang, raw_desc)
+        anchor = f' id="{EXCERPT_ID}"' if guide_links else ""
         section_html_parts.append(
-            f'<section class="card"><h2>{heading}</h2><p>{_escape(raw_desc).replace(chr(10), "<br />")}</p></section>'
+            f'<section class="card"{anchor}><h2>{heading}</h2><p>{_escape(raw_desc).replace(chr(10), "<br />")}</p></section>'
         )
+        if guide_links:
+            section_html_parts.append(guide_links)
     if citations:
         links = []
         for ref in citations:
@@ -1019,6 +1025,7 @@ def _render_entry_html(
         body_html=hero_html + "".join(part for part in section_html_parts if part),
         og_image=og_image,
         json_ld=json_ld,
+        extra_head=GUIDE_LINK_STYLE if guide_links else "",
         catalogs=catalogs,
     )
 
