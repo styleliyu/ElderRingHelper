@@ -127,7 +127,34 @@ def _populate_database(
             ),
         )
 
-    # 5. Chunks & Chunk Entities (one rich retrieval chunk per primary entity -> fast hybrid index & crisp ranking)
+    def _insert_chunk(eid: str, ent: dict[str, Any], sources: list[dict], title: str, text: str,
+                      language: str, *, guide: bool = False) -> None:
+        doc_id = f"{dataset_id}:entry:{eid}"
+        if guide:
+            doc_id += f":{language}"
+        chunk_hash = _sha256_text(f"{doc_id if guide else eid}|{text}")
+        chunk_id = f"chunk:{chunk_hash[:32]}"
+        evidence_id = f"evidence:{chunk_hash[:32]}"
+        if guide:
+            fields = ("dataset", "file", "license", "record_ids", "repository_url", "revision", "table", "url")
+            sources = [{field: ref[field] for field in fields} for ref in sources]
+        sources_json = _canonical_json(sources)
+        db.execute(
+            "INSERT INTO chunks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                chunk_id, build_id, evidence_id, "item_description", category_label, ent["entity_type"],
+                title, text, language, _canonical_json([doc_id]),
+                _canonical_json([{"document_id": doc_id, "document_sequence": 0, "start": 0, "end": len(text)}]),
+                "[]", 0, 1, None, None, _canonical_json([eid]),
+                "original_text", "direct", sources_json, None if guide else release_version,
+                data_version, chunk_version, f"sha256:{chunk_hash}", ent["is_dlc"], 0,
+            ),
+        )
+        db.execute(
+            "INSERT INTO chunk_entities VALUES (?,?,?,?,?,?)",
+            (build_id, chunk_id, eid, "direct", title, 1.0),
+        )
+
     stats_by_ent = {st["entity_id"]: st for st in snapshot["stats_rows"] if st["context"] == "shared"}
     for ent in entities:
         if ent["identity_primary"] != 1:
@@ -135,6 +162,12 @@ def _populate_database(
         eid = ent["entity_id"]
         zh = ent["name_zh"] or ""
         en = ent["name_en"] or ""
+        guide_texts = snapshot.get("guide_texts", {}).get(eid)
+        if guide_texts:
+            for language, heading in (("zh-CN", zh), ("en", en)):
+                body = guide_texts[language]
+                _insert_chunk(eid, ent, ent["source_refs"], heading, f"{heading}\n\n{body}", language, guide=True)
+            continue
         title = zh or en or eid
         alias_vals = [val for _r, val in aliases_by_entity.get(eid, ()) if val and val != zh and val != en]
         lines: list[str] = [title]
@@ -160,26 +193,7 @@ def _populate_database(
                 sources.extend(r for r in st["source_refs"] if r not in sources)
 
         text = (snapshot.get("mechanic_search_texts") or {}).get(eid) or "\n".join(line for line in lines if line.strip())
-        doc_id = f"{dataset_id}:entry:{eid}"
-        chunk_hash = _sha256_text(f"{eid}|{text}")
-        chunk_id = f"chunk:{chunk_hash[:32]}"
-        evidence_id = f"evidence:{chunk_hash[:32]}"
-        sources_json = _canonical_json(sources)
-        db.execute(
-            "INSERT INTO chunks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                chunk_id, build_id, evidence_id, "item_description", category_label, ent["entity_type"],
-                title, text, "zh-CN" if zh else "en", _canonical_json([doc_id]),
-                _canonical_json([{"document_id": doc_id, "document_sequence": 0, "start": 0, "end": len(text)}]),
-                "[]", 0, 1, None, None, _canonical_json([eid]),
-                "original_text", "direct", sources_json, release_version,
-                data_version, chunk_version, f"sha256:{chunk_hash}", ent["is_dlc"], 0,
-            ),
-        )
-        db.execute(
-            "INSERT INTO chunk_entities VALUES (?,?,?,?,?,?)",
-            (build_id, chunk_id, eid, "direct", title, 1.0),
-        )
+        _insert_chunk(eid, ent, sources, title, text, "zh-CN" if zh else "en")
 
     # 6. Schema v2 detail-only tables
     if schema_version == 2:

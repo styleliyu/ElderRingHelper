@@ -2674,7 +2674,8 @@ class EntryDetailService:
             )
         evidence_type = self._safe_text(row.get("evidence_type")) or "unknown"
         # Mechanic chunks concatenate rules and internal references for indexing.
-        mechanic_chunk = entry.entity_type == "mechanic" and evidence_type == "chunk"
+        mechanic_chunk = (entry.entity_type == "mechanic" and evidence_type == "chunk"
+                          and entry.subcategory != "mod_guide")
         if mechanic_chunk:
             lines = (text or "").splitlines()
             text = next(
@@ -2881,6 +2882,8 @@ class EntryDetailService:
             "zh": "简体中文",
             "en": "英文",
         }.get(language, "未标语言")
+        if "mod_guide" in tables:
+            return f"Mod 资料整理 · {language_label}"
         if "TalkMsg" in table_text:
             base = f"游戏内{language_label}对话 · 角色台词"
         elif "WeaponName" in table_text:
@@ -2929,6 +2932,8 @@ class EntryDetailService:
             str(source.get("table") or "")
             for source in cls._raw_source_mappings(row)
         )
+        if entry.subcategory == "mod_guide" and evidence_type == "chunk":
+            return "Mod 玩法指南"
         if "TalkMsg" in tables:
             return "对话片段"
         if any(marker in tables for marker in ('EquipParam', 'ReinforceParam', 'SpEffectParam', 'NpcParam')) and not any(

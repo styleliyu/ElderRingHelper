@@ -2545,6 +2545,10 @@ class ReadOnlyRepository:
         ).hexdigest()
         if semantic_hash != row["manifest_sha256"]:
             raise RepositoryVersionError("database semantic manifest hash is corrupt")
+        self.is_mod_guide = (
+            isinstance(payload, dict) and payload.get("chunk_version") == "mod-guide-v1"
+            and isinstance(payload.get("dataset_id"), str) and payload["dataset_id"].endswith("-guide")
+        )
         if self._connection.execute("PRAGMA query_only").fetchone()[0] != 1:
             raise RepositoryVersionError("repository connection is not query-only")
 

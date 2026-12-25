@@ -7,27 +7,17 @@ from pathlib import Path
 
 from elden_rag.domain.dataset import Publication
 from elden_rag.evaluation.baseline.inputs import digest, read
+from elden_rag.evaluation.build.package import require_private_output
 from elden_rag.evaluation.build.reforged import build_reforged
 from elden_rag.evaluation.build.registration import check_package, stage, withdraw
-from elden_rag.evaluation.player_coverage import require_ignored
 from elden_rag.ingest.reforged import Manifest, Record, load_transfer
-
-
-def _output(path: Path) -> None:
-    resolved = path.resolve()
-    project = next((p for p in resolved.parents if (p / ".git").exists()), None)
-    if project is None or not resolved.is_relative_to(project / "artifacts" / "rag"):
-        raise ValueError("select a new private output under artifacts/rag")
-    require_ignored(resolved, project)
-    if resolved.exists():
-        raise FileExistsError("output already exists")
 
 
 def _run(args: argparse.Namespace) -> dict:
     if args.command == "schema":
         return {"manifest": Manifest.model_json_schema(), "record": Record.model_json_schema()}
     if args.command in ("withdraw", "stage"):
-        _output(args.output)
+        require_private_output(args.output)
         if args.command == "withdraw":
             withdraw(args.registry, args.output)
         else:
@@ -43,7 +33,7 @@ def _run(args: argparse.Namespace) -> dict:
         return {"purpose": transfer.manifest.purpose, "records": len(transfer.rows),
                 "transfer_sha256": transfer.digest, "checks": "structure, digest, revision and baseline"}
     if args.command == "build":
-        _output(args.package)
+        require_private_output(args.package)
         settings = read(args.vector_config) if args.vector_config else None
         if settings is not None:
             settings["selection"] = dict(runtime_manifest_path=str(args.runtime.resolve(strict=True)))

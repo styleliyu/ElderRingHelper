@@ -321,6 +321,10 @@ class SearchService:
         evidence_contract: EvidenceContract | None = None,
         trace_sink: list[dict[str, Any]] | None = None,
     ) -> SearchResponse:
+        # Guide prose can mention a skill or an acquisition route without a
+        # separate skill record or route table. Keep explicit user filters.
+        if request.automatic_conditions and getattr(self.repository, "is_mod_guide", False):
+            request = replace(request, automatic_conditions=False)
         if request.cursor and request.retain_results and self.player_results_enabled and evidence_contract is None:
             response = self._resume_search(request)
             if request.include_configuration_sources:
