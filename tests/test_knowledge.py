@@ -66,6 +66,63 @@ def test_comparison_rejects_stale_publications_and_inactive_addresses(tmp_path):
             reader.lookup(Address(owner=stale, entity="one"))
 
 
+def test_comparison_batches_fields_and_evidence_per_request(tmp_path):
+    from elden_rag.domain.dataset import Fact, Slot
+
+    with create_store(tmp_path / "bound") as db:
+        base = writer(db)
+        source = Address(owner=base.pub.identity, entity="one")
+        slots = [Slot(field="weight", form="standard", affinity="plain", level=i,
+                      context="shared", unit="weight") for i in range(7)]
+        base.resolve(Mapping(target=source, status="unknown"), [
+            Fact(address=source, slot=slot, state="known", value=0, evidence=proof(base))
+            for slot in slots
+        ], [], [])
+        mods = [writer(db, name, base.pub.identity) for name in ("first", "second")]
+        for mod in mods:
+            for target in ("one", "two"):
+                address = Address(owner=mod.pub.identity, entity=target)
+                mod.resolve(Mapping(target=address, original=source, status="matched", proof=proof(mod)), [
+                    Fact(address=address, slot=slot, state="known", value=1, evidence=proof(mod))
+                    for slot in slots
+                ], [], [])
+        reader = ComparisonReader(db, base.pub, tuple(m.pub for m in mods))
+        lookups = []
+        service = ComparisonService(reader, lambda a: lookups.append(a) is None, set(slots))
+        statements = []
+        db.set_trace_callback(statements.append)
+        links = service.compare(source)
+        db.set_trace_callback(None)
+        assert len(links) == 4 and all(len(link.fields) == 7 for link in links)
+        assert len(statements) <= 3
+        assert len(lookups) == len(set(lookups)) == 5
+        db.execute("UPDATE sources SET metadata='{}' WHERE release=?", (mods[0].key,))
+        assert [r.target.owner.dataset for r in service.compare(source)] == ["second", "second"]
+
+
+def test_inheritance_cannot_leak_fields_across_merged_identities(tmp_path):
+    from elden_rag.domain.dataset import Fact, Inherit, Slot
+
+    with create_store(tmp_path / "merged") as db:
+        base = writer(db)
+        mod = writer(db, "first", base.pub.identity)
+        source = Address(owner=base.pub.identity, entity="one")
+        other = Address(owner=base.pub.identity, entity="two")
+        target = Address(owner=mod.pub.identity, entity="one")
+        slot = Slot(field="weight", form="base", affinity="plain", level=0, context="shared", unit="weight")
+        fact = Fact(address=source, slot=slot, state="known", value=0, evidence=proof(base))
+        base.resolve(Mapping(target=source, status="unknown"), [fact], [], [])
+        mod.resolve(Mapping(target=target, original=source, status="matched", proof=proof(mod)),
+                    [], [fact], [Inherit(slot=slot, proof=proof(mod))])
+        mod.map(Mapping(target=target, original=other, status="matched", proof=proof(mod)))
+        reader = ComparisonReader(db, base.pub, (mod.pub,))
+        service = ComparisonService(reader, lambda _: True, {slot})
+        assert service.compare(source)[0].fields[0].target_value == 0
+        assert not service.compare(other)[0].fields
+        db.execute("UPDATE resolved_fields SET value='9' WHERE release=?", (mod.key,))
+        assert not service.compare(source)[0].fields
+
+
 def test_comparison_requires_review_and_keeps_removal_distinct(tmp_path):
     with create_store(tmp_path / "db") as db:
         base = writer(db)

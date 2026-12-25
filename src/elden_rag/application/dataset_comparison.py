@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Set
 from dataclasses import dataclass
+from functools import cache
 from typing import Literal
 
-from elden_rag.domain.dataset import Address, Slot
+from elden_rag.domain.dataset import Address, Release, Slot
 from elden_rag.storage.dataset_comparison import ComparedField, Comparison, ComparisonReader
 
 
@@ -36,30 +37,38 @@ class ComparisonService:
         self._detail_exists = detail_exists
         self._slots = frozenset(allowed_slots)
 
-    def _visible(self, link: Comparison, field: ComparedField) -> bool:
-        if field.slot not in self._slots:
-            return False
-        permitted = self._reader.displayable
+    @staticmethod
+    def _proofs(link: Comparison, field: ComparedField) -> tuple[tuple[Release, str | None], ...]:
         original, target = link.original.owner, link.target.owner
-        if field.original_state is not None and not permitted(original, field.original_proof):
-            return False
+        required = []
+        if field.original_state is not None:
+            required.append((original, field.original_proof))
         if field.inheritance_proof is not None:
-            return permitted(target, field.inheritance_proof) and permitted(original, field.target_proof)
-        return field.target_state is None or permitted(target, field.target_proof)
+            required.extend(((target, field.inheritance_proof), (original, field.target_proof)))
+        elif field.target_state is not None:
+            required.append((target, field.target_proof))
+        return tuple(required)
 
     def compare(self, address: Address) -> tuple[EntryComparison, ...]:
+        links = self._reader.lookup(address)
+        requested = [(link.target.owner, link.proof) for link in links]
+        requested.extend(
+            ref for link in links for field in link.fields if field.slot in self._slots
+            for ref in self._proofs(link, field)
+        )
+        visible = self._reader.displayable_bundles(requested)
+        exists = cache(self._detail_exists)
         results = []
-        for link in self._reader.lookup(address):
-            if not self._reader.displayable(link.target.owner, link.proof):
-                continue
-            if not self._detail_exists(link.original):
+        for link in links:
+            if (link.target.owner, link.proof) not in visible or not exists(link.original):
                 continue
             target = link.target if link.status == "matched" else None
-            if target is not None and not self._detail_exists(target):
+            if target is not None and not exists(target):
                 continue
             fields = tuple(
                 DisplayField(f.slot, f.comparison, f.original_state, f.target_state, f.original_value, f.target_value)
-                for f in link.fields if self._visible(link, f)
+                for f in link.fields if f.slot in self._slots
+                and all(ref in visible for ref in self._proofs(link, f))
             )
             results.append(EntryComparison(link.original, link.target, link.status, target, fields))
         return tuple(results)

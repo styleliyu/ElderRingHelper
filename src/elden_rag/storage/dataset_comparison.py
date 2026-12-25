@@ -1,6 +1,8 @@
 """Read reviewed correspondences in a published, offline standard store."""
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -30,6 +32,65 @@ class Comparison:
     status: Literal["matched", "removed"]
     proof: str
     fields: tuple[ComparedField, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _StoredField:
+    state: str
+    value: str | None
+    proof: str
+    source_release: str
+    source_entity: str
+    inherited: str | None
+
+
+def _compare_field(
+    slot: str, before: _StoredField | None, after: _StoredField | None,
+    original: tuple[str, str], target: tuple[str, str],
+) -> ComparedField | None:
+    if before and (before.inherited or (before.source_release, before.source_entity) != original):
+        return None
+    if after:
+        source = after.source_release, after.source_entity
+        if after.inherited is not None:
+            if (source != original or before is None or after.proof != before.proof
+                    or after.value != before.value or after.state != before.state):
+                return None
+        elif source != target:
+            return None
+    known = {"known", "absent"}
+    if not before or not after or before.state not in known or after.state not in known:
+        comparison = "uncompared"
+    elif before.state != after.state or before.value != after.value:
+        comparison = "modified"
+    elif after.inherited is not None:
+        comparison = "inherited"
+    else:
+        comparison = "equal"
+    return ComparedField(
+        slot=Slot.model_validate_json(slot), comparison=comparison,
+        original_state=before.state if before else None,
+        target_state=after.state if after else None,
+        original_value=json.loads(before.value) if before and before.value is not None else None,
+        target_value=json.loads(after.value) if after and after.value is not None else None,
+        original_proof=before.proof if before else None,
+        target_proof=after.proof if after else None,
+        inheritance_proof=after.inherited if after else None,
+    )
+
+
+def _verified(owner: Release, bundle: str, rows: list[tuple[str, str]]) -> bool:
+    payload = []
+    for digest, raw in rows:
+        if sha256(raw.encode()).hexdigest() != digest:
+            return False
+        try:
+            Evidence.model_validate_json(raw).require(owner, "display")
+        except ValueError:
+            return False
+        payload.append(raw)
+    encoded = json.dumps(sorted(payload), ensure_ascii=False, separators=(",", ":")).encode()
+    return bool(payload) and sha256(encoded).hexdigest() == bundle
 
 
 class ComparisonReader:
@@ -63,78 +124,84 @@ class ComparisonReader:
 
     def lookup(self, address: Address) -> tuple[Comparison, ...]:
         reverse = address.owner == self._base
-        if not reverse and not any(address.owner == owner for owner, _ in self._mods.values()):
+        active = {
+            key: owner for owner, key in self._mods.values()
+            if reverse or address.owner == owner
+        }
+        if not reverse and not active:
             raise ValueError("inactive release")
+        if not active:
+            return ()
         predicate = "original=?" if reverse else "target=?"
+        rows = self._db.execute(
+            f"""SELECT target_release, original, target, status, proof FROM correspondences
+                WHERE base_release=? AND {predicate}
+                AND target_release IN (SELECT value FROM json_each(?))
+                AND status IN ('matched', 'removed')""",
+            (self._base_key, address.entity, json.dumps(list(active))),
+        ).fetchall()
+        wanted = {
+            item for key, original, target, status, _ in rows if status == "matched"
+            for item in ((self._base_key, original), (key, target))
+        }
+        facts = self._fields(wanted)
         results = []
-        for dataset in sorted(self._mods):
-            owner, key = self._mods[dataset]
-            if not reverse and address.owner != owner:
-                continue
-            rows = self._db.execute(
-                f"""SELECT original, target, status, proof FROM correspondences
-                    WHERE base_release=? AND target_release=? AND {predicate}
-                    AND status IN ('matched', 'removed') ORDER BY original, target""",
-                (self._base_key, key, address.entity),
-            )
-            for original, target, status, proof in rows:
-                results.append(Comparison(
-                    original=Address(owner=self._base, entity=original),
-                    target=Address(owner=owner, entity=target),
-                    status=status,
-                    proof=proof,
-                    fields=self._fields(key, original, target) if status == "matched" else (),
-                ))
+        for key, original, target, status, proof in sorted(
+            rows, key=lambda row: (active[row[0]].dataset, row[1], row[2]),
+        ):
+            left, right = (self._base_key, original), (key, target)
+            before, after = facts.get(left, {}), facts.get(right, {})
+            fields = tuple(
+                item for slot in sorted(before.keys() | after.keys())
+                if (item := _compare_field(slot, before.get(slot), after.get(slot), left, right))
+            ) if status == "matched" else ()
+            results.append(Comparison(
+                original=Address(owner=self._base, entity=original),
+                target=Address(owner=active[key], entity=target),
+                status=status, proof=proof, fields=fields,
+            ))
         return tuple(results)
 
-    def displayable(self, owner: Release, bundle: str | None) -> bool:
-        """Only accept a complete, reviewed evidence bundle from the bound release."""
-        if not bundle:
-            return False
-        if owner == self._base:
-            key = self._base_key
-        else:
-            active = self._mods.get(owner.dataset)
-            if not active or active[0] != owner:
-                return False
-            key = active[1]
+    def _fields(
+        self, wanted: set[tuple[str, str]],
+    ) -> dict[tuple[str, str], dict[str, _StoredField]]:
+        facts: dict[tuple[str, str], dict[str, _StoredField]] = defaultdict(dict)
+        if not wanted:
+            return facts
         rows = self._db.execute(
-            """SELECT s.digest, s.metadata FROM evidence_sources es
-               JOIN sources s ON es.release=s.release AND es.source=s.digest
-               WHERE es.release=? AND es.bundle=? ORDER BY s.metadata""",
-            (key, bundle),
+            """SELECT f.release, f.entity, f.slot, f.state, f.value, f.proof,
+                      f.source_release, f.source_entity, f.inheritance_proof
+               FROM json_each(?) r CROSS JOIN resolved_fields f
+               WHERE f.release=json_extract(r.value,'$[0]') AND f.entity=json_extract(r.value,'$[1]')""",
+            (json.dumps(sorted(wanted)),),
         )
-        payload = []
-        for digest, raw in rows:
-            if sha256(raw.encode()).hexdigest() != digest:
-                return False
-            try:
-                Evidence.model_validate_json(raw).require(owner, "display")
-            except ValueError:
-                return False
-            payload.append(raw)
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
-        return bool(payload) and sha256(encoded).hexdigest() == bundle
+        for release, entity, slot, *data in rows:
+            facts[release, entity][slot] = _StoredField(*data)
+        return facts
 
-    def _fields(self, key: str, original: str, target: str) -> tuple[ComparedField, ...]:
+    def displayable(self, owner: Release, bundle: str | None) -> bool:
+        return bool(bundle and (owner, bundle) in self.displayable_bundles([(owner, bundle)]))
+
+    def displayable_bundles(
+        self, requested: Iterable[tuple[Release, str | None]],
+    ) -> frozenset[tuple[Release, str]]:
+        """Validate each unique release and complete evidence bundle once per request."""
+        keys = {owner: key for owner, key in self._mods.values()}
+        keys[self._base] = self._base_key
+        wanted = {(keys[owner], bundle): owner for owner, bundle in requested if owner in keys and bundle}
+        if not wanted:
+            return frozenset()
         rows = self._db.execute(
-            """SELECT slot, comparison, original_state, target_state, original_value,
-                      target_value, original_proof, target_proof, inheritance_proof
-               FROM field_comparisons WHERE base_release=? AND original=?
-               AND target_release=? AND target=? ORDER BY slot""",
-            (self._base_key, original, key, target),
+            """SELECT es.release, es.bundle, s.digest, s.metadata
+               FROM json_each(?) r CROSS JOIN evidence_sources es
+               JOIN sources s ON es.release=s.release AND es.source=s.digest
+               WHERE es.release=json_extract(r.value,'$[0]') AND es.bundle=json_extract(r.value,'$[1]')""",
+            (json.dumps(list(wanted)),),
         )
-        return tuple(
-            ComparedField(
-                slot=Slot.model_validate_json(slot),
-                comparison=comparison,
-                original_state=before,
-                target_state=after,
-                original_value=json.loads(old) if old is not None else None,
-                target_value=json.loads(new) if new is not None else None,
-                original_proof=old_proof,
-                target_proof=new_proof,
-                inheritance_proof=inheritance,
-            )
-            for slot, comparison, before, after, old, new, old_proof, new_proof, inheritance in rows
+        sources: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+        for key, bundle, digest, raw in rows:
+            sources[key, bundle].append((digest, raw))
+        return frozenset(
+            (owner, bundle) for (key, bundle), owner in wanted.items()
+            if _verified(owner, bundle, sources[key, bundle])
         )
