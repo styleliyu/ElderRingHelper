@@ -4,13 +4,14 @@ on:
   push:
     branches:
       - main
+      - 'release/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: production-deploy
+  group: ${{ github.ref == 'refs/heads/main' && 'production-deploy' || format('verify-{0}', github.ref) }}
   cancel-in-progress: false
 
 env:
@@ -20,8 +21,18 @@ jobs:
   verify:
     name: Verify backend and frontend
     runs-on: ubuntu-latest
+    outputs:
+      on_main: ${{ steps.branch.outputs.on_main }}
 
     steps:
+      # Actions string comparisons ignore case. Check the exact ref even on manual runs.
+      - name: Check the deployment branch
+        id: branch
+        run: |
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            echo 'on_main=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check out source
         uses: actions/checkout@v4
 
@@ -255,6 +266,11 @@ jobs:
   deploy:
     name: Deploy to Linux server
     needs: verify
+    if: >-
+      needs.verify.outputs.on_main == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && github.event.head_commit != null &&
+        !contains(github.event.head_commit.message, '[skip deploy]')))
     runs-on: ubuntu-latest
 
     steps:
