@@ -331,7 +331,7 @@ def test_compact_projection_narrows_owners_only_and_old_selection_unchanged(repo
         values = {"affinity": "standard", "upgrade_level": level, "weight": 2}
         db.execute("INSERT INTO equipment VALUES ('one','shared',?,?,2)",
                    (level, zlib.compress(json.dumps(values).encode())))
-    read = partial(read_equipment, db, overlay=False)
+    read = partial(read_equipment, db)
     repo._serving_reads = SimpleNamespace(kind="detail", equipment=read, close=lambda: None)
     requirement = (NumericPredicate("weight", "lt", 3),)
     rows = _search(repo, manual=requirement)["one"]

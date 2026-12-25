@@ -1,7 +1,7 @@
 """Filter the existing detail projection without reloading full equipment records."""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 import json
 import sqlite3
 from typing import Any
@@ -41,40 +41,62 @@ def display_configuration(context: str, values: Mapping[str, Any], hits: list[in
     }
 
 
+def _display_rows(
+    conn: sqlite3.Connection, owners: list[str], contexts: str, condition: str, params: list[float],
+) -> Iterator[tuple[str, str, bytes]]:
+    # LIMIT belongs inside each owner's subquery. A window over the overlay
+    # materializes its UNION before SQLite can apply the owner restriction.
+    row = (
+        "SELECT * FROM (SELECT entity_id,context,ordinal,payload FROM equipment "
+        "WHERE entity_id=? AND context IN (SELECT value FROM json_each(?)) AND "
+        f"{condition} ORDER BY context,ordinal LIMIT {DISPLAY_LIMIT})"
+    )
+    variable_limit = conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+    compound_limit = conn.getlimit(sqlite3.SQLITE_LIMIT_COMPOUND_SELECT)
+    batch_size = max(1, min(16, compound_limit, variable_limit // (len(params) + 2)))
+    for start in range(0, len(owners), batch_size):
+        batch = owners[start:start + batch_size]
+        sql = " UNION ALL ".join([row] * len(batch)) + " ORDER BY entity_id,context,ordinal"
+        args = [value for eid in batch for value in (eid, contexts, *params)]
+        for owner, context, _, payload in conn.execute(sql, args):
+            yield owner, context, payload
+
+
 def read_equipment(
     conn: sqlite3.Connection, *, branches: Sequence[Sequence[NumericPredicate]],
     manual: Sequence[NumericPredicate], entity_ids: frozenset[str], contexts: frozenset[str],
-    include_configurations: bool, selected: Mapping[str, str | int] | None, overlay: bool,
+    include_configurations: bool, selected: Mapping[str, str | int] | None,
 ) -> tuple[dict[str, tuple[dict[str, Any], ...]], frozenset[str]]:
     if requires_source_rows(selected):
         raise ScalingUnavailable("projection_lacks_scaling_sources")
     base, base_args = _numeric_clause(manual)
     alternatives = [_numeric_clause(branch) for branch in branches]
     condition = base + (" AND (" + " OR ".join(c[0] for c in alternatives) + ")" if alternatives else "")
-    args = [*base_args, *(x for _, values in alternatives for x in values),
-            json.dumps(sorted(entity_ids)), json.dumps(sorted(contexts))]
-    scope = (condition + " AND entity_id IN (SELECT value FROM json_each(?))"
-             " AND context IN (SELECT value FROM json_each(?))")
+    params = [*base_args, *(x for _, values in alternatives for x in values)]
     equipment_ids = frozenset(row[0] for row in conn.execute("SELECT entity_id FROM equipment_entities"))
-    if not entity_ids or not contexts:
+    owners = sorted(entity_ids & equipment_ids)
+    if not owners or not contexts:
         return {}, equipment_ids
+    contexts_json = json.dumps(sorted(contexts))
     if not include_configurations and not selected:
-        sql = "SELECT DISTINCT entity_id FROM equipment WHERE " + scope + " ORDER BY entity_id"
+        # An eligible item can have hundreds of reinforcement levels. The
+        # admission pass needs only one qualifying row, even on an overlay.
+        sql = ("SELECT i.value FROM json_each(?) i WHERE EXISTS (SELECT 1 FROM equipment "
+               "WHERE entity_id=i.value AND context IN (SELECT value FROM json_each(?)) AND "
+               f"{condition})")
+        args = [json.dumps(owners), contexts_json, *params]
         return {row[0]: () for row in conn.execute(sql, args)}, equipment_ids
-    if selected or overlay:
-        # Affinity and level live in the compressed payload. Applying a SQL cap first
-        # would hide valid configurations. A self-join on the overlay also materializes
-        # the entire UNION view, even when only a few entities are requested.
-        sql = ("SELECT entity_id,context,payload FROM equipment WHERE " + scope
-               + " ORDER BY entity_id,context,ordinal")
+    if selected:
+        # Affinity and level live inside the compressed payload. Filter these
+        # before applying the display limit, including on old projections.
+        sql = ("SELECT entity_id,context,payload FROM equipment WHERE " + condition
+               + " AND entity_id IN (SELECT value FROM json_each(?))"
+               + " AND context IN (SELECT value FROM json_each(?)) ORDER BY entity_id,context,ordinal")
+        source = conn.execute(sql, [*params, json.dumps(owners), contexts_json])
     else:
-        sql = ("WITH eligible AS (SELECT entity_id,context,ordinal,ROW_NUMBER() OVER "
-               "(PARTITION BY entity_id ORDER BY context,ordinal) AS n FROM equipment WHERE " + scope + ") "
-               "SELECT e.entity_id,e.context,e.payload FROM eligible x JOIN equipment e ON "
-               "e.entity_id=x.entity_id AND e.context=x.context AND e.ordinal=x.ordinal "
-               f"WHERE x.n<={DISPLAY_LIMIT} ORDER BY e.entity_id,e.context,e.ordinal")
+        source = _display_rows(conn, owners, contexts_json, condition, params)
     matches: dict[str, list[dict[str, Any]]] = {}
-    for entity_id, context, payload in conn.execute(sql, args):
+    for entity_id, context, payload in source:
         rows = matches.get(entity_id)
         if rows is not None and (not include_configurations or len(rows) >= DISPLAY_LIMIT):
             continue

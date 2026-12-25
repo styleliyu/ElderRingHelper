@@ -574,4 +574,4 @@ class ServingReads:
     ) -> tuple[dict[str, tuple[dict[str, Any], ...]], frozenset[str]]:
         return read_equipment(self._conn(), branches=branches, manual=manual, entity_ids=entity_ids,
                               contexts=contexts, include_configurations=include_configurations,
-                              selected=selected, overlay=self.overlay)
+                              selected=selected)

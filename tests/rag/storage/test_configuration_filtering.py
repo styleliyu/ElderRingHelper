@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import threading
 from types import SimpleNamespace
+import zlib
 
 import pytest
 
 from elden_rag.retrieval.conditions import NumericPredicate
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
+from elden_rag.storage.equipment_filtering import read_equipment
 from elden_rag.storage.repository import RepositoryVersionError
 from elden_rag.storage.serving_reads import ServingReads, prepare
 
@@ -130,3 +133,60 @@ def test_compatible_player_v4_digest_preserves_all_binding_checks(tmp_path, fiel
         opened, status = ServingReads.open_with_status(repo)
         assert opened is None
         assert status["fallback_reason"] == reason
+
+
+@pytest.mark.parametrize("overlay", [False, True])
+@pytest.mark.parametrize("limit,batch", [(999, 16), (30, 5)])
+def test_display_batches_cap_each_owner_after_all_numeric_filters(overlay, limit, batch):
+    owners = [f"owner-{n:02}" for n in range(35)]
+    requested = frozenset([*owners, "empty", "unknown"])
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE equipment_entities(entity_id TEXT PRIMARY KEY)")
+        db.executemany("INSERT INTO equipment_entities VALUES(?)",
+                       [(eid,) for eid in (*owners, "empty", "hidden")])
+        schema = ("(entity_id TEXT,context TEXT,ordinal INTEGER,payload BLOB,n0 REAL,"
+                  "PRIMARY KEY(entity_id,context,ordinal)) WITHOUT ROWID")
+        if overlay:
+            db.execute("CREATE TABLE base_items" + schema)
+            db.execute("CREATE TABLE overrides" + schema)
+            db.execute("CREATE VIEW equipment AS SELECT * FROM base_items UNION ALL SELECT * FROM overrides")
+        else:
+            db.execute("CREATE TABLE equipment" + schema)
+        for n in reversed(range(15)):
+            table = ("base_items" if n % 2 else "overrides") if overlay else "equipment"
+            payload = zlib.compress(json.dumps({
+                "weight": n, "affinity": "cold" if n == 13 else "standard", "upgrade_level": n,
+            }).encode())
+            db.executemany(f"INSERT INTO {table} VALUES(?,?,?,?,?)", [
+                (eid, context, n, payload, n) for eid in (*owners, "hidden")
+                for context in ("shared", "pve", "pvp") if context != "pve" or n < 9
+            ])
+
+        def matching(*, include=True, selected=None):
+            return read_equipment(
+                db, entity_ids=requested, contexts=frozenset({"shared", "pve"}),
+                manual=(NumericPredicate("weight", "between", 4, 13),),
+                branches=((NumericPredicate("weight", "lt", 8),), (NumericPredicate("weight", "gt", 9),)),
+                include_configurations=include, selected=selected,
+            )
+
+        db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+        statements: list[str] = []
+        db.set_trace_callback(statements.append)
+        found, all_ids = matching()
+        assert len(statements) == 1 + math.ceil((len(owners) + 1) / batch)
+        assert all_ids == {*owners, "empty", "hidden"}
+        assert list(found) == owners
+        for rows in found.values():
+            assert [(row["context"], row["upgrade_level"], row["branches"]) for row in rows] == [
+                (context, level, [0]) for context in ("pve", "shared") for level in range(4, 8)
+            ]
+        statements.clear()
+        assert matching(include=False) == (dict.fromkeys(owners, ()), all_ids)
+        assert len(statements) == 2
+        late, _ = matching(selected={"affinity": "cold", "upgrade_level": 13})
+        assert list(late) == owners
+        for row, in late.values():
+            assert (row["context"], row["upgrade_level"], row["branches"]) == ("shared", 13, [1])
+        db.execute("UPDATE " + ("overrides" if overlay else "equipment") + " SET payload=x'00'")
+        assert matching(include=False) == (dict.fromkeys(owners, ()), all_ids)
