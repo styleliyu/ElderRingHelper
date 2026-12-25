@@ -21,6 +21,11 @@ import time
 from typing import Any
 from urllib.parse import quote, urlparse
 
+from elden_rag.application.diff_presentation import SPECS_BY_CANONICAL
+from elden_rag.interfaces.seo_urls import _dataset_label
+
+_ACQ_REVIEW_TOKENS = ("核验", "核对", "发放", "行号", "槽位", "旗标", "Param", "unmapped", "待确认", "未确认")
+
 # Known review/audit boilerplate patterns in acquisition / guidance / evidence
 ACQ_AUDIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("verified_award_root", re.compile(r"已核对发放根|发放根")),
@@ -35,6 +40,7 @@ ACQ_AUDIT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 # Known raw parameter / internal diff patterns in dataset_diff
 DIFF_RAW_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("dynamic_template", re.compile(r"(?:<|&(?:lt|#0*60|#x0*3c);)\?", re.IGNORECASE)),
     ("atk_param_pc", re.compile(r"AtkParam_Pc#", re.IGNORECASE)),
     ("bullet_ref", re.compile(r"Bullet#", re.IGNORECASE)),
     ("sp_effect_param_ref", re.compile(r"SpEffectParam#", re.IGNORECASE)),
@@ -43,7 +49,10 @@ DIFF_RAW_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("other_param_row_ref", re.compile(r"(?:ReinforceParam|AttackElementCorrect|SwordArtsParam|WeaponEffect|Gem)#", re.IGNORECASE)),
     ("sp_effect_id_field", re.compile(r"\b(?:residentSpEffectId\d*|spEffectId\d*|spEffectBehaviorId\d*|spEffectMsgId\d*|behaviorVariationId|hitStopTime|GameClearSpEffectID)\b")),
     ("raw_internal_field_key", re.compile(r"\b(?:EquipParam\w+|SwordArtsParam|Magic|ReinforceParam\w+|AttackElementCorrectParam)\.[A-Za-z0-9_]+\b")),
-    ("raw_param_sub_columns", re.compile(r"\b(?:atk(?:Enemy|Player)DmgCorrectRate|cycleOccurrenceSpEffectId|replaceSpEffectId|spCategory|vfxId|hit\d+Radius|life|shootAngle|maxAngle)\w*\b")),
+    ("raw_param_sub_columns", re.compile(
+        r"\b(?:atk(?:Enemy|Player)DmgCorrectRate|cycleOccurrenceSpEffectId|replaceSpEffectId|spCategory|"
+        r"vfxId|hit\d+Radius|life(?=[A-Z0-9_]|\s*[:=：]\s*[-+]?\d)|shootAngle|maxAngle)\w*\b"
+    )),
     ("raw_internal_diff_summary", re.compile(r"原版\s*\(\d+项不同\)|等\s*\d+\s*项|\d+\s*字段改动|附加效果引用\(|间接效果\(|专属武器(?:行为|攻击判定|弹体)|连带状态\+|链式效果")),
 )
 
@@ -87,21 +96,62 @@ class _VisibleTextExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self._skip = 0
+        self._nav = 0
+        self._in_main = False
+        self._in_cell = False
+        self.saw_main = False
+        self.raw_column = False
         self.parts: list[str] = []
+        self.content: list[str] = []
+        self.main: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in ("script", "style", "head", "noscript"):
             self._skip += 1
+        elif tag == "nav":
+            self._nav += 1
+        elif tag == "main":
+            self._in_main = self.saw_main = True
+        elif tag in ("td", "th"):
+            self._in_cell = True
 
     def handle_endtag(self, tag: str) -> None:
         if tag in ("script", "style", "head", "noscript") and self._skip > 0:
             self._skip -= 1
+        elif tag == "nav" and self._nav:
+            self._nav -= 1
+        elif tag == "main":
+            self._in_main = False
+        elif tag in ("td", "th"):
+            self._in_cell = False
+
+    def handle_pi(self, data: str) -> None:
+        # HTMLParser treats an unescaped game placeholder as a processing instruction.
+        if not data.lower().startswith("xml "):
+            self.handle_data("<?" + data + ">")
 
     def handle_data(self, data: str) -> None:
         if self._skip == 0:
             stripped = data.strip()
             if stripped:
                 self.parts.append(stripped)
+                if not self._nav:
+                    self.content.append(stripped)
+                    if self._in_main:
+                        self.main.append(stripped)
+                    if self._in_cell and stripped == "life":
+                        self.raw_column = True
+
+    def wrong_diff_label(self, dataset_id: str) -> bool:
+        text = "\n".join(self.main if self.saw_main else self.content)
+        if re.search(r"与(?!(?:游戏)?原版差异对照)[^\n]{1,56}差异对照|Diff vs\. (?!Base Game\b)", text):
+            return True
+        for caption, target in re.findall(
+            r"^(字段|Field)\n(?:游戏原版|Base Game)\n([^\n]+)\n(?:变化|Delta)$", text, re.MULTILINE,
+        ):
+            if target != _dataset_label(dataset_id, "zh" if caption == "字段" else "en"):
+                return True
+        return False
 
 
 def extract_visible_html_text(html_body: str) -> str:
@@ -206,10 +256,76 @@ def _is_acq_record_effectively_empty(rec: dict[str, Any]) -> bool:
     return not (has_place or has_actor or has_stage or req_non_audit or pre_non_audit or has_req_entity or has_pre_entity)
 
 
+def _fact_sources(refs: Any) -> set[str]:
+    if not isinstance(refs, list) or not all(
+        isinstance(ref, dict) and ref.get("kind") == "fact" and isinstance(ref.get("source_id"), str)
+        for ref in refs
+    ):
+        return set()
+    return {ref["source_id"] for ref in refs}
+
+
+def _verified_uncertainty(section: dict[str, Any], record: dict[str, Any]) -> str | None:
+    zh, en = record.get("location_zh"), record.get("location")
+    if not isinstance(zh, str) or not isinstance(en, str) or not zh or not en:
+        return None
+    if any(pattern.search(zh) for _, pattern in ACQ_AUDIT_PATTERNS):
+        return None
+    sources = _fact_sources(record.get("source_refs"))
+    region_sources = {"local_regulation", "er_archipelago_locations"}
+    if (region_sources <= sources <= region_sources | {"p10_archipelago_vanilla_tables"}
+            and record.get("acquisition_type") in {"pickup", "merchant", "boss_reward", "enemy_drop"}
+            and en.endswith(" (region unconfirmed)") and zh.endswith("（区域待确认）")):
+        place = zh.removesuffix("（区域待确认）").strip()
+        if place and not any(token in place for token in _ACQ_REVIEW_TOKENS):
+            return "region_unconfirmed"
+    if (section.get("availability") != "partial" or record.get("acquisition_type") != "unknown"
+            or not sources or sources != _fact_sources(section.get("source_refs"))
+            or record.get("is_repeatable") is not None
+            or any(record.get(k) for k in ("acquisition_id", "source_entity_id", "earliest_stage", "requirements", "prerequisites"))):
+        return None
+    event = re.fullmatch(r"场景事件奖励与「([^「」\n]+)」有关，触发条件未确认。", zh)
+    if (sources == {"local_original_game_geography"} and event
+            and not any(token in event[1] for token in _ACQ_REVIEW_TOKENS)
+            and re.fullmatch(r"Event reward associated with [^\n]+\. Trigger conditions are unconfirmed\.", en)):
+        return "event_location"
+    if (sources == {"vanilla_verified_marker"}
+            and zh == "本词条地图标出了拾取位置，触发条件未确认。"
+            and en == "The entry map marks the pickup location. Trigger conditions are unconfirmed."):
+        return "pickup_map"
+    return None
+
+
+def _affinity_members(dataset_id: str, build_id: str | None, payload: dict[str, Any]) -> set[str]:
+    """Accept only a primary weapon's own, build-bound affinity list."""
+    entry = payload.get("entry") or {}
+    group = payload.get("weapon_affinities")
+    owner = entry.get("entity_id")
+    if (not isinstance(group, dict) or not build_id or payload.get("build_id") != build_id
+            or payload.get("dataset_id", dataset_id) != dataset_id or payload.get("status") != "found"
+            or not isinstance(owner, str) or not re.fullmatch(r"er:weapon:\d+", owner)
+            or entry.get("entity_type") not in {"weapon", "shield", "ammo"}
+            or entry.get("identity_primary") is not True or group.get("canonical_entity_id") != owner
+            or entry.get("identity_id") != f"er:identity:entry:{dataset_id}:weapon:{owner.rsplit(':', 1)[1]}"):
+        return set()
+    rows = group.get("variants")
+    if not isinstance(rows, list) or len(rows) < 2:
+        return set()
+    ids = [row.get("entity_id") for row in rows if isinstance(row, dict)]
+    if (len(ids) != len(rows) or ids[0] != owner
+            or not all(isinstance(eid, str) and re.fullmatch(r"er:weapon:\d+", eid) for eid in ids)
+            or len(set(ids)) != len(ids)):
+        return set()
+    return set(ids[1:])
+
+
 def _audit_detail_payload(
     dataset_id: str,
     entity_id: str,
     payload: dict[str, Any],
+    *,
+    affinity_owners: set[str] | frozenset[str] = frozenset(),
+    build_id: str | None = None,
 ) -> dict[str, Any]:
     entry = payload.get("entry") or {}
     etype = str(entry.get("entity_type") or "unknown")
@@ -219,12 +335,18 @@ def _audit_detail_payload(
     findings: list[dict[str, Any]] = []
     if not entry or not sections:
         findings.append({"section": "entry", "reason": "empty_content", "sample": entity_id})
-    if entry.get("entity_id") != entity_id:
+    affinity_members = _affinity_members(dataset_id, build_id, payload)
+    owner = entry.get("entity_id")
+    redirected = entity_id in affinity_members and affinity_owners == {owner}
+    if owner != entity_id and not redirected:
         findings.append({"section": "entry", "reason": "wrong_identity", "sample": entity_id})
+    if ((build_id and payload.get("build_id") != build_id) or payload.get("dataset_id", dataset_id) != dataset_id):
+        findings.append({"section": "entry", "reason": "wrong_binding", "sample": entity_id})
     linked_ids: set[str] = set()
     unknown_diff_fields: list[str] = []
     unknown_diff_labels: list[str] = []
     novel_acq_phrases: list[str] = []
+    verified_uncertainties: Counter[str] = Counter()
     diff_row_count = 0
     has_image = bool(payload.get("image"))
 
@@ -261,8 +383,13 @@ def _audit_detail_payload(
                         continue
                     if not _is_acq_record_effectively_empty(rec):
                         all_empty = False
+                    hint = _verified_uncertainty(sec, rec)
+                    if hint:
+                        verified_uncertainties[hint] += 1
                     texts_to_check: list[str] = []
                     for fk in ("region", "location", "region_zh", "location_zh", "notes"):
+                        if hint and fk == "location_zh":
+                            continue
                         val = rec.get(fk)
                         if isinstance(val, str) and val.strip():
                             texts_to_check.append(val.strip())
@@ -280,7 +407,7 @@ def _audit_detail_payload(
                                         "reason": f"acq_audit:{reason}",
                                         "sample": txt[:140],
                                     })
-                        if not matched and any(tok in txt for tok in ("核验", "核对", "发放", "行号", "槽位", "旗标", "Param", "unmapped", "待确认", "未确认")):
+                        if not matched and any(tok in txt for tok in _ACQ_REVIEW_TOKENS):
                             novel_acq_phrases.append(txt[:140])
                             if "novel_audit_phrase" not in seen_reasons:
                                 seen_reasons.add("novel_audit_phrase")
@@ -322,10 +449,13 @@ def _audit_detail_payload(
                     vval = item.get("vanilla_value")
                     mval = item.get("mod_value")
                     delta = str(item.get("delta") or "")
-                    seen_field_pairs[f"{fkey}|{flabel}"] += 1
-                    combined = f"{fkey} | {flabel} | {vval} | {mval} | {delta}"
+                    identity = fkey
+                    if fkey == "passive_effect" and all(v is None or isinstance(v, str) for v in (vval, mval)):
+                        identity += "|" + json.dumps([vval, mval], ensure_ascii=False)
+                    seen_field_pairs[identity] += 1
+                    combined = f"{fkey} | {flabel} | {vval} | {mval} | {delta} | {item.get('unit')}"
                     for reason, pat in DIFF_RAW_PATTERNS:
-                        if pat.search(combined):
+                        if pat.search(combined) or (reason == "raw_param_sub_columns" and fkey == "life"):
                             if reason not in seen_diff_reasons:
                                 seen_diff_reasons.add(reason)
                                 findings.append({
@@ -343,10 +473,12 @@ def _audit_detail_payload(
                                 "sample": f"{fkey}: {vval} -> {mval}",
                             })
                     # Track unknown / unmapped technical keys
-                    if "." in fkey or "#" in fkey or re.search(r"[a-z][A-Z]", fkey):
-                        unknown_diff_fields.append(fkey)
-                    if re.search(r"[A-Za-z_]{4,}[#.(]", flabel):
-                        unknown_diff_labels.append(flabel[:80])
+                    spec = SPECS_BY_CANONICAL.get(fkey)
+                    if not spec:
+                        unknown_diff_fields.append(fkey or "<missing>")
+                    if (not flabel or (spec and flabel not in {spec.label_zh, spec.label_en})
+                            or re.search(r"[A-Za-z_]{4,}[#.(]", flabel)):
+                        unknown_diff_labels.append(flabel[:80] or "<missing>")
                 dups = [k for k, c in seen_field_pairs.items() if c > 1]
                 if dups:
                     findings.append({
@@ -410,6 +542,9 @@ def _audit_detail_payload(
         "diff_row_count": diff_row_count,
         "findings": findings,
         "linked_ids": linked_ids,
+        "affinity_members": affinity_members if owner == entity_id else set(),
+        "affinity_owner": owner if redirected else None,
+        "verified_uncertainties": dict(verified_uncertainties),
         "unknown_diff_fields": unknown_diff_fields,
         "unknown_diff_labels": unknown_diff_labels,
         "novel_acq_phrases": novel_acq_phrases,
@@ -436,13 +571,18 @@ def _audit_ssr_pages(
             if status != 200:
                 results["failed"].append({"entity_id": eid, "lang": lang, "status": status})
                 continue
-            visible = extract_visible_html_text(body.decode("utf-8", errors="replace"))
+            parser = _VisibleTextExtractor()
+            parser.feed(body.decode("utf-8", errors="replace"))
+            parser.close()
+            visible = "\n".join(parser.parts)
             page_hits: list[str] = []
             for reason, pat in (*ACQ_AUDIT_PATTERNS, *DIFF_RAW_PATTERNS):
                 if pat.search(visible):
                     page_hits.append(reason)
-            if dataset_id == "the-hollow-throne" and ("与法魂 Mod" in visible or "Diff vs. Convergence Mod" in visible or "法魂 Mod" in visible and "差异对照" in visible):
-                page_hits.append("ssr_wrong_mod_label_convergence_on_tht")
+            if parser.raw_column and "raw_param_sub_columns" not in page_hits:
+                page_hits.append("raw_param_sub_columns")
+            if parser.wrong_diff_label(dataset_id):
+                page_hits.append("ssr_wrong_mod_label")
             if page_hits:
                 results["hits"].append({
                     "entity_id": eid,
@@ -558,7 +698,10 @@ def _audit_dataset(
 
     # 3. Full detail scan across all primary entities + discovered linked entities (deduplicated)
     primary_ids = sorted(seen_ids)
-    to_fetch: list[str] = list(dict.fromkeys([*primary_ids, *sorted(search_extra_ids)]))
+    affinity_owners: dict[str, set[str]] = defaultdict(set)
+    verified_redirects: dict[str, str] = {}
+    uncertainty_counts: Counter[str] = Counter()
+    uncertainty_ids: dict[str, set[str]] = defaultdict(set)
 
     by_section_reason: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
     by_type_reason: dict[str, Counter[str]] = defaultdict(Counter)
@@ -590,7 +733,17 @@ def _audit_dataset(
                 if st != 200 or not isinstance(data, dict):
                     failed_details.append({"entity_id": eid, "status": st, "error": str(data)[:160]})
                     continue
-                res = _audit_detail_payload(ds_id, eid, data)
+                res = _audit_detail_payload(
+                    ds_id, eid, data, affinity_owners=affinity_owners.get(eid, frozenset()), build_id=build_id,
+                )
+                if eid in seen_ids:
+                    for member in res["affinity_members"] - seen_ids:
+                        affinity_owners[member].add(eid)
+                if res["affinity_owner"]:
+                    verified_redirects[eid] = res["affinity_owner"]
+                uncertainty_counts.update(res["verified_uncertainties"])
+                for reason in res["verified_uncertainties"]:
+                    uncertainty_ids[reason].add(eid)
                 discovered_links.update(res["linked_ids"])
                 if res["diff_row_count"] > 0:
                     diff_entity_stats["entities_with_diff_rows"] += 1
@@ -619,7 +772,10 @@ def _audit_dataset(
                         "finding_reasons": sorted({f["reason"] for f in res["findings"]}),
                     }
 
-    _process_batch(to_fetch)
+    # Finish collecting all primary declarations before checking any variant redirect.
+    _process_batch(primary_ids)
+    if search_extra_ids - seen_ids:
+        _process_batch(sorted(search_extra_ids - seen_ids))
 
     extra_links = sorted(discovered_links - audited_ids)
     if max_linked_extra >= 0 and len(extra_links) > max_linked_extra:
@@ -688,6 +844,8 @@ def _audit_dataset(
             "failed_count": len(failed_details),
             "failed_samples": failed_details[:20],
             "skipped_count": len(skipped_details),
+            "skipped_ids": skipped_details,
+            "verified_affinity_redirects": dict(sorted(verified_redirects.items())),
             "diff_entity_stats": dict(diff_entity_stats),
         },
         "image_coverage_by_type": image_table,
@@ -700,6 +858,11 @@ def _audit_dataset(
         "unknown_diff_fields_top40": unknown_diff_fields_counter.most_common(40),
         "unknown_diff_labels_top40": unknown_diff_labels_counter.most_common(40),
         "novel_acq_phrases_top30": novel_acq_counter.most_common(30),
+        "verified_acquisition_uncertainties": {
+            kind: {"record_count": count, "entity_count": len(uncertainty_ids[kind]),
+                   "sample_ids": sorted(uncertainty_ids[kind])[:10]}
+            for kind, count in sorted(uncertainty_counts.items())
+        },
         "regression_samples": regression_details,
         "ssr_audit": ssr_report,
     }
@@ -728,7 +891,7 @@ def main() -> int:
     datasets = ds_payload.get("datasets") or []
     report: dict[str, Any] = {
         "schema_version": 2,
-        "rules": "player-v3.1",
+        "rules": "player-v3.2",
         "catalog_version": args.catalog_version,
         "dataset_count": len(datasets),
         "ssr_languages": ["zh", "en"],
