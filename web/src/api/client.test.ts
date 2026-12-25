@@ -46,6 +46,37 @@ describe("ApiClient", () => {
     );
   });
 
+  it("never starts a request that was already cancelled", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response({ status: "ready" }));
+    controller.abort();
+    await expect(new ApiClient({ fetcher }).health(controller.signal)).rejects.toMatchObject({ kind: "timeout" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("retains registry discovery while discarding delayed responses from a previous dataset", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => response({ status: "ready" }));
+    const client = new ApiClient({ fetcher });
+    const discovery = client.datasets();
+    const health = client.health();
+    client.setDataset("convergence");
+    client.setDataset("eldenring");
+    expect(fetcher.mock.calls[1]![1]!.signal!.aborted).toBe(true);
+    await expect(health).rejects.toMatchObject({ kind: "timeout" });
+    expect(fetcher.mock.calls[0]![1]!.signal!.aborted).toBe(false);
+    await expect(discovery).resolves.toHaveProperty("status", "ready");
+  });
+
+  it("checks cancellation again after the response body is decoded", async () => {
+    const pending = response({});
+    const api = new ApiClient({ fetcher: async () => pending });
+    vi.spyOn(pending, "json").mockImplementation(async () => {
+      api.setDataset("convergence");
+      return { status: "ready" };
+    });
+    await expect(api.health()).rejects.toMatchObject({ kind: "timeout" });
+  });
+
   it("binds comparisons to the current dataset and encodes the whole ID as a single parameter", async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => response({ items: [] }));
     const api = new ApiClient({ fetcher });
@@ -76,6 +107,7 @@ describe("ApiClient", () => {
     { schema_version: "unknown" },
     { build_id: "" },
     { items: [{ entity_id: "other" }] },
+    { items: [] },
     { items: [{ entity_id: "one" }, { entity_id: "one" }] },
     { missing_ids: ["one"] },
     { missing_ids: ["other"] },
@@ -90,9 +122,9 @@ describe("ApiClient", () => {
 
   it("rejects mixed builds across summary batches", async () => {
     let i = 0;
-    const api = new ApiClient({ fetcher: async () => response({
+    const api = new ApiClient({ fetcher: async (_, init) => response({
       schema_version: "entry-summary-v1", dataset_id: "eldenring", build_id: String(++i),
-      items: [], missing_ids: [],
+      items: [], missing_ids: JSON.parse(String(init?.body)).entity_ids,
     }) });
     await expect(api.entrySummaries(Array.from({ length: 101 }, (_, id) => String(id))))
       .rejects.toMatchObject({ kind: "invalid-response" });

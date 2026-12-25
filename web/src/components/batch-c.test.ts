@@ -44,7 +44,7 @@ describe("Batch C: media helper, error frame removal, and summary hydration", ()
             name_zh: id,
             image: sampleImage,
           })),
-          missing_ids: [],
+          missing_ids: parsed.entity_ids.slice(1),
         }),
         { status: 200, headers: { "content-type": "application/json" } },
       );

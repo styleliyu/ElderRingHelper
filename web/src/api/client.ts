@@ -248,6 +248,7 @@ export class ApiClient {
         if (!remaining.delete(missing)) throw invalidSummary();
         missingIds.push(missing);
       }
+      if (remaining.size) throw invalidSummary();
     }
     return { items: map, missingIds };
   }
@@ -268,6 +269,7 @@ export class ApiClient {
   }
 
   private async request<T>(path: string, init: RequestInit, timeoutMs = this.timeoutMs, registry = false): Promise<T> {
+    if (init.signal?.aborted) throw new ApiClientError(t("请求已取消。", "Request cancelled."), "timeout");
     if (this.mode === "fixture") {
       try {
         return fixtureResponse(path, init) as T;
@@ -280,7 +282,7 @@ export class ApiClient {
     }
 
     const timeoutController = new AbortController();
-    this.pending.add(timeoutController);
+    if (!registry) this.pending.add(timeoutController);
     const timeoutId = window.setTimeout(() => timeoutController.abort(), timeoutMs);
     const relayAbort = () => timeoutController.abort();
     init.signal?.addEventListener("abort", relayAbort, { once: true });
@@ -291,7 +293,9 @@ export class ApiClient {
         headers: { accept: "application/json", "content-type": "application/json", ...init.headers },
         signal: timeoutController.signal,
       });
+      if (timeoutController.signal.aborted) throw timeoutController.signal.reason;
       const payload = (await response.json().catch(() => null)) as T | ApiErrorPayload | null;
+      if (timeoutController.signal.aborted) throw timeoutController.signal.reason;
       if (!response.ok) {
         const errorPayload = payload && typeof payload === "object" ? payload as ApiErrorPayload : {};
         throw new ApiClientError(
