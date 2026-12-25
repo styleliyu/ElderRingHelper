@@ -178,6 +178,105 @@ def test_unregistered_future_datasets_do_not_require_local_inputs(tmp_path):
     assert compare.needs_review(report)
 
 
+def _guide(dataset, edition):
+    publication = _publication(dataset, edition)
+    publication.update(languages=["zh-CN", "en"], baseline=None)
+    return {"id": dataset, "version": edition, "publication": publication, "data_root": "private-marker"}
+
+
+def _register(path, *entries, replace=False):
+    registry = json.loads(path.read_bytes())
+    if replace:
+        registry["datasets"] = []
+    registry["datasets"].extend(entries)
+    path.write_text(json.dumps(registry), encoding="utf-8")
+
+
+def test_six_registered_libraries_report_three_guides_separately(tmp_path, capsys, monkeypatch):
+    path = _write(tmp_path)
+    original = compare.version_report(path)
+    editions = {
+        "reforged-guide": "guide-2026-12-20.2",
+        "graceborne-guide": "alpha-guide-2026-12-21.1",
+        "clever-guide": "17.8-guide-2026-12-22.1",
+    }
+    _register(path, *(_guide(key, edition) for key, edition in editions.items()))
+    registered = path.read_bytes()
+    monkeypatch.setattr(http.request, "build_opener", lambda *_: pytest.fail("unexpected network"))
+    assert main(["--registry", str(path)]) == 0
+    raw = capsys.readouterr().out
+    assert "private-marker" not in raw and "f" * 64 not in raw and str(tmp_path) not in raw
+    report = json.loads(raw)
+    assert path.read_bytes() == registered
+    assert report["datasets"] == original["datasets"]
+    assert report["guides"] == {k: {"edition": v, "scope": "excerpt"} for k, v in editions.items()}
+    assert not report["untracked_registrations"]
+    for key in ("reforged", "graceborne", "clever"):
+        assert report["datasets"][key]["comparison"] == "unregistered"
+        assert report["datasets"][key]["registry"] is None
+    grace = report["datasets"]["graceborne"]["reference"]
+    assert grace["main_file"].endswith(grace["version"])
+    assert grace["file_version"] == grace["page_version"] != grace["version"]
+    clever = report["datasets"]["clever"]["reference"]
+    assert clever["main_file"].endswith(clever["version"]) and clever["version"] == clever["page_version"]
+    assert "file_version" not in clever
+    for reference in (grace, clever):
+        assert reference["uploaded_on"] <= report["reviewed_on"]
+        assert reference["source"].endswith("?tab=files")
+
+
+def test_current_base_and_recognized_guide_need_no_binary_or_release_review(tmp_path, capsys):
+    pins = tomllib.loads(compare.PINS.read_text(encoding="utf-8"))
+    path = _write(tmp_path, base=pins["eldenring"]["version"])
+    guide = _guide("reforged-guide", "guide-2026-01-01")
+    _register(path, guide, replace=True)
+    assert main(["--registry", str(path), "--fail-on-change"]) == 0
+    assert not json.loads(capsys.readouterr().out)["needs_review"]
+    _register(path, {"id": "reforged", "publication": _publication("reforged", "reforged-1.0.0.0")})
+    report = compare.version_report(path)
+    assert report["datasets"]["reforged"]["comparison"] == "upstream_newer"
+    assert compare.needs_review(report)
+    assert report["guides"]["reforged-guide"]["edition"] == guide["version"]
+
+
+@pytest.mark.parametrize(("dataset", "edition", "overrides"), [
+    ("private-marker-guide", "guide-2026-01-01", {}),
+    ("reforged-guide", "guide-2026-02-30.1", {}),
+    ("reforged-guide", "private-marker", {}),
+    ("reforged-guide", "2.3.11.4", {}),
+    ("reforged-guide", "guide-2026-01-01", {"languages": ["en"]}),
+    ("reforged-guide", "guide-2026-01-01", {"scope": "snapshot"}),
+    ("graceborne-guide", "alpha-guide-2026-01-01", {"baseline": "base"}),
+    ("clever-guide", "26.2-guide-2026-01-01.2/private-marker", {}),
+    ("graceborne", "0.2.7.5", {}),
+    ("clever", "26.2", {}),
+])
+def test_unrecognized_registrations_cannot_hide_behind_guide_names(tmp_path, dataset, edition, overrides):
+    pins = tomllib.loads(compare.PINS.read_text(encoding="utf-8"))
+    path = _write(tmp_path, base=pins["eldenring"]["version"])
+    entry = _guide(dataset, edition)
+    if "baseline" in overrides:
+        overrides = {"baseline": json.loads(path.read_bytes())["base"]["identity"]}
+    entry["publication"].update(overrides)
+    _register(path, entry, replace=True)
+    report = compare.version_report(path)
+    assert report["untracked_registrations"] == 1 and compare.needs_review(report)
+    assert report["guides"] == {} and "private-marker" not in json.dumps(report)
+    if dataset in ("graceborne", "clever"):
+        assert report["datasets"][dataset]["comparison"] == "unrecognized_label"
+
+
+def test_inconsistent_guide_version_prevents_network_requests(tmp_path, monkeypatch, capsys):
+    path = _write(tmp_path)
+    guide = _guide("graceborne-guide", "alpha-guide-2026-11-01")
+    guide["version"] = "private-marker"
+    _register(path, guide)
+    monkeypatch.setattr(http.request, "build_opener", lambda *_: pytest.fail("unexpected network"))
+    assert main(["--registry", str(path), "--online", "the-hollow-throne"]) == 2
+    output = capsys.readouterr()
+    assert not output.out and "private-marker" not in output.err
+
+
 def test_fixed_author_urls_are_the_only_allowed_requests(monkeypatch):
     monkeypatch.setattr(http.request, "build_opener", lambda *_: pytest.fail("unexpected network"))
     for url in ("http://thehollowthrone.top/", GUIDE + "file", HEAD_URL + "?test", "https://example.test/"):

@@ -1,4 +1,7 @@
-"""Read-only release comparison. Requests only explicitly selected public metadata."""
+"""Compare package releases and report independent guide editions separately.
+
+Only explicitly selected public metadata is requested.
+"""
 from __future__ import annotations
 
 import argparse

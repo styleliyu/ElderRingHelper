@@ -36,3 +36,21 @@ source = "https://www.nexusmods.com/eldenring/mods/541?tab=files"
 channel = "main_file"
 app = "1.17.2"
 regulation = "1.17.3"
+
+[graceborne]
+version = "0.2.7.5"
+main_file = "Graceborne Alpha Build - 0.2.7.5"
+page_version = "a0.2.7"
+file_version = "a0.2.7"
+uploaded_on = 2026-12-09
+source = "https://www.nexusmods.com/eldenring/mods/5207?tab=files"
+channel = "alpha_main_file"
+
+[clever]
+version = "26.2"
+main_file = "moveset_modpack 26.2"
+page_version = "26.2"
+uploaded_on = 2026-08-29
+source = "https://www.nexusmods.com/eldenring/mods/1928?tab=files"
+channel = "main_file"
+compatible_apps = ["1.17", "1.17.1"]

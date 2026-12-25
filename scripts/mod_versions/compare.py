@@ -20,6 +20,13 @@ LIVE = {"convergence": inspect_convergence, "the-hollow-throne": inspect_guide}
 _NUMBER = r"(?:0|[1-9][0-9]{0,3})"
 _GAME = rf"{_NUMBER}(?:\.{_NUMBER}){{2}}"
 _MOD = rf"{_GAME}\.{_NUMBER}"
+_MANUAL_MAIN_FILES = {"graceborne", "clever"}
+_GUIDE_DATE = r"(?P<day>[0-9]{4}-[0-9]{2}-[0-9]{2})(?:\.[1-9][0-9]{0,3})?"
+_GUIDE_EDITIONS = {
+    "reforged-guide": re.compile(rf"guide-{_GUIDE_DATE}"),
+    "graceborne-guide": re.compile(rf"alpha-guide-{_GUIDE_DATE}"),
+    "clever-guide": re.compile(rf"{_NUMBER}\.{_NUMBER}-guide-{_GUIDE_DATE}"),
+}
 _EDITION = {
     "eldenring": re.compile(rf"(?P<version>{_GAME})"),
     "convergence": re.compile(rf"convergence-(?P<version>{_MOD})(?:/regulation-(?P<regulation>\d{{8}}))?"),
@@ -38,8 +45,22 @@ def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
     return values
 
 
-def registry_versions(path: Path) -> dict[str, str]:
-    """Use only explicit publication identities. Never infer releases from paths or aliases."""
+def _is_guide(publication: Publication) -> bool:
+    pattern = _GUIDE_EDITIONS.get(publication.identity.dataset)
+    if (not pattern or publication.scope != "excerpt" or publication.baseline is not None
+            or publication.languages != ("zh-CN", "en")):
+        return False
+    match = pattern.fullmatch(publication.identity.release)
+    if not match:
+        return False
+    try:
+        date.fromisoformat(match["day"])
+    except ValueError:
+        return False
+    return True
+
+
+def _registrations(path: Path) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     try:
         registry = json.loads(path.read_bytes(), object_pairs_hook=_unique)
         if (not isinstance(registry, dict) or registry.get("schema_version") != 2
@@ -49,6 +70,7 @@ def registry_versions(path: Path) -> dict[str, str]:
         if base.identity.dataset != "eldenring":
             raise ValueError
         result = {"eldenring": base.identity.release}
+        guides = {}
         for entry in registry["datasets"]:
             publication = Publication.model_validate(entry["publication"])
             dataset = publication.identity.dataset
@@ -57,9 +79,18 @@ def registry_versions(path: Path) -> dict[str, str]:
             if publication.baseline and publication.baseline != base.identity:
                 raise ValueError
             result[dataset] = publication.identity.release
-        return result
+            if _is_guide(publication):
+                if entry.get("version", result[dataset]) != result[dataset]:
+                    raise ValueError
+                guides[dataset] = {"scope": publication.scope, "edition": result[dataset]}
+        return result, guides
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         raise ValueError("expected a unique v2 registry with consistent publication and baseline identities") from None
+
+
+def registry_versions(path: Path) -> dict[str, str]:
+    """Use only explicit publication identities. Never infer releases from paths or aliases."""
+    return _registrations(path)[0]
 
 
 def _label(key: str, release: str) -> dict[str, str] | None:
@@ -125,16 +156,17 @@ def version_report(
     selected = set(online)
     if selected - LIVE.keys() or selected and fetch is None:
         raise ValueError("invalid live channel selection")
-    local = registry_versions(registry)
+    local, guides = _registrations(registry)
     pins = tomllib.loads(PINS.read_text(encoding="utf-8"))
-    if pins.pop("schema_version") != 1 or pins.keys() - {"reviewed_on"} != _EDITION.keys():
+    if pins.pop("schema_version") != 1 or pins.keys() - {"reviewed_on"} != _EDITION.keys() | _MANUAL_MAIN_FILES:
         raise ValueError("reviewed reference file is incomplete")
     checked = pins.pop("reviewed_on").isoformat()
     records = {}
     failures = []
     for key, reviewed in pins.items():
-        if "edition_date" in reviewed:
-            reviewed["edition_date"] = reviewed["edition_date"].isoformat()
+        for field in ("edition_date", "uploaded_on"):
+            if field in reviewed:
+                reviewed[field] = reviewed[field].isoformat()
         current = reviewed
         origin = "reviewed"
         changes: list[str] = []
@@ -147,7 +179,7 @@ def version_report(
             else:
                 origin = "live"
                 changes = _changes(reviewed, current)
-        version = _label(key, local[key]) if key in local else None
+        version = _label(key, local[key]) if key in local and key in _EDITION else None
         state = "unrecognized_label" if key in local else "unregistered"
         if version:
             state = _compare(version, current)
@@ -163,7 +195,8 @@ def version_report(
         records[key] = row
     return {
         "schema_version": 1, "reviewed_on": checked, "live_failures": failures,
-        "datasets": records, "untracked_registrations": len(local.keys() - _EDITION.keys()),
+        "datasets": records, "guides": guides,
+        "untracked_registrations": len(local.keys() - _EDITION.keys() - guides.keys()),
     }
 
 
