@@ -1,11 +1,25 @@
 # ElderRingHelper 项目交接
 
-- **线上生产现行运行态**：应用提交 `1b86e56`（`player-v3`，三库目录 `3,961 / 5,772 / 4,332`，机制 `10 / 18 / 13`）。生产服务器与原本地发布目录均未变动。
-- **本地 `main` 最新已完成（待授权推送与生产切换）**：已完成 [v0.3.2 质量治理、检索与详情性能优化](releases/v0.3.2/EXECUTION.md)（批次 A–E + 架构收尾 + 目录与文档整理），隔离验证目录为本地忽略路径 `artifacts/rag/audit-7632ef3/release-E/`（`player-v4`，三库目录 `3,961 / 5,772 / 4,301`，8/8 `serving-reads.sqlite3` 实测装载与搬迁全绿）。
+**本轮发布目标为 `v0.7.0` 的七库整包。** 三个游戏库使用 `player-v5`，另外四份玩法指南各自绑定版次与来源。最近确认的生产版本仍是 `v0.3.1`（`1b86e56` / `player-v3` 三库）。两者的目录数量、已完成验证与待验项目见[当前状态](project/CURRENT-STATE.md)。
 
 ## 接手步骤
 
-1. 从[项目总指导](PROJECT.md)和[系统架构](architecture/OVERVIEW.md)确认模块分工与跨层边界门禁（`config/rag/architecture-boundaries.json`）。
-2. 三库发布门槛与图片/构建号以 [config/rag/catalog-release.json](../config/rag/catalog-release.json) 与[图鉴手册](guides/CATALOG.md)为准；脚本清单见 [scripts/README.md](../scripts/README.md)。
-3. **开发分支已进入 v0.7 本地验收。** [视觉检索](guides/VISUAL-REHEARSAL.md)支持文字、图片与相似图标。[法环重铸、GRACEBORNE、Clever 招式包与鬼武者](guides/MOD-GUIDES.md)的双语指南已进入七库候选。重铸完整主包仍缺获准输入。已实现[Mod 版本跟踪](guides/MOD-VERSIONS.md)、[复合条件](guides/SEARCH-CONDITIONS.md)和[公开目录与引用](guides/PUBLIC-PAGES.md)。先核对[当前状态](project/CURRENT-STATE.md)与[版本路线](ROADMAP.md)，再按 [F 批次缺口](project/BACKLOG.md)查验数据修正。按[架构要求](ROADMAP.md#每批开发与验收的工程要求)隔离改动并测量性能。
-4. 普通 `main` 推送会触发 GitHub Actions 自动部署。待正式将 `player-v4` 切换上线时，须同步部署代码与配套 8 份 `serving-reads.sqlite3`（保留重回巅峰引用的原版历史基线、两份图片映射、图包与生产反馈目录），并按[部署手册](deployment-linux.md)分别核验容器与公网静态资源；纯文档同步提交使用 `[skip ci]`。
+1. 按[项目总指导](PROJECT.md)确认用户流程，按[系统架构](architecture/OVERVIEW.md)和[跨层依赖配置](../config/rag/architecture-boundaries.json)核对改动范围。[版本路线](ROADMAP.md)区分功能里程碑与整包发布。
+2. 对照[目录发布清单](../config/rag/catalog-release.json)和[图鉴手册](guides/CATALOG.md)检查三个游戏库及重回巅峰所需的原版基线。按[玩法指南](guides/MOD-GUIDES.md)逐份核对四库，确认注册表、检索与详情构建、图包、映射和模型摘要属于同一候选。运行七库目录检查时显式指定 `--catalog-version player-v5`，并为每份指南传入一次 `--guide-pin`。
+3. 复查七库目录和 16 份读取投影，验证[条件检索](guides/SEARCH-CONDITIONS.md)、[公开页面](guides/PUBLIC-PAGES.md)和[视觉检索与容量](guides/VISUAL-REHEARSAL.md)。切换期间保留上个可运行整包与对应的基线、图片及配置，反馈单独保留。工具入口见[脚本清单](../scripts/README.md)。
+
+## 发布与回退
+
+按[部署手册](deployment-linux.md)操作。自动部署沿用服务器当前的运行环境和私有挂载。切换到七库还需单独准备并核验配套数据。推送前先确认目标分支和 HEAD 提交消息，触发方式见 [GitHub Actions 工作流](../.github/workflows/deploy.yml)。
+
+| 操作 | 工作流行为 |
+|---|---|
+| 推送 `release/**` 分支 | 仅运行验证，供候选发布前检查 |
+| 正常推送 `main` | 验证通过后自动部署 |
+| 推送 `main`，HEAD 提交消息含 `[skip deploy]` | 保留验证，仅跳过此次自动部署 |
+| 在 `main` 手动运行 `workflow_dispatch` | 验证通过后重新部署，即使 HEAD 消息含 `[skip deploy]` |
+| 在其他分支手动运行 `workflow_dispatch` | 仅运行验证 |
+
+若先手工发布整包，在冻结候选前就把 `[skip deploy]` 写入拟发布的 HEAD 提交消息。先验证 `release/**`，手工发布该 SHA 并复核服务后，再将 `main` 快进到**同一 SHA**。事后修改提交消息会改变 SHA。普通 `main` 推送仍沿用自动部署流程。
+
+发布后核对实际提交、各库可用性、静态图标、公开页面与回退能力。以生产复验结果更新[生产交付记录](project/CURRENT-STATE.md#生产交付记录)及中英文 README。若回退，按恢复后的实际版本记录。
