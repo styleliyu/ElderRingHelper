@@ -351,9 +351,17 @@ export interface SearchGroup<T extends PlayerSearchResult = SearchResult> {
   results: T[];
 }
 
+export interface SearchQuestion {
+  kind: string;
+  subjects: string[];
+  goals: string[];
+  message?: string;
+  message_en?: string;
+}
+
 export interface PlayerSearchResponse {
   query_conditions?: { applied?: { id: string; label: string }[]; issues?: string[]; notices?: string[]; disjunction?: boolean; retention_unavailable?: boolean;
-    interpretation?: string; choices?: { id: string; label: string }[] };
+    interpretation?: string; choices?: { id: string; label: string }[]; question?: SearchQuestion };
   ordered_result_ids?: string[] | null;
   schema_version: string;
   build_id: string;

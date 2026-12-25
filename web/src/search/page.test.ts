@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "../api/client";
 import { ApiClientError } from "../api/client";
 import { fixtureSearchResponse } from "../api/fixtures";
 import type { SearchRequest, SearchResponse } from "../api/types";
+import { setLocale } from "../i18n";
 import { mountSearchPage } from "./page";
 
 type SearchApi = Pick<ApiClient, "search">;
@@ -20,13 +21,13 @@ function tick(): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, 0));
 }
 
-function mount(query: string, api: SearchApi = resolvedApi()) {
+function mount(query: string, api: SearchApi = resolvedApi(), guideDataset?: string) {
   const container = document.createElement("main");
   document.body.append(container);
   const navigate = vi.fn();
   const copyText = vi.fn(async () => undefined);
   const dispose = mountSearchPage(container, {
-    api,
+    ...(guideDataset ? { api: { ...api, datasetId: guideDataset }, guide: true } : { api }),
     query: new URLSearchParams(query),
     navigate,
     currentUrl: () => "http://localhost/ui/#/search?q=%E6%9A%97%E6%9C%88",
@@ -34,6 +35,194 @@ function mount(query: string, api: SearchApi = resolvedApi()) {
   });
   return { container, navigate, copyText, dispose };
 }
+
+describe("search question feedback", () => {
+  afterEach(() => setLocale("zh", false));
+
+  it("retries the original wording with only the inferred question removed", async () => {
+    const search = vi.fn(async (body: SearchRequest) => ({
+      ...fixtureSearchResponse(body),
+      query_conditions: {
+        question: body.ignored_conditions?.includes("question") ? undefined : {
+          kind: "subject", subjects: ["银钟", "晨星"], goals: ["lookup", "detail", "acquisition"],
+        },
+        applied: [{ id: "condition:0", label: "重量小于5" }],
+      },
+    }));
+    const view = mount("q=银钟和晨星怎么得&type=weapon&category=weapons&scope=dlc&theme=moon&weapon_types=dagger"
+      + "&ignore=condition%3A1&ignore=group%3Aor_first&cursor=old", apiFrom(search));
+    await tick();
+    const note = view.container.querySelector<HTMLElement>(".question-notice")!;
+    expect(note.textContent).toContain("已按名称查找「银钟」、「晨星」的详情和获取方式。");
+    expect(note.querySelector("button")?.textContent).toBe("按原句搜索");
+    note.querySelector("button")!.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: "银钟和晨星怎么得", cursor: null, entity_types: ["weapon"], content_scope: "dlc",
+      filters: expect.objectContaining({ theme: "moon" }), catalog_filters: { weapon_types: ["dagger"] },
+      ignored_conditions: ["condition:1", "group:or_first", "question"],
+    }), expect.any(AbortSignal));
+    expect(search.mock.calls.at(-1)![0].automatic_conditions).toBeUndefined();
+    const hash = new URLSearchParams(view.navigate.mock.calls.at(-1)![0].split("?")[1]);
+    expect(hash.get("category")).toBe("weapons");
+    expect(hash.getAll("ignore")).toEqual(["condition:1", "group:or_first", "question"]);
+    expect(view.container.querySelector(".question-notice")).toBeNull();
+    expect(view.container.querySelector(".automatic-conditions")?.textContent).toContain("重量小于5");
+    view.dispose();
+  });
+
+  it.each([
+    ["zh", "subject", "lookup", "已按名称查找"],
+    ["en", "subject", "acquisition", "how to obtain"],
+    ["en", "subject", "detail", "details about"],
+    ["zh", "default_skill", "lookup", "按自带战技"],
+    ["en", "default_skill", "lookup", "default skill"],
+    ["zh", "compatible", "lookup", "可装配战灰"],
+    ["en", "compatible", "lookup", "can take the"],
+    ["zh", "skill", "lookup", "或可装配对应战灰"],
+    ["en", "skill", "lookup", "or can take its Ash of War"],
+  ] as const)("explains %s %s %s without claiming a result", async (locale, kind, goal, expected) => {
+    setLocale(locale, false);
+    const search = vi.fn(async (body: SearchRequest) => ({
+      ...fixtureSearchResponse(body), total: 0, groups: [], weak_results: [], next_cursor: null,
+      query_conditions: { question: { kind, subjects: ["<b>Silver Bell</b>"], goals: [goal] } },
+    }));
+    const view = mount("q=silver+bell&type=shield", apiFrom(search));
+    await tick();
+    const note = view.container.querySelector(".question-notice")!;
+    expect(note.textContent).toContain(expected);
+    expect(note.textContent).toContain("<b>Silver Bell</b>");
+    expect(note.querySelector("b")).toBeNull();
+    expect(note.querySelector("button")?.textContent).toBe(locale === "zh" ? "按原句搜索" : "Search the original query");
+    note.querySelector("button")!.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      ignored_conditions: ["question"], entity_types: ["shield"],
+    }), expect.any(AbortSignal));
+    view.dispose();
+  });
+
+  it.each([
+    ["zh", "clarify"], ["en", "clarify"], ["zh", "unsupported"], ["en", "unsupported"],
+  ] as const)("shows %s %s once in place of unrelated search instructions", async (locale, kind) => {
+    setLocale(locale, false);
+    const message = kind === "clarify" ? "请补充数值。" : "无法操作游戏。";
+    const message_en = kind === "clarify" ? "Please add a number." : "The library cannot control the game.";
+    const response: SearchResponse = {
+      ...fixtureSearchResponse({ query: "example" }), groups: [], total: 0, weak_results: [], next_cursor: null,
+      status: kind === "clarify" ? "ambiguous" : "no_results",
+      query_conditions: {
+        question: { kind, subjects: [], goals: [], message, message_en },
+        issues: kind === "clarify" ? [message] : [], notices: [message],
+      },
+    };
+    const search = vi.fn(async (body: SearchRequest) => body.ignored_conditions?.includes("question")
+      ? fixtureSearchResponse(body) : response);
+    const view = mount("q=example&type=weapon&theme=moon&ignore=condition%3A1", apiFrom(search));
+    await tick();
+    const shown = locale === "zh" ? message : message_en;
+    expect(view.container.querySelector(".state-panel--empty p")?.textContent).toBe(shown);
+    expect(view.container.textContent?.split(shown)).toHaveLength(2);
+    expect(view.container.textContent).not.toContain(locale === "zh" ? message_en : message);
+    expect(view.container.textContent).not.toMatch(/未找到匹配词条|No matching entries|多个可能|Multiple possible/);
+    expect(view.container.querySelector(".automatic-conditions")).toBeNull();
+    const actions = view.container.querySelector(".search-empty-actions")!;
+    expect(view.container.querySelector(".state-panel--empty")?.nextElementSibling).toBe(actions);
+    const undo = actions.querySelector<HTMLButtonElement>('[data-action="search-original-query"]')!;
+    expect(actions.firstElementChild).toBe(undo);
+    expect(undo.textContent).toBe(locale === "zh" ? "按原句搜索" : "Search the original query");
+    expect(actions.textContent).toContain(locale === "zh" ? "调整筛选" : "Adjust filters");
+    expect(actions.textContent).toContain(locale === "zh" ? "清除筛选重试" : "Clear filters & retry");
+    expect(actions.querySelector("a")?.getAttribute("href")).toContain("#/feedback?");
+    expect(response.query_conditions?.notices).toEqual([message]);
+    undo.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: "example", ignored_conditions: ["condition:1", "question"], entity_types: ["weapon"],
+      filters: expect.objectContaining({ theme: "moon" }),
+    }), expect.any(AbortSignal));
+    expect(view.container.querySelector(".state-panel--empty")).toBeNull();
+    expect(view.container.querySelector(".result-link")).not.toBeNull();
+    view.dispose();
+  });
+
+  it("localizes partial feedback while retaining independent notices and real filter conflicts", async () => {
+    setLocale("en", false);
+    const message = "此操作不可用。";
+    const message_en = "This action is unavailable.";
+    const search = vi.fn(async (body: SearchRequest) => ({
+      ...fixtureSearchResponse(body),
+      query_conditions: {
+        question: body.ignored_conditions?.includes("question") ? undefined
+          : { kind: "partial", subjects: [], goals: [], message, message_en },
+        applied: [{ id: "condition:0", label: "Weight below 5" }],
+        notices: body.ignored_conditions?.includes("question") ? ["Only known weights are sorted."]
+          : [message, "Only known weights are sorted."],
+        issues: ["Conflicting filters."],
+      },
+    }));
+    const view = mount("q=partial&type=shield&ignore=condition%3A4", apiFrom(search));
+    await tick();
+    const automatic = view.container.querySelector(".automatic-conditions")!;
+    expect(automatic.textContent?.split(message_en)).toHaveLength(2);
+    expect(automatic.textContent).not.toContain(message);
+    expect(automatic.textContent).toContain("Weight below 5");
+    expect(automatic.textContent).toContain("Conflicting filters.");
+    expect(automatic.textContent).toContain("Only known weights are sorted.");
+    expect(automatic.textContent).toContain("Disable auto conditions and search as text");
+    const undo = automatic.querySelector<HTMLButtonElement>(".question-notice button")!;
+    expect(undo.previousElementSibling?.textContent).toBe(message_en);
+    undo.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      ignored_conditions: ["condition:4", "question"], entity_types: ["shield"],
+    }), expect.any(AbortSignal));
+    expect(view.container.querySelector(".question-notice")).toBeNull();
+    expect(view.container.textContent).toContain("Weight below 5");
+    expect(view.container.textContent).toContain("Conflicting filters.");
+    view.dispose();
+  });
+
+  it("offers a text search within a guide when it has no equipment table", async () => {
+    const message = "本指南没有逐件装备数据。";
+    const search = vi.fn(async (body: SearchRequest): Promise<SearchResponse> => {
+      const response = fixtureSearchResponse(body);
+      if (body.ignored_conditions?.includes("question")) return response;
+      return {
+        ...response, groups: [], weak_results: [], total: 0, status: "no_results", next_cursor: null,
+        query_conditions: {
+          notices: [message],
+          question: { kind: "unsupported", subjects: [], goals: [], message },
+        },
+      };
+    });
+    const view = mount("q=哪些装备可以用银钟战灰&ignore=group%3Aor_first", apiFrom(search), "example-guide");
+    await tick();
+    expect(view.container.textContent?.split(message)).toHaveLength(2);
+    const actions = view.container.querySelectorAll<HTMLButtonElement>('[data-action="search-original-query"]');
+    expect(actions).toHaveLength(1);
+    actions[0]!.click();
+    await tick();
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: "哪些装备可以用银钟战灰", ignored_conditions: ["group:or_first", "question"],
+    }), expect.any(AbortSignal));
+    expect(view.container.textContent).not.toContain(message);
+    expect(view.container.querySelector(".result-link")).not.toBeNull();
+    view.dispose();
+  });
+
+  it.each(["clarify", "unsupported", "partial"])("keeps an undo action for %s without optional copy", async kind => {
+    const view = mount("q=test", apiFrom(async body => ({
+      ...fixtureSearchResponse(body), groups: [], weak_results: [], total: 0, next_cursor: null,
+      query_conditions: { question: { kind, subjects: [], goals: [] } },
+    })));
+    await tick();
+    const actions = view.container.querySelectorAll('[data-action="search-original-query"]');
+    expect(actions).toHaveLength(1);
+    expect(actions[0]!.textContent).toBe("按原句搜索");
+    view.dispose();
+  });
+});
 
 describe("search page", () => {
   it("appends standard rows without replacing open configurations and keeps them on cursor expiry", async () => {

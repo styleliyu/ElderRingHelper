@@ -6,6 +6,7 @@ import type { DiagnosticsResponse, ScopeCapability, PlayerSearchResponse, Player
 import { createStatePanel } from "../components/state-panel";
 import { AFFINITY_LABELS_EN, isEn, MECHANIC_LABELS_EN, t } from "../i18n";
 import { SearchCache, type SearchPosition } from "./cache";
+import { originalQueryButton, prepareSearchPresentation, renderQuestionNotice, type SearchPresentation } from "./question";
 import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse, type ResultActions } from "./catalog";
 import { type SavedLibrary, savedSearch, savedToggle } from "../saved";
 import {
@@ -125,9 +126,10 @@ function renderResponse(
   actions?: ResultActions,
   searchedQuery = "",
   datasetId?: string,
-): void {
+): SearchPresentation {
   target.replaceChildren();
   target.setAttribute("aria-busy", "false");
+  const presentation = prepareSearchPresentation(response);
   const rows = response.groups.flatMap(group => group.results);
   const byId = new Map(rows.map(result => [result.entity_id, result]));
   const ordered = response.ordered_result_ids;
@@ -154,7 +156,7 @@ function renderResponse(
   headingBar.append(headingTitle);
   target.append(headingBar);
 
-  if (response.status === "ambiguous" && !response.query_conditions?.issues?.length) {
+  if (response.status === "ambiguous" && !presentation.prompt && !response.query_conditions?.issues?.length) {
     target.append(statusNotice(
       "ambiguous",
       t("找到多个可能的词条", "Multiple possible entries found"),
@@ -169,7 +171,9 @@ function renderResponse(
     ));
   }
 
-  if (!main.length) {
+  if (presentation.prompt) {
+    target.append(createStatePanel(presentation.prompt));
+  } else if (!main.length) {
     const emptyMsg = corrections
       ? t("可以试试下方的相近名称。", "Try one of the similar names below.")
       : searchedQuery
@@ -212,6 +216,7 @@ function renderResponse(
   } else if (response.query_conditions?.retention_unavailable) {
     target.append(element("p", "muted result-end", t("请缩小范围重新搜索。", "Narrow your filters and search again.")));
   }
+  return presentation;
 }
 
 function mergeResponses(before: PlayerSearchResponse, after: PlayerSearchResponse): PlayerSearchResponse {
@@ -668,9 +673,14 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         if (restore && !refresh) response = options.cache?.readView(viewKey, response) ?? response;
         else options.cache?.clearView(viewKey);
         displayed = response;
-        renderResponse(results, response, nextPage, actions, nextState.query, dataset);
-        if (!response.groups.length) {
+        const { conditions, notice, prompt } = renderResponse(results, response, nextPage, actions, nextState.query, dataset);
+        const retryOriginal = () => originalQueryButton(baseState, next => {
+          navigate(next);
+          void run(next, true);
+        });
+        if (prompt || !response.groups.length) {
           const next = element("div", "search-empty-actions");
+          if (prompt) next.append(retryOriginal());
           const adjust = element("button", "button button--quiet", t("调整筛选", "Adjust filters")); adjust.type = "button";
           adjust.onclick = () => {
             if (filterToggle.getClientRects().length) filterToggle.click();
@@ -695,7 +705,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           results.querySelector(".state-panel--empty")?.after(next);
         }
         const automatic = element("section", "search-notice automatic-conditions");
-        const conditions = response.query_conditions;
+        if (notice) automatic.append(renderQuestionNotice(notice, retryOriginal()));
         if (conditions?.interpretation) {
           automatic.append(element(
             "p",
