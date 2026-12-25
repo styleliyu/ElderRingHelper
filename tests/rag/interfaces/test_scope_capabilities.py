@@ -231,6 +231,17 @@ def test_synthetic_unscoped_dataset_falls_back_with_reason_and_supports_strict_e
             assert diag["capabilities"]["content_scope"]["status"] == "unsupported"
             assert diag["capabilities"]["content_scope"]["supported_scopes"] == ["all"]
 
+            for query in ("非 DLC 武器，重量小于八", "DLC-only weapons under 8 weight"):
+                body = {"query": query, "entity_types": ["weapon"]}
+                result = client.post("/v1/search?view=player", json=body).json()
+                assert result["status"] == "ambiguous" and not result["groups"]
+                assert "无法可靠区分" in result["query_conditions"]["issues"][0]
+                assert "cannot reliably" in result["query_conditions"]["issues_en"][0]
+                body["ignored_conditions"] = ["scope"]
+                retry = client.post("/v1/search?view=player", json=body).json()
+                assert not retry["query_conditions"]["issues"]
+                assert retry["query_conditions"]["branches"][0][0]["value"] == 8
+
             # 1. Catalog default fallback: scope=dlc -> effective=all (returns both weapons instead of 0!)
             cat = client.post("/v1/catalog", json={"scope": "dlc", "types": ["weapon"]}).json()
             assert cat["requested_scope"] == "dlc"

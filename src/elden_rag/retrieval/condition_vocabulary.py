@@ -159,10 +159,6 @@ def adjacent_english_equipment(before: str, after: str, targets: Collection[str]
                for m in _EN_NOUN.finditer(before))
 
 
-def has_base_game_scope(text: str) -> bool:
-    return _BASE_GAME.search(text) is not None
-
-
 def starts_english_comparison(text: str) -> bool:
     return _EN_BOUND.match(text.lstrip()) is not None
 

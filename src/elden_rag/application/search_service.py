@@ -332,7 +332,7 @@ class SearchService:
         trace_sink: list[dict[str, Any]] | None = None,
     ) -> SearchResponse:
         if getattr(self.repository, "is_mod_guide", False):
-            request = guide_search_request(request)
+            request = guide_search_request(request, scope_table=self.planner.rules.table("content_scope"))
         if request.cursor and request.retain_results and self.player_results_enabled and evidence_contract is None:
             response = self._resume_search(request)
             if request.include_configuration_sources:

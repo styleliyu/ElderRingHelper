@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 import re
 from typing import Any
@@ -12,15 +12,22 @@ from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_
 from elden_rag.retrieval.base import SearchRequest
 from elden_rag.retrieval.conditions import parse_conditions
 from elden_rag.retrieval.equipment_language import equipment_terms
+from elden_rag.retrieval.scope_language import scope_terms
 
 
 _NUMBER = re.compile(r"[\d零〇一二两三四五六七八九十百千]")
 _LEVEL = re.compile(r"\+\s*\d{1,2}(?![\d.%])")
 
 
-def guide_search_request(request: SearchRequest) -> SearchRequest:
+def guide_search_request(
+    request: SearchRequest, *, scope_table: Mapping[str, Sequence[str]] | None = None,
+) -> SearchRequest:
     if not request.automatic_conditions:
         return request
+    if scope_table and not request.supports_content_scope and "scope" not in request.ignored_conditions:
+        scope = scope_terms(request.query, scope_table)
+        if scope.exclusive or scope.conflict:
+            return request
     equipment = equipment_terms(request.query, request.ignored_conditions)
     if requires_source_rows(equipment.selected):
         return request

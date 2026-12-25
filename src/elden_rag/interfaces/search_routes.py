@@ -141,6 +141,7 @@ def _request(
 def _facets(
     body: SearchBody, active_catalog_filters: dict[str, Any], response: SearchResponse,
     catalog_service: CatalogService | None, facade: KnowledgeFacade, dataset_id: str,
+    *, supports_content_scope: bool = True,
 ) -> tuple[dict[str, list[dict[str, Any]]] | None, Literal["strong_matches", "unavailable"] | None]:
     strong_ids = getattr(response, "_strong_entity_ids", frozenset())
     want_facets = body.include_facets if body.include_facets is not None else body.cursor is None
@@ -161,7 +162,8 @@ def _facets(
                     "include_facets": False,
                 }
             )
-            relaxed_req = replace(relaxed_body.to_domain(), include_configuration_sources=False)
+            relaxed_req = replace(relaxed_body.to_domain(), include_configuration_sources=False,
+                                  supports_content_scope=supports_content_scope)
             if body.require_all_terms:
                 relaxed_allowed = catalog_service.eligible_entity_ids(
                     CatalogQuery(
@@ -259,8 +261,10 @@ def install_search_route(
         normalized, filters = _normalize_search_body(scoped, state.catalog_service, dataset_id=dataset_id)
         query = _request(normalized, filters, state.catalog_service, state.search_service)
         facade = require_facade()
-        response = facade.search(replace(query, include_configuration_sources=view == "full"))
-        facets, facet_scope = _facets(normalized, filters, response, state.catalog_service, facade, dataset_id)
+        response = facade.search(replace(query, include_configuration_sources=view == "full",
+                                         supports_content_scope=scope.supported))
+        facets, facet_scope = _facets(normalized, filters, response, state.catalog_service, facade, dataset_id,
+                                     supports_content_scope=scope.supported)
         response = _decorate(response, state.catalog_service, state.entry_images, dataset_id, full=view == "full")
         response = response.model_copy(update={
             "facets": facets, "facet_scope": facet_scope,

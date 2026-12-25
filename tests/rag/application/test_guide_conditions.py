@@ -63,3 +63,15 @@ def test_manual_guide_constraint_survives_disabling_inference(guide, constraint)
 ])
 def test_guide_patch_versions_requirements_and_effects_still_search_as_text(query):
     assert guide_search_request(SearchRequest(query)).automatic_conditions is False
+
+
+@pytest.mark.parametrize("query", ["只看本体的武器", "非DLC的武器", "DLC-only weapons"])
+def test_explicit_scope_restrictions_are_not_ordinary_guide_prose(guide, query):
+    request = SearchRequest(query, supports_content_scope=False)
+    result = guide.search(request)
+    assert not result.groups and "cannot reliably" in result.query_conditions["issues_en"][0]
+    for retry in ({"ignored_conditions": ("scope",)}, {"automatic_conditions": False}):
+        plain = guide.search(SearchRequest(query, supports_content_scope=False, **retry))
+        assert not plain.query_conditions.get("issues")
+    prose = guide.search(SearchRequest("DLC changes", supports_content_scope=False))
+    assert not prose.query_conditions.get("issues")

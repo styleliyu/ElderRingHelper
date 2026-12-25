@@ -73,6 +73,8 @@ def filter_hash(value: Any) -> str:
         for name in ("catalog_regions", "catalog_acquisition_types", "manual_armor_slots"):
             if selected := getattr(value, name, ()):
                 payload[name] = sorted(selected)
+        if getattr(value, "supports_content_scope", True) is False:
+            payload["supports_content_scope"] = False
         allowed = getattr(value, "allowed_entity_ids", None)
         if allowed is not None:
             payload["allowed_entity_ids"] = sorted(allowed)

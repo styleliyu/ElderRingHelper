@@ -134,6 +134,7 @@ class SearchRequest:
     # Projection only. Changing the response view preserves the same result cursor.
     include_configuration_sources: bool = True
     manual_armor_slots: tuple[str, ...] = ()
+    supports_content_scope: bool = True
 
     def __post_init__(self) -> None:
         normalized = normalize_query(self.query)
@@ -163,6 +164,8 @@ class SearchRequest:
             raise TypeError("require_all_terms must be boolean")
         if not isinstance(self.automatic_conditions, bool):
             raise TypeError("automatic_conditions must be boolean")
+        if not isinstance(self.supports_content_scope, bool):
+            raise TypeError("supports_content_scope must be boolean")
         if self.cursor is not None and (not isinstance(self.cursor, str) or not self.cursor.strip()):
             raise ValueError("cursor must be a non-empty string when provided")
         if isinstance(self.filters, Mapping):

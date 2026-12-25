@@ -23,7 +23,7 @@ from elden_rag.retrieval.equipment_language import equipment_spans
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
 from elden_rag.retrieval.condition_subjects import condition_subjects, framed_classes, weapon_context
 from elden_rag.retrieval.condition_targets import explicit_class_spans
-from elden_rag.retrieval.condition_vocabulary import has_base_game_scope, plural_class_spans
+from elden_rag.retrieval.condition_vocabulary import plural_class_spans
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects
 from elden_rag.retrieval.guide_text import chinese_question, english_clues, preferred_kind
 from elden_rag.retrieval.intent import (
@@ -35,6 +35,7 @@ from elden_rag.retrieval.intent import (
 )
 from elden_rag.retrieval.mention import MentionMatch, MentionResolver
 from elden_rag.retrieval.question_intent import QuestionIntent, QuestionPart, analyze_question
+from elden_rag.retrieval.scope_language import ScopeTerms, scope_terms
 from elden_rag.retrieval.skill_question import SkillQuestion, skill_question
 from elden_rag.retrieval.tokenization import LexicalCandidate
 from elden_rag.retrieval.query import (
@@ -488,8 +489,10 @@ class QueryPlanner:
             context = context[:mention.start] + " " + context[mention.end:]
         context = normalize_user_query(context)
         full_name = any(match.start == 0 and match.end == len(normalized) for match in mentions)
+        raw_conditions = _condition_context(original, normalized, mentions, locations)
+        spoken = scope_terms(raw_conditions, self.rules.table("content_scope")) if automatic else ScopeTerms(raw_conditions)
         conditions = parse_conditions(
-            _condition_context(original, normalized, mentions, locations),
+            spoken.text,
             enabled=not full_name and automatic,
             ignored=request.ignored_conditions if isinstance(request, SearchRequest) else (),
             manual_numeric=manual_numeric,
@@ -500,18 +503,18 @@ class QueryPlanner:
             r"分类|类别|类型|种类|属于哪类|哪一类", context,
         ) and re.search(r"依据|什么|哪|是否|[?？]", context)
             and not re.search(r"有哪些|有什么|列出|所有|推荐", context))
-        parsed_filters, parsed_scope, parsed_context = self._parse_structured(context)
-        if not parsed_scope and conditions.has_condition_syntax and has_base_game_scope(context):
-            parsed_scope = "base"
-        scope_words = self.rules.table('content_scope').get(parsed_scope, ())
-        if isinstance(request, SearchRequest):
-            if not request.automatic_conditions or 'scope' in request.ignored_conditions:
-                parsed_scope = None
-            if not request.automatic_conditions or 'context' in request.ignored_conditions:
-                parsed_context = None
+        parsed_filters, parsed_context = self._parse_structured(context)
+        scope_words = spoken.words
+        ignored = request.ignored_conditions if isinstance(request, SearchRequest) else ()
+        if "scope" in ignored:
+            spoken = ScopeTerms(spoken.text)
+        parsed_scope = spoken.scope
+        if not automatic or "context" in ignored:
+            parsed_context = None
         applied = list(conditions.applied)
-        if parsed_scope and parsed_scope != 'all':
-            applied.append({'id': 'scope', 'label': 'DLC' if parsed_scope == 'dlc' else '本体'})
+        if parsed_scope:
+            applied.append({"id": "scope", "label": "DLC" if parsed_scope == "dlc" else "本体",
+                            "label_en": "DLC" if parsed_scope == "dlc" else "Base game"})
         if parsed_context and parsed_context != 'any':
             applied.append({'id': 'context', 'label': parsed_context})
         conditions = replace(conditions, applied=tuple(applied))
@@ -634,8 +637,10 @@ class QueryPlanner:
             )
             if conflict:
                 condition_issues.append(conflict)
-        if parsed_scope and explicit_scope not in (None, 'all', parsed_scope):
-            condition_issues.append('输入中的本体／DLC条件与手动范围冲突，请调整其中一项。')
+        supported = not isinstance(request, SearchRequest) or request.supports_content_scope
+        scope_issue = spoken.issue(explicit_scope, supported=supported)
+        if scope_issue:
+            condition_issues.append(scope_issue[0])
         if context_conflict:
             condition_issues.append('输入中的数值语境与手动选择冲突，请调整其中一项。')
         if conditions.entity_types and explicit_types and not final_types:
@@ -681,6 +686,7 @@ class QueryPlanner:
             condition_branches=(request.condition_branches if isinstance(request, SearchRequest) else ()),
             automatic_conditions=automatic,
             ignored_conditions=(request.ignored_conditions if isinstance(request, SearchRequest) else ()),
+            supports_content_scope=supported,
             scope_binding=(request.scope_binding if isinstance(request, SearchRequest) else None),
             retain_results=(request.retain_results if isinstance(request, SearchRequest) else False),
             manual_weapon_types=(request.manual_weapon_types if isinstance(request, SearchRequest) else ()),
@@ -727,6 +733,8 @@ class QueryPlanner:
             "query_conditions": {**conditions.as_dict(), "issues": condition_issues},
         }
         question = None
+        if scope_issue and condition_issues == [scope_issue[0]]:
+            diagnostics["query_conditions"]["issues_en"] = [scope_issue[1]]
         skill = None
         if resolution is not None:
             diagnostics["mention_resolution"] = resolution.as_dict()
@@ -938,7 +946,7 @@ class QueryPlanner:
             diagnostics={"config_path": str(self.rules.path), "config_sha256": self.rules.sha256},
         )
 
-    def _parse_structured(self, query: str) -> tuple[StructuredFilters, str | None, str | None]:
+    def _parse_structured(self, query: str) -> tuple[StructuredFilters, str | None]:
         stat_field = _first_match(query, self.rules.table("stat_fields"))
         lower = upper = None
         if stat_field and stat_field != "requirements":
@@ -966,9 +974,8 @@ class QueryPlanner:
             stat_min=lower,
             stat_max=upper,
         )
-        scope = _first_match(query, self.rules.table("content_scope"))
         context = _first_match(query, self.rules.table("stat_context"))
-        return parsed, scope, context
+        return parsed, context
 
     def _infer_entity_types(self, query: str) -> tuple[str, ...]:
         return _all_matches(query, self.rules.table("entity_types"))
