@@ -52,12 +52,19 @@ def runtime_contract():
         answering_ui = (diagnostics.get("answering") or {}).get("ui_enabled", False)
         if any(type(value) is not bool for value in [answering_ui, *features.values()]):
             raise ValueError("Invalid dataset feature status")
+        publication = {key: item.get(key) for key in ("version", "release", "baseline", "scope")}
+        if state.is_guide(dataset, dict(item, identity=item.get("release")), item.get("version"),
+                          health["build_id"], detail["build_id"]):
+            if (item.get("api_prefix") != prefix or any(features.values())
+                    or not all(capabilities.get(k) is True for k in ("hybrid", "detail", "catalog"))):
+                raise ValueError("Invalid independent guide capabilities")
+            publication["languages"] = item["languages"]
         result[dataset] = {
             "rag": health["build_id"], "detail": detail["build_id"],
             "retrieval": health["retrieval_profile"], "backend": health.get("backend"),
             "answering": health.get("answering_status"), "capabilities": diagnostics["capabilities"],
             "answering_ui": answering_ui, "features": features,
-            "publication": {key: item.get(key) for key in ("version", "release", "baseline", "scope")},
+            "publication": publication,
         }
     return result
 
@@ -239,20 +246,92 @@ def wait_for_ui(prefix, started):
     raise RuntimeError("New application did not serve its homepage within 180 seconds")
 
 
-def first_requests(datasets):
+def _guide_sample(dataset, binding, catalog, expected=None):
+    """Bind a probe to one actual guide entry without recording its content."""
+    items, total = catalog.get("items"), catalog.get("total")
+    if (catalog.get("dataset_id", dataset) != dataset or catalog.get("build_id") != binding["detail"]
+            or type(total) is not int or total < 1 or catalog.get("mod_diff_applicable")
+            or not isinstance(items, list) or not all(isinstance(item, dict) for item in items)):
+        raise ValueError("Invalid guide catalog: " + dataset)
+    if expected is not None:
+        items = [item for item in items if item.get("id") == expected]
+    if len(items) != 1:
+        raise ValueError("Missing or ambiguous guide catalog entry: " + dataset)
+    item = items[0]
+    entity = item.get("id")
+    match = isinstance(entity, str) and re.fullmatch(
+        r"er:([a-z_]+):" + re.escape(dataset) + r"-([a-z0-9]+(?:-[a-z0-9]+)*)", entity)
+    if (not match or len(match.group(2)) > 80 or item.get("image") is not None
+            or item.get("type") != ("other_npc" if match.group(1) == "npc" else match.group(1))
+            or any(not isinstance(item.get(k), str) or not item[k].strip() for k in ("name", "name_en"))):
+        raise ValueError("Invalid guide catalog entry: " + dataset)
+    return total, entity, match.group(1), item["name"], item["name_en"]
+
+
+def _guide_requests(dataset, binding, previous, probe):
+    sample = _guide_sample(dataset, binding, probe("catalog", "/v1/catalog", {"limit": 1}))
+    if sample[0] != previous[0]:
+        raise ValueError("Source deployment changed the guide total: " + dataset)
+    if sample[1] != previous[1]:
+        # A source-only upgrade may change the default sort. Recheck the reference row by name.
+        filtered = probe("catalog-name", "/v1/catalog", {"query": previous[3], "limit": 5})
+        sample = _guide_sample(dataset, binding, filtered, expected=previous[1])
+    if sample[1:] != previous[1:]:
+        raise ValueError("Source deployment changed the guide catalog: " + dataset)
+    _, entity, kind, zh, en = sample
+    search = probe("name", "/v1/search", {"query": zh, "limit_per_group": 5})
+    ordered = search.get("ordered_result_ids")
+    if (search.get("dataset_id", dataset) != dataset or search.get("build_id") != binding["rag"]
+            or search.get("degraded_reason") or search.get("status") not in ("ok", "ambiguous")
+            or not isinstance(ordered, list) or entity not in ordered[:3]
+            or not any(hit.get("entity_id") == entity and hit.get("entity_type") == kind
+                       and hit.get("image") is None
+                       for group in search.get("groups", []) for hit in group.get("results", []))):
+        raise ValueError("First guide search failed or degraded: " + dataset)
+    detail = probe("detail", "/v1/entries/" + entity + "/detail", None)
+    entry = detail.get("entry") or {}
+    sections = {row["kind"]: row for row in detail.get("sections") or []}
+    if (detail.get("dataset_id", dataset) != dataset or detail.get("build_id") != binding["detail"]
+            or detail.get("image") is not None or entry.get("subcategory") != "mod_guide"
+            or entry.get("entity_id") != entity or entry.get("entity_type") != kind
+            or entry.get("name_zh") != zh or entry.get("name_en") != en
+            or not isinstance(entry.get("description"), str) or not entry["description"].strip()
+            or "dataset_diff" in sections):
+        raise ValueError("Invalid guide detail: " + dataset)
+    # Match the guide evidence checks in smoke_catalog_release on the standalone host.
+    refs = (sections.get("overview") or {}).get("source_refs") or []
+    evidence = ((sections.get("evidence") or {}).get("data") or {}).get("items") or []
+    if (not refs or not all((ref.get("url") or "").startswith("https://") and ref.get("revision") for ref in refs)
+            or not any(item.get("language") == "en" and item.get("text")
+                       and item.get("owner_entity_id") == entity for item in evidence)):
+        raise ValueError("Missing guide source or translation: " + dataset)
+
+
+def first_requests(datasets, guide_samples=None):
+    guide_samples = guide_samples or {}
+    if {key for key in datasets if key.endswith("-guide")} != set(guide_samples):
+        raise ValueError("Missing or unexpected guide samples")
     result = []
-    for dataset in datasets:
+    for dataset in sorted(datasets):
         prefix = "" if dataset == "eldenring" else "/datasets/" + dataset
+
+        def probe(name, path, body):
+            start = time.monotonic()
+            value = request(prefix + path, body)
+            result.append({"dataset": dataset, "kind": name, "ms": round((time.monotonic() - start) * 1000, 1)})
+            return value
+
+        if dataset in guide_samples:
+            _guide_requests(dataset, datasets[dataset], guide_samples[dataset], probe)
+            continue
         for name, path, body in (
             ("catalog", "/v1/catalog", {"limit": 5}),
             ("name", "/v1/search", {"query": "石剑钥匙", "limit_per_group": 5}),
             ("description", "/v1/search", {"query": "给半神的衣装重新裁剪用的金色针", "limit_per_group": 5}),
         ):
-            start = time.monotonic()
-            value = request(prefix + path, body)
+            value = probe(name, path, body)
             if path.endswith("search") and (not value["ordered_result_ids"] or value.get("degraded_reason")):
                 raise ValueError("First search failed or degraded: " + dataset + "/" + name)
-            result.append({"dataset": dataset, "kind": name, "ms": round((time.monotonic() - start) * 1000, 1)})
     return result
 
 
@@ -275,6 +354,10 @@ def select_compose(env_file, compose_file):
 def activate(root, workdir, image, revision, source_artifact=None, runtime_base=None):
     os.chdir(str(workdir))
     before = runtime_contract()
+    guide_samples = {
+        name: _guide_sample(name, binding, request("/datasets/" + name + "/v1/catalog", {"limit": 1}))
+        for name, binding in before.items() if name.endswith("-guide")
+    }
     previous = state.capture(root, "elden-rag", {key: entry.get("features", {}) for key, entry in before.items()})
     state.validate_snapshot(previous)
     candidate = Path(tempfile.mkdtemp(prefix="source-" + revision[:12] + "-", dir=str(root)))
@@ -297,7 +380,7 @@ def activate(root, workdir, image, revision, source_artifact=None, runtime_base=
         after = runtime_contract()
         if after != before:
             raise ValueError("Source deployment changed the selected datasets or runtime capabilities")
-        timings = first_requests(sorted(after))
+        timings = first_requests(after, guide_samples)
         deadline = time.monotonic() + 100
         while time.monotonic() < deadline:
             container = current_container(prefix)

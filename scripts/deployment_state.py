@@ -177,6 +177,22 @@ def _visual_files(files, env, dataset, features):
             files.file(gallery / "gallery.npy", icon["gallery_sha256"])
 
 
+def is_guide(dataset, publication, version, rag, detail):
+    """Mirror the independent guide contract on the standalone Python 3.6 host."""
+    if not dataset.endswith("-guide"):
+        return False
+    if (not isinstance(publication, dict) or len(dataset) > 48
+            or not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*-guide", dataset)
+            or not isinstance(version, str) or not version.strip()
+            or publication.get("identity") != {"game": "eldenring", "dataset": dataset, "release": version}
+            or publication.get("scope") != "excerpt" or publication.get("baseline") is not None
+            or publication.get("languages") != ["zh-CN", "en"]
+            or not isinstance(rag, str) or not re.fullmatch(r"p1-[a-f0-9]{16}", rag)
+            or not isinstance(detail, str) or not re.fullmatch(r"p5-[a-f0-9]{16}", detail)):
+        raise ValueError("Invalid independent guide publication")
+    return True
+
+
 def release_assets(container, selected=None):
     """Freeze registry and enabled feature inputs without copying model or database files."""
     env = dict(item.split("=", 1) for item in container["Config"].get("Env", []))
@@ -184,9 +200,22 @@ def release_assets(container, selected=None):
     if env.get("ELDEN_RAG_RELEASE_MANIFEST"):
         files.bundle(env["ELDEN_RAG_RELEASE_MANIFEST"])
     datasets = {"eldenring"}
+    guides = set()
     if env.get("ELDEN_RAG_DATASETS_CONFIG"):
         registry = files.metadata(env["ELDEN_RAG_DATASETS_CONFIG"])
-        datasets.update(entry["id"] for entry in registry["datasets"])
+        for entry in registry["datasets"]:
+            key = entry.get("id")
+            if not isinstance(key, str) or key in datasets:
+                raise ValueError("Invalid or duplicate dataset identifier")
+            datasets.add(key)
+            if is_guide(key, entry.get("publication"), entry.get("version"),
+                        entry.get("rag_build_id"), entry.get("detail_build_id")):
+                if (registry.get("schema_version") != 2 or entry.get("require_hybrid", True) is not True
+                        or entry.get("images_root") is not None or entry.get("image_mapping_manifest") is not None
+                        or "overlay_base" in entry or entry.get("overlay") or entry.get("overlay_isolated")
+                        or entry.get("isolate_overlay_failure") or entry.get("baseline") is not None):
+                    raise ValueError("Expected an independent text-only guide")
+                guides.add(key)
     requested = {
         "visual_search": bool(env.get("ELDEN_RAG_VISUAL_ENCODER_ROOT")),
         "similar_icons": bool(env.get("ELDEN_RAG_ICON_ROOT")),
@@ -198,10 +227,12 @@ def release_assets(container, selected=None):
             or bool(env.get("ELDEN_RAG_COMPARISON_SHA256")) != requested["dataset_comparison"]):
         raise ValueError("Incomplete optional feature configuration")
     if selected is None:
-        selected = {key: requested for key in datasets}
+        selected = {key: requested for key in datasets - guides}
     if any(any(caps.get(name) for caps in selected.values()) != enabled for name, enabled in requested.items()):
         raise ValueError("Mounted capabilities differ from the selected feature configuration")
     for key, caps in sorted(selected.items()):
+        if key.endswith("-guide") and (key not in guides or any(caps.get(name) for name in requested)):
+            raise ValueError("Invalid independent guide capabilities")
         if caps.get("icon_search") and not caps.get("similar_icons"):
             raise ValueError("Upload requires the matching icon index")
         if caps.get("visual_search") or caps.get("similar_icons"):

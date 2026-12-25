@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 
 import pytest
 
@@ -242,6 +243,67 @@ def test_actual_selected_features_allow_an_unmounted_optional_library_but_not_a_
     caps["icon_search"] = False
     with pytest.raises(ValueError, match="capabilities"):
         state.release_assets(runtime[1], {"eldenring": caps})
+
+
+def _guide(dataset):
+    return {
+        "id": dataset, "version": "edition-1", "rag_build_id": "p1-" + "a" * 16,
+        "detail_build_id": "p5-" + "b" * 16,
+        "publication": {
+            "identity": {"game": "eldenring", "dataset": dataset, "release": "edition-1"},
+            "languages": ["zh-CN", "en"], "scope": "excerpt", "baseline": None,
+        },
+    }
+
+
+def _registry(tmp_path, runtime, entries):
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"schema_version": 2, "datasets": entries}))
+    add_bind(runtime, registry, "/app/datasets.json")
+    runtime[1]["Config"]["Env"].append("ELDEN_RAG_DATASETS_CONFIG=/app/datasets.json")
+    return registry
+
+
+def test_standalone_snapshot_and_feature_selection_agree_with_four_text_only_guides(tmp_path, runtime):
+    root = _enable_visual(tmp_path, runtime, upload=True)
+    mods = ("convergence", "the-hollow-throne")
+    for mod in mods:
+        for folder in ("m1", "m2", "gallery"):
+            shutil.copytree(root / folder / "eldenring", root / folder / mod)
+    guides = [_guide(name + "-guide") for name in ("tide", "forest", "mountain", "bell")]
+    registry = _registry(tmp_path, runtime, [{"id": mod} for mod in mods] + guides)
+    snapshot = freeze(tmp_path, runtime)
+    assets = state.validate_snapshot(snapshot)["identity"]["release_assets"]
+    caps = dict(visual_search=True, similar_icons=True, icon_search=True)
+    selected = {name: caps for name in ("eldenring", *mods)}
+    selected.update({guide["id"]: {} for guide in guides})
+    assert assets == state.release_assets(runtime[1], selected)
+    assert sum(Path(row["path"]).name == "gallery.npy" for row in assets) == 3
+    assert any(row["path"] == str(registry) for row in assets)
+    registry.write_text('{"schema_version":2,"datasets":[]}')
+    with pytest.raises(ValueError, match="asset integrity"):
+        state.validate_snapshot(snapshot)
+
+
+@pytest.mark.parametrize("change", [
+    {"version": "other"}, {"rag_build_id": "p5-" + "a" * 16}, {"detail_build_id": "p1-" + "b" * 16},
+    {"images_root": "/private/root"}, {"image_mapping_manifest": "private"}, {"require_hybrid": False},
+    {"overlay_base": {}}, {"overlay_isolated": True}, {"isolate_overlay_failure": True},
+    {"publication": {}}, {"publication": {"scope": "snapshot"}},
+])
+def test_invalid_registry_cannot_elide_visual_checks_by_using_a_guide_suffix(tmp_path, runtime, change):
+    _registry(tmp_path, runtime, [{**_guide("tidal-guide"), **change}])
+    with pytest.raises(ValueError, match="guide"):
+        state.release_assets(runtime[1])
+
+
+@pytest.mark.parametrize("cap", ["visual_search", "similar_icons", "icon_search", "dataset_comparison"])
+def test_snapshot_refuses_active_guide_features_even_when_other_libraries_also_use_them(tmp_path, runtime, cap):
+    _enable_visual(tmp_path, runtime, upload=True)
+    _registry(tmp_path, runtime, [_guide("tidal-guide")])
+    regular = {"visual_search": True, "similar_icons": True, "icon_search": True}
+    with pytest.raises(ValueError, match="capabilities"):
+        state.release_assets(runtime[1], {"eldenring": regular, "tidal-guide": {cap: True}})
 
 
 @pytest.mark.parametrize("setting", [

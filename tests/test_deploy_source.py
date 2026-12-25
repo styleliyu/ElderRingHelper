@@ -38,7 +38,7 @@ def deployment(tmp_path, monkeypatch):
     monkeypatch.setattr(deploy_source, 'runtime_contract', lambda: copy.deepcopy(contract))
     monkeypatch.setattr(deploy_source.state, 'command', lambda *a: calls.append(a))
     monkeypatch.setattr(deploy_source, 'wait_for_ui', lambda *a: {'compose_up_to_ui_ms': 1000})
-    monkeypatch.setattr(deploy_source, 'first_requests', lambda *a: [])
+    monkeypatch.setattr(deploy_source, 'request', lambda *a: {'ordered_result_ids': ['sample']})
     monkeypatch.setattr(deploy_source.state, 'accept', lambda *a: calls.append(('accept',)))
     monkeypatch.setattr(deploy_source.state, 'restore', lambda *a: calls.append(('restore',)))
     container = {
@@ -66,6 +66,7 @@ def test_source_release_keeps_both_datasets_model_images_inboxes_and_private_set
     assert new_service['image'] == 'sha256:new'
     assert (workdir / '.env').read_text(encoding='utf-8') == 'COMPOSE_FILE=' + report['compose'] + '\nPRIVATE_SETTING=kept\n'
     assert ('accept',) in calls and ('restore',) not in calls
+    assert [item['kind'] for item in report['first_requests']] == ['catalog', 'name', 'description'] * 2
     assert all('--remove-orphans' not in call or call[3] == 'existing-project' for call in calls)
 
 
@@ -99,6 +100,175 @@ def test_runtime_contract_rejects_a_degraded_dataset(monkeypatch):
     monkeypatch.setattr(deploy_source, 'request', request)
     with pytest.raises(ValueError, match='without degradation'):
         deploy_source.runtime_contract()
+
+
+def _guide_api(name='tidal-guide', kind='mechanic'):
+    entity = 'er:' + kind + ':' + name + '-bell'
+    row = dict(id=entity, name='潮钟', name_en='Tide bell', type='other_npc' if kind == 'npc' else kind)
+    binding = dict(rag='p1-' + '1' * 16, detail='p5-' + '2' * 16)
+    return binding, {
+        'catalog': dict(build_id=binding['detail'], total=12, items=[row], mod_diff_applicable=False),
+        'search': dict(build_id=binding['rag'], status='ok', ordered_result_ids=['other', entity],
+                       groups=[dict(results=[dict(entity_id=entity, entity_type=kind)])]),
+        'detail': dict(build_id=binding['detail'], entry=dict(entity_id=entity, name_zh=row['name'],
+                       name_en=row['name_en'], entity_type=kind, subcategory='mod_guide', description='Private text'),
+                       sections=[
+                           dict(kind='overview', source_refs=[dict(url='https://example.org/source', revision='v1')]),
+                           dict(kind='evidence', data=dict(items=[dict(language='en', text='English evidence',
+                                                                       owner_entity_id=entity)])),
+                       ]),
+    }
+
+
+@pytest.mark.parametrize('field,value', [
+    ('version', 'changed'), ('scope', 'overlay'), ('baseline', {}), ('languages', ['zh-CN']),
+    ('release', {'game': 'eldenring', 'dataset': 'foreign-guide', 'release': 'edition-1'}),
+    ('api_prefix', '/datasets/other'), ('capabilities', {'hybrid': True, 'detail': True, 'catalog': False}),
+    ('capabilities', {'hybrid': True, 'detail': True, 'catalog': True, 'dataset_comparison': True}),
+    ('capabilities', {'hybrid': True, 'detail': True, 'catalog': True, 'icon_search': True}),
+])
+def test_source_contract_recognizes_only_independent_bilingual_guides(monkeypatch, field, value):
+    guide = dict(id='tidal-guide', api_prefix='/datasets/tidal-guide', version='edition-1',
+                 release=dict(game='eldenring', dataset='tidal-guide', release='edition-1'),
+                 scope='excerpt', baseline=None, languages=['zh-CN', 'en'], available=True,
+                 capabilities=dict(hybrid=True, detail=True, catalog=True))
+    binding, _ = _guide_api()
+
+    def request(path):
+        if path == '/v1/datasets':
+            return dict(datasets=[{'id': 'eldenring', 'available': True}, guide])
+        if path.endswith('/health'):
+            return dict(status='ready', profile='local-full', build_id=binding['rag'], retrieval_profile='hybrid')
+        return dict(detail=dict(build_id=binding['detail'], status='ready'), capabilities={})
+
+    monkeypatch.setattr(deploy_source, 'request', request)
+    assert deploy_source.runtime_contract()['tidal-guide']['publication']['scope'] == 'excerpt'
+    guide[field] = value
+    with pytest.raises(ValueError, match='guide'):
+        deploy_source.runtime_contract()
+
+
+@pytest.fixture
+def guide_deployment(deployment, monkeypatch):
+    _, _, _, _, _, contract, _ = deployment
+    contract['the-hollow-throne'] = {'rag': 'overlay', 'detail': 'overlay-detail'}
+    responses, log = {}, []
+    for name, kind in (('tidal', 'mechanic'), ('forest', 'item'), ('hill', 'npc'), ('mist', 'weapon')):
+        dataset = name + '-guide'
+        contract[dataset], responses[dataset] = _guide_api(dataset, kind)
+    old = copy.deepcopy(responses)
+    seen = set()
+
+    def request(path, body=None):
+        log.append((path, body))
+        prefix, endpoint = path.split('/v1/')
+        dataset = prefix.rsplit('/', 1)[-1]
+        if dataset not in responses:
+            return dict(ordered_result_ids=['sample'])
+        if dataset not in seen:
+            assert endpoint == 'catalog' and body == {'limit': 1}
+            seen.add(dataset)
+            return old[dataset]['catalog']
+        if endpoint.startswith('entries/'):
+            assert endpoint == 'entries/' + old[dataset]['catalog']['items'][0]['id'] + '/detail' and body is None
+            endpoint = 'detail'
+        if endpoint == 'catalog' and 'query' in body:
+            assert body == {'query': '潮钟', 'limit': 5}
+            endpoint = 'filtered'
+        return responses[dataset][endpoint]
+
+    monkeypatch.setattr(deploy_source, 'request', request)
+    return responses, log
+
+
+def test_source_restart_uses_each_guide_catalog_and_retains_the_three_original_probes(deployment, guide_deployment):
+    workdir, root, _, _, _, _, calls = deployment
+    guides, log = guide_deployment
+    report = deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert len(report['first_requests']) == 7 * 3
+    for name in guides:
+        prefix = '/datasets/' + name + '/v1/'
+        assert [body for path, body in log if path.startswith(prefix)] == [
+            {'limit': 1}, {'limit': 1}, {'query': '潮钟', 'limit_per_group': 5}, None,
+        ]
+    assert [body['query'] for path, body in log if path.endswith('/search') and '-guide/' not in path] == [
+        '石剑钥匙', '给半神的衣装重新裁剪用的金色针',
+    ] * 3
+    assert ('accept',) in calls and ('restore',) not in calls
+    saved = json.dumps(report, ensure_ascii=False)
+    assert all(value not in saved for value in ('潮钟', 'Private text', 'er:mechanic:', 'English evidence', 'example.org'))
+
+
+def test_guide_sort_change_rechecks_the_original_catalog_entry(deployment, guide_deployment):
+    workdir, root, _, _, _, _, calls = deployment
+    api = guide_deployment[0]['tidal-guide']
+    previous = api['catalog']['items'][0]
+    new = dict(previous, id='er:mechanic:tidal-guide-tower', name='潮钟塔', name_en='Tide bell tower')
+    api['catalog']['items'] = [new]
+    api['filtered'] = dict(api['catalog'], total=2, items=[new, previous])
+    report = deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert [row['kind'] for row in report['first_requests'] if row['dataset'] == 'tidal-guide'] == [
+        'catalog', 'catalog-name', 'name', 'detail',
+    ]
+    assert ('accept',) in calls and ('restore',) not in calls
+
+
+@pytest.mark.parametrize('change', ['missing', 'duplicate', 'renamed', 'wrong-build'])
+def test_guide_sort_change_requires_the_same_verified_row(deployment, guide_deployment, change):
+    workdir, root, _, _, _, _, calls = deployment
+    api = guide_deployment[0]['tidal-guide']
+    previous = api['catalog']['items'][0]
+    new = dict(previous, id='er:mechanic:tidal-guide-tower', name='潮钟塔', name_en='Tide bell tower')
+    api['catalog']['items'] = [new]
+    api['filtered'] = dict(api['catalog'], total=2, items=[new, previous])
+    if change == 'missing':
+        api['filtered']['items'] = [new]
+    elif change == 'duplicate':
+        api['filtered']['items'] = [previous, previous]
+    elif change == 'renamed':
+        previous['name_en'] = 'Renamed'
+    else:
+        api['filtered']['build_id'] = 'wrong'
+    with pytest.raises(ValueError, match='guide'):
+        deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert ('restore',) in calls and ('accept',) not in calls
+
+
+def test_first_requests_requires_matching_guide_samples():
+    with pytest.raises(ValueError, match='guide samples'):
+        deploy_source.first_requests({'tidal-guide': {}})
+    with pytest.raises(ValueError, match='guide samples'):
+        deploy_source.first_requests({'eldenring': {}}, {'tidal-guide': ()})
+
+
+@pytest.mark.parametrize('location,key,value', [
+    ('catalog', 'total', 11), ('catalog', 'total', True), ('catalog', 'items', []),
+    ('catalog', 'build_id', 'wrong'), ('catalog', 'mod_diff_applicable', True),
+    ('item', 'type', 'item'), ('item', 'id', 'er:mechanic:other-guide-bell'),
+    ('item', 'id', 'er:mechanic:tidal-guide-bell/../other'), ('item', 'image', {'url': 'other'}),
+    ('search', 'ordered_result_ids', ['a', 'b', 'c', 'er:mechanic:tidal-guide-bell']),
+    ('search', 'dataset_id', 'other-guide'), ('search', 'build_id', 'wrong'),
+    ('search', 'degraded_reason', 'missing'), ('search', 'groups', []),
+    ('search', 'groups', [{'results': [{'entity_id': 'er:mechanic:tidal-guide-bell', 'entity_type': 'item'}]}]),
+    ('detail', 'dataset_id', 'other-guide'), ('detail', 'build_id', 'wrong'),
+    ('detail', 'image', {}), ('detail', 'sections', [{'kind': 'dataset_diff'}]),
+    ('source', 'url', 'http://example.org'), ('source', 'revision', ''),
+    ('evidence', 'owner_entity_id', 'er:mechanic:other-guide-bell'), ('evidence', 'language', 'zh-CN'),
+    ('evidence', 'text', ''), ('entry', 'name_zh', 'wrong'), ('entry', 'name_en', ''), ('entry', 'description', ' '),
+    ('entry', 'entity_id', 'er:mechanic:other-guide-bell'), ('entry', 'entity_type', 'npc'),
+    ('entry', 'subcategory', 'other'),
+])
+def test_mismatched_guide_probe_restores_previous_selection(deployment, guide_deployment, location, key, value):
+    workdir, root, previous, _, _, _, calls = deployment
+    api = guide_deployment[0]['tidal-guide']
+    overview, evidence = api['detail']['sections']
+    targets = {**api, 'entry': api['detail']['entry'], 'item': api['catalog']['items'][0],
+               'source': overview['source_refs'][0], 'evidence': evidence['data']['items'][0]}
+    targets[location][key] = value
+    with pytest.raises(ValueError, match='guide'):
+        deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert ('restore',) in calls and ('accept',) not in calls
+    assert str(previous / 'compose.json') in (workdir / '.env').read_text()
 
 
 def _set_host_network(compose, container):
