@@ -5,9 +5,9 @@ import argparse
 import json
 from pathlib import Path
 
-from elden_rag.ingest.overlay_builder import build_tht_overlay_release
+from elden_rag.evaluation.build.overlay_builder import build_tht_overlay_release
 from elden_rag.ingest.tht_adapter import THT_RELEASE_VERSION
-from elden_rag.ingest.vanilla_baseline import build_vanilla_shared_baseline
+from elden_rag.evaluation.build.vanilla_baseline import build_vanilla_shared_baseline
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 

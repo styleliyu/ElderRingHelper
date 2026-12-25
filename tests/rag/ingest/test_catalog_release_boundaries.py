@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 from elden_rag.ingest.er_ap_cleaning import build_cleaned_er_ap_acquisitions
-from elden_rag.ingest.overlay_builder import _plan_acquisition_v2
+from elden_rag.evaluation.build.overlay_builder import _plan_acquisition_v2
 from elden_rag.ingest.route_identity import attach_enemy_providers, attach_reviewed_places
-from elden_rag.ingest.tht_projection import _inject_mechanics_into_snapshot, _project_tutorial_claims
+from elden_rag.ingest.tht_snapshot import inject_mechanics_into_snapshot, project_tutorial_claims
 
 
 @pytest.mark.parametrize("method,record", [
@@ -44,7 +44,7 @@ def test_different_release_cannot_publish_mechanics(tmp_path: Path) -> None:
                        evidence_level="author_manual", source_refs=[dict(source_id="manual", locator="manual", revision="1")])
     path.write_text(json.dumps(declaration), encoding="utf-8")
     snapshot = dict(entity_map={}, entities=[], aliases_by_entity=defaultdict(list), enrichments=[])
-    assert _inject_mechanics_into_snapshot(snapshot, path, "new")[1] == 0
+    assert inject_mechanics_into_snapshot(snapshot, path, "new")[1] == 0
 
 
 def test_reviewed_route_preserves_place_and_overrides_quantity() -> None:
@@ -84,9 +84,9 @@ def test_manual_route_requires_matching_digest_and_review(tmp_path: Path) -> Non
                  review_status="approved", source_digest=digest)
     snapshot = dict(entity_map={"item": {"source_refs": []}}, acquisitions=[])
     path.write_text(json.dumps(claim), encoding="utf-8")
-    _project_tutorial_claims(snapshot, path, manifest["dataset_id"], "v1")
+    project_tutorial_claims(snapshot, path, manifest["dataset_id"], "v1")
     assert len(snapshot["acquisitions"]) == 1
     assert snapshot["acquisitions"][0]["source_refs"][0]["revision"] == digest
     path.write_text(json.dumps(dict(claim, source_digest="sha256:" + "2" * 64)), encoding="utf-8")
     with pytest.raises(ValueError, match="stale manual"):
-        _project_tutorial_claims(snapshot, path, manifest["dataset_id"], "v1")
+        project_tutorial_claims(snapshot, path, manifest["dataset_id"], "v1")

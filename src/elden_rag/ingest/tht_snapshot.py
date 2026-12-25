@@ -18,7 +18,6 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
-from elden_rag.application.serving_projection import prepare_catalog, prepare_search
 from elden_rag.domain.dataset import Release
 from elden_rag.domain.entry_detail import DatasetDiffSection, StartingClassSection
 from elden_rag.ingest.knowledge import release_id
@@ -29,14 +28,8 @@ from elden_rag.ingest.mechanics import (
     load_mechanic_declarations,
     load_tutorial_claims,
 )
-from elden_rag.ingest.tht_adapter import THT_LICENSE, THT_RELEASE_VERSION
+from elden_rag.ingest.tht_adapter import THT_LICENSE
 from elden_rag.ingest.tht_audit import DATASET_ID
-from elden_rag.storage import ReadOnlyRepository
-
-_STORAGE_DIR = Path(__file__).resolve().parents[1] / "storage"
-_SCHEMA_V1_PATH = _STORAGE_DIR / "schema.sql"
-_SCHEMA_V2_PATH = _STORAGE_DIR / "schema_v2.sql"
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 _VALID_DETAIL_KINDS = frozenset({"weapon", "ammo", "shield", "armor", "talisman", "sorcery", "incantation", "boss", "creature"})
 _VALID_DIFF_STATUSES = frozenset({"added", "modified", "unchanged", "partial"})
@@ -59,7 +52,7 @@ def _canonical_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _normalize_text(value: str | None) -> str | None:
+def normalize_text(value: str | None) -> str | None:
     if not value:
         return None
     cleaned = " ".join(value.split()).casefold()
@@ -123,7 +116,7 @@ def _dedup_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _load_standard_snapshot(
+def load_standard_snapshot(
     standard_store_path: Path | None,
     review_manifest: dict[str, Any],
     release_version: str,
@@ -218,8 +211,8 @@ def _load_standard_snapshot(
                 "subcategory": str(row["subtype"]),
                 "name_zh": zh,
                 "name_en": en,
-                "name_zh_normalized": _normalize_text(zh),
-                "name_en_normalized": _normalize_text(en),
+                "name_zh_normalized": normalize_text(zh),
+                "name_en_normalized": normalize_text(en),
                 "identity_id": row["identity_id"],
                 "form_id": row["form"],
                 "identity_primary": int(row["primary_flag"]),
@@ -751,361 +744,11 @@ def _load_standard_snapshot(
         return _read_from(standard_db)
     if standard_store_path is None:
         raise ValueError("either standard_store_path or standard_db must be provided")
-    with closing(sqlite3.connect(f"file:{standard_store_path.resolve().as_posix()}?mode=ro", uri=True)) as db:
+    with closing(sqlite3.connect(standard_store_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         return _read_from(db)
 
 
-def _populate_database(
-    db: sqlite3.Connection,
-    *,
-    build_id: str,
-    schema_version: int,
-    release_version: str,
-    data_version: str,
-    snapshot: dict[str, Any],
-    dataset_id: str = DATASET_ID,
-    category_label: str = "重回巅峰词条",
-) -> None:
-    db.execute("PRAGMA cache_size=-65536")
-    db.execute("PRAGMA temp_store=MEMORY")
-
-    entities = snapshot["entities"]
-    entity_map = snapshot["entity_map"]
-    aliases_by_entity = snapshot["aliases_by_entity"]
-    default_skill_name_by_weapon = snapshot["default_skill_name_by_weapon"]
-
-    # 1. Sources (deduplicated across entities, strict dataset ownership)
-    inserted_source_keys: set[tuple[str, str, str, str | None, str, str]] = set()
-
-    def _register_source(ref: dict[str, Any]) -> None:
-        rec_json = _canonical_json(ref["record_ids"])
-        ukey = (ref["source_id"], ref["path"], ref["revision"], ref["table"], ref["url"], rec_json)
-        if ukey in inserted_source_keys:
-            return
-        inserted_source_keys.add(ukey)
-        skey = _sha256_text(f"{build_id}|{_canonical_json(ukey)}")
-        db.execute(
-            "INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                skey, build_id, ref["source_id"], "fact", ref["path"], dataset_id, ref["file"],
-                ref["license"], None, ref["revision"], ref["captured_at"], release_version,
-                ref["usage_restrictions"], rec_json, ref["table"], ref["url"],
-            ),
-        )
-
-    # 2. Entities & Aliases
-    for ent in entities:
-        for ref in ent["source_refs"]:
-            _register_source(ref)
-        db.execute(
-            "INSERT INTO entities VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                ent["entity_id"], build_id, ent["game_id"], ent["entity_type"], ent["subcategory"],
-                ent["name_zh"], ent["name_en"], ent["name_zh_normalized"], ent["name_en_normalized"],
-                ent["identity_id"], ent["form_id"], ent["identity_primary"], ent["is_dlc"],
-                ent["description"], ent["verification_status"], _canonical_json(ent["source_refs"]),
-            ),
-        )
-        seen_alias: set[tuple[str, str]] = set()
-
-        def _add_alias(atype: str, text_val: str | None) -> None:
-            norm = _normalize_text(text_val)
-            if not text_val or not norm:
-                return
-            ak = (atype, norm)
-            if ak in seen_alias:
-                return
-            seen_alias.add(ak)
-            aid = "alias:" + _sha256_text(f"{ent['entity_id']}|{atype}|{norm}")[:24]
-            db.execute(
-                "INSERT INTO aliases VALUES (?,?,?,?,?,?)",
-                (aid, build_id, ent["entity_id"], text_val, norm, atype),
-            )
-
-        _add_alias("name_zh", ent["name_zh"])
-        _add_alias("name_en", ent["name_en"])
-        for _role, alias_val in aliases_by_entity.get(ent["entity_id"], ()):
-            _add_alias("alias", alias_val)
-
-    # 3. Stats
-    for st in snapshot["stats_rows"]:
-        db.execute(
-            "INSERT INTO stats VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                st["stat_id"], build_id, st["entity_id"], st["game_version"], st["context"],
-                _canonical_json(st["damage_types"]) if st["damage_types"] else None,
-                _canonical_json(st["requirements"]) if st["requirements"] else None,
-                _canonical_json(st["scaling"]) if st["scaling"] else None,
-                st["weight"], st["fp_cost"], st["stamina_cost"],
-                _canonical_json(st["status_buildup"]) if st["status_buildup"] else None,
-                st["upgrade_level"], st["affinity"], _canonical_json(st["source_refs"]),
-            ),
-        )
-
-    # 4. Acquisitions (omnipotent_merchant already excluded)
-    for acq in snapshot["acquisitions"]:
-        db.execute(
-            "INSERT INTO acquisitions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                acq["acquisition_id"], build_id, acq["entity_id"], acq["region"], acq["location"],
-                acq["acquisition_type"], acq["source_entity_id"],
-                _canonical_json(acq["requirements"]) if acq["requirements"] else None,
-                _canonical_json(acq["prerequisites"]) if acq["prerequisites"] else None,
-                acq["earliest_stage"], acq["is_repeatable"], acq["local_param_row_id"],
-                acq["source_flag_id"], acq["source_record_id"],
-                _canonical_json(acq["source_tags"]), acq["verification_status"],
-                _canonical_json(acq["source_refs"]),
-            ),
-        )
-
-    # 5. Chunks & Chunk Entities (one rich retrieval chunk per primary entity -> fast hybrid index & crisp ranking)
-    stats_by_ent = {st["entity_id"]: st for st in snapshot["stats_rows"]}
-    for ent in entities:
-        if ent["identity_primary"] != 1:
-            continue
-        eid = ent["entity_id"]
-        zh = ent["name_zh"] or ""
-        en = ent["name_en"] or ""
-        title = zh or en or eid
-        alias_vals = [val for _r, val in aliases_by_entity.get(eid, ()) if val and val != zh and val != en]
-        lines: list[str] = [title]
-        if en and en != title:
-            lines.append(en)
-        if alias_vals:
-            lines.append("别名：" + "、".join(alias_vals[:6]))
-        if ent["description"]:
-            lines.append(str(ent["description"]))
-        def_skill = default_skill_name_by_weapon.get(eid)
-        if def_skill:
-            lines.append(f"默认战技：{def_skill}")
-        st = stats_by_ent.get(eid)
-        if st:
-            parts: list[str] = []
-            if st["weight"] is not None:
-                parts.append(f"重量 {st['weight']}")
-            if st["fp_cost"] is not None:
-                parts.append(f"专注值消耗 {int(st['fp_cost']) if float(st['fp_cost']).is_integer() else st['fp_cost']}")
-            if parts:
-                lines.append("；".join(parts))
-
-        text = (snapshot.get("mechanic_search_texts") or {}).get(eid) or "\n".join(line for line in lines if line.strip())
-        doc_id = f"{dataset_id}:entry:{eid}"
-        chunk_hash = _sha256_text(f"{eid}|{text}")
-        chunk_id = f"chunk:{chunk_hash[:32]}"
-        evidence_id = f"evidence:{chunk_hash[:32]}"
-        sources_json = _canonical_json(ent["source_refs"])
-        db.execute(
-            "INSERT INTO chunks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                chunk_id, build_id, evidence_id, "item_description", category_label, ent["entity_type"],
-                title, text, "zh-CN", _canonical_json([doc_id]),
-                _canonical_json([{"document_id": doc_id, "document_sequence": 0, "start": 0, "end": len(text)}]),
-                "[]", 0, 1, None, None, _canonical_json([eid]),
-                "original_text", "direct", sources_json, release_version,
-                data_version, "tht-chunk-v1", f"sha256:{chunk_hash}", ent["is_dlc"], 0,
-            ),
-        )
-        db.execute(
-            "INSERT INTO chunk_entities VALUES (?,?,?,?,?,?)",
-            (build_id, chunk_id, eid, "direct", title, 1.0),
-        )
-
-    # 6. Schema v2 detail-only tables
-    if schema_version == 2:
-        for dr in snapshot["detail_records"]:
-            base_j = _canonical_json(dr["base"])
-            mult_j = _canonical_json(dr["multipliers"])
-            scal_j = _canonical_json(dr["scaling"])
-            comp_j = _canonical_json(dr["computed"]) if dr["computed"] is not None else None
-            eff_j = _canonical_json(dr["effects"])
-            refs_j = _canonical_json(dr["source_refs"])
-            r_hash = _sha256_text(f"{dr['entity_id']}|{dr['detail_kind']}|{base_j}|{comp_j or ''}")
-            r_key = f"{dr['entity_id']}:{dr['detail_kind']}:{dr['context']}:{dr['affinity'] or ''}:{dr['upgrade_level'] if dr['upgrade_level'] is not None else -1}:{dr['detail_record_id']}"
-            db.execute(
-                "INSERT INTO detail_records VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    dr["detail_record_id"], build_id, dr["entity_id"], dr["detail_kind"], dr["game_version"],
-                    dr["context"], dr["upgrade_level"], dr["affinity"], base_j, mult_j, scal_j, comp_j,
-                    eff_j, refs_j, "local_only", r_hash, r_key,
-                ),
-            )
-
-        for wsr in snapshot["wsr_rows"]:
-            db.execute(
-                "INSERT INTO weapon_skill_relations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    wsr["relation_id"], build_id, wsr["weapon_entity_id"], wsr["skill_entity_id"],
-                    wsr["binding_kind"], wsr["is_primary"], wsr["slot_role"], wsr["is_default"],
-                    wsr["is_replaceable"], wsr["compatibility_category"], wsr["resolution_status"],
-                    _canonical_json(wsr["gem_entity_ids"]), _canonical_json(wsr["source_refs"]),
-                ),
-            )
-
-        for rec in snapshot["recipes"]:
-            refs_j = _canonical_json(rec["source_refs"])
-            rec_hash = _sha256_text(f"{rec['recipe_id']}|{rec['output_entity_id']}|{rec['output_quantity']}|{rec['unlock_status']}")
-            db.execute(
-                "INSERT INTO recipes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    rec["recipe_id"], build_id, rec["output_entity_id"], rec["output_game_id"],
-                    rec["output_name_zh"], rec["output_name_en"], rec["output_quantity"], rec["game_version"],
-                    rec["unlock_event_flag"], rec["unlock_status"], rec["unlock_entity_id"],
-                    refs_j, "local_only", rec_hash,
-                ),
-            )
-
-        for ing in snapshot["recipe_ingredients"]:
-            refs_j = _canonical_json(ing["source_refs"])
-            edge_hash = _sha256_text(f"{ing['recipe_id']}|{ing['source_entity_id']}|{ing['quantity']}")
-            db.execute(
-                "INSERT INTO recipe_ingredients VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    ing["relation_id"], build_id, ing["recipe_id"], ing["source_entity_id"], ing["target_entity_id"],
-                    "crafts_into", ing["quantity"], ing["output_quantity"], ing["game_version"],
-                    ing["unlock_event_flag"], refs_j, "local_only", edge_hash,
-                ),
-            )
-
-        for drop in snapshot["drops"]:
-            db.execute(
-                "INSERT INTO creature_drop_relations VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    drop["relation_id"], build_id, drop["creature_entity_id"], drop["item_entity_id"],
-                    "may_drop", _canonical_json(drop["npc_param_ids"]), _canonical_json(drop["item_lot_ids"]),
-                    _canonical_json(drop["source_refs"]),
-                ),
-            )
-
-        for enr in snapshot["enrichments"]:
-            db.execute(
-                "INSERT INTO entry_enrichments VALUES (?,?,?,?,?)",
-                (enr["entity_id"], build_id, enr["kind"], enr["section_json"], "local_only"),
-            )
-
-    # 7. Rebuild FTS5 index & verify DB integrity
-    db.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
-    fk_errors = db.execute("PRAGMA foreign_key_check").fetchall()
-    if fk_errors:
-        raise ValueError(f"projected schema_v{schema_version} foreign key errors: {fk_errors[:5]}")
-    integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
-    if integrity != "ok":
-        raise ValueError(f"projected schema_v{schema_version} integrity check failed: {integrity}")
-
-
-_WORKER_ENCODER: Any = None
-
-
-def _init_vector_worker(candidate_map: dict[str, Any], protocol_map: dict[str, Any], runtime_path_str: str) -> None:
-    global _WORKER_ENCODER
-    from elden_rag.retrieval.embedding import EmbeddingCandidate, EmbeddingProtocol, OnnxEmbeddingAdapter
-
-    _WORKER_ENCODER = OnnxEmbeddingAdapter(
-        EmbeddingCandidate.from_mapping(candidate_map),
-        EmbeddingProtocol.from_mapping(protocol_map),
-        runtime_manifest_path=Path(runtime_path_str),
-    )
-
-
-def _encode_vector_batch(batch: tuple[list[int], list[str]]) -> tuple[list[int], Any]:
-    indices, texts = batch
-    assert _WORKER_ENCODER is not None
-    vecs = _WORKER_ENCODER.encode(texts, batch_size=len(texts))
-    return indices, vecs
-
-
-def _build_vectors(rag_root: Path, release_version: str) -> dict[str, Any]:
-    from concurrent.futures import ProcessPoolExecutor
-    import os
-    from time import perf_counter
-    import numpy as np
-
-    from elden_rag.evaluation.baseline.inputs import read as read_json, vector_path
-    from elden_rag.retrieval.embedding import EmbeddingCandidate, EmbeddingProtocol, OnnxEmbeddingAdapter
-    from elden_rag.storage.vector_store import P22NumpyVectorIndexBuilder
-
-    settings = read_json(vector_path("eldenring"))
-    candidate = EmbeddingCandidate.from_mapping(settings["candidate"])
-    protocol = EmbeddingProtocol.from_mapping(settings["protocol"])
-    runtime = Path(settings["selection"]["runtime_manifest_path"])
-    if not runtime.is_absolute():
-        runtime = (_PROJECT_ROOT / runtime).resolve()
-
-    with ReadOnlyRepository.open_current(rag_root) as repo:
-        chunks = sorted(repo.iter_chunks(), key=lambda c: c["chunk_id"])
-        texts = [protocol.document_text(c) for c in chunks]
-        t0 = perf_counter()
-        if not texts:
-            matrix = np.empty((0, candidate.embedding_dimension), dtype=np.float32)
-        else:
-            # Sort by text length to eliminate worst-case padding waste inside batches, then restore exact order.
-            order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
-            batch_size = 32
-            batches: list[tuple[list[int], list[str]]] = [
-                (order[i : i + batch_size], [texts[j] for j in order[i : i + batch_size]])
-                for i in range(0, len(order), batch_size)
-            ]
-            # Round-robin long & short batches so workers balance load evenly.
-            batches = batches[::-1]
-            matrix = np.empty((len(texts), candidate.embedding_dimension), dtype=np.float32)
-            workers = min(8, max(1, (os.cpu_count() or 2) // 2), len(batches))
-            if workers <= 1 or len(texts) < 64:
-                encoder = OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=runtime)
-                for idxs, btexts in batches:
-                    matrix[idxs] = encoder.encode(btexts, batch_size=len(btexts))
-            else:
-                done = 0
-                with ProcessPoolExecutor(
-                    max_workers=workers,
-                    initializer=_init_vector_worker,
-                    initargs=(settings["candidate"], settings["protocol"], str(runtime)),
-                ) as pool:
-                    for idxs, vecs in pool.map(_encode_vector_batch, batches):
-                        matrix[idxs] = vecs
-                        done += len(idxs)
-                        if done == len(texts) or done % 1024 < batch_size:
-                            print(f"[vectors] encoded {done}/{len(texts)} in {perf_counter()-t0:.1f}s (workers={workers})", flush=True)
-
-        target = repo.database_path.parent / "hybrid"
-        entities = {e["entity_id"]: e for e in repo.iter_entities()}
-        manifest = P22NumpyVectorIndexBuilder(
-            vectors_path=target / "vectors.npy",
-            sidecar_path=target / "sidecar.json",
-            manifest_path=target / "vector-manifest.json",
-            plan_id=release_version,
-            build_id=repo.build_id,
-            chunk_schema_sha256=settings["chunk_schema_sha256"],
-            candidate=candidate,
-            protocol=protocol,
-            query_instruction_mode="plain",
-            vector_top_k=200,
-            database_sha256=repo.manifest["database_sha256"],
-            selection={"dataset_id": DATASET_ID, "runtime_manifest_path": str(runtime)},
-        ).build(
-            chunks,
-            matrix,
-            entities=entities,
-            stats_by_entity={eid: ["shared"] for eid in entities},
-        )
-    return {
-        "vector_manifest_path": (target / "vector-manifest.json").as_posix(),
-        "chunk_count": len(chunks),
-        "dimension": int(matrix.shape[1]) if len(chunks) else 0,
-        "manifest_plan_id": manifest.get("plan_id") if isinstance(manifest, dict) else release_version,
-    }
-
-
-def _prepare_fuzzy_index(rag_root: Path, fuzzy_config: Path) -> None:
-    import sys
-
-    scripts_dir = str(_PROJECT_ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    from prepare_fuzzy_index import prepare as prepare_fuzzy  # type: ignore[import-not-found]
-
-    prepare_fuzzy(rag_root, fuzzy_config)
-
-
-def _project_tutorial_claims(
+def project_tutorial_claims(
     snapshot: dict[str, Any], path: Path, dataset_id: str, release: str,
 ) -> str:
     """Resolve reviewed claims against this snapshot only. Never guess ambiguous names."""
@@ -1160,7 +803,7 @@ def _project_tutorial_claims(
     return _sha256_file(path)
 
 
-def _inject_mechanics_into_snapshot(
+def inject_mechanics_into_snapshot(
     snapshot: dict[str, Any],
     mechanics_declarations_path: Path | None,
     release_version: str,
@@ -1175,7 +818,7 @@ def _inject_mechanics_into_snapshot(
         mechanics_sha = _sha256_file(mechanics_declarations_path)
         claims_path = mechanics_declarations_path.with_name("tutorial-claims.jsonl")
         if claims_path.is_file():
-            claims_sha = _project_tutorial_claims(snapshot, claims_path, dataset_id, release_version)
+            claims_sha = project_tutorial_claims(snapshot, claims_path, dataset_id, release_version)
             mechanics_sha = sha256((mechanics_sha + claims_sha).encode()).hexdigest()
         for decl in load_mechanic_declarations(mechanics_declarations_path):
             if (decl.dataset_id != dataset_id or decl.release != release_version
@@ -1205,8 +848,8 @@ def _inject_mechanics_into_snapshot(
                 "subcategory": decl.subcategory,
                 "name_zh": decl.name_zh,
                 "name_en": decl.name_en,
-                "name_zh_normalized": _normalize_text(decl.name_zh),
-                "name_en_normalized": _normalize_text(decl.name_en),
+                "name_zh_normalized": normalize_text(decl.name_zh),
+                "name_en_normalized": normalize_text(decl.name_en),
                 "identity_id": None,
                 "form_id": None,
                 "identity_primary": 1,
@@ -1239,154 +882,3 @@ def _inject_mechanics_into_snapshot(
             mechanics_count += 1
     snapshot["mechanic_search_texts"] = mechanic_search_texts
     return mechanics_sha, mechanics_count
-
-
-def project_tht_from_standard(
-    *,
-    standard_store_path: Path | None = None,
-    standard_db: sqlite3.Connection | None = None,
-    review_manifest_path: Path,
-    output_dir: Path,
-    release_version: str = THT_RELEASE_VERSION,
-    prepare_serving: bool = True,
-    build_vectors: bool = True,
-    extra_build_salt: str = "",
-    mechanics_declarations_path: Path | None = None,
-) -> dict[str, Any]:
-    """Project verified standard store + Stage-3 review manifest into rag/detail (+ serving & vectors)."""
-    review_manifest = json.loads(review_manifest_path.read_text(encoding="utf-8"))
-    snapshot = _load_standard_snapshot(
-        standard_store_path,
-        review_manifest,
-        release_version,
-        standard_db=standard_db,
-    )
-    mechanics_sha, mechanics_count = _inject_mechanics_into_snapshot(
-        snapshot, mechanics_declarations_path, release_version
-    )
-
-    review_sha = _sha256_file(review_manifest_path)
-    store_sha = (
-        _sha256_file(standard_store_path)
-        if standard_store_path is not None and standard_store_path.exists() and standard_db is None
-        else _sha256_text(f"{review_sha}|{len(snapshot['entities'])}|{len(snapshot['detail_records'])}|{len(snapshot['wsr_rows'])}")
-    )
-    data_version = f"sha256:{store_sha}"
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # 1. Build RAG database (schema v1)
-    rag_payload = {
-        "dataset_id": DATASET_ID,
-        "release_version": release_version,
-        "standard_store_sha256": store_sha,
-        "review_manifest_sha256": review_sha,
-        "schema_sha256": _sha256_file(_SCHEMA_V1_PATH),
-        "projector_sha256": _sha256_file(Path(__file__)),
-        "mechanics_declarations_sha256": mechanics_sha,
-        "salt": extra_build_salt,
-    }
-    rag_serialized = _canonical_json(rag_payload)
-    rag_manifest_sha = _sha256_text(rag_serialized)
-    rag_build_id = f"p1-{rag_manifest_sha[:16]}"
-    rag_folder = output_dir / "rag"
-    rag_db_path = rag_folder / rag_build_id / "knowledge.sqlite3"
-    rag_db_path.parent.mkdir(parents=True, exist_ok=False)
-
-    with closing(sqlite3.connect(rag_db_path)) as db, db:
-        db.executescript(_SCHEMA_V1_PATH.read_text(encoding="utf-8"))
-        db.execute("INSERT INTO build_manifest VALUES (?,?,?,?)", (rag_build_id, 1, rag_manifest_sha, rag_serialized))
-        _populate_database(
-            db,
-            build_id=rag_build_id,
-            schema_version=1,
-            release_version=release_version,
-            data_version=data_version,
-            snapshot=snapshot,
-        )
-
-    rag_db_sha = _sha256_file(rag_db_path)
-    rag_pointer = {
-        "active_build_id": rag_build_id,
-        "schema_version": 1,
-        "database_sha256": rag_db_sha,
-        "database_path": rag_db_path.relative_to(rag_folder).as_posix(),
-        "manifest_sha256": rag_manifest_sha,
-    }
-    (rag_folder / "current-manifest.json").write_text(
-        json.dumps(rag_pointer, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-    # 2. Build Detail database (schema v2) explicitly paired with rag_pointer
-    detail_payload = {
-        **rag_payload,
-        "schema_sha256": _sha256_file(_SCHEMA_V2_PATH),
-        "rag_baseline": {"build_id": rag_build_id, "database_sha256": rag_db_sha},
-    }
-    detail_serialized = _canonical_json(detail_payload)
-    detail_manifest_sha = _sha256_text(detail_serialized)
-    detail_build_id = f"p5-{detail_manifest_sha[:16]}"
-    detail_folder = output_dir / "detail"
-    detail_db_path = detail_folder / detail_build_id / "knowledge.sqlite3"
-    detail_db_path.parent.mkdir(parents=True, exist_ok=False)
-
-    with closing(sqlite3.connect(detail_db_path)) as db, db:
-        db.executescript(_SCHEMA_V2_PATH.read_text(encoding="utf-8"))
-        db.execute("INSERT INTO build_manifest VALUES (?,?,?,?)", (detail_build_id, 2, detail_manifest_sha, detail_serialized))
-        _populate_database(
-            db,
-            build_id=detail_build_id,
-            schema_version=2,
-            release_version=release_version,
-            data_version=data_version,
-            snapshot=snapshot,
-        )
-
-    detail_db_sha = _sha256_file(detail_db_path)
-    detail_pointer = {
-        "active_build_id": detail_build_id,
-        "schema_version": 2,
-        "database_sha256": detail_db_sha,
-        "database_path": detail_db_path.relative_to(detail_folder).as_posix(),
-        "manifest_sha256": detail_manifest_sha,
-        "rag_baseline": {"build_id": rag_build_id, "database_sha256": rag_db_sha},
-        "options": {"detail_game_version": release_version},
-    }
-    (detail_folder / "current-manifest.json").write_text(
-        json.dumps(detail_pointer, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-    # 3. Precompute serving read projections, fuzzy index & catalog
-    if prepare_serving:
-        prepare_search(rag_folder)
-        fuzzy_cfg = _PROJECT_ROOT / "config/rag/fuzzy.toml"
-        if fuzzy_cfg.exists():
-            _prepare_fuzzy_index(rag_folder, fuzzy_cfg)
-        prepare_catalog(detail_folder, detail=True)
-
-    vector_info: dict[str, Any] | None = None
-    if build_vectors:
-        vector_info = _build_vectors(rag_folder, release_version)
-
-    primary_count = sum(1 for e in snapshot["entities"] if e["identity_primary"] == 1)
-    return {
-        "dataset_id": DATASET_ID,
-        "release_version": release_version,
-        "rag": rag_pointer,
-        "detail": detail_pointer,
-        "counts": {
-            "entities": len(snapshot["entities"]),
-            "primary_entities": primary_count,
-            "stats": len(snapshot["stats_rows"]),
-            "detail_records": len(snapshot["detail_records"]),
-            "weapon_skill_relations": len(snapshot["wsr_rows"]),
-            "acquisitions": len(snapshot["acquisitions"]),
-            "recipes": len(snapshot["recipes"]),
-            "recipe_ingredients": len(snapshot["recipe_ingredients"]),
-            "drops": len(snapshot["drops"]),
-            "enrichments": len(snapshot["enrichments"]),
-            "mechanics": mechanics_count,
-        },
-        "vectors": vector_info,
-    }

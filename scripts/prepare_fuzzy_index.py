@@ -4,22 +4,7 @@ from __future__ import annotations
 import argparse
 import shutil
 from pathlib import Path
-import time
-
-from elden_rag.retrieval.fuzzy import FuzzyAliasIndex, FuzzySearchConfig
-from elden_rag.storage import ReadOnlyRepository
-
-
-def prepare(root: Path, config: Path) -> None:
-    started = time.perf_counter()
-    with ReadOnlyRepository.open_current(root) as repository:
-        index = FuzzyAliasIndex(repository, FuzzySearchConfig.from_toml(config))
-        index.write_cache()
-        verified = FuzzyAliasIndex(repository, index.config)
-        if not verified.loaded_from_cache:
-            raise ValueError(f"prepared index did not load: {repository.build_id}")
-        print(f"{repository.build_id}: {len(index.records)} aliases, {len(index.deletions)} buckets, "
-              f"{time.perf_counter() - started:.2f}s")
+from elden_rag.evaluation.build.derived import prepare_fuzzy as prepare
 
 
 def prepare_pair(source: Path, destination: Path, config: Path) -> None:

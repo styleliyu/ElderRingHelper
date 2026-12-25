@@ -27,7 +27,7 @@ from elden_rag.ingest.tht_adapter import THT_RELEASE_VERSION, import_tht_standar
 from elden_rag.ingest.tht_audit import DATASET_ID, file_sha256
 from elden_rag.ingest.tht_diff import compare_tht_against_vanilla
 from elden_rag.ingest.tht_icons import audit_tht_icons, bind_tht_icons
-from elden_rag.ingest.tht_projection import project_tht_from_standard
+from elden_rag.evaluation.build.tht_projection import project_tht_from_standard
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 

@@ -27,7 +27,6 @@ from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping
 from contextlib import closing
 import json
-import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -46,14 +45,13 @@ from elden_rag.ingest.tht_audit import DATASET_ID, file_sha256
 from elden_rag.ingest.tht_diff import DIFF_RULES_VERSION, compare_tht_against_vanilla
 from elden_rag.ingest.tht_icons import audit_tht_icons, bind_tht_icons
 from elden_rag.ingest.route_identity import attach_enemy_providers, attach_reviewed_places, same_route_origin
-from elden_rag.ingest.tht_projection import (
-    _encode_vector_batch,
-    _init_vector_worker,
-    _inject_mechanics_into_snapshot,
-    _load_standard_snapshot,
-    _normalize_text,
+from elden_rag.evaluation.build.derived import encode_chunks
+from elden_rag.ingest.tht_snapshot import (
+    inject_mechanics_into_snapshot,
+    load_standard_snapshot,
+    normalize_text,
 )
-from elden_rag.retrieval.embedding import EmbeddingCandidate, EmbeddingProtocol, OnnxEmbeddingAdapter
+from elden_rag.retrieval.embedding import EmbeddingCandidate, EmbeddingProtocol
 from elden_rag.retrieval.fuzzy import FuzzySearchConfig, prepare_overlay_fuzzy_index
 from elden_rag.retrieval.structured import StructuredRetriever
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository
@@ -62,7 +60,6 @@ from elden_rag.storage.overlay import (
     FIELD_OP_CLEAR,
     FIELD_OP_SET,
     FIELD_OP_UNCOLLECTED,
-    OVERLAY_FORMAT_VERSION,
     OVERLAY_FORMAT_VERSION_V2,
     OverlayBaselineError,
     build_overlay_runtime_db,
@@ -75,7 +72,7 @@ from elden_rag.storage.overlay import (
 from elden_rag.storage.serving_reads import prepare_overlay as prepare_overlay_reads
 from elden_rag.storage.vector_store import P22NumpyVectorIndexBuilder, build_overlay_numpy_vector_index
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = Path(__file__).resolve().parents[4]
 OVERLAY_BUILDER_RULES_VERSION = f"overlay-plan-b-v4-reviewed-routes|{DIFF_RULES_VERSION}"
 
 _ASCII_LOWER_TRANS = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
@@ -1181,43 +1178,6 @@ def _compute_standard_deltas(
     }
 
 
-def _encode_delta_vectors(delta_chunks: list[dict[str, Any]], settings: dict[str, Any]) -> Any:
-    from concurrent.futures import ProcessPoolExecutor
-    import numpy as np
-
-    candidate = EmbeddingCandidate.from_mapping(settings["candidate"])
-    protocol = EmbeddingProtocol.from_mapping(settings["protocol"])
-    runtime = Path(settings["selection"]["runtime_manifest_path"])
-    if not runtime.is_absolute():
-        runtime = (PROJECT_ROOT / runtime).resolve()
-
-    if not delta_chunks:
-        return np.empty((0, candidate.embedding_dimension), dtype=np.float32)
-
-    texts = [protocol.document_text(c) for c in delta_chunks]
-    order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
-    batch_size = 32
-    batches = [
-        (order[i : i + batch_size], [texts[j] for j in order[i : i + batch_size]])
-        for i in range(0, len(order), batch_size)
-    ][::-1]
-    matrix = np.empty((len(texts), candidate.embedding_dimension), dtype=np.float32)
-    workers = min(8, max(1, (os.cpu_count() or 2) // 2), len(batches))
-    if workers <= 1 or len(texts) < 64:
-        encoder = OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=runtime)
-        for idxs, btexts in batches:
-            matrix[idxs] = encoder.encode(btexts, batch_size=len(btexts))
-    else:
-        with ProcessPoolExecutor(
-            max_workers=workers,
-            initializer=_init_vector_worker,
-            initargs=(settings["candidate"], settings["protocol"], str(runtime)),
-        ) as pool:
-            for idxs, vecs in pool.map(_encode_vector_batch, batches):
-                matrix[idxs] = vecs
-    return matrix
-
-
 def _stage_manual_records(writer: Writer, snapshot: dict[str, Any]) -> None:
     """Keep the offline standard store and runtime projections on the same evidence."""
     for eid in snapshot["mechanic_search_texts"]:
@@ -1226,7 +1186,7 @@ def _stage_manual_records(writer: Writer, snapshot: dict[str, Any]) -> None:
         for role, alias in snapshot["aliases_by_entity"][eid]:
             writer.db.execute(
                 "INSERT OR IGNORE INTO names VALUES(?,?,?,?,?,?)",
-                (writer.key, eid, role, "und", alias, _normalize_text(alias)),
+                (writer.key, eid, role, "und", alias, normalize_text(alias)),
             )
     for entity in snapshot["entities"]:
         if any(ref["source_id"] == "tht:author_manual" for ref in entity["source_refs"]):
@@ -1418,12 +1378,12 @@ def build_tht_overlay_release(
                 }
             review_path.write_text(json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-            mod_snapshot = _load_standard_snapshot(None, review, release_version, standard_db=sdb)
+            mod_snapshot = load_standard_snapshot(None, review, release_version, standard_db=sdb)
             default_mech_path = PROJECT_ROOT / "data/sources/tht-manual/declarations.jsonl"
             resolved_mech_path = mechanics_declarations_path if mechanics_declarations_path is not None else (
                 default_mech_path if default_mech_path.is_file() else None
             )
-            _mech_sha, _mech_count = _inject_mechanics_into_snapshot(
+            _mech_sha, _mech_count = inject_mechanics_into_snapshot(
                 mod_snapshot, resolved_mech_path, release_version
             )
             _stage_manual_records(mod_writer, mod_snapshot)
@@ -1601,7 +1561,7 @@ def build_tht_overlay_release(
                     # Compare sub-records for transparent physical reporting (never hide local rows!)
                     mod_alias_set = set()
                     def _collect_alias(atype: str, text_val: str | None) -> None:
-                        norm = _normalize_text(text_val)
+                        norm = normalize_text(text_val)
                         if not text_val or not norm or (atype, norm) in mod_alias_set:
                             return
                         mod_alias_set.add((atype, norm))
@@ -1733,7 +1693,7 @@ def build_tht_overlay_release(
                     # Local aliases
                     seen_a: set[tuple[str, str]] = set()
                     def _push_local_alias(atype: str, tval: str | None) -> None:
-                        norm = _normalize_text(tval)
+                        norm = normalize_text(tval)
                         if not tval or not norm or (atype, norm) in seen_a:
                             return
                         seen_a.add((atype, norm))
@@ -1778,7 +1738,7 @@ def build_tht_overlay_release(
                     base_a_set = base_maps["aliases_by_ent"].get(orig_eid, set())
                     mod_a_seen: set[tuple[str, str]] = set()
                     def _diff_alias(atype: str, tval: str | None) -> None:
-                        norm = _normalize_text(tval)
+                        norm = normalize_text(tval)
                         if not tval or not norm or (atype, norm) in mod_a_seen:
                             return
                         mod_a_seen.add((atype, norm))
@@ -2202,7 +2162,7 @@ def build_tht_overlay_release(
             if reused_vector_entries and base_vec_manifest is not None and base_vec_manifest.is_file():
                 all_chunks = [c for c in mod_rag_repo.iter_chunks() if c["chunk_id"] in delta_vector_chunk_ids]
                 all_chunks.sort(key=lambda c: c["chunk_id"])
-                delta_matrix = _encode_delta_vectors(all_chunks, settings)
+                delta_matrix = encode_chunks(all_chunks, settings)
                 delta_eids = {eid for c in all_chunks for eid in (c.get("entity_ids") or ())}
                 delta_entities = mod_rag_repo.get_entities_many(delta_eids)
                 vec_manifest = build_overlay_numpy_vector_index(
@@ -2232,7 +2192,7 @@ def build_tht_overlay_release(
                 }
             else:
                 all_chunks = sorted(mod_rag_repo.iter_chunks(), key=lambda c: c["chunk_id"])
-                full_matrix = _encode_delta_vectors(all_chunks, settings)
+                full_matrix = encode_chunks(all_chunks, settings)
                 all_entities = {e["entity_id"]: e for e in mod_rag_repo.iter_entities()}
                 vec_manifest = P22NumpyVectorIndexBuilder(
                     vectors_path=vec_dir / "vectors.npy",

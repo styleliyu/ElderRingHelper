@@ -31,51 +31,13 @@
         "application/answer_runtime.py -> elden_rag.answering.providers.base"
       ]
     },
-    "ingest->application": {
-      "rationale": "Offline dataset builders invoke serving projection builders during release packaging.",
-      "removal_condition": "Move offline release orchestration to a dedicated build pipeline module above ingest/storage/application.",
-      "edges": [
-        "ingest/overlay_builder.py -> elden_rag.application.catalog",
-        "ingest/tht_projection.py -> elden_rag.application.serving_projection",
-        "ingest/vanilla_baseline.py -> elden_rag.application.serving_projection"
-      ]
-    },
-    "ingest->evaluation": {
-      "rationale": "Offline baseline/overlay builders reuse path/digest helpers from evaluation.baseline.inputs and player_coverage.",
-      "removal_condition": "Extract pure path/digest helpers into domain or shared build utilities.",
-      "edges": [
-        "ingest/overlay_builder.py -> elden_rag.evaluation.baseline.inputs",
-        "ingest/overlay_builder.py -> elden_rag.evaluation.player_coverage",
-        "ingest/tht_projection.py -> elden_rag.evaluation.baseline.inputs",
-        "ingest/vanilla_baseline.py -> elden_rag.evaluation.baseline.inputs"
-      ]
-    },
-    "ingest->retrieval": {
-      "rationale": "Overlay/projection builders pre-build embedding vectors, fuzzy indexes, and structured search caches.",
-      "removal_condition": "Move derived-index build orchestration out of ingest into a top-level build coordinator.",
-      "edges": [
-        "ingest/overlay_builder.py -> elden_rag.retrieval.embedding",
-        "ingest/overlay_builder.py -> elden_rag.retrieval.fuzzy",
-        "ingest/overlay_builder.py -> elden_rag.retrieval.structured",
-        "ingest/tht_projection.py -> elden_rag.retrieval.embedding"
-      ]
-    },
     "ingest->storage": {
       "rationale": "Dataset importers and overlay builders directly construct SQLite/overlay/vector artifacts.",
       "removal_condition": "Invert build orchestration so builders accept storage writers via a pipeline coordinator.",
       "edges": [
         "ingest/convergence.py -> elden_rag.storage",
         "ingest/convergence.py -> elden_rag.storage.detail_builder",
-        "ingest/convergence.py -> elden_rag.storage.sqlite_builder",
-        "ingest/overlay_builder.py -> elden_rag.storage",
-        "ingest/overlay_builder.py -> elden_rag.storage.overlay",
-        "ingest/overlay_builder.py -> elden_rag.storage.serving_reads",
-        "ingest/overlay_builder.py -> elden_rag.storage.vector_store",
-        "ingest/tht_projection.py -> elden_rag.storage",
-        "ingest/tht_projection.py -> elden_rag.storage.vector_store",
-        "ingest/vanilla_baseline.py -> elden_rag.storage",
-        "ingest/vanilla_baseline.py -> elden_rag.storage.overlay",
-        "ingest/vanilla_baseline.py -> elden_rag.storage.serving_reads"
+        "ingest/convergence.py -> elden_rag.storage.sqlite_builder"
       ]
     },
     "retrieval->storage": {

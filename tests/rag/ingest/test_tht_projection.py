@@ -15,7 +15,7 @@ from elden_rag.domain.entry_detail import DatasetDiffSection, StartingClassSecti
 from elden_rag.ingest.knowledge import Writer, create_store
 from elden_rag.ingest.tht_adapter import THT_RELEASE_VERSION, import_tht_standard
 from elden_rag.ingest.tht_diff import compare_tht_against_vanilla
-from elden_rag.ingest.tht_projection import project_tht_from_standard
+from elden_rag.evaluation.build.tht_projection import project_tht_from_standard
 from elden_rag.interfaces.api import create_app
 from elden_rag.storage import ReadOnlyRepository
 

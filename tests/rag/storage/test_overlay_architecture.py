@@ -1232,7 +1232,7 @@ def test_overlay_acquisitions_linked_business_key_reuse_and_ambiguity_preservati
 def test_overlay_deployed_vanilla_vector_text_sha256_loader(tmp_path: Path) -> None:
     """Verify live extraction of verified text_sha256 -> base_index directly from a deployed
     vanilla RAG DB + vector-manifest/sidecar without duplicating a baseline vector file."""
-    from elden_rag.ingest.overlay_builder import _load_base_vector_text_hashes
+    from elden_rag.evaluation.build.overlay_builder import _load_base_vector_text_hashes
 
     base_rag, base_rag_sha = _create_base_runtime_db(tmp_path / "base/rag.sqlite3", "base-rag-1", schema_version=1)
     candidate = EmbeddingCandidate(

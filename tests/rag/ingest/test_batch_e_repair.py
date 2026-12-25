@@ -39,7 +39,7 @@ from elden_rag.ingest.tht_adapter import (
 )
 from elden_rag.ingest.tht_audit import DATASET_ID
 from elden_rag.ingest.tht_diff import compare_tht_against_vanilla
-from elden_rag.ingest.tht_projection import project_tht_from_standard
+from elden_rag.evaluation.build.tht_projection import project_tht_from_standard
 from elden_rag.interfaces.seo_pages import _render_entry_html
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 
