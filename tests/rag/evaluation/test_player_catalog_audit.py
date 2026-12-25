@@ -191,3 +191,26 @@ def test_scan_only_follows_explicit_non_primary_members_and_keeps_skipped_visibl
         assert finding["sample_ids"] == [member]
     else:
         assert not report["findings_by_section_and_reason"]
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_detail_fetch_consumes_a_bounded_window_and_delivers_every_response(audit, workers):
+    counts = {"issued": 0, "consumed": 0}
+
+    def identifiers():
+        for index in range(257):
+            counts["issued"] += 1
+            assert counts["issued"] - counts["consumed"] <= 2 * workers + 1
+            yield str(index)
+
+    def fetch(eid):
+        return eid, 404 if eid == "17" else 200, {"id": eid}
+
+    responses = {}
+    for eid, status, payload in audit._fetch_details(fetch, identifiers(), workers):
+        counts["consumed"] += 1
+        assert eid == payload["id"]
+        assert eid not in responses
+        responses[eid] = status
+    assert responses == {str(i): 404 if i == 17 else 200 for i in range(257)}
+    assert list(audit._fetch_details(fetch, [], workers)) == []

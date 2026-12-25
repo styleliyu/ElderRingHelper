@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from html.parser import HTMLParser
 import http.client
 import json
+from itertools import islice
 from pathlib import Path
 import re
 import threading
@@ -593,6 +595,25 @@ def _audit_ssr_pages(
     return results
 
 
+_DetailResult = tuple[str, int, Any]
+
+
+def _fetch_details(
+    fetch: Callable[[str], _DetailResult], ids: Iterable[str], workers: int,
+) -> Iterator[_DetailResult]:
+    """Bound in-flight JSON payloads even when a dataset has thousands of variants."""
+    remaining = iter(ids)
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        pending = {executor.submit(fetch, eid) for eid in islice(remaining, workers * 2)}
+        while pending:
+            ready, pending = wait(pending, return_when=FIRST_COMPLETED)
+            while ready:
+                eid = next(remaining, None)
+                if eid is not None:
+                    pending.add(executor.submit(fetch, eid))
+                yield ready.pop().result()
+
+
 def _audit_dataset(
     pool: _HttpPool,
     ds: dict[str, Any],
@@ -726,52 +747,49 @@ def _audit_dataset(
             return eid, -1, str(exc)
 
     def _process_batch(ids: list[str]) -> None:
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = [ex.submit(_fetch_one, eid) for eid in ids]
-            for fut in as_completed(futs):
-                eid, st, data = fut.result()
-                audited_ids.add(eid)
-                if st != 200 or not isinstance(data, dict):
-                    failed_details.append({"entity_id": eid, "status": st, "error": str(data)[:160]})
-                    continue
-                res = _audit_detail_payload(
-                    ds_id, eid, data, affinity_owners=affinity_owners.get(eid, frozenset()), build_id=build_id,
-                )
-                if eid in seen_ids:
-                    for member in res["affinity_members"] - seen_ids:
-                        affinity_owners[member].add(eid)
-                if res["affinity_owner"]:
-                    verified_redirects[eid] = res["affinity_owner"]
-                uncertainty_counts.update(res["verified_uncertainties"])
-                for reason in res["verified_uncertainties"]:
-                    uncertainty_ids[reason].add(eid)
-                discovered_links.update(res["linked_ids"])
-                if res["diff_row_count"] > 0:
-                    diff_entity_stats["entities_with_diff_rows"] += 1
-                    if res["diff_row_count"] >= 50:
-                        diff_entity_stats["entities_with_50plus_diff_rows"] += 1
-                    elif res["diff_row_count"] >= 30:
-                        diff_entity_stats["entities_with_30_49_diff_rows"] += 1
-                for f in res["findings"]:
-                    sec = f["section"]
-                    reason = f["reason"]
-                    by_section_reason[sec][reason].append(eid)
-                    by_type_reason[res["entity_type"]][reason] += 1
-                    if len(sample_snippets[reason]) < 8:
-                        sample_snippets[reason].append({"entity_id": eid, "type": res["entity_type"], "sample": f["sample"]})
-                for fk in res["unknown_diff_fields"]:
-                    unknown_diff_fields_counter[fk] += 1
-                for fl in res["unknown_diff_labels"]:
-                    unknown_diff_labels_counter[fl] += 1
-                for ph in res["novel_acq_phrases"]:
-                    novel_acq_counter[ph] += 1
-                if eid in REGRESSION_SAMPLES.get(ds_id, ()):
-                    regression_details[eid] = {
-                        "entity_type": res["entity_type"],
-                        "has_image": res["has_image"],
-                        "diff_row_count": res["diff_row_count"],
-                        "finding_reasons": sorted({f["reason"] for f in res["findings"]}),
-                    }
+        for eid, st, data in _fetch_details(_fetch_one, ids, workers):
+            audited_ids.add(eid)
+            if st != 200 or not isinstance(data, dict):
+                failed_details.append({"entity_id": eid, "status": st, "error": str(data)[:160]})
+                continue
+            res = _audit_detail_payload(
+                ds_id, eid, data, affinity_owners=affinity_owners.get(eid, frozenset()), build_id=build_id,
+            )
+            if eid in seen_ids:
+                for member in res["affinity_members"] - seen_ids:
+                    affinity_owners[member].add(eid)
+            if res["affinity_owner"]:
+                verified_redirects[eid] = res["affinity_owner"]
+            uncertainty_counts.update(res["verified_uncertainties"])
+            for reason in res["verified_uncertainties"]:
+                uncertainty_ids[reason].add(eid)
+            discovered_links.update(res["linked_ids"])
+            if res["diff_row_count"] > 0:
+                diff_entity_stats["entities_with_diff_rows"] += 1
+                if res["diff_row_count"] >= 50:
+                    diff_entity_stats["entities_with_50plus_diff_rows"] += 1
+                elif res["diff_row_count"] >= 30:
+                    diff_entity_stats["entities_with_30_49_diff_rows"] += 1
+            for f in res["findings"]:
+                sec = f["section"]
+                reason = f["reason"]
+                by_section_reason[sec][reason].append(eid)
+                by_type_reason[res["entity_type"]][reason] += 1
+                if len(sample_snippets[reason]) < 8:
+                    sample_snippets[reason].append({"entity_id": eid, "type": res["entity_type"], "sample": f["sample"]})
+            for fk in res["unknown_diff_fields"]:
+                unknown_diff_fields_counter[fk] += 1
+            for fl in res["unknown_diff_labels"]:
+                unknown_diff_labels_counter[fl] += 1
+            for ph in res["novel_acq_phrases"]:
+                novel_acq_counter[ph] += 1
+            if eid in REGRESSION_SAMPLES.get(ds_id, ()):
+                regression_details[eid] = {
+                    "entity_type": res["entity_type"],
+                    "has_image": res["has_image"],
+                    "diff_row_count": res["diff_row_count"],
+                    "finding_reasons": sorted({f["reason"] for f in res["findings"]}),
+                }
 
     # Finish collecting all primary declarations before checking any variant redirect.
     _process_batch(primary_ids)
@@ -882,6 +900,8 @@ def main() -> int:
     parser.add_argument("--max-skipped", type=int, default=0)
     parser.add_argument("--catalog-version", choices=available_versions(), default="player-v3")
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("workers must be positive")
     if args.max_skipped < 0 or args.max_linked_extra < 0:
         parser.error("limits must be non-negative")
 
