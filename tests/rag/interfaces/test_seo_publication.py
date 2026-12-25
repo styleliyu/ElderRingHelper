@@ -176,7 +176,7 @@ def test_guide_localizes_navigation_and_cites_only_public_overview_sources(lang)
     root, child = _application("eldenring"), _application(key)
     root.state.dataset_apps = {key: child}
     child.state.guide_label = "潮汐 · 玩法指南"
-    pub = _version(key, "guide-2026.1").model_copy(update={"label_en": "Tidal · Gameplay Guide"})
+    pub = _version(key, "guide-2026.1").model_copy(update={"label_en": "Tidal × Dusk · Gameplay Guide"})
     root.state.dataset_publications = {key: pub}
     root.mount("/datasets/" + key, child)
     root.state.public_catalogs = child.state.public_catalogs = mounted_catalogs(root)
@@ -198,7 +198,7 @@ def test_guide_localizes_navigation_and_cites_only_public_overview_sources(lang)
         return SimpleNamespace(model_dump=lambda **kwargs: {"entry": entry, "sections": sections})
 
     child.state.knowledge_facade = SimpleNamespace(get_entry_detail=detail)
-    name = "Tidal · Gameplay Guide" if lang == "en" else "潮汐 · 玩法指南"
+    name = "Tidal × Dusk · Gameplay Guide" if lang == "en" else "潮汐 · 玩法指南"
     client = TestClient(root)
     path = f"/datasets/{key}/entries/"
     directory = client.get(path + "?mod_diff=changed&lang=" + lang)
@@ -215,3 +215,15 @@ def test_guide_localizes_navigation_and_cites_only_public_overview_sources(lang)
         {"@type": "CreativeWork", "url": safe, "name": "docs.example.org", "version": "v2.1"},
     ]
     assert name in client.get("/llms.txt").text
+
+
+@pytest.mark.parametrize("value", ["local/guide", "x..y", "a"*16, "Test <em>", "Game × [link]"])
+def test_catalog_falls_back_to_id_for_private_or_markup_guide_labels(value):
+    key = "tidal-guide"
+    root, child = _application("eldenring"), _application(key)
+    root.state.dataset_apps = {key: child}
+    child.state.guide_label = value
+    pub = _version(key, "guide-2026.1").model_copy(update={"label_en": value})
+    root.state.dataset_publications = {key: pub}
+    guide = next(item for item in mounted_catalogs(root) if item.dataset_id == key)
+    assert guide.label("zh") == guide.label("en") == key

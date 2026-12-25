@@ -95,7 +95,7 @@ class PublicCatalog:
 def _public_guide_label(label: str | None) -> str | None:
     if not label or ".." in label or re.search(r"[a-f0-9]{16,}", label, re.I):
         return None
-    return label if re.fullmatch(r"[\w .’'·()（）–-]{1,120}", label) else None
+    return label if re.fullmatch(r"[\w .’'·×()（）–-]{1,120}", label) else None
 
 
 def _public_release(release: str) -> str | None:
