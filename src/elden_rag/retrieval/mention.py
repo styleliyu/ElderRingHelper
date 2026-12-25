@@ -294,6 +294,18 @@ class MentionResolver:
         text = str(value).strip() if value is not None else ""
         return text or None
 
+    def whole_name(self, text: str) -> MentionMatch | None:
+        """A bound name slot can use single-character titles omitted by substring indexes."""
+        value = _normalise(text)
+        if len(value) == 1 and CJK_CHAR.fullmatch(value):
+            by_alias = getattr(self._repository, "find_entities_by_alias", None)
+            if callable(by_alias):
+                resolver = MentionResolver(entities=by_alias(value), min_short_alias_length=1)
+                return resolver.whole_name(value)
+            entries = self._aliases.get(value)
+            return self._make_match(value, value, 0, len(value), entries, form_context=False) if entries else None
+        return next((m for m in self.resolve(value).mentions if m.start == 0 and m.end == len(value)), None)
+
     def resolve(self, query: str) -> MentionResolution:
         normalized_query = _normalise(query)
         if not normalized_query:

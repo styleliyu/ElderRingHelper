@@ -9,6 +9,7 @@ from elden_rag.application.configuration_search import ConfigurationMatches, Con
 from elden_rag.application.search_projection import directional_place_lookup
 from elden_rag.application.search_subjects import focus_question
 from elden_rag.application.search_timing import SearchTiming
+from elden_rag.application.skill_search import SkillMatches, focus_skill, skill_scope
 from elden_rag.retrieval.base import SearchRequest
 from elden_rag.retrieval.conditions import only_condition_target
 from elden_rag.retrieval.planner import QueryPlan, QueryPlanner
@@ -23,6 +24,7 @@ class PreparedQuery:
     configurations: ConfigurationMatches | None = None
     routes: RouteMatches | None = None
     stopped: Literal["conditions", "configurations"] | None = None
+    skills: SkillMatches | None = None
 
     @property
     def form_boundary_ids(self) -> tuple[str, ...]:
@@ -32,6 +34,8 @@ class PreparedQuery:
     @property
     def condition_only(self) -> bool:
         plan = self.plan
+        if self.skills is not None:
+            return True
         return bool(self.configurations or self.routes) and (
             only_condition_target(str(self.conditions.get("description") or ""))
             and not (plan.entity_anchor_ids or plan.form_anchor_ids or plan.identity_anchor_ids)
@@ -40,7 +44,10 @@ class PreparedQuery:
 
 
 def _plan_query(request: SearchRequest, planner: QueryPlanner, detail: Any) -> QueryPlan:
-    plan = focus_question(planner.plan(request), request)
+    plan = planner.plan(request)
+    if plan.skill is not None:
+        return focus_skill(plan, request, guide=planner.guide_text)
+    plan = focus_question(plan, request)
     if plan.diagnostics.get("question_stopped") or plan.diagnostics.get("focused_question"):
         return plan
     if (plan.request is not None and not plan.diagnostics.get("query_conditions", {}).get("issues")
@@ -126,7 +133,8 @@ def prepare_query(
         timing.end("configuration_filtering", configurations_started)
         return PreparedQuery(plan, conditions, request.limit, stopped="conditions")
     configuration_query = None
-    if (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions
+    numeric_skill = plan.skill is not None and (request.filters.stat_min is not None or request.filters.stat_max is not None)
+    if (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions or numeric_skill
             or request.condition_branches) and plan.request is not None:
         try:
             configuration_query = ConfigurationQuery.from_request(plan.request, conditions)
@@ -138,6 +146,13 @@ def prepare_query(
     plan = _weapon_scope(plan, conditions, request, detail)
     plan = _subtype_scope(plan, conditions, conditions.get("armor_slots"), request.manual_armor_slots,
                           getattr(detail, "eligible_armor_slots", None), "防具部位")
+    skills = None
+    if plan.skill is not None and not conditions.get("issues"):
+        plan, skills = skill_scope(plan, detail, retrievers["structured"], guide=planner.guide_text)
+        conditions = dict(plan.diagnostics["query_conditions"])
+        if plan.diagnostics.get("question_stopped") or not skills:
+            timing.end("configuration_filtering", configurations_started)
+            return PreparedQuery(plan, conditions, request.limit, stopped="conditions")
     plan, routes = _route_scope(plan, conditions, request, retrievers, timing)
     if plan.is_empty or conditions.get("issues") or (
         plan.request is not None and plan.request.allowed_entity_ids == frozenset()
@@ -166,4 +181,4 @@ def prepare_query(
     timing.end('configuration_filtering', configurations_started)
     retained_limit = 80 if player_results_enabled and plan.diagnostics.get('descriptive_context') else request.limit
     plan = replace(plan, request=replace(plan.request, limit=max(request.limit, retained_limit)))
-    return PreparedQuery(plan, conditions, retained_limit, matched, routes)
+    return PreparedQuery(plan, conditions, retained_limit, matched, routes, skills=skills)

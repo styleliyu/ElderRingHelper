@@ -32,7 +32,8 @@ from elden_rag.retrieval.intent import (
     load_query_rules,
 )
 from elden_rag.retrieval.mention import MentionMatch, MentionResolver
-from elden_rag.retrieval.question_intent import QuestionIntent, analyze_question
+from elden_rag.retrieval.question_intent import QuestionIntent, QuestionPart, analyze_question
+from elden_rag.retrieval.skill_question import SkillQuestion, skill_question
 from elden_rag.retrieval.tokenization import LexicalCandidate
 from elden_rag.retrieval.query import (
     clean_relation_terms,
@@ -238,6 +239,7 @@ class QueryPlan:
     mention_matches: tuple[Mapping[str, Any], ...] = ()
     anchor_reasons: tuple[str, ...] = ()
     question: QuestionIntent | None = None
+    skill: SkillQuestion | None = None
 
     @property
     def intent_name(self) -> str:
@@ -706,12 +708,28 @@ class QueryPlanner:
             "query_conditions": {**conditions.as_dict(), "issues": condition_issues},
         }
         question = None
+        skill = None
         if resolution is not None:
             diagnostics["mention_resolution"] = resolution.as_dict()
             question = analyze_question(
                 normalized, mentions, original=original, full_name=bool(full_name or scoped_name),
                 constrained=bool(conditions.branches or conditions.equipment or conditions.route or conditions.clauses),
             )
+            if (not full_name and not scoped_name and self.mention_resolver is not None
+                    and (self.guide_text or planned_request.automatic_conditions)
+                    and "question" not in planned_request.ignored_conditions
+                    and "clarify" not in question.goals
+                    and not any(part.reason == "game_action" for part in question.parts)):
+                skill = skill_question(normalized, mentions, conditions, self.mention_resolver,
+                                       ignore_type="type" in planned_request.ignored_conditions)
+                if skill is not None:
+                    diagnostics["skill_binding"] = {
+                        "mode": skill.mode, "name": skill.name, "return_ashes": skill.return_ashes,
+                        "skill_ids": list(skill.skill_ids), "owner_ids": list(skill.owner_ids),
+                        "issue": skill.issue,
+                    }
+                    indices = tuple(range(len(mentions)))
+                    question = QuestionIntent((QuestionPart((0, len(normalized)), indices, ("filter",), "skill_binding"),))
             diagnostics["intent_analysis"] = question.as_dict()
         if descriptive:
             categories = tuple(term for terms in self.rules.table("entity_types").values() for term in terms)
@@ -751,7 +769,7 @@ class QueryPlanner:
             reasons=decision.reasons,
             fallback=decision.fallback,
             diagnostics=diagnostics,
-            question=question,
+            question=question, skill=skill,
             entity_anchor_ids=resolution.entity_anchor_ids if resolution is not None and not partial_english_name else (),
             identity_anchor_ids=resolution.identity_anchor_ids if resolution is not None and not partial_english_name else (),
             form_anchor_ids=resolution.form_anchor_ids if resolution is not None and not partial_english_name else (),

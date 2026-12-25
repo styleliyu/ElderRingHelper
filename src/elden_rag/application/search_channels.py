@@ -61,6 +61,8 @@ def _coverage_requests(plan: QueryPlan) -> list[SearchRequest]:
 def _channel_order(
     plan: QueryPlan, *, literal: bool, condition_only: bool, related: bool, association: bool,
 ) -> tuple[str, ...]:
+    if condition_only and plan.skill is not None:
+        return ()
     if plan.intent.value == "structured_filter" and plan.stat_context == "pvp":
         return ("structured",)
     if related:
@@ -121,10 +123,15 @@ class PrimaryChannels:
         condition_only = prepared.condition_only
         if condition_only:
             direct, count = condition_candidates(
-                self.retrievers["structured"], configurations=matched, routes=routes,
+                self.retrievers["structured"], configurations=matched, routes=routes, skills=prepared.skills,
                 build_id=self.repository.build_id, limit=retained_limit,
             )
             raw["structured"].extend(direct)
+            if prepared.skills is not None and conditions["question"]["kind"] == "skill":
+                conditions["question"]["bindings"] = {
+                    row.entity_id: [field for field in row.matched_fields if field in {"default_skill", "compatible_ash"}]
+                    for row in direct
+                }
             if count > retained_limit:
                 conditions["notices"] = [
                     *conditions.get("notices", ()),
