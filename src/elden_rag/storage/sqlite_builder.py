@@ -22,6 +22,7 @@ from typing import Any, Literal, TypeVar
 from pydantic import Field
 
 from elden_rag.domain.evidence import EvidenceChunk
+from elden_rag.domain.linking import LinkDiagnostic, LinkQualityReport, RelationCandidate
 from elden_rag.domain.p0 import (
     Acquisition,
     CharacterRelationship,
@@ -34,13 +35,8 @@ from elden_rag.domain.p0 import (
     ThemeTag,
     StrictModel,
 )
-from elden_rag.ingest import P0Adapter
-from elden_rag.ingest.entity_linking import (
-    LinkDiagnostic,
-    LinkQualityReport,
-)
-from elden_rag.ingest.relation_candidates import RelationCandidate
 from elden_rag.domain.tokenization import lexicon_from_aliases
+from elden_rag.ingest import P0Adapter
 from elden_rag.storage.fts_builder import build_fts_index, load_lexical_config
 
 

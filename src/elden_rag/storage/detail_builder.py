@@ -18,6 +18,7 @@ from pydantic import Field
 
 from elden_rag.domain.detail_mechanics import DETAIL_DATABASE_SCHEMA_VERSION
 from elden_rag.domain.p0 import SourceRef, StrictModel
+from elden_rag.domain.quest_projection import QuestDetailImport, quest_record_visibility
 from elden_rag.domain.recipes import Recipe, RecipeEdge
 from elden_rag.ingest.character_reviews import CharacterReviewInputError, load_character_reviews
 from elden_rag.ingest.entry_enrichment import load_enrichments
@@ -27,11 +28,7 @@ from elden_rag.ingest.detail_mechanics import (
 )
 from elden_rag.ingest.enemies import EnemyParamImporter
 from elden_rag.ingest.recipes import RecipeImporter
-from elden_rag.ingest.quest_detail import (
-    QuestDetailImport,
-    QuestDetailImporter,
-    quest_record_visibility,
-)
+from elden_rag.ingest.quest_detail import QuestDetailImporter
 from elden_rag.ingest.structured_data import StructuredDataImporter
 from elden_rag.storage.sqlite_builder import (
     BuildInputError,

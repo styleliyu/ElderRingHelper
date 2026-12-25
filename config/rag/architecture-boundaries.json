@@ -55,9 +55,7 @@
         "storage/detail_builder.py -> elden_rag.ingest.quest_detail",
         "storage/detail_builder.py -> elden_rag.ingest.recipes",
         "storage/detail_builder.py -> elden_rag.ingest.structured_data",
-        "storage/sqlite_builder.py -> elden_rag.ingest",
-        "storage/sqlite_builder.py -> elden_rag.ingest.entity_linking",
-        "storage/sqlite_builder.py -> elden_rag.ingest.relation_candidates"
+        "storage/sqlite_builder.py -> elden_rag.ingest"
       ]
     }
   }

@@ -8,7 +8,6 @@ become a source of raw dialogue or script identifiers at runtime.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
@@ -23,8 +22,9 @@ from elden_rag.domain.p0 import (
     QuestTransition,
     Questline,
 )
+from elden_rag.domain.quest_projection import QuestDetailImport, QuestMentionRecord, quest_record_visibility
 from elden_rag.domain.quest_text import mention_text, stage_evidence
-from elden_rag.ingest.quest_mentions import QuestMentionRecord, entity_names, name_key
+from elden_rag.ingest.quest_mentions import entity_names, name_key
 
 
 RecordT = TypeVar("RecordT", bound=BaseModel)
@@ -42,57 +42,10 @@ _OPTIONAL_AUDIT_FILES = (
     "quest_evidence_issues.jsonl",
     "run-report.json",
 )
-_PUBLIC_RESTRICTION_MARKERS = (
-    "不得重新分发",
-    "仅限用户个人",
-    "游戏专有",
-    "proprietary",
-    "private",
-    "local-only",
-    "local only",
-)
 
 
 class QuestDetailImportError(ValueError):
     """Raised when a P3 quest projection cannot be safely imported."""
-
-
-@dataclass(frozen=True, slots=True)
-class QuestDetailImport:
-    """Validated quest records and a path-free input manifest."""
-
-    enabled: bool
-    questlines: tuple[Questline, ...] = ()
-    quest_stages: tuple[QuestStage, ...] = ()
-    quest_transitions: tuple[QuestTransition, ...] = ()
-    quest_dialogue_links: tuple[QuestDialogueLink, ...] = ()
-    quest_mentions: tuple[QuestMentionRecord, ...] = ()
-    input_manifest: dict[str, Any] = field(default_factory=dict)
-    source_artifacts: tuple[dict[str, Any], ...] = ()
-    quality_report: dict[str, Any] | None = None
-
-    def __post_init__(self) -> None:
-        if not self.input_manifest:
-            object.__setattr__(self, "input_manifest", {"enabled": self.enabled})
-
-    @property
-    def counts(self) -> dict[str, int]:
-        return {
-            "questlines": len(self.questlines),
-            "quest_stages": len(self.quest_stages),
-            "quest_transitions": len(self.quest_transitions),
-            "quest_dialogue_links": len(self.quest_dialogue_links),
-            "quest_mentions": len(self.quest_mentions),
-        }
-
-    @property
-    def all_records(self) -> tuple[BaseModel, ...]:
-        return (
-            *self.questlines,
-            *self.quest_stages,
-            *self.quest_transitions,
-            *self.quest_dialogue_links,
-        )
 
 
 class QuestDetailImporter:
@@ -403,29 +356,6 @@ class QuestDetailImporter:
                 )
             if any(source.kind != "fact" for item in evidence for source in item.source_refs):
                 raise QuestDetailImportError("quest detail projection cannot import opinion sources")
-
-
-def quest_record_visibility(record: BaseModel) -> str:
-    """Return the release boundary for one validated quest record."""
-
-    sources: list[Any] = []
-    top_sources = getattr(record, "source_refs", ())
-    sources.extend(top_sources)
-    if isinstance(record, QuestStage):
-        sources.extend(
-            source
-            for nested in (*record.conditions, *record.state_changes, *record.rewards)
-            for evidence in nested.field_evidence
-            for source in evidence.source_refs
-        )
-    for source in sources:
-        text = " ".join(
-            str(value or "").casefold()
-            for value in (source.license, source.usage_restrictions, source.source_id)
-        )
-        if any(marker.casefold() in text for marker in _PUBLIC_RESTRICTION_MARKERS):
-            return "local_only"
-    return "public_only"
 
 
 __all__ = [

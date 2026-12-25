@@ -12,28 +12,9 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from elden_rag.domain.evidence import EvidenceChunk
+from elden_rag.domain.linking import LinkQualityReport, RelationCandidate
 from elden_rag.domain.p0 import CharacterRelationship, Entity, StrictModel
-from elden_rag.ingest.entity_linking import LinkQualityReport, _jsonl_bytes
-
-
-class RelationCandidate(StrictModel):
-    schema_version: Literal[1] = 1
-    candidate_id: str = Field(pattern=r"^relation-candidate:[0-9a-f]{32}$")
-    source_entity_id: str = Field(pattern=r"^er:[^:]+:.+$")
-    target_entity_id: str = Field(pattern=r"^er:[^:]+:.+$")
-    evidence_id: str = Field(pattern=r"^evidence:[0-9a-f]{32}$")
-    chunk_id: str = Field(pattern=r"^chunk:[0-9a-f]{32}$")
-    method: Literal["chunk_entity_cooccurrence"] = "chunk_entity_cooccurrence"
-    evidence_strength: Literal["cooccurrence"] = "cooccurrence"
-    status: Literal["unconfirmed"] = "unconfirmed"
-    proposed_relationship_type: None = None
-    matching_confirmed_relationship_ids: tuple[str, ...] = ()
-
-    @model_validator(mode="after")
-    def endpoints_are_canonical(self) -> RelationCandidate:
-        if self.source_entity_id >= self.target_entity_id:
-            raise ValueError("candidate endpoints must be distinct and sorted")
-        return self
+from elden_rag.ingest.entity_linking import _jsonl_bytes
 
 
 class RelationCandidateReview(StrictModel):

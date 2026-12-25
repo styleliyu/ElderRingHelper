@@ -4,17 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import unicodedata
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import Field
-
-from elden_rag.domain.entry_detail import QuestMention
-
-
-class QuestMentionRecord(QuestMention):
-    stage_id: str = Field(pattern=r"^er:quest:[a-z0-9][a-z0-9._-]*:stage:[a-z0-9][a-z0-9._-]*$")
-    text_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    review_status: Literal["reviewed"]
+from elden_rag.domain.quest_projection import QuestMentionRecord as QuestMentionRecord
 
 
 def name_key(value: str) -> str:
