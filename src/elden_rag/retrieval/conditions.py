@@ -11,7 +11,8 @@ from elden_rag.retrieval.acquisition_language import acquisition_terms
 from elden_rag.retrieval.combat_effects import COMBAT_EFFECTS, negated_action, normalize_combat_effects
 from elden_rag.retrieval.condition_labels import EFFECT_LABELS_EN, chip, numeric_label, qualifier_chip, target_chip
 from elden_rag.retrieval.condition_language import (
-    EFFECT_PATTERN, EFFECTS, ConditionGrouping, chinese_numbers, group_conditions, normalize_effect_text,
+    EFFECT_PATTERN, EFFECTS, ConditionGrouping, chinese_numbers, expand_shared_recovery,
+    group_conditions, normalize_effect_text,
 )
 from elden_rag.retrieval.condition_targets import (
     WEAPON_TARGETS,
@@ -23,6 +24,7 @@ from elden_rag.retrieval.condition_targets import (
 from elden_rag.retrieval.condition_vocabulary import condition_residue, normalize_comparisons
 from elden_rag.retrieval.equipment_language import equipment_terms
 from elden_rag.retrieval.scaling_language import scaling_alternatives
+from elden_rag.retrieval.status_constraints import status_constraints
 
 
 _ALIASES = {
@@ -124,9 +126,11 @@ def parse_conditions(
                                   ("会不会", "会"), ("是不是", "是")):
         text = text.replace(question, affirmative.rjust(len(question)))
     route = acquisition_terms(text, ignored, weapon_targets=WEAPON_TARGETS, target_supplied=target_supplied)
-    equipment = equipment_terms(route.text, ignored, weapon_targets=WEAPON_TARGETS, named_weapon=named_weapon)
-    text = normalize_combat_effects(normalize_comparisons(equipment.text))
-    if any(label in text for label in COMBAT_EFFECTS.values()):
+    status_text, status_issue = status_constraints(route.text, named_weapon=named_weapon)
+    equipment = equipment_terms(status_text, ignored, weapon_targets=WEAPON_TARGETS, named_weapon=named_weapon)
+    text = expand_shared_recovery(equipment.text)
+    text = normalize_combat_effects(normalize_comparisons(text))
+    if _EXCLUSION.search(text) or EFFECT_PATTERN.search(text):
         text = re.sub(r"\b(and|or)\b", lambda m: "和" if m[1].casefold() == "and" else "或", text, flags=re.I)
     text = re.sub(r'恢复(生命值|生命|血量|hp)(\s*(?:或者|或|和|及)\s*)(专注值|专注|fp)', r'恢复\1\2恢复\3', text)
     recovery = r'(?:回血|回蓝|恢复(?:生命值|生命|血量|hp|专注值|专注|fp))'
@@ -138,9 +142,14 @@ def parse_conditions(
     text = text.replace('不能大于', '不大于').replace('不能小于', '不小于')
     text = _repeat_bound_field(text)
     matches = sorted([*list(_COMPARISON.finditer(text)), *list(_EXCLUSION.finditer(text))], key=lambda m: m.start())
+    # Expanded leaves must remain individually revocable via ignored_conditions.
+    if len(matches) > 30 and status_text != route.text:
+        return QueryConditions(description=query, issues=("展开的条件过多，请分开查询。",), has_condition_syntax=True)
     applied = [qualifier_chip(item, terms.selected) for terms in (route, equipment) for item in terms.applied]
     labels_en: dict[int, str] = {}
     issues, parsed, removed = [*route.issues, *equipment.issues], [], []
+    if status_issue:
+        issues.append(status_issue)
     masked = list(text)
     if any(left.end() > right.start() for left, right in zip(matches, matches[1:])):
         issues.append('排除要求与数值条件重叠，请分别写清条件。')
@@ -253,7 +262,10 @@ def parse_conditions(
         notices.append('包含数值未知的配置。')
         notices_en.append("Configurations with unknown values are included.")
     for left, right in zip(spans, spans[1:]):
-        for connector in re.finditer(r'并且|而且|同时|或者|或是|以及|并|且|或|和|与|及|[()（）]', text[left[1]:right[0]]):
+        gap = text[left[1]:right[0]]
+        if re.fullmatch(r"[\s)），,]*(?:但是?|也|但也|但又|而|而且|but)[\s(（]*", gap, re.I):
+            masked[left[1]:right[0]] = " " * len(gap)
+        for connector in re.finditer(r'并且|而且|同时|或者|或是|以及|并|且|或|和|与|及|[()（）]', gap):
             start, end = left[1]+connector.start(), left[1]+connector.end()
             masked[start:end] = ' ' * (end-start)
     branches = tuple(tuple(NumericPredicate(**atom['predicate']) for atom in branch if atom['kind']=='numeric') for branch in clauses)
@@ -264,6 +276,8 @@ def parse_conditions(
     if filtered:
         description = condition_residue(description)
     description = re.sub(r"[()（）]", ' ', description)
+    if status_text != route.text:
+        description = re.sub(r"\s+(?:和|且|并且|but)\s*$", "", description, flags=re.I)
     description = re.sub(r"^\s*(?:并且|同时|并|且|或|和|与|及|的)\s*", "", description).strip(' ，,、。')
     if filtered:
         description = compact_target(description)
@@ -289,7 +303,7 @@ def parse_conditions(
         applied.append(target_chip(target))
     return QueryConditions(branches if parsed else (), types, description,
                            tuple(applied), tuple(dict.fromkeys(issues)), has_or,
-                           bool(matches or equipment.selected or equipment.issues or route.selected
+                           bool(matches or equipment.selected or equipment.issues or route.selected or status_issue
                                 or (use_effects and effect_matches) or preferences or (manual_numeric and target.label)),
                            target.weapon_types if types else (),
                            clauses if use_effects else (), group.interpretation, choices, tuple(notices), preferences,
