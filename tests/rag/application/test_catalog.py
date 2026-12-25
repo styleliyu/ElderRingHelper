@@ -2,6 +2,23 @@ from elden_rag.application.catalog import CatalogQuery, CatalogService
 import pytest
 
 
+def test_reviewed_catalog_reader_change_reuses_only_the_exact_player_v4_binding():
+    from elden_rag.application.catalog import _projection_rules
+    from elden_rag.application.catalog_binding import matches_catalog_binding
+
+    published = {
+        "version": 3, "build_id": "test", "public_only": False, "database_sha256": "source",
+        "rules": "1244d39846e2e9fb6f869d8f86ed1a77da07524253bd3dc45333a55133602527",
+    }
+    current = {**published, "rules": _projection_rules()}
+    assert current != published
+    assert matches_catalog_binding(published, current)
+    for changes in ({"version": 4}, {"build_id": "other"}, {"public_only": True},
+                    {"database_sha256": "other"}, {"rules": "unknown"}):
+        assert not matches_catalog_binding({**published, **changes}, current)
+        assert not matches_catalog_binding(published, {**current, **changes})
+
+
 def test_prepared_catalog_preserves_browse_and_numeric_scope_without_reading_source_rows(tmp_path):
     import sqlite3
     from unittest.mock import Mock

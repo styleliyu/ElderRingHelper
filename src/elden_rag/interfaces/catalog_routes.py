@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import Field
 
-from elden_rag.application.catalog import CatalogQuery
+from elden_rag.application.catalog import CatalogQuery, CatalogService
 from elden_rag.application.visual_search_service import IconSearchService, VisualSearchService
 from elden_rag.domain.scope import resolve_scope_request
 from elden_rag.storage.visual_store import VisualStore
@@ -35,7 +35,16 @@ def equipment_hint(hint: dict[str, Any] | None) -> dict[str, Any] | None:
     return {**hint, "weapon_type": int(category) if numeric else None}
 
 
-def _normalize_catalog_query(body: CatalogQuery, *, dataset_id: str) -> CatalogQuery:
+def resolve_regions(service: CatalogService, regions: list[str]) -> list[str]:
+    try:
+        return service.resolve_regions(regions)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _normalize_catalog_query(body: CatalogQuery, service: CatalogService, *, dataset_id: str) -> CatalogQuery:
+    if body.regions:
+        body = body.model_copy(update={"regions": resolve_regions(service, body.regions)})
     if dataset_id == "eldenring" and body.mod_diff != "all":
         return body.model_copy(update={"mod_diff": "all"})
     return body
@@ -85,7 +94,7 @@ def install_catalog_routes(app: FastAPI) -> None:
         filters = CatalogQuery.model_validate({
             **body.model_dump(exclude={"strict_scope"}), "query": "", "scope": scope.effective_scope,
         })
-        allowed = catalog_service.eligible_entity_ids(_normalize_catalog_query(filters, dataset_id=dataset_id))
+        allowed = catalog_service.eligible_entity_ids(_normalize_catalog_query(filters, catalog_service, dataset_id=dataset_id))
         try:
             cards = visual.search(query, allowed, min(30, body.limit))
         except Exception as exc:
@@ -113,7 +122,7 @@ def install_catalog_routes(app: FastAPI) -> None:
         filters = CatalogQuery.model_validate({
             **body.model_dump(exclude={"strict_scope", "entity_id", "rgb"}), "scope": scope.effective_scope,
         })
-        allowed = catalog_service.eligible_entity_ids(_normalize_catalog_query(filters, dataset_id=dataset_id))
+        allowed = catalog_service.eligible_entity_ids(_normalize_catalog_query(filters, catalog_service, dataset_id=dataset_id))
         try:
             cards = service.search(entity_id=body.entity_id, pixels=pixels, allowed=allowed, limit=min(12, body.limit))
         except Exception as exc:
@@ -131,7 +140,7 @@ def install_catalog_routes(app: FastAPI) -> None:
         base_query = CatalogQuery.model_validate(
             {**body.model_dump(exclude={"strict_scope"}), "scope": scope_res.effective_scope}
         )
-        normalized_body = _normalize_catalog_query(base_query, dataset_id=dataset_id)
+        normalized_body = _normalize_catalog_query(base_query, catalog_service, dataset_id=dataset_id)
         response = catalog_service.browse(normalized_body)
         if dataset_id == "eldenring":
             facets = dict(response.get("facets") or {})

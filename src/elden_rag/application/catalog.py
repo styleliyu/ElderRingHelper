@@ -21,6 +21,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from elden_rag.application.catalog_binding import matches_catalog_binding
 from elden_rag.application.catalog_conditions import NumericCondition, STAT_FIELDS, numeric_sql, scalar
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.location_disambiguation import (
@@ -29,6 +30,7 @@ from elden_rag.application.location_disambiguation import (
     load_repository_geography_map,
 )
 from elden_rag.domain.item_categories import ITEM_CATEGORY_LABELS, item_category
+from elden_rag.retrieval.acquisition_language import canonical_catalog_regions
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.conditions import FIELD_LABELS, NumericPredicate
 
@@ -564,6 +566,11 @@ class CatalogService:
             return conn, nullcontext()
         return self.db, self.lock
 
+    def resolve_regions(self, values: list[str]) -> list[str]:
+        """Only acquisition regions are filter keys. Place labels also include unrelated locations."""
+        labels = {region: self.region_labels.get(region, region) for region in self._inv_acq_region}
+        return canonical_catalog_regions(values, labels)
+
     def _projection_path(self) -> Path | None:
         database = getattr(self.repository, 'database_path', None)
         return Path(database).with_name('catalog.sqlite3') if database is not None else None
@@ -587,7 +594,7 @@ class CatalogService:
             db = sqlite3.connect(uri, uri=True, check_same_thread=False)
             row = db.execute('SELECT payload FROM catalog_projection').fetchone()
             payload = json.loads(row[0]) if row else {}
-            if payload.get('binding') != self._projection_binding():
+            if not matches_catalog_binding(payload.get('binding'), self._projection_binding()):
                 db.close()
                 logging.getLogger(__name__).info('Prepared catalog version changed; rebuilding from the selected repository')
                 return False

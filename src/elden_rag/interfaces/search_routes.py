@@ -20,7 +20,7 @@ from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.storage import ReadOnlyRepository
 from elden_rag.storage.entry_images import EntryImageStore
 
-from .catalog_routes import equipment_hint
+from .catalog_routes import equipment_hint, resolve_regions
 from .player_search import PlayerSearchResponse
 
 
@@ -88,10 +88,15 @@ class SearchBody(BaseModel):
         )
 
 
-def _normalize_search_body(body: SearchBody, *, dataset_id: str) -> tuple[SearchBody, dict[str, Any]]:
+def _normalize_search_body(
+    body: SearchBody, service: CatalogService | None, *, dataset_id: str,
+) -> tuple[SearchBody, dict[str, Any]]:
     filters_dump = body.catalog_filters.model_dump(exclude_defaults=True)
-    if dataset_id == "eldenring" and "mod_diff" in filters_dump:
+    if body.catalog_filters.regions and service is not None:
+        filters_dump["regions"] = resolve_regions(service, body.catalog_filters.regions)
+    if dataset_id == "eldenring":
         filters_dump.pop("mod_diff", None)
+    if body.catalog_filters.regions or (dataset_id == "eldenring" and "mod_diff" in body.catalog_filters.model_fields_set):
         normalized_filters = CatalogFilters.model_validate(filters_dump)
         normalized_body = body.model_copy(update={"catalog_filters": normalized_filters})
         return normalized_body, filters_dump
@@ -250,7 +255,7 @@ def install_search_route(
         scope = state.scope_capability
         resolved = resolve_scope_request(body.content_scope, scope, strict=body.strict_scope)
         scoped = body.model_copy(update={"content_scope": resolved.effective_scope})
-        normalized, filters = _normalize_search_body(scoped, dataset_id=dataset_id)
+        normalized, filters = _normalize_search_body(scoped, state.catalog_service, dataset_id=dataset_id)
         query = _request(normalized, filters, state.catalog_service, state.search_service)
         facade = require_facade()
         response = facade.search(query)

@@ -348,6 +348,28 @@ def test_search_dynamic_facets_exclude_weak_support_relaxed_refilter_cursor_skip
     d2 = r2.json()
     assert d2["facet_scope"] == "strong_matches"
     assert {o["value"]: o["count"] for o in d2["facets"]["regions"]} == {"Caelid": 2, "Limgrave": 1}
+    localized = client.post("/v1/search", json={"query": "血", "catalog_filters": {"regions": ["宁姆格福"]}})
+    assert localized.status_code == 200
+    assert localized.json()["request"]["catalog_filters"] == {"regions": ["Limgrave"]}
+    assert localized.json()["groups"] == d2["groups"]
+    assert localized.json()["facets"] == d2["facets"]
+    for endpoint in ("/v1/catalog", "/v1/visual-search", "/v1/icon-search"):
+        if endpoint == "/v1/visual-search":
+            app2.state.visual_search = SimpleNamespace(search=lambda query, allowed, limit: sorted(allowed))
+            payload = {"query": "金色"}
+        elif endpoint == "/v1/icon-search":
+            app2.state.icon_search = SimpleNamespace(
+                search=lambda entity_id, allowed, limit, **kwargs: sorted(allowed),
+            )
+            payload = {"entity_id": "w1"}
+        else:
+            payload = {}
+        en = client.post(endpoint, json={**payload, "regions": ["Limgrave"]})
+        zh = client.post(endpoint, json={**payload, "regions": ["宁姆格福"]})
+        assert en.status_code == zh.status_code == 200
+        assert en.json() == zh.json()
+        assert client.post(endpoint, json={**payload, "regions": ["unknown-region"]}).status_code == 422
+    assert client.post("/v1/search", json={"query": "血", "catalog_filters": {"regions": ["未知地区"]}}).status_code == 422
 
     # 3. Subsequent page (with cursor): include_facets defaults to False -> facets=None, facet_scope=None
     r3 = client.post("/v1/search", json={"query": "血", "cursor": "cur-next"})
