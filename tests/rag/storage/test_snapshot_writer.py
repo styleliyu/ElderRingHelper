@@ -55,3 +55,20 @@ def test_pair_rejects_missing_or_foreign_proofs(tmp_path, table, refs):
     with pytest.raises(ValueError, match="source ownership"):
         _write(tmp_path, snapshot)
     assert not (tmp_path / "rag/current-manifest.json").exists()
+
+
+def test_snapshot_fts_indexes_middle_of_chinese_prose_and_binds_lexical_settings(tmp_path):
+    sample = _snapshot()
+    body = "退潮之后走到废塔背面会看见月光照亮的狭窄小径"
+    sample["entities"][0]["description"] = body
+    outputs = _write(tmp_path / "build", sample)
+    for subdir, manifest in zip(("rag", "detail"), outputs, strict=True):
+        database = tmp_path / "build" / subdir / manifest["database_path"]
+        with closing(sqlite3.connect(database)) as db:
+            assert db.execute(
+                "SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH ?", ('"废塔" AND "月光"',)
+            ).fetchone() == (1,)
+            assert body in db.execute("SELECT text FROM chunks").fetchone()[0]
+            payload = json.loads(db.execute("SELECT manifest_json FROM build_manifest").fetchone()[0])
+            assert payload["fts_candidate"] == "cjk-bigram-v1"
+            assert len(payload["lexical_sha256"]) == 64

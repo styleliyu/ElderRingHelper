@@ -9,6 +9,8 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from elden_rag.config.lexical import LexicalConfig, load_lexical_config
+from elden_rag.storage.fts_builder import aliases_lexicon, build_fts_index
 from elden_rag.storage.overlay import canonical_json as _canonical_json, sha256_file, sha256_text as _sha256_text
 
 
@@ -30,6 +32,7 @@ def _populate_database(
     dataset_id: str,
     chunk_version: str,
     category_label: str,
+    lexical: LexicalConfig,
 ) -> None:
     db.execute("PRAGMA cache_size=-65536")
     db.execute("PRAGMA temp_store=MEMORY")
@@ -267,8 +270,10 @@ def _populate_database(
                 (enr["entity_id"], build_id, enr["kind"], enr["section_json"], "local_only"),
             )
 
-    # 7. Rebuild FTS5 index & verify DB integrity
-    db.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
+    # SQLite's external-content rebuild bypasses the CJK tokens used at query time.
+    candidate = lexical.selected_candidate
+    lexicon = () if candidate.strategy == "bigram" else aliases_lexicon(db, build_id=build_id)
+    build_fts_index(db, candidate, lexicon=lexicon, index_title=lexical.index_title)
     fk_errors = db.execute("PRAGMA foreign_key_check").fetchall()
     if fk_errors:
         raise ValueError(f"projected schema_v{schema_version} foreign key errors: {fk_errors[:5]}")
@@ -296,7 +301,11 @@ def write_snapshot_pair(output: Path, *, snapshot: dict[str, Any], dataset_id: s
     data_version = data_version or f"sha256:{content}"
     common = dict(dataset_id=dataset_id, release_version=release_version, data_version=data_version,
                   chunk_version=chunk_version, category_label=category_label)
-    payload = dict(**common, bindings=bindings, snapshot_sha256=content, projector_sha256=sha256_file(Path(__file__)))
+    lexical = load_lexical_config(Path(__file__).resolve().parents[3] / "config/rag/lexical.toml")
+    payload = dict(
+        **common, bindings=bindings, snapshot_sha256=content, projector_sha256=sha256_file(Path(__file__)),
+        fts_candidate=lexical.selected_candidate.candidate_id, lexical_sha256=lexical.sha256,
+    )
     pointers = []
     with TemporaryDirectory(dir=output) as staging:
         for name, version, prefix, filename in (("rag", 1, "p1", "schema.sql"), ("detail", 2, "p5", "schema_v2.sql")):
@@ -314,7 +323,7 @@ def write_snapshot_pair(output: Path, *, snapshot: dict[str, Any], dataset_id: s
             with closing(sqlite3.connect(database)) as db, db:
                 db.executescript("PRAGMA foreign_keys=ON; BEGIN;\n" + schema.read_text(encoding="utf8"))
                 db.execute("INSERT INTO build_manifest VALUES (?,?,?,?)", (build, version, digest, serialized))
-                _populate_database(db, build_id=build, schema_version=version, snapshot=snapshot, **common)
+                _populate_database(db, build_id=build, schema_version=version, snapshot=snapshot, lexical=lexical, **common)
             pointer = dict(active_build_id=build, schema_version=version, database_sha256=sha256_file(database),
                            database_path=database.relative_to(folder).as_posix(), manifest_sha256=digest)
             if version == 2:
