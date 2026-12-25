@@ -14,12 +14,23 @@ def test_answer_guard_dependencies_are_included_in_the_code_binding() -> None:
         "src/elden_rag/answering/condition_gate.py",
         "src/elden_rag/answering/evidence_scope.py",
         "src/elden_rag/answering/provenance.py",
+        "src/elden_rag/application/acquisition_presentation.py",
         "src/elden_rag/application/acquisition_search.py",
         "src/elden_rag/domain/equipment.py",
         "src/elden_rag/domain/search_scope.py",
         "src/elden_rag/retrieval/acquisition_language.py",
         "src/elden_rag/retrieval/base.py",
     } <= set(final_audit.P3_CODE_PATHS)
+
+
+def test_a_change_to_acquisition_cleaning_invalidates_the_answer_binding(tmp_path, monkeypatch) -> None:
+    source = tmp_path / "src/elden_rag/application/acquisition_presentation.py"
+    fingerprint = "a" * 64
+    monkeypatch.setattr(final_audit, "_sha256", lambda path: fingerprint if path == source else "0" * 64)
+    report = {"bindings": {"code": final_audit._code_binding(tmp_path)}}
+    assert final_audit._p3_code_matches(tmp_path, report)
+    fingerprint = "b" * 64
+    assert not final_audit._p3_code_matches(tmp_path, report)
 
 
 @pytest.mark.parametrize("bindings", [None, {}, {"code": None}, {"code": {"sha256": "historic"}}])

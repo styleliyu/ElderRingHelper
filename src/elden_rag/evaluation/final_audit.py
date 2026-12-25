@@ -57,6 +57,7 @@ P3_CODE_PATHS = (
     "src/elden_rag/answering/providers/fake.py",
     "src/elden_rag/answering/text_support.py",
     "src/elden_rag/answering/token_budget.py",
+    "src/elden_rag/application/acquisition_presentation.py",
     "src/elden_rag/application/acquisition_search.py",
     "src/elden_rag/domain/answer.py",
     "src/elden_rag/domain/equipment.py",
