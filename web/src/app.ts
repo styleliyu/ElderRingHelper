@@ -509,6 +509,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         scopeCapability: datasetChoices.find((choice) => choice.id === dataset)?.capabilities?.content_scope ?? null,
         visualAvailable: datasetRegistry.then(registry =>
           registry?.datasets.some(choice => choice.id === dataset && choice.capabilities?.visual_search === true) ?? false),
+        iconAvailable: datasetRegistry.then(registry =>
+          registry?.datasets.some(choice => choice.id === dataset && choice.capabilities?.icon_search === true) ?? false),
         resultActions: (id, label, type) => {
           const actions = element("div", "record-actions");
           actions.append(saveEntry(id, label, type));
@@ -542,6 +544,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       let entryUrl = location.hash;
       disposePage = mountEntryDetailPage(content, {
         api,
+        similarAvailable: datasetRegistry.then(registry =>
+          registry?.datasets.some(choice => choice.id === dataset && choice.capabilities?.similar_icons === true) ?? false),
         entityId: route.entityId,
         query: route.query,
         navigate: (hash, navOptions) => {
@@ -702,7 +706,9 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   }
 
   let datasetChoices: DatasetChoice[] = [];
-  const datasetRegistry = typeof api.datasets === "function" ? api.datasets().catch(() => null) : Promise.resolve(null);
+  // Initial render selects the URL dataset, which aborts requests on the previous dataset.
+  const datasetRegistry = Promise.resolve().then(() => typeof api.datasets === "function" ? api.datasets() : null)
+    .catch(() => null);
   function updateDatasetSelector(host: HTMLElement): void {
     host.replaceChildren();
     const current = api.datasetId ?? "eldenring";

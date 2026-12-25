@@ -116,6 +116,10 @@ export class ApiClient {
     return this.request<T>("/v1/visual-search", { method: "POST", body: JSON.stringify(body), signal }, 30_000);
   }
 
+  iconSearch<T>(body: unknown, signal?: AbortSignal): Promise<T> {
+    return this.request<T>("/v1/icon-search", { method: "POST", body: JSON.stringify(body), signal }, 30_000);
+  }
+
 
   randomEntry(excludeEntityId?: string, signal?: AbortSignal): Promise<{
     status: "found" | "empty"; entity_id: string | null; build_id: string;

@@ -1,5 +1,6 @@
 import { createSearchForm, stateFromForm } from "./filters";
 import { renderVisualResults, type VisualResponse } from "./visual";
+import { iconSearchButton } from "./icon-dialog";
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { ScopeCapability, SearchResponse, SearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
@@ -16,8 +17,9 @@ import {
 } from "./state";
 
 interface SearchPageOptions {
-  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog" | "datasetId" | "visualSearch">>;
+  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog" | "datasetId" | "visualSearch" | "iconSearch">>;
   visualAvailable?: Promise<boolean>;
+  iconAvailable?: Promise<boolean>;
   query: URLSearchParams;
   navigate: (hash: string) => void;
   replaceNavigate?: (hash: string) => void;
@@ -281,6 +283,12 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
 
   const workspace = element("div", "search-workspace");
   const form = createSearchForm(state, dataset);
+  void options.iconAvailable?.then(available => {
+    if (!available || disposed || !options.api.iconSearch) return;
+    const button = iconSearchButton(options.api.iconSearch.bind(options.api), dataset,
+      () => ({ ...toCatalogRequest(stateFromForm(form)), offset: 0 }));
+    form.querySelector(".search-primary")?.append(button);
+  });
   const visualReady = options.visualAvailable?.then(available => {
     if (!available || disposed || !options.api.visualSearch) return false;
     form.dispatchEvent(new Event("enablevisual"));

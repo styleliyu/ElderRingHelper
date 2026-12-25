@@ -23,14 +23,17 @@ function entryLink(entry: VisualEntry): HTMLAnchorElement {
   return link;
 }
 
-export function renderVisualResults(host: HTMLElement, response: VisualResponse, actions?: ResultActions): void {
+export function renderVisualResults(host: HTMLElement, response: VisualResponse, actions?: ResultActions, image = false): void {
   const title = document.createElement("h2");
   const count = response.cards.length;
   title.textContent = count ? t(`候选图标 · ${count}`, `Suggested icons · ${count}`)
     : t("没有找到足够相似的图标", "No close matches");
   const guide = document.createElement("p");
   guide.className = "muted";
-  guide.textContent = count
+  guide.textContent = image
+    ? count ? t("按图标相似度排列，相似外观不代表相同效果。", "Ranked by appearance. Similar icons may have different effects.")
+      : t("试试框选单个完整图标，或放宽筛选条件。", "Crop to one whole icon or remove some filters.")
+    : count
     ? t("按外观和名称推荐。多个词条共用一张图时，可展开查看。", "Ranked by appearance and name. Expand shared icons to see other entries.")
     : t("试试描述主体颜色、形状，或切回综合搜索查找名称。", "Try a colour and shape, or switch to standard search for names.");
   host.replaceChildren(title, guide);

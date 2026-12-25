@@ -15,6 +15,7 @@ import {
 import { entryHash } from "../router";
 import { isComparableType } from "../compare";
 import { entryPicture, hydrateEntryThumbnails } from "../components/entry-image";
+import { iconSearchButton } from "../search/icon-dialog";
 import {
   datasetDisplayLabel,
   displayEntryNames,
@@ -33,6 +34,7 @@ import {
 
 interface EntryDetailPageOptions {
   api: ApiClient;
+  similarAvailable?: Promise<boolean>;
   entityId: string;
   query: URLSearchParams;
   navigate: (hash: string, options?: { replace?: boolean }) => void;
@@ -503,6 +505,12 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
 
       const widgetRoots = renderResponse(container, response, options.api.datasetId, options);
+      if (response.image) void options.similarAvailable?.then(available => {
+        if (!available || disposed || controller.signal.aborted || sequence !== requestSequence) return;
+        const button = iconSearchButton(options.api.iconSearch.bind(options.api), options.api.datasetId,
+          () => ({ entity_id: canonicalId }), true);
+        container.querySelector(".entry-picture")?.append(button);
+      });
       const subLinkTargets: { entityId: string; host: HTMLElement; label: string }[] = [];
       for (const link of container.querySelectorAll<HTMLAnchorElement>('.detail-sections a[href^="#/entry/"]')) {
         if (link.classList.contains("questline-link") || link.closest(".questline-stage")) continue;
