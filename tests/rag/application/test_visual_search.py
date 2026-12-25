@@ -10,7 +10,7 @@ from elden_rag.application import visual_search_service as service
 from elden_rag.domain.multimodal import VisualBuild
 from elden_rag.retrieval.visual import IconNames, rank_icons
 from elden_rag.storage.entry_images import EntryImageStore
-from elden_rag.storage.visual_store import VisualManifest, VisualStore
+from elden_rag.storage.visual_store import IconManifest, VisualEntry, VisualManifest, VisualStore
 
 
 def _package(root: Path) -> EntryImageStore:
@@ -103,3 +103,37 @@ def test_appearance_words_cannot_override_visual_ranking(query):
     assert rank_icons(dict(a=0.1, b=0.10000001), matches, threshold=0.1, strong_threshold=0.2) == []
     ranked = rank_icons(dict(a=0.2, b=0.21, c=0.25), matches, threshold=0.1, strong_threshold=0.2)
     assert ranked[0] == ("c", None, True)
+
+
+def test_similar_icons_skip_shared_source_without_loading_tower(tmp_path, monkeypatch):
+    images = _package(tmp_path)
+    store = VisualStore.open(tmp_path, images, "detail")
+    sibling = VisualEntry(asset_sha256="f" * 64, name="另一把剑", entity_id="c", entity_type="weapon")
+    images.images["c"] = images.images["a"]
+    extended = VisualStore(store.manifest, (*store.entries, sibling), (*store.keys, sibling.asset_sha256), None)
+    visual = service.VisualSearchService(extended, images, tmp_path)
+    tmp_path = tmp_path / "icons"
+    folder = tmp_path / images.dataset_id
+    folder.mkdir(parents=True)
+    np.save(folder / "vectors.npy", np.eye(2, 768, dtype=np.float16))
+    manifest = IconManifest(
+        schema_version=1, model=store.manifest.model, revision=store.manifest.revision,
+        build=store.manifest.build, entries_sha256=store.manifest.entries_sha256,
+        preprocessing="charcoal-34-bilinear-224-v1", encoder_sha256="c" * 64,
+        vectors_sha256=sha256((folder / "vectors.npy").read_bytes()).hexdigest(), threshold=0.8,
+    )
+    path = folder / "icon-manifest.json"
+    path.write_text(manifest.model_dump_json())
+    icons = service.IconSearchService(visual, tmp_path, None)
+    cards = icons.search(entity_id="a", pixels=None, allowed=frozenset("abc"), limit=10)
+    assert [[e["id"] for e in c["entries"]] for c in cards] == [["c"]]
+    assert icons.search(entity_id="a", pixels=None, allowed=frozenset("ab"), limit=10) == []
+    assert icons.search(entity_id="missing", pixels=None, allowed=frozenset("abc"), limit=10) == []
+    icons = service.IconSearchService(visual, tmp_path, tmp_path)
+    monkeypatch.setattr(service, "_icon_encoder", lambda *a: SimpleNamespace(scores=lambda *a: [0.95, 0.2]))
+    assert icons.search(entity_id=None, pixels=b"rgb", allowed=frozenset("c"), limit=5) == []
+    hits = icons.search(entity_id=None, pixels=b"rgb", allowed=frozenset("b"), limit=5)
+    assert hits[0]["entries"][0]["id"] == "b"
+    path.write_text(manifest.model_copy(update={"revision": "other"}).model_dump_json())
+    with pytest.raises(ValueError, match="incompatible icon manifest"):
+        service.IconSearchService(visual, tmp_path, None)

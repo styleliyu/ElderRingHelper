@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
@@ -38,7 +39,7 @@ from elden_rag.application import (
     EntryDetailService,
     RelationGraphService,
 )
-from elden_rag.application.visual_search_service import VisualSearchService
+from elden_rag.application.visual_search_service import IconSearchService, VisualSearchService
 from elden_rag.storage.visual_store import VisualStore
 from elden_rag.config import (
     ConfigurationError,
@@ -112,6 +113,11 @@ class FilterBody(BaseModel):
 
 class CatalogBody(CatalogQuery):
     strict_scope: bool = False
+
+
+class IconBody(CatalogBody):
+    entity_id: str | None = Field(default=None, min_length=1, max_length=256)
+    rgb: str | None = Field(default=None, min_length=200704, max_length=200704)
 
 
 class SearchBody(BaseModel):
@@ -771,6 +777,7 @@ def create_app(
     app.state.ui_answering_enabled = effective_ui_answering_enabled
     app.state.entry_images = image_store
     app.state.visual_search = None
+    app.state.icon_search = None
     visual_root = os.environ.get("ELDEN_RAG_VISUAL_ROOT")
     encoder_root = os.environ.get("ELDEN_RAG_VISUAL_ENCODER_ROOT")
     if visual_root and encoder_root and image_store is not None and catalog_service is not None:
@@ -782,6 +789,14 @@ def create_app(
             app.state.visual_search = VisualSearchService(store, image_store, encoder_path)
         except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
             logging.getLogger(__name__).warning("Visual search disabled for %s", dataset_id)
+    icon_root = os.environ.get("ELDEN_RAG_ICON_ROOT")
+    if icon_root and app.state.visual_search is not None:
+        try:
+            vision = os.environ.get("ELDEN_RAG_ICON_ENCODER_ROOT")
+            vision_path = Path(vision) if vision and (Path(vision) / "fp32.onnx").is_file() else None
+            app.state.icon_search = IconSearchService(app.state.visual_search, Path(icon_root), vision_path)
+        except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError):
+            logging.getLogger(__name__).warning("Icon search disabled for %s", dataset_id)
     app.state.ui_default_active = ui_available and effective_ui_default_entry
     if app.state.ui_default_active:
 
@@ -1030,11 +1045,12 @@ def create_app(
     async def request_validation_handler(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
-        message = (
-            "answering settings request is invalid"
-            if request.url.path == "/v1/settings/answering"
-            else str(exc)
-        )
+        if request.url.path.endswith("/v1/icon-search"):
+            message = "invalid icon search request"
+        elif request.url.path == "/v1/settings/answering":
+            message = "answering settings request is invalid"
+        else:
+            message = str(exc)
         return _error(
             code="invalid_request",
             message=message,
@@ -1113,6 +1129,33 @@ def create_app(
         except Exception as exc:
             logging.getLogger(__name__).warning("Visual encoder unavailable for %s", dataset_id)
             raise HTTPException(status_code=503, detail="外观检索暂不可用") from exc
+        return {"dataset_id": dataset_id, "build_id": catalog_service.build_id, "cards": cards}
+
+    @app.post("/v1/icon-search")
+    def icon_search(body: IconBody) -> dict[str, Any]:
+        service = app.state.icon_search
+        if service is None or catalog_service is None or (body.rgb is not None and service.encoder_root is None):
+            raise HTTPException(status_code=503, detail="图标检索暂不可用")
+        if (body.entity_id is None) == (body.rgb is None) or body.query or body.offset or body.require_all_terms:
+            raise HTTPException(status_code=422, detail="请提供一个词条或一张图标")
+        pixels = None
+        if body.rgb is not None:
+            try:
+                pixels = base64.b64decode(body.rgb, validate=True)
+                if len(pixels) != 224 * 224 * 3:
+                    raise ValueError("incorrect pixel count")
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="图标像素格式无效") from exc
+        scope = resolve_scope_request(body.scope, scope_capability, strict=body.strict_scope)
+        filters = CatalogQuery.model_validate({
+            **body.model_dump(exclude={"strict_scope", "entity_id", "rgb"}), "scope": scope.effective_scope,
+        })
+        allowed = catalog_service.eligible_entity_ids(_normalize_catalog_query(filters, dataset_id=dataset_id))
+        try:
+            cards = service.search(entity_id=body.entity_id, pixels=pixels, allowed=allowed, limit=min(12, body.limit))
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Icon encoder unavailable for %s", dataset_id)
+            raise HTTPException(status_code=503, detail="图标检索暂不可用") from exc
         return {"dataset_id": dataset_id, "build_id": catalog_service.build_id, "cards": cards}
 
     @app.post("/v1/catalog")

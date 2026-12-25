@@ -22,6 +22,11 @@ def _dataset_capabilities(app: FastAPI) -> dict[str, Any]:
     }
     if getattr(app.state, "visual_search", None) is not None:
         caps["visual_search"] = True
+    icons = getattr(app.state, "icon_search", None)
+    if icons is not None:
+        caps["similar_icons"] = True
+        if icons.encoder_root is not None:
+            caps["icon_search"] = True
     if scope_cap is not None and hasattr(scope_cap, "to_dict"):
         caps["content_scope"] = scope_cap.to_dict()
     return caps

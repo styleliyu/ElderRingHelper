@@ -156,6 +156,22 @@ def test_api_uses_same_binding_across_queries_catalog_and_detail(tmp_path):
         assert all(r.image is None for g in response.groups for r in g.results)
 
 
+def test_disabled_visual_endpoints_and_invalid_pixels_preserve_search(tmp_path, monkeypatch):
+    monkeypatch.delenv("ELDEN_RAG_VISUAL_ROOT", raising=False)
+    monkeypatch.delenv("ELDEN_RAG_VISUAL_ENCODER_ROOT", raising=False)
+    with ReadOnlyRepository.open_manifest(ROOT / "tests/fixtures/synthetic_release/release-manifest.json") as repo:
+        image_release(tmp_path, repo.build_id)
+        app = create_app(SearchService(repo), entry_images_root=tmp_path, mcp_enabled=False)
+        with TestClient(app) as client:
+            capabilities = client.get("/v1/datasets").json()["datasets"][0]["capabilities"]
+            assert not {"visual_search", "similar_icons", "icon_search"}.intersection(capabilities)
+            assert client.post("/v1/visual-search", json={"query": "silver sword"}).status_code == 503
+            assert client.post("/v1/icon-search", json={"entity_id": "one"}).status_code == 503
+            invalid = client.post("/v1/icon-search", json={"rgb": "private-image-content"})
+            assert invalid.status_code == 422 and "private-image-content" not in invalid.text
+            assert client.post("/v1/search", json={"query": "Moonveil"}).status_code == 200
+
+
 def test_bad_image_manifest_keeps_text_services_available(tmp_path):
     (tmp_path / "manifest.json").write_text("{}")
     with ReadOnlyRepository.open_current(ROOT / "artifacts/rag") as repository:

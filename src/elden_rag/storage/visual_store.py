@@ -39,6 +39,18 @@ class VisualEntry(StrictModel):
     aliases: tuple[Key, ...] = ()
 
 
+class IconManifest(StrictModel):
+    schema_version: Literal[1]
+    build: VisualBuild
+    model: Literal["google/siglip2-base-patch16-224"]
+    revision: Key
+    preprocessing: Literal["charcoal-34-bilinear-224-v1"]
+    entries_sha256: Digest
+    vectors_sha256: Digest
+    encoder_sha256: Digest
+    threshold: float = Field(ge=-1, le=1)
+
+
 def verified_file(root: Path, filename: str, expected: str) -> Path:
     path = (root / filename).resolve(strict=True)
     if not path.is_relative_to(root.resolve()) or not path.is_file():
@@ -47,6 +59,17 @@ def verified_file(root: Path, filename: str, expected: str) -> Path:
         if file_digest(stream, "sha256").hexdigest() != expected:
             raise ValueError("visual asset digest mismatch")
     return path
+
+
+def _matrix(folder: Path, digest: str, size: int) -> Any:
+    import numpy as np
+
+    matrix = np.load(verified_file(folder, "vectors.npy", digest), allow_pickle=False, mmap_mode="r")
+    if not isinstance(matrix, np.ndarray) or matrix.dtype != np.float16 or matrix.shape != (size, 768):
+        raise ValueError("incompatible visual vectors")
+    if not np.allclose(np.linalg.norm(matrix.astype(np.float32), axis=1), 1, atol=0.002):
+        raise ValueError("visual vectors must be normalized")
+    return matrix
 
 
 @dataclass(frozen=True)
@@ -65,8 +88,6 @@ class VisualStore:
 
     @classmethod
     def open(cls, root: Path, images: EntryImageStore, detail_build_id: str) -> VisualStore:
-        import numpy as np
-
         current = VisualBuild(
             dataset_id=images.dataset_id, rag_build_id=images.rag_build_id,
             detail_build_id=detail_build_id, image_manifest_sha256=images.manifest_sha256,
@@ -96,10 +117,14 @@ class VisualStore:
                     verified[path] = file_digest(stream, "sha256").hexdigest()
             if verified[path] != row.asset_sha256:
                 raise ValueError("visual icon does not match active binding")
-        matrix = np.load(verified_file(folder, "vectors.npy", manifest.vectors_sha256),
-                         allow_pickle=False, mmap_mode="r")
-        if not isinstance(matrix, np.ndarray) or matrix.dtype != np.float16 or matrix.shape != (len(keys), 768):
-            raise ValueError("incompatible visual vectors")
-        if not np.allclose(np.linalg.norm(matrix.astype(np.float32), axis=1), 1, atol=0.002):
-            raise ValueError("visual vectors must be normalized")
-        return cls(manifest, entries, keys, matrix)
+        return cls(manifest, entries, keys, _matrix(folder, manifest.vectors_sha256, len(keys)))
+
+    def open_icons(self, root: Path) -> tuple[IconManifest, Any]:
+        folder = (root / self.manifest.build.dataset_id).resolve(strict=True)
+        if not folder.is_relative_to(root.resolve()):
+            raise ValueError("icon dataset escapes configured root")
+        manifest = IconManifest.model_validate_json((folder / "icon-manifest.json").read_bytes())
+        if (manifest.build != self.manifest.build or manifest.revision != self.manifest.revision
+                or manifest.entries_sha256 != self.manifest.entries_sha256):
+            raise ValueError("incompatible icon manifest")
+        return manifest, _matrix(folder, manifest.vectors_sha256, len(self.keys))
