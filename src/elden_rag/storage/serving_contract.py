@@ -47,6 +47,8 @@ _COMPATIBLE_V1_RULES = (
     '9c6c542e66eddca88820b8739dc26213816dd7a575995c588500badecf5400ac',
     'b3d4af21d9fa31cfdbb9b81573c61924842270e18554fb6c5dd98de3ee94b777',
     '56a0bcc3336077b1ca2d4a42ea70f47c3d295472ec97db96891fc80ee12f24e0',
+    # The initial player-v5 and earlier writers store affinity and level only in the payload.
+    'f0f3d367d698aa21b003b3cdd14015492f88f9c6075cde19438ec7d7a9a30983',
     # Player-v4 has identical numeric columns, payload keys and overlay row ownership.
     '7eb3967b2c1bb4de78d3f711f3e24fb4cbb6620c0b63079e92b6e0b1a88b5e4a',
 )

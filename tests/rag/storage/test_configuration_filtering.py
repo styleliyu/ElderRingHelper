@@ -15,10 +15,12 @@ from elden_rag.retrieval.conditions import NumericPredicate
 from elden_rag.storage.detail_repository import DetailReadOnlyRepository
 from elden_rag.storage.equipment_filtering import read_equipment
 from elden_rag.storage.repository import RepositoryVersionError
-from elden_rag.storage.serving_reads import ServingReads, prepare
+from elden_rag.storage.serving_contract import _RULES
+from elden_rag.storage.serving_reads import ServingReads, prepare, prepare_overlay
 
 
 _PLAYER_V4_RULES = "7eb3967b2c1bb4de78d3f711f3e24fb4cbb6620c0b63079e92b6e0b1a88b5e4a"
+_ORIGINAL_PLAYER_V5_RULES = "f0f3d367d698aa21b003b3cdd14015492f88f9c6075cde19438ec7d7a9a30983"
 
 
 def test_weapon_types_read_once_per_mount_and_never_cross_versions() -> None:
@@ -78,10 +80,15 @@ def _repository(root, *, prepared):
                                manifest={"database_sha256": "1" * 64}, _connection=db, _serving_reads=None)
         if prepared:
             path = prepare(repo, detail=True)
-            with closing(sqlite3.connect(path)) as projection, projection:
-                projection.execute("UPDATE metadata SET payload=json_set(payload,'$.rules',?)", (_PLAYER_V4_RULES,))
+            rules = {"current": _RULES, "original": _ORIGINAL_PLAYER_V5_RULES}.get(prepared, _PLAYER_V4_RULES)
+            if rules != _RULES:
+                with closing(sqlite3.connect(path)) as projection, projection:
+                    projection.execute("UPDATE metadata SET payload=json_set(payload,'$.rules',?)", (rules,))
+                    projection.execute("ALTER TABLE equipment DROP COLUMN upgrade_level")
+                    projection.execute("ALTER TABLE equipment DROP COLUMN affinity")
             repo._serving_reads, status = ServingReads.open_with_status(repo)
-            assert status["loaded"] and status["actual_rules"] == _PLAYER_V4_RULES
+            assert status["loaded"] and status["actual_rules"] == rules
+            assert repo._serving_reads.has_equipment_axes is (rules == _RULES)
         try:
             yield repo
         finally:
@@ -89,7 +96,7 @@ def _repository(root, *, prepared):
                 repo._serving_reads.close()
 
 
-@pytest.mark.parametrize("prepared", [False, True])
+@pytest.mark.parametrize("prepared", [False, True, "original", "current"])
 def test_selector_and_bounds_apply_before_limit_in_context_and_entity_scope(tmp_path, prepared):
     with _repository(tmp_path, prepared=prepared) as repo:
         def matching(*, include=True, context="shared", selected=None):
@@ -190,3 +197,49 @@ def test_display_batches_cap_each_owner_after_all_numeric_filters(overlay, limit
             assert (row["context"], row["upgrade_level"], row["branches"]) == ("shared", 13, [1])
         db.execute("UPDATE " + ("overrides" if overlay else "equipment") + " SET payload=x'00'")
         assert matching(include=False) == (dict.fromkeys(owners, ()), all_ids)
+
+
+def test_current_projection_filters_typed_axes_before_deserializing_or_capping(tmp_path):
+    with _repository(tmp_path, prepared=False) as repo:
+        raw = [
+            {"upgrade_level": level, "affinity": affinity, "weight": i} for i, (level, affinity) in enumerate([
+                (True, "cold"), (1.0, "cold"), ("1", "cold"), (1, 1), (1, None), (1 << 70, "cold"),
+                *((1, "cold") for _ in range(16)),
+            ])
+        ]
+        repo._connection.execute("INSERT INTO detail_records VALUES('demo',?,'shared','weapon',?)",
+                                 ("typed", json.dumps({"equipment": {"rows": raw}})))
+        path = prepare(repo, detail=True)
+        with closing(sqlite3.connect(path)) as db, db:
+            # A late match must not require decoding any non-matching row.
+            db.execute("UPDATE equipment SET payload=x'00' WHERE affinity='standard'")
+        with closing(ServingReads.open(repo)) as projection:
+            assert projection.has_equipment_axes
+
+            def rows(selected, include=True):
+                return projection.equipment(
+                    branches=(), manual=(), contexts=frozenset({"shared"}), selected=selected,
+                    entity_ids=frozenset({"typed", "match"}), include_configurations=include,
+                )[0]
+
+            assert rows({"affinity": "cold", "upgrade_level": 12}, include=False) == {"match": ()}
+            assert rows({"affinity": "cold", "upgrade_level": 12})["match"][0]["values"]["weight"] == 3
+            assert not rows({"affinity": "1", "upgrade_level": 1})
+            cold = rows({"affinity": "cold", "upgrade_level": 1})["typed"]
+            assert [r["values"]["weight"] for r in cold] == list(range(6, 14))
+            assert not rows({"affinity": "cold' OR 1=1 --"})
+            assert all(r["affinity"] != "standard" for r in rows({"affinity": "cold"})["match"])
+
+
+def test_missing_axis_rejects_current_projection_and_mixed_generation_overlay(tmp_path):
+    with _repository(tmp_path, prepared=False) as repo:
+        path = prepare(repo, detail=True)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("ALTER TABLE equipment DROP COLUMN affinity")
+        projection, status = ServingReads.open_with_status(repo)
+        assert projection is None and not status["loaded"]
+        repo.database_path = tmp_path / "mod" / "items.sqlite3"
+        repo.database_path.parent.mkdir()
+        with pytest.raises(ValueError, match="rebuild the base"):
+            prepare_overlay(repo, base_serving_path=path, detail=True)
+        assert not (repo.database_path.parent / "serving-reads.sqlite3").exists()

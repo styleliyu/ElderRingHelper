@@ -42,7 +42,7 @@ def display_configuration(context: str, values: Mapping[str, Any], hits: list[in
 
 
 def _display_rows(
-    conn: sqlite3.Connection, owners: list[str], contexts: str, condition: str, params: list[float],
+    conn: sqlite3.Connection, owners: list[str], contexts: str, condition: str, params: list[float | str],
 ) -> Iterator[tuple[str, str, bytes]]:
     # LIMIT belongs inside each owner's subquery. A window over the overlay
     # materializes its UNION before SQLite can apply the owner restriction.
@@ -62,17 +62,33 @@ def _display_rows(
             yield owner, context, payload
 
 
+def _can_use_axes(selected: Mapping[str, str | int]) -> bool:
+    # SQLite would coerce strings, booleans and floats to numbers in an INTEGER
+    # column. Only issue predicates whose types match the payload exactly.
+    return (selected.keys() <= {"affinity", "upgrade_level"}
+            and ("affinity" not in selected or type(selected["affinity"]) is str)
+            and ("upgrade_level" not in selected or (type(selected["upgrade_level"]) is int
+                 and -(1 << 63) <= selected["upgrade_level"] < 1 << 63)))
+
+
 def read_equipment(
     conn: sqlite3.Connection, *, branches: Sequence[Sequence[NumericPredicate]],
     manual: Sequence[NumericPredicate], entity_ids: frozenset[str], contexts: frozenset[str],
     include_configurations: bool, selected: Mapping[str, str | int] | None,
+    projected_axes: bool = False,
 ) -> tuple[dict[str, tuple[dict[str, Any], ...]], frozenset[str]]:
     if requires_source_rows(selected):
         raise ScalingUnavailable("projection_lacks_scaling_sources")
     base, base_args = _numeric_clause(manual)
     alternatives = [_numeric_clause(branch) for branch in branches]
     condition = base + (" AND (" + " OR ".join(c[0] for c in alternatives) + ")" if alternatives else "")
-    params = [*base_args, *(x for _, values in alternatives for x in values)]
+    params: list[float | str] = [*base_args, *(x for _, values in alternatives for x in values)]
+    if projected_axes and selected and _can_use_axes(selected):
+        for axis in ("affinity", "upgrade_level"):
+            if axis in selected:
+                condition += f" AND {axis}=?"
+                params.append(selected[axis])
+        selected = None
     equipment_ids = frozenset(row[0] for row in conn.execute("SELECT entity_id FROM equipment_entities"))
     owners = sorted(entity_ids & equipment_ids)
     if not owners or not contexts:

@@ -786,6 +786,15 @@ def test_row_level_equipment_patch_and_compact_source_refs_and_row_serving_reads
         )
         levels = [(r["affinity"], r["upgrade_level"]) for r in matched["er:weapon:2000000"]]
         assert levels == [("standard", 0), ("standard", 1), ("cold", 0)]
+        assert mod_repo._serving_reads.has_equipment_axes
+        for affinity, level in (*levels, ("heavy", 0)):
+            found, _ = mod_repo._serving_reads.equipment(
+                branches=(), manual=(), entity_ids=frozenset({"er:weapon:2000000"}),
+                contexts=frozenset({"shared"}), selected={"affinity": affinity, "upgrade_level": level},
+            )
+            rows = found.get("er:weapon:2000000", ())
+            expected = [] if affinity == "heavy" else [(affinity, level)]
+            assert [(r["affinity"], r["upgrade_level"]) for r in rows] == expected
 
     # 4) Relocating the entire sibling directory tree must preserve relative overlay_base resolution!
     import shutil

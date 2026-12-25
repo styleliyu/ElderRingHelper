@@ -21,7 +21,8 @@ from elden_rag.storage.serving_contract import _binding
 
 _PAYLOAD_KEYS = ("affinity", "upgrade_level", "weight", "requirements", "fp_cost", "stamina_cost", "status_buildup")
 _NUMBER_PATHS = tuple(field.split(".") for field in _COLUMNS)
-_VALUES = ",".join("?" for _ in range(4 + len(_COLUMNS)))
+EQUIPMENT_COLUMNS = ("entity_id", "context", "ordinal", "payload", *_COLUMNS.values(), "affinity", "upgrade_level")
+_VALUES = ",".join("?" for _ in EQUIPMENT_COLUMNS)
 
 
 @contextmanager
@@ -50,6 +51,22 @@ def _equipment(value: Mapping[str, Any]) -> tuple[dict[str, Any], tuple[float | 
             number = number.get(key) if isinstance(number, dict) else None
         numbers.append(number if type(number) in (int, float) and math.isfinite(number) else None)
     return {key: value.get(key) for key in _PAYLOAD_KEYS}, tuple(numbers)
+
+
+def _axes(payload: Mapping[str, Any]) -> tuple[str | None, int | None]:
+    affinity, level = payload.get("affinity"), payload.get("upgrade_level")
+    return (
+        affinity if type(affinity) is str else None,
+        level if type(level) is int and -(1 << 63) <= level < 1 << 63 else None,
+    )
+
+
+def _equipment_table(db: sqlite3.Connection, table: str) -> None:
+    numeric = ",".join(f"{column} REAL" for column in _COLUMNS.values())
+    db.execute(
+        f"CREATE TABLE {table}(entity_id TEXT,context TEXT,ordinal INTEGER,payload BLOB,{numeric},"
+        "affinity TEXT,upgrade_level INTEGER,PRIMARY KEY(entity_id,context,ordinal)) WITHOUT ROWID"
+    )
 
 
 def _selection(value: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -107,9 +124,7 @@ def prepare_overlay(repository: Any, *, base_serving_path: Path, detail: bool = 
 
 def _detail(repository: Any, db: sqlite3.Connection) -> None:
     db.execute('CREATE TABLE equipment_entities(entity_id TEXT PRIMARY KEY) WITHOUT ROWID')
-    db.execute('CREATE TABLE equipment(entity_id TEXT, context TEXT, ordinal INTEGER, payload BLOB,'
-               + ','.join(column+' REAL' for column in _COLUMNS.values())
-               + ', PRIMARY KEY(entity_id,context,ordinal)) WITHOUT ROWID')
+    _equipment_table(db, "equipment")
     cursor = repository._connection.execute(
         "SELECT entity_id,context,computed_json FROM detail_records "
         "WHERE build_id=? AND detail_kind IN ('weapon','shield','ammo') "
@@ -120,7 +135,7 @@ def _detail(repository: Any, db: sqlite3.Connection) -> None:
         for value in ((json.loads(row[2]) or {}).get('equipment') or {}).get('rows') or ():
             payload, numbers = _equipment(value)
             db.execute(f"INSERT INTO equipment VALUES({_VALUES})",
-                       (row[0], row[1], ordinal, _pack(payload), *numbers))
+                       (row[0], row[1], ordinal, _pack(payload), *numbers, *_axes(payload)))
             ordinal += 1
     for column in _COLUMNS.values():
         db.execute(f'CREATE INDEX equipment_{column} ON equipment({column},entity_id,context) WHERE {column} IS NOT NULL')
@@ -163,6 +178,9 @@ def _overlay_detail(repository: Any, db: sqlite3.Connection, base_resolved: Path
     base_rows_by_ent: dict[str, dict[tuple[str, Any, Any], tuple[int, dict[str, Any], tuple[Any, ...]]]] = {}
     base_ordinals_by_ent: dict[str, list[tuple[str, int]]] = {}
     with closing(sqlite3.connect(base_uri, uri=True)) as bdb:
+        columns = tuple(row[1] for row in bdb.execute("PRAGMA table_info(equipment)"))
+        if columns != EQUIPMENT_COLUMNS:
+            raise ValueError("rebuild the base equipment projection before building its overlay")
         num_cols = ','.join(_COLUMNS.values())
         for brow in bdb.execute(f'SELECT entity_id, context, ordinal, payload, {num_cols} FROM equipment'):
             eid_b, ctx_b, ord_b, p_blob = str(brow[0]), str(brow[1]), int(brow[2]), brow[3]
@@ -177,9 +195,7 @@ def _overlay_detail(repository: Any, db: sqlite3.Connection, base_resolved: Path
     db.execute('CREATE TABLE ov_equipment_row_excluded(entity_id TEXT, context TEXT, ordinal INTEGER, '
                'PRIMARY KEY(entity_id, context, ordinal)) WITHOUT ROWID')
     db.execute('CREATE TABLE ov_equipment_entities_local(entity_id TEXT PRIMARY KEY) WITHOUT ROWID')
-    db.execute('CREATE TABLE ov_equipment_local(entity_id TEXT, context TEXT, ordinal INTEGER, payload BLOB,'
-               + ','.join(column + ' REAL' for column in _COLUMNS.values())
-               + ', PRIMARY KEY(entity_id,context,ordinal)) WITHOUT ROWID')
+    _equipment_table(db, "ov_equipment_local")
 
     base_reused_entities: set[str] = set()
     local_only_entities: set[str] = set()
@@ -202,7 +218,7 @@ def _overlay_detail(repository: Any, db: sqlite3.Connection, base_resolved: Path
             for ctx_m, value in mod_entries:
                 payload, numbers = _equipment(value)
                 db.execute(f"INSERT INTO ov_equipment_local VALUES({_VALUES})",
-                           (eid_m, ctx_m, local_ordinal, _pack(payload), *numbers))
+                           (eid_m, ctx_m, local_ordinal, _pack(payload), *numbers, *_axes(payload)))
                 local_ordinal += 1
             continue
 
@@ -226,7 +242,8 @@ def _overlay_detail(repository: Any, db: sqlite3.Connection, base_resolved: Path
                 if assigned_ord <= prev_ord:
                     order_preserved = False
                     break
-                reused_row = (b_hit[1] == payload and b_hit[2] == nums_tuple)
+                reused_row = (b_hit[1] == payload and b_hit[2] == nums_tuple
+                              and _axes(b_hit[1]) == _axes(payload))
                 planned.append((ctx_m, assigned_ord, reused_row, payload, nums_tuple))
                 last_ord_by_ctx[ctx_m] = assigned_ord
             else:
@@ -240,7 +257,7 @@ def _overlay_detail(repository: Any, db: sqlite3.Connection, base_resolved: Path
             for ctx_m, value in mod_entries:
                 payload, numbers = _equipment(value)
                 db.execute(f"INSERT INTO ov_equipment_local VALUES({_VALUES})",
-                           (eid_m, ctx_m, local_ordinal, _pack(payload), *numbers))
+                           (eid_m, ctx_m, local_ordinal, _pack(payload), *numbers, *_axes(payload)))
                 local_ordinal += 1
             continue
 
@@ -252,7 +269,7 @@ def _overlay_detail(repository: Any, db: sqlite3.Connection, base_resolved: Path
             else:
                 local_any = True
                 db.execute(f"INSERT INTO ov_equipment_local VALUES({_VALUES})",
-                           (eid_m, ctx_m, assigned_ord, _pack(payload), *nums_tuple))
+                           (eid_m, ctx_m, assigned_ord, _pack(payload), *nums_tuple, *_axes(payload)))
 
         base_reused_entities.add(eid_m)
         for ctx_b, ord_b in base_ordinals_by_ent.get(eid_m, ()):

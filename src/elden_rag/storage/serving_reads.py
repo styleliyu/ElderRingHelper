@@ -15,11 +15,20 @@ import zlib
 from elden_rag.domain.equipment import NumericPredicate
 from elden_rag.domain.evidence_priority import EvidencePriority
 from elden_rag.storage.equipment_filtering import read_equipment
-from elden_rag.storage.serving_builder import prepare, prepare_overlay
+from elden_rag.storage.serving_builder import EQUIPMENT_COLUMNS, prepare, prepare_overlay
 from elden_rag.storage.serving_contract import _COMPATIBLE_V1_RULES, _RULES, _binding
 
 
 __all__ = ("ServingReads", "prepare", "prepare_overlay")
+
+
+def _check_equipment_axes(db: sqlite3.Connection, *, overlay: bool) -> None:
+    schemas = ("base.table_info(equipment)", "main.table_info(ov_equipment_local)") if overlay else (
+        "main.table_info(equipment)",
+    )
+    for table in schemas:
+        if tuple(row[1] for row in db.execute("PRAGMA " + table)) != EQUIPMENT_COLUMNS:
+            raise ValueError("invalid equipment projection column order")
 
 
 class ServingReads:
@@ -31,12 +40,14 @@ class ServingReads:
         overlay: bool = False,
         build_id: str | None = None,
         has_inherited_chunks: bool = True,
+        has_equipment_axes: bool = False,
         uri: str | None = None,
         base_uri: str | None = None,
         views_sql: str | None = None,
     ):
         self.db, self.kind, self.overlay, self.build_id = db, kind, overlay, build_id
         self._has_inherited_chunks = bool(has_inherited_chunks)
+        self.has_equipment_axes = has_equipment_axes
         self._uri = uri
         self._base_uri = base_uri
         self._views_sql = views_sql
@@ -149,6 +160,7 @@ class ServingReads:
                 logging.getLogger(__name__).info('Serving read projection binding changed; using source repository')
                 return None, status
             kind = metadata['kind']
+            has_axes = kind == 'detail' and actual['rules'] == _RULES
             if is_overlay:
                 from elden_rag.storage.overlay import resolve_base_path, sha256_file
                 ov_base = metadata.get('overlay_base')
@@ -200,6 +212,8 @@ class ServingReads:
                         + 'UNION ALL SELECT * FROM main.ov_equipment_local;'
                     )
                     db.executescript(views_sql)
+                    if has_axes:
+                        _check_equipment_axes(db, overlay=True)
                 elif kind == 'rag':
                     views_sql = (
                         'CREATE TEMP VIEW chunks AS '
@@ -228,6 +242,7 @@ class ServingReads:
                         overlay=True,
                         build_id=repository.build_id,
                         has_inherited_chunks=has_inherited_chunks,
+                        has_equipment_axes=has_axes,
                         uri=uri,
                         base_uri=base_uri,
                         views_sql=views_sql,
@@ -247,8 +262,10 @@ class ServingReads:
                     db.execute('PRAGMA mmap_size=134217728').fetchone()
                 except sqlite3.OperationalError:
                     logging.getLogger(__name__).debug('SQLite memory mapping unavailable')
+            if has_axes:
+                _check_equipment_axes(db, overlay=False)
             status['loaded'] = True
-            return cls(db, kind), status
+            return cls(db, kind, has_equipment_axes=has_axes), status
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
             if db is not None:
                 db.close()
@@ -574,4 +591,4 @@ class ServingReads:
     ) -> tuple[dict[str, tuple[dict[str, Any], ...]], frozenset[str]]:
         return read_equipment(self._conn(), branches=branches, manual=manual, entity_ids=entity_ids,
                               contexts=contexts, include_configurations=include_configurations,
-                              selected=selected)
+                              selected=selected, projected_axes=self.has_equipment_axes)
