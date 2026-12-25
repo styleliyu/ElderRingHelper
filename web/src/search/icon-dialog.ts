@@ -47,7 +47,7 @@ export function matchesImageHeader(type: string, header: Uint8Array): boolean {
   }
 }
 
-function cropControls(dialog: HTMLDialogElement, submit: (rgb: string) => void, reset: () => void): void {
+function mountCropControls(dialog: HTMLDialogElement, submit: (rgb: string) => void, reset: () => void): () => void {
   const instructions = document.createElement("p");
   instructions.textContent = t(
     "选择、粘贴或拖入 PNG、JPEG 或 WebP（最多 2 MiB）。拖动框选单个图标，方向键移动，＋／－调整大小。确认后仅向当前服务发送 224 × 224 的选区像素。",
@@ -82,14 +82,18 @@ function cropControls(dialog: HTMLDialogElement, submit: (rgb: string) => void, 
     ctx.strokeRect(box.x, box.y, box.size, box.size);
     send.disabled = box.size < 16;
   }
-  async function load(file?: File): Promise<void> {
-    if (!file) return;
-    const current = ++generation;
-    reset();
+  function clearPreview(): void {
     source?.close();
     source = undefined;
     start = undefined;
     send.disabled = canvas.hidden = true;
+    canvas.width = canvas.height = 0;
+  }
+  async function load(file?: File): Promise<void> {
+    if (!file) return;
+    const current = ++generation;
+    reset();
+    clearPreview();
     status.textContent = "";
     try {
       if (!input.accept.split(",").includes(file.type) || file.size > 2 * 1024 * 1024) throw new Error();
@@ -100,8 +104,8 @@ function cropControls(dialog: HTMLDialogElement, submit: (rgb: string) => void, 
       if (current !== generation || !dialog.isConnected) { image.close(); return; }
       const { width, height } = image;
       const size = Math.min(width, height);
-      if (size < 16 || Math.max(width, height) > 4096) { image.close(); throw new Error(); }
       source = image;
+      if (size < 16 || Math.max(width, height) > 4096) throw new Error();
       box = { x: (width - size) / 2, y: (height - size) / 2, size };
       canvas.width = width;
       canvas.height = height;
@@ -109,14 +113,16 @@ function cropControls(dialog: HTMLDialogElement, submit: (rgb: string) => void, 
       draw();
       canvas.focus();
     } catch {
-      if (current === generation) status.textContent = t("无法读取图片，请检查格式、大小和尺寸（16–4096 像素）。", "Check file type, size and dimensions (16–4096 px).");
+      if (current !== generation || !dialog.isConnected) return;
+      clearPreview();
+      input.value = "";
+      status.textContent = t("无法读取图片，请检查格式、大小和尺寸（16–4096 像素）。", "Check file type, size and dimensions (16–4096 px).");
     }
   }
   input.onchange = () => void load(input.files?.[0]);
   dialog.onpaste = event => { if (event.clipboardData?.files.length) { event.preventDefault(); void load(event.clipboardData.files[0]); } };
   dialog.ondragover = event => event.preventDefault();
   dialog.ondrop = event => { event.preventDefault(); void load(event.dataTransfer?.files[0]); };
-  dialog.addEventListener("close", () => { generation++; source?.close(); });
   const point = (event: PointerEvent): Point => {
     const rect = canvas.getBoundingClientRect();
     return { x: (event.clientX - rect.left) * canvas.width / rect.width, y: (event.clientY - rect.top) * canvas.height / rect.height };
@@ -139,24 +145,28 @@ function cropControls(dialog: HTMLDialogElement, submit: (rgb: string) => void, 
     draw();
   };
   send.onclick = () => { if (source) submit(encodeSelection(source, box)); };
+  return () => {
+    generation++;
+    clearPreview();
+    input.value = "";
+  };
 }
 
 export function iconSearchButton(
   search: ApiClient["iconSearch"], dataset: string, request: () => Record<string, unknown>, similar = false,
+  pageSignal?: AbortSignal,
 ): HTMLButtonElement {
   const trigger = button(similar ? t("找相似图标", "Similar icons") : t("以图搜图", "Search by image"));
   trigger.classList.add("icon-trigger");
   trigger.setAttribute("aria-haspopup", "dialog");
+  let closeCurrent: (() => void) | undefined;
   trigger.onclick = () => {
+    if (pageSignal?.aborted) return;
+    closeCurrent?.();
     const dialog = document.createElement("dialog");
     dialog.className = "icon-dialog";
     dialog.setAttribute("aria-label", trigger.textContent!);
     const close = button(t("关闭", "Close"));
-    const dismiss = (): void => {
-      if (typeof dialog.close === "function") dialog.close();
-      else dialog.dispatchEvent(new Event("close"));
-    };
-    close.onclick = dismiss;
     dialog.append(close);
     const results = document.createElement("section");
     results.setAttribute("aria-live", "polite");
@@ -178,9 +188,22 @@ export function iconSearchButton(
         if (!active.signal.aborted) results.textContent = t("图标检索暂不可用，请稍后重试。", "Icon search is temporarily unavailable.");
       }
     }
-    if (!similar) cropControls(dialog, rgb => void run(rgb), clear);
+    const disposeCrop = similar ? undefined : mountCropControls(dialog, rgb => void run(rgb), clear);
     dialog.append(results);
-    dialog.onclose = () => { clear(); dialog.remove(); };
+    const dismiss = (): void => {
+      if (closeCurrent !== dismiss) return;
+      closeCurrent = undefined;
+      pageSignal?.removeEventListener("abort", dismiss);
+      dialog.removeEventListener("close", dismiss);
+      clear();
+      disposeCrop?.();
+      if (dialog.open && typeof dialog.close === "function") dialog.close();
+      dialog.remove();
+    };
+    closeCurrent = dismiss;
+    close.onclick = dismiss;
+    pageSignal?.addEventListener("abort", dismiss, { once: true });
+    dialog.addEventListener("close", dismiss, { once: true });
     results.onclick = event => { if ((event.target as Element).closest("a")) dismiss(); };
     trigger.after(dialog);
     if (typeof dialog.showModal === "function") dialog.showModal();

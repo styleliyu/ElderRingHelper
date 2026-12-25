@@ -1,5 +1,7 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiClient } from "../api/client";
 import { iconSearchButton, matchesImageHeader, squareCrop } from "./icon-dialog";
+import { mountSearchPage } from "./page";
 
 it("keeps a square inside the source for reverse drags and edge overflow", () => {
   expect(squareCrop({ x: 110, y: 20 }, { x: -100, y: 120 }, 150, 100))
@@ -64,4 +66,115 @@ it("rejects a selection above 2 MiB before reading it", () => {
     expect(dialog.querySelector("[role=status]")?.textContent).toContain("无法读取");
     dialog.dispatchEvent(new Event("close"));
   } finally { trigger.remove(); }
+});
+
+describe("upload dialog lifetime", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const image = (width = 4096) => ({ width, height: width, close: vi.fn() });
+  function drop(dialog: HTMLDialogElement): void {
+    const header = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+    const file = { type: "image/png", size: 128, slice: () => ({ arrayBuffer: async () => header.buffer }) };
+    const event = new Event("drop", { cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: { files: [file] } });
+    dialog.dispatchEvent(event);
+  }
+
+  async function setup() {
+    const decode = vi.fn();
+    vi.stubGlobal("createImageBitmap", decode);
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage, fillRect: vi.fn(), strokeRect: vi.fn(),
+      getImageData: () => ({ data: new Uint8ClampedArray(224 * 224 * 4) }),
+    } as unknown as CanvasRenderingContext2D);
+    const root = document.createElement("main"); document.body.append(root);
+    const api = new ApiClient({ mode: "fixture" });
+    const search = vi.spyOn(api, "iconSearch").mockReturnValue(new Promise(() => {}));
+    const dispose = mountSearchPage(root, {
+      api, iconAvailable: Promise.resolve(true), query: new URLSearchParams("q=blade"),
+      navigate: vi.fn(), currentUrl: () => "",
+    });
+    await vi.waitFor(() => expect(root.querySelector(".icon-trigger")).not.toBeNull());
+    const open = () => {
+      root.querySelector<HTMLButtonElement>(".icon-trigger")!.click();
+      const dialog = root.querySelector<HTMLDialogElement>(".icon-dialog")!;
+      return { dialog, canvas: dialog.querySelector("canvas")!, send: dialog.querySelector<HTMLButtonElement>("canvas+button")! };
+    };
+    return { decode, drawImage, search, open, dispose, remove: () => { dispose(); root.remove(); } };
+  }
+
+  it("aborts an upload and releases the bitmap and full-size canvas when leaving the search page", async () => {
+    const view = await setup();
+    try {
+      const bitmap = image();
+      view.decode.mockResolvedValue(bitmap);
+      const { dialog, canvas, send } = view.open();
+      drop(dialog);
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      expect(canvas.width).toBe(4096);
+      send.click();
+      const signal = view.search.mock.calls[0]![1]!;
+      view.dispose();
+      expect(signal.aborted).toBe(true);
+      expect(dialog.isConnected).toBe(false);
+      expect([canvas.width, canvas.height]).toEqual([0, 0]);
+      dialog.dispatchEvent(new Event("close"));
+      expect(bitmap.close).toHaveBeenCalledOnce();
+    } finally { view.remove(); }
+  });
+
+  it("discards a late decode after close without changing a newly opened dialog", async () => {
+    const view = await setup();
+    try {
+      let finish!: (bitmap: ReturnType<typeof image>) => void;
+      const late = image(), current = image(160);
+      view.decode.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValue(current);
+      const first = view.open();
+      drop(first.dialog);
+      await vi.waitFor(() => expect(view.decode).toHaveBeenCalledOnce());
+      first.dialog.dispatchEvent(new Event("close"));
+      const second = view.open();
+      drop(second.dialog);
+      await vi.waitFor(() => expect(second.canvas.width).toBe(160));
+      finish(late);
+      await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce());
+      expect(view.drawImage).toHaveBeenCalledOnce();
+      expect(current.close).not.toHaveBeenCalled();
+      expect(second.send.disabled).toBe(false);
+      second.dialog.dispatchEvent(new Event("close"));
+      expect(current.close).toHaveBeenCalledOnce();
+      expect(second.canvas.width).toBe(0);
+      expect(view.search).not.toHaveBeenCalled();
+    } finally { view.remove(); }
+  });
+
+  it("releases a failed preview, allows retrying the selection and retries matching without decoding again", async () => {
+    const view = await setup();
+    try {
+      const failed = image(), valid = image(160);
+      view.decode.mockResolvedValueOnce(failed).mockResolvedValue(valid);
+      view.drawImage.mockImplementationOnce(() => { throw new Error("preview failed"); });
+      view.search.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ dataset_id: "eldenring", cards: [] });
+      const { dialog, canvas, send } = view.open();
+      drop(dialog);
+      await vi.waitFor(() => expect(dialog.textContent).toContain("无法读取图片"));
+      expect(failed.close).toHaveBeenCalledOnce();
+      expect(canvas.width).toBe(0);
+      expect(send.disabled).toBe(true);
+      drop(dialog);
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      send.click();
+      await vi.waitFor(() => expect(dialog.textContent).toContain("图标检索暂不可用"));
+      send.click();
+      await vi.waitFor(() => expect(dialog.textContent).toContain("没有找到足够相似的图标"));
+      expect(view.decode).toHaveBeenCalledTimes(2);
+      expect(view.search).toHaveBeenCalledTimes(2);
+      view.dispose();
+      expect(valid.close).toHaveBeenCalledOnce();
+    } finally { view.remove(); }
+  });
 });

@@ -284,10 +284,11 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
 
   const workspace = element("div", "search-workspace");
   const form = createSearchForm(state, dataset);
+  const lifetime = new AbortController();
   void options.iconAvailable?.then(available => {
     if (!available || disposed || !options.api.iconSearch) return;
     const button = iconSearchButton(options.api.iconSearch.bind(options.api), dataset,
-      () => ({ ...toCatalogRequest(stateFromForm(form)), offset: 0 }));
+      () => ({ ...toCatalogRequest(stateFromForm(form)), offset: 0 }), false, lifetime.signal);
     form.querySelector(".search-primary")?.append(button);
   });
   const visualReady = options.visualAvailable?.then(available => {
@@ -858,6 +859,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
 
   return () => {
     disposed = true;
+    lifetime.abort();
     clearTimeout(numericTimer);
     closeFilters();
     filterObserver.disconnect();

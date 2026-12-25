@@ -74,7 +74,7 @@ it.each([true, false])("checks upload and similar icons independently of the tex
     capabilities: { visual_search: false, similar_icons: true, icon_search: true },
   }] });
   const visual = vi.spyOn(api, "visualSearch");
-  const icon = vi.spyOn(api, "iconSearch").mockResolvedValue({ dataset_id: "eldenring", cards: [] });
+  const icon = vi.spyOn(api, "iconSearch").mockReturnValue(new Promise(() => {}));
   const id = "er:weapon:dark-moon-greatsword";
   const image = { url: "/ui/favicon.svg", width: 160, height: 160 };
   vi.spyOn(api, "entryDetail").mockResolvedValue({
@@ -102,7 +102,9 @@ it.each([true, false])("checks upload and similar icons independently of the tex
     if (similar) {
       similar.click();
       expect(icon.mock.calls[0]?.[0]).toEqual({ entity_id: id });
-      root.querySelector(".icon-dialog")!.dispatchEvent(new Event("close"));
+      history.pushState(null, "", "/ui/#/saved");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(icon.mock.calls[0]?.[1]?.aborted).toBe(true);
     }
   } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
 });

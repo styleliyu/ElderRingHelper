@@ -509,7 +509,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       if (response.image) void options.similarAvailable?.then(available => {
         if (!available || disposed || controller.signal.aborted || sequence !== requestSequence) return;
         const button = iconSearchButton(options.api.iconSearch.bind(options.api), options.api.datasetId,
-          () => ({ entity_id: canonicalId }), true);
+          () => ({ entity_id: canonicalId }), true, controller.signal);
         container.querySelector(".entry-picture")?.append(button);
       });
       const subLinkTargets: { entityId: string; host: HTMLElement; label: string }[] = [];
