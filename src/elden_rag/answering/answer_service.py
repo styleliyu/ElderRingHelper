@@ -25,6 +25,7 @@ from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 
 from .bundle import BundleDataScope, EvidenceBundleBuilder
 from .citations import CitationAuditPolicy, audit_citations
+from .condition_gate import unmet_condition
 from .fallback import build_structured_fallback
 from .generator import AnswerGenerator, GenerationConfig, GenerationResult
 from .provenance import citation_targets, verify_external_chunk, verify_search_scope
@@ -349,11 +350,14 @@ class AnswerService:
             bundle,
             public_boundary=self.remote or self.public_only,
         )
-        if response.status == "ambiguous":
+        reason = "ambiguous_query" if response.status == "ambiguous" else unmet_condition(response, bundle)
+        if reason:
             diagnostics = dict(bundle.diagnostics)
+            diagnostics["status"] = "insufficient_evidence"
+            diagnostics["insufficient_reason"] = reason
             diagnostics["answer_gate"] = {
                 "status": "insufficient_evidence",
-                "reason": "ambiguous_query",
+                "reason": reason,
                 "provider_called": False,
             }
             bundle = bundle.model_copy(

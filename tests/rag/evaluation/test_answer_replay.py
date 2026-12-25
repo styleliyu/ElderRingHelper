@@ -16,6 +16,7 @@ def test_report_code_binding_includes_selection_and_replay_rules():
     from elden_rag.evaluation.final_audit import P3_CODE_PATHS
 
     assert {
+        "src/elden_rag/answering/condition_gate.py",
         "src/elden_rag/answering/evidence_scope.py",
         "src/elden_rag/answering/evidence_selector.py",
         "src/elden_rag/answering/provenance.py",

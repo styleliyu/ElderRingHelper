@@ -46,6 +46,7 @@ P3_CODE_PATHS = (
     "src/elden_rag/answering/answer_service.py",
     "src/elden_rag/answering/bundle.py",
     "src/elden_rag/answering/citations.py",
+    "src/elden_rag/answering/condition_gate.py",
     "src/elden_rag/answering/evidence_scope.py",
     "src/elden_rag/answering/evidence_selector.py",
     "src/elden_rag/answering/fallback.py",
