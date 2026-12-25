@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from elden_rag.storage import ReadOnlyRepository
+from elden_rag.storage.serving_reads import ServingReads, prepare
+
+
+RELEASE = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("version", True), ("version", 1.0), ("public_only", 0), ("overlay", 0),
+    ("kind", "unknown"), ("rules", []),
+])
+def test_invalid_metadata_cannot_alias_a_valid_binding(tmp_path: Path, field: str, value: object) -> None:
+    with ReadOnlyRepository.open_manifest(RELEASE) as repo:
+        repo.database_path = tmp_path / "index.sqlite3"
+        path = prepare(repo)
+        with closing(sqlite3.connect(path)) as db, db:
+            meta = json.loads(db.execute("SELECT payload FROM metadata").fetchone()[0])
+            db.execute("UPDATE metadata SET payload=?", (json.dumps({**meta, field: value}),))
+        projection, status = ServingReads.open_with_status(repo)
+        if projection is not None:
+            projection.close()
+        assert projection is None
+        assert not status["loaded"] and status["fallback_reason"]
+
+
+def test_replacement_closes_the_entire_mounted_projection_before_publication(tmp_path: Path) -> None:
+    with ReadOnlyRepository.open_manifest(RELEASE) as repo:
+        repo.database_path = tmp_path / "index.sqlite3"
+        path = prepare(repo)
+        first = path.read_bytes()
+        closed = []
+        repo._serving_reads = SimpleNamespace(
+            db=SimpleNamespace(close=lambda: closed.append("primary")),
+            close=lambda: closed.append("all"),
+        )
+        prepare(repo)
+        assert closed == ["all"]
+        assert first == path.read_bytes()
+
+
+@pytest.mark.parametrize("statement", ["DELETE FROM metadata", "INSERT INTO metadata SELECT * FROM metadata"])
+def test_metadata_must_identify_exactly_one_build(tmp_path: Path, statement: str) -> None:
+    with ReadOnlyRepository.open_manifest(RELEASE) as repo:
+        repo.database_path = tmp_path / "index.sqlite3"
+        path = prepare(repo)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(statement)
+        projection, status = ServingReads.open_with_status(repo)
+        assert projection is None and status["fallback_reason"] == "invalid_metadata"
+
+
+def test_writer_failure_preserves_the_previous_complete_projection(tmp_path: Path, monkeypatch) -> None:
+    with ReadOnlyRepository.open_manifest(RELEASE) as repo:
+        repo.database_path = tmp_path / "index.sqlite3"
+        path = prepare(repo)
+        before = path.read_bytes()
+        original = repo.iter_chunks
+
+        def fail():
+            yield next(original())
+            raise RuntimeError("simulated source interruption")
+
+        monkeypatch.setattr(repo, "iter_chunks", fail)
+        with pytest.raises(RuntimeError, match="interruption"):
+            prepare(repo)
+        assert before == path.read_bytes()
+        assert not list(tmp_path.glob(".serving-reads-*"))
+        projection, status = ServingReads.open_with_status(repo)
+        assert projection is not None and status["loaded"]
+        projection.close()

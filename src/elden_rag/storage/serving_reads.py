@@ -58,7 +58,7 @@ def prepare(repository: Any, *, detail: bool = False) -> Path:
     target = repository.database_path.with_name('serving-reads.sqlite3')
     previous = getattr(repository, '_serving_reads', None)
     if previous is not None:
-        previous.db.close()
+        previous.close()
         repository._serving_reads = None
     fd, temporary = tempfile.mkstemp(prefix='.serving-reads-', suffix='.sqlite3', dir=target.parent)
     os.close(fd)
@@ -147,7 +147,7 @@ def prepare_overlay(
     target = repository.database_path.with_name('serving-reads.sqlite3')
     previous = getattr(repository, '_serving_reads', None)
     if previous is not None:
-        previous.db.close()
+        previous.close()
         repository._serving_reads = None
 
     base_resolved = base_serving_path.resolve()
@@ -472,11 +472,13 @@ class ServingReads:
             uri = 'file:' + quote(path.as_posix(), safe='/:%') + '?mode=ro'
             db = sqlite3.connect(uri, uri=True, check_same_thread=False)
             db.row_factory = sqlite3.Row
-            metadata = json.loads(db.execute('SELECT payload FROM metadata').fetchone()[0])
-            if not isinstance(metadata, dict):
+            records = db.execute("SELECT payload FROM metadata LIMIT 2").fetchall()
+            metadata = json.loads(records[0][0]) if len(records) == 1 else None
+            if (not isinstance(metadata, dict) or metadata.get("kind") not in ("rag", "detail")
+                    or type(metadata.get("overlay", False)) is not bool):
                 status['fallback_reason'] = 'invalid_metadata'
                 raise ValueError('invalid serving read projection metadata')
-            is_overlay = bool(metadata.get('overlay'))
+            is_overlay = metadata.get('overlay', False)
             status['overlay'] = is_overlay
             status['kind'] = metadata.get('kind')
             status['actual_rules'] = metadata.get('rules')
@@ -484,19 +486,23 @@ class ServingReads:
             status['actual_database_sha256'] = metadata.get('database_sha256')
             expected = {**expected_base, 'version': 2} if is_overlay else expected_base
             actual = {key: metadata.get(key) for key in expected}
-            if actual != expected and not any(actual == {**expected, 'rules': rules} for rules in _COMPATIBLE_V1_RULES):
+            binding_matches = all(
+                type(actual[key]) is type(value) and actual[key] == value
+                for key, value in expected.items() if key != "rules"
+            )
+            if not binding_matches or actual["rules"] not in (expected["rules"], *_COMPATIBLE_V1_RULES):
                 db.close()
                 db = None
-                non_rules_match = {k: v for k, v in actual.items() if k != 'rules'} == {
-                    k: v for k, v in expected.items() if k != 'rules'
-                }
-                status['fallback_reason'] = 'rules_mismatch' if non_rules_match else 'binding_mismatch'
+                status['fallback_reason'] = 'rules_mismatch' if binding_matches else 'binding_mismatch'
                 logging.getLogger(__name__).info('Serving read projection binding changed; using source repository')
                 return None, status
             kind = metadata['kind']
             if is_overlay:
                 from elden_rag.storage.overlay import resolve_base_path, sha256_file
-                ov_base = metadata.get('overlay_base') or {}
+                ov_base = metadata.get('overlay_base')
+                if not isinstance(ov_base, dict):
+                    status['fallback_reason'] = 'overlay_base_incomplete'
+                    raise ValueError('missing overlay serving_reads base binding')
                 raw_bp = ov_base.get('path')
                 exp_sha = ov_base.get('sha256')
                 status['overlay_base_path'] = raw_bp if isinstance(raw_bp, str) else None
