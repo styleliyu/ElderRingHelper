@@ -31,17 +31,21 @@ def _integer(value: str) -> int:
     return total + current
 
 
-_CN_NUMBER = re.compile(_CN + r"(?=\s*(?:点(?:专注|蓝|生命|伤害)|帧|秒|伤害|伤|级|fp\b|hp\b|%))")
+_RESOURCE = (r"(?<![a-z])(?:hp|fp|health|stamina|focus points?)(?![a-z])|专注值?|法力值?|"
+             r"生命值?|精力|耐力|(?:蓝|血)量?(?!瓶|药|色|条|剑)")
+_CN_NUMBER = re.compile(_CN + rf"(?=\s*(?:点?(?:{_RESOURCE}|伤害)|帧|秒|伤|级|%))")
 _CN_PERCENT = re.compile(r"百分之(" + _CN + r"|\d{1,5})|([一二三四五六七八九十])成(半|[一二三四五六七八九])?")
 _EN_NUMBER = re.compile(r"\b(" + "|".join(_EN) + r")(?:(?:[- ])(" + "|".join(_EN)
-                        + r"))?(?=\s+(?:percent|fp|hp|(?:(?:safe|invulnerable) )?frames?|seconds?)\b)")
+                        + rf"))?(?=\s+(?:percent|{_RESOURCE}|(?:(?:safe|invulnerable) )?frames?|seconds?)\b)")
 _TIME = re.compile(r"(?<!\d)(\d{1,4}):(\d{2})(?!\d)|(" + _CN + r"|\d{1,4})分(" + _CN + r"|\d{1,2})秒")
 _NUMBER = re.compile(r"(?<![\da-z.])(?:[av](?=\d))?([+-]?\d+(?:\.\d+)*)"
-                     r"(?P<unit>\s*(?:%|percent\b|fps?\b|hp\b|(?:(?:safe|invulnerable) )?frames?\b|seconds?\b|"
-                     r"帧|秒|点?(?:蓝|专注值|生命值|伤害)))?(?![\da-z])")
+                     r"(?P<unit>\s*(?:%|percent\b|fps(?![a-z])|(?:(?:safe|invulnerable) )?frames?\b|seconds?\b|"
+                     rf"帧|秒|(?:点\s*)?(?:{_RESOURCE}|伤害)))?(?![\da-z])")
 _UNIT_NAMES = {
     "percent": "%", "帧": "frames", "frame": "frames", "秒": "seconds", "second": "seconds",
-    "蓝": "fp", "专注值": "fp", "生命值": "hp", "伤害": "damage",
+    "伤害": "damage", "精力": "stamina", "耐力": "stamina",
+    **dict.fromkeys(("蓝", "蓝量", "专注", "专注值", "法力", "法力值", "focus point", "focus points"), "fp"),
+    **dict.fromkeys(("血", "血量", "生命", "生命值", "health"), "hp"),
 }
 _ATTRIBUTE = r"(?:range|distance|射程|距离|attack|damage|攻击力?|伤害)"
 _AFTER = re.compile(rf"[\s的]*(?:(?:more|extra|additional|bonus|to)\s+)*({_ATTRIBUTE})")
@@ -62,17 +66,21 @@ class Quantity(NamedTuple):
     attribute: str = ""
 
 
-def _quantities(text: str) -> tuple[Quantity, ...]:
+def _facts(text: str) -> tuple[tuple[Quantity, ...], frozenset[str]]:
+    text = text.casefold().replace("’", "'")
     found = []
     for m in _TIME.finditer(text):
         minutes, seconds = (_integer(m[1] or m[3]), _integer(m[2] or m[4]))
         found.append(Quantity(f"{minutes}:{seconds:02d}", "time"))
     text = _TIME.sub(" ", text)
+    text = _COST_LABEL.sub(_amount_first, text)
+    text = _TRAILING_COST.sub(_amount_first, text)
     text = _CN_PERCENT.sub(_percent, text)
     text = _CN_NUMBER.sub(lambda m: str(_integer(m[0])), text)
     text = _EN_NUMBER.sub(lambda m: str(_EN[m[1]] + _EN.get(m[2], 0)), text)
     for m in _NUMBER.finditer(text):
-        unit = (m["unit"] or "").strip().removeprefix("点").removeprefix("invulnerable ").removeprefix("safe ")
+        unit = (m["unit"] or "").strip().removeprefix("点").lstrip()
+        unit = unit.removeprefix("invulnerable ").removeprefix("safe ")
         unit = _UNIT_NAMES.get(unit, unit)
         attribute = ""
         if unit == "%":
@@ -82,24 +90,75 @@ def _quantities(text: str) -> tuple[Quantity, ...]:
                 attribute = "range" if field[1] in ("range", "distance", "射程", "距离") else "damage"
         value = m[1].removeprefix("+") if unit else m[1]
         found.append(Quantity(value, unit, attribute))
-    return tuple(found)
+    return tuple(found), _requirements(text)
 
 
 _NEGATIVE = r"(?:\b(?:no|not|never|without)\b|n't\b|不|没|无|免|排除|不能|无需)"
-_EXPENSE = r"(?:\b(?:(?:spend|cost|consum|drain)[a-z]*|us(?:e|es|ing))\b|扣|消耗|耗费?|花费|支付)"
-_NEAR = r"[^。！？?,;，；.\n]{0,12}"
-_RESOURCES = {
-    "hp": r"(?:\bhealth\b|\bhp\b|血量|生命值?|血)",
-    "fp": r"(?:\bfp\b|专注值?|蓝量?|法力)",
-    "stamina": r"(?:\bstamina\b|精力|耐力)",
-}
-_COSTS = tuple(
-    (name, re.compile(resource),
-     re.compile(rf"{_NEGATIVE}{_NEAR}{_EXPENSE}{_NEAR}{resource}|{_EXPENSE}{_NEAR}{_NEGATIVE}{_NEAR}{resource}"
-                rf"|(?:no|zero)\s+{resource}\s+cost"),
-     re.compile(rf"{_EXPENSE}\s*(?:(?:your|own|some|its|自身|自己|的|少量)\s*){{0,3}}{resource}"))
-    for name, resource in _RESOURCES.items()
+_EXPENSE = (r"(?:\b(?:spend(?:s|ing)?|spent|costs?|costing|consum(?:es?|ing)|drain(?:s|ing)?|"
+            r"us(?:es?|ing)|requires?|needs?)\b|扣除?|消耗|耗费?|花费?|费|支付|需要|使用|用)")
+_TRAILING_AMOUNT = (
+    rf"\s*(?:is|of|为|[:：=])?\s*(?P<value>\d+(?:\.\d+)?|{_CN}|zero)"
+    rf"(?!\d|{_CN}|\.\d|\s*(?:%|秒|帧|分钟|次|回合|seconds?\b|frames?\b))点?"
 )
+_COST_LABEL = re.compile(rf"(?P<unit>{_RESOURCE})\s*(?P<verb>cost|消耗){_TRAILING_AMOUNT}")
+_TRAILING_COST = re.compile(rf"(?P<verb>{_EXPENSE})\s*(?P<unit>{_RESOURCE}){_TRAILING_AMOUNT}")
+_RESOURCE_ITEM = re.compile(rf"(?:(?P<value>\d+(?:\.\d+)?)\s*点?\s*)?(?P<unit>{_RESOURCE})")
+_COST_VERB = re.compile(
+    rf"(?:(?P<negative>{_NEGATIVE})\s*(?:会|用|有|必|须|需要|要|have to|need to)?再?\s*)?{_EXPENSE}\s*"
+    r"(?:(?:of|[:：])\s*)?"
+    r"(?P<no>no\s+)?(?:(?:your|own|some|any|its|自身|自己|的|少量|任何|额外)\s*){0,3}$")
+_JOIN = r"(?:和|与|或|及|以及|、|and|or|nor)"
+_COORDINATION = re.compile(rf"\s*,?\s*{_JOIN}\s*")
+_OPPOSITE_COST = re.compile(r"\s*,?\s*(?:but|and|or)\s+(?:no|not|without)\s+")
+_NO_COST = re.compile(r"(?:\bno|without|无|免|没有)\s*$")
+_COST_NOUN = re.compile(rf"(?:\s*{_JOIN}\s*(?:{_RESOURCE})){{0,2}}\s*(?:costs?\b|消耗)")
+_UNCERTAIN = re.compile(r"(?:是否|可能|也许|未确认|不确定|尚未证实|\bmay|\bmight|\bpossibly)\s*(?:会|需要)?$")
+_UNKNOWN = re.compile(r"\s*(?:(?:尚|暂|仍|还)?(?:未确认|未确定|不明确|未知|不详)|(?:is )?(?:unknown|unconfirmed)\b)")
+
+
+def _amount_first(match: re.Match[str]) -> str:
+    value = match["value"]
+    if value == "zero":
+        value = "0"
+    elif not value[0].isdecimal():
+        value = str(_integer(value))
+    return f"{match['verb']} {value} {match['unit']}"
+
+
+def _zero(value: str | None) -> bool:
+    return bool(value) and not value.strip("0.")
+
+
+def _cost_flags(text: str) -> set[str]:
+    """Only a coordinated list inherits the preceding expense verb and its negation."""
+    flags = set()
+    prior_end = 0
+    negative = None
+    for item in _RESOURCE_ITEM.finditer(text):
+        before = text[prior_end:item.start()]
+        prior_end = item.end()
+        verb = _COST_VERB.search(before)
+        if verb and not _UNCERTAIN.search(before[:verb.start()]):
+            linked = negative and before[:verb.start()].strip() in {"or", "nor"}
+            negative = bool(verb["negative"] or verb["no"] or linked)
+        elif _COST_NOUN.match(text, prior_end) and (_NO_COST.search(before) or item["value"]):
+            negative = bool(_NO_COST.search(before))
+        elif negative is not None and _OPPOSITE_COST.fullmatch(before):
+            negative = True
+        elif not (_COORDINATION.fullmatch(before) or (before.strip() == "," and item["value"])):
+            negative = None
+        if _UNKNOWN.match(text, prior_end):
+            negative = None
+        if negative is None:
+            continue
+        name = _UNIT_NAMES.get(item["unit"], item["unit"])
+        zero = _zero(item["value"])
+        if negative and item["value"] and not zero:
+            continue
+        flags.add(("free_" if negative or zero else "cost_") + name)
+    return flags
+
+
 _NO_SOMBER = re.compile(rf"{_NEGATIVE}.{{0,8}}(?:somber|失色)")
 _ORDINARY = re.compile(r"普通锻造石|(?:ordinary|regular) (?:smithing )?stones?")
 _NO_ORDINARY = re.compile(rf"{_NEGATIVE}.{{0,8}}(?:普通锻造石|ordinary|regular)")
@@ -116,14 +175,7 @@ _LATERAL = re.compile(r"侧闪|侧身闪|向侧面闪|横向闪|侧向闪|侧步
 
 
 def _requirements(text: str) -> frozenset[str]:
-    flags = set()
-    for name, resource, free, paid in _COSTS:
-        if not resource.search(text):
-            continue
-        if free.search(text):
-            flags.add("free_" + name)
-        elif paid.search(text):
-            flags.add("cost_" + name)
+    flags = _cost_flags(text)
     if (_NO_SOMBER.search(text) or _ORDINARY.search(text)) and not _NO_ORDINARY.search(text):
         flags.add("regular_stone")
     if _NO_SHIELD.search(text):
@@ -143,7 +195,7 @@ def _requirements(text: str) -> frozenset[str]:
 
 @lru_cache(maxsize=512)
 def _passage_facts(text: str) -> tuple[tuple[Quantity, ...], frozenset[str]]:
-    return _quantities(text), _requirements(text)
+    return _facts(text)
 
 
 class GuideRequirements(NamedTuple):
@@ -152,7 +204,7 @@ class GuideRequirements(NamedTuple):
 
     @classmethod
     def parse(cls, query: str) -> GuideRequirements:
-        return cls(_quantities(query), _requirements(query))
+        return cls(*_facts(query))
 
     @property
     def measured(self) -> bool:
@@ -167,4 +219,5 @@ class GuideRequirements(NamedTuple):
             any(q.value == f.value and q.unit == f.unit and (not q.attribute or q.attribute == f.attribute)
                 for f in facts)
             for q in self.quantities
+            if not (_zero(q.value) and "free_" + q.unit in self.flags)
         )

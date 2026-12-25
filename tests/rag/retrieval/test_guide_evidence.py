@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from elden_rag.application.search_projection import description_has_subject_support
+from elden_rag.retrieval.guide_evidence import GuideRequirements
 from elden_rag.retrieval.guide_text import chinese_question, english_clues, supports_english
 
 
@@ -145,3 +146,69 @@ def test_timestamp_does_not_override_an_explicit_combat_clue():
 ])
 def test_filler_and_broad_action_words_do_not_validate_unrelated_text(query, text):
     assert not supports_english(english_clues(query.casefold()), text.casefold())
+
+
+@pytest.mark.parametrize("phrase", [
+    "不耗FP", "不消耗FP", "不花蓝", "不费蓝", "不用专注值", "不用耗蓝", "不必消耗蓝量", "不会再扣FP",
+])
+def test_chinese_cost_is_not_lost_next_to_a_latin_unit(phrase):
+    query = f"哪一招格挡后反击{phrase}呢"
+    clues = ("格挡", "反击", "耗蓝")
+    assert _accepted(query, "格挡后反击，不消耗专注值。", terms=clues)
+    assert not _accepted(query, "格挡后反击，消耗12点专注值。", terms=clues, score=0.99)
+    assert not _accepted(query, "格挡后反击，能恢复专注值。", terms=clues, score=0.99)
+
+
+@pytest.mark.parametrize(("query", "flags"), [
+    ("不耗蓝但扣血", {"free_fp", "cost_hp"}),
+    ("不用精力但要耗蓝", {"free_stamina", "cost_fp"}),
+    ("消耗HP却不消耗FP", {"cost_hp", "free_fp"}),
+    ("不消耗专注值和精力，但消耗生命值。", {"free_fp", "free_stamina", "cost_hp"}),
+    ("消耗12点蓝和5点精力，生命值不变。", {"cost_fp", "cost_stamina"}),
+    ("Spends FP without using HP.", {"cost_fp", "free_hp"}),
+    ("Doesn't spend HP or FP but drains stamina.", {"free_hp", "free_fp", "cost_stamina"}),
+    ("Costs no stamina but spends eight FP.", {"free_stamina", "cost_fp"}),
+    ("Costs 0 FP and 7 HP.", {"free_fp", "cost_hp"}),
+    ("FP消耗为0，精力消耗为20。", {"free_fp", "cost_stamina"}),
+    ("无须消耗生命值。消耗：十点专注值。", {"free_hp", "cost_fp"}),
+    ("Requires 7 FP, 3 HP and 0 stamina", {"cost_fp", "cost_hp", "free_stamina"}),
+    ("No HP or stamina cost", {"free_hp", "free_stamina"}),
+    ("Doesn't spend FP or drain health", {"free_fp", "free_hp"}),
+    ("Costs 10 FP but no HP.", {"cost_fp", "free_hp"}),
+])
+def test_cost_polarity_stays_with_the_governing_verb_and_resource(query, flags):
+    assert GuideRequirements.parse(query).flags == flags
+
+
+@pytest.mark.parametrize(("query", "supported", "rejected"), [
+    ("消耗蓝量", "消耗12点专注值。", "专注值增加12点。"),
+    ("耗蓝十五点", "耗费15FP的反击。", "反击消耗12点专注值。"),
+    ("耗蓝15点", "消耗十五点蓝。", "反击恢复15点专注值。"),
+    ("耗蓝十五点", "Cost: 15 FP.", "Cost: 15 HP."),
+    ("消耗 0.0 点 蓝", "不用耗蓝", "消耗10点蓝"),
+    ("no HP cost", "不必消耗生命值", "uses 10 HP in combat"),
+    ("does not spend FP", "没有专注值消耗", "does not spend 10 FP"),
+    ("不扣血", "消耗0点生命值。", "生命值最多为0。"),
+    ("不耗蓝但扣血", "不花FP，不过需要消耗5点血。", "不耗蓝，也不扣血。"),
+    ("消耗十点精力", "costs 10 stamina", "costs 10 HP"),
+    ("花费0FP", "No FP cost.", "FP cost is unknown."),
+    ("costs zero FP", "施放不耗蓝。", "消耗一滴蓝。"),
+    ("does not spend FP", "FP cost: 0.", "FP cost: 12."),
+    ("不耗蓝十五秒", "十五秒内没有消耗专注值。", "消耗十五点蓝。"),
+    ("不扣血10秒", "10秒内不耗生命值", "扣血10点"),
+    ("uses stamina", "Requires 6 stamina.", "The stamina cost is unknown."),
+    ("spends HP", "Costs 3 health.", "It may consume HP."),
+    ("扣血", "需要消耗生命值。", "是否扣血尚未确认。"),
+])
+def test_cost_requires_evidence_of_spending_the_correct_resource(query, supported, rejected):
+    requirements = GuideRequirements.parse(query)
+    assert requirements.matches(supported)
+    assert not requirements.matches(rejected)
+
+
+@pytest.mark.parametrize("text", [
+    "恢复12点蓝", "血量过低", "消耗蓝瓶", "使用蓝色盾牌", "降低FP消耗", "无法判断是否耗蓝", "消耗精力尚不明确",
+    "does not use FPS mode", "blood type A", "stamina cost is unconfirmed", "spends FPBoost",
+])
+def test_neutral_resource_mentions_do_not_prove_a_cost(text):
+    assert not GuideRequirements.parse(text).flags
