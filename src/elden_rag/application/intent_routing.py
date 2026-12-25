@@ -41,7 +41,7 @@ def configured_classifier() -> IntentClassifier | None:
 def _eligible(plan: QueryPlan, request: SearchRequest) -> bool:
     question = plan.question
     if (not question or len(question.parts) != 1 or question.parts[0].reason not in _OPEN_REASONS
-            or plan.is_empty or not plan.request or plan.skill is not None or plan.relationship_enabled):
+            or plan.is_empty or plan.is_ambiguous or not plan.request or plan.skill is not None or plan.relationship_enabled):
         return False
     if (len(plan.mention_matches) > 1 or plan.diagnostics.get("partial_english_name")
             or "question" in request.ignored_conditions or explicit_conditions(request)

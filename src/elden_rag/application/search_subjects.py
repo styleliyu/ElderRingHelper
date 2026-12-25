@@ -70,7 +70,9 @@ def focus_question(plan: QueryPlan, request: SearchRequest) -> QueryPlan:
 
     if not plan.mention_matches or not goals <= {"lookup", "detail", "acquisition"}:
         return plan
-    if {"known_full_name", "scoped_name_lookup"} & set(plan.matched_rules) or plan.relationship_enabled:
+    if plan.intent is QueryIntent.AMBIGUOUS or plan.relationship_enabled:
+        return plan
+    if {"known_full_name", "scoped_name_lookup"} & set(plan.matched_rules):
         return plan
     if not reasons & {"name", "name_request", "source_question", "named_question", "intent_classifier"}:
         return plan

@@ -118,3 +118,19 @@ def test_reversing_question_focus_preserves_manual_scope():
 ])
 def test_pronouns_with_descriptive_evidence_can_still_identify_an_item(text):
     assert not _route(text).diagnostics.get("question_stopped")
+
+
+def test_a_bare_ambiguous_title_still_requires_its_scope_after_question_focus():
+    planner = QueryPlanner(mention_resolver=MentionResolver(entities={
+        scope: dict(entity_id=scope, entity_type="boss", name_zh="拉塔恩", is_dlc=scope == "dlc")
+        for scope in ("base", "dlc")
+    }))
+    bare = SearchRequest("拉塔恩")
+    plan = planner.plan(bare)
+    assert plan.is_ambiguous and plan.mention_matches
+    assert focus_question(plan, bare).is_ambiguous
+    for query, scope in (("非DLC的拉塔恩", "base"), ("拉塔恩（DLC）", "dlc")):
+        request = SearchRequest(query)
+        focused = focus_question(planner.plan(request), request)
+        assert not focused.is_ambiguous
+        assert focused.request.allowed_entity_ids == {scope}
