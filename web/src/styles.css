@@ -2024,6 +2024,7 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
 
 .compare-workbench {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
 }
 .compare-workbench-slots {
@@ -2033,6 +2034,7 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
 }
 .compare-slot-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 0.75rem;
   padding: 1rem 1.15rem;
@@ -2042,6 +2044,7 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
 }
 .compare-slot-card__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.65rem;
@@ -2054,13 +2057,15 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
 }
 .compare-slot-card__dataset {
   width: auto;
-  min-width: 8.5rem;
+  min-width: min(8.5rem, 100%);
+  max-width: 100%;
   min-height: 2rem;
   padding: 0.25rem 0.55rem;
   font-size: 0.84rem;
 }
 .compare-slot-card__selected {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.7rem;
   min-height: 2.75rem;
@@ -2072,9 +2077,11 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
 .compare-slot-card__meta {
   display: grid;
   gap: 0.1rem;
-  flex: 1;
+  flex: 1 1 7.5rem;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
+.compare-slot-clear { margin-inline-start: auto; }
 .compare-slot-card__title {
   color: var(--color-ink);
   font-weight: 600;
@@ -2594,10 +2601,8 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
   .detail-section, .source-summary, .same-name-configurations { padding: 1.05rem; }
   .acquisition-list, .relation-card-list, .crafting-card-list { grid-template-columns: 1fr; }
   .explorer-heading { flex-direction: column; align-items: stretch; }
-  .compare-workbench-slots { grid-template-columns: 1fr; }
-  .compare-text-grid { grid-template-columns: 1fr; }
-  .comparison-controls { grid-template-columns: 1fr; }
-  .comparison-headings { grid-template-columns: 1fr; }
+  .compare-workbench-slots, .compare-text-grid,
+  .comparison-controls, .comparison-headings { grid-template-columns: minmax(0, 1fr); }
   .comparison-table :is(th, td) { padding: 0.55rem 0.45rem; font-size: 0.84rem; }
   .state-grid { grid-template-columns: 1fr; }
   .chat-message { max-width: 94%; }
