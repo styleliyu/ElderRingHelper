@@ -36,6 +36,7 @@ from elden_rag.application import (
     EntryDetailService,
     RelationGraphService,
 )
+from elden_rag.application.search_resources import attach_configured_scaling
 from elden_rag.config import (
     ConfigurationError,
     DetailConfig,
@@ -405,6 +406,7 @@ def create_app(
                 runtime_config = load_config(config_path)
             service = SearchService.open(
                 output_root=output_root,
+                detail_output_root=detail_output_root,
                 config_path=config_path,
                 project_root=project_root,
                 mount_context=mount_context,
@@ -458,6 +460,8 @@ def create_app(
                 if reuse_detail
                 else DetailReadOnlyRepository.open_current(detail_root, mount_context=mount_context)
             )
+            if not reuse_detail:
+                attach_configured_scaling(detail_repository)
             detail_projection_service = SearchService(
                 detail_repository,
                 defer_retrieval=True,

@@ -44,3 +44,23 @@ def test_invalid_registry_releases_only_app_owned_search(tmp_path, monkeypatch, 
         assert closed == ([] if caller_owns else [True])
     finally:
         close()
+
+
+def test_root_search_receives_the_same_explicit_detail_path_as_the_api(tmp_path, monkeypatch):
+    fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+    service = SearchService(ReadOnlyRepository.open_manifest(fixture), owns_repository=True)
+    detail = tmp_path / "prepared" / "detail"
+    opened = []
+
+    def open_search(**kwargs):
+        opened.append(kwargs["detail_output_root"])
+        return service
+
+    monkeypatch.setattr(SearchService, "open", open_search)
+    try:
+        app = create_app(detail_output_root=detail, mcp_enabled=False, mcp_http_enabled=False)
+        with TestClient(app):
+            assert opened == [detail]
+            assert app.state.search_service is service
+    finally:
+        service.close()
