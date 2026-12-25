@@ -140,6 +140,44 @@ def test_game_catalogs_with_excerpt_scope_never_enable_guide_navigation(key):
     assert "guide-links" not in _render(key, _detail(key))
 
 
+@pytest.mark.parametrize("en", [False, True])
+@pytest.mark.parametrize("linked", [False, True])
+def test_guide_skill_only_exposes_reviewed_links_and_sources(en, linked):
+    key = "clever-guide"
+    detail = _detail(key, incoming=True)
+    if not linked:
+        detail.pop("guide_links")
+    expected = _render(key, detail, en)
+    assert ("guide-links" in expected) == linked and _CITATION in expected
+    detail["sections"].extend([
+        {"kind": "skill", "availability": "available", "data": {"records": [dict(detail["entry"])]}},
+        {"kind": "relationship_summary", "availability": "partial", "data": {"relations": [
+            {"target_entity_id": "er:weapon:clever-guide-other", "target_name_zh": "其他", "target_name_en": "Other"},
+        ]}},
+        {"kind": "dataset_diff", "availability": "available", "data": {
+            "dataset_id": key, "status": "modified", "paired_dataset_id": "eldenring", "paired_entity_id": "er:skill:1",
+        }},
+        {"kind": "acquisition", "availability": "available", "data": {
+            "records": [{"acquisition_type": "unknown", "location": "Test Hall", "location_zh": "试验厅"}],
+        }},
+    ])
+    assert _render(key, detail, en) == expected
+
+
+@pytest.mark.parametrize("key", _GAMES)
+@pytest.mark.parametrize("en", [False, True])
+def test_skill_records_still_render_for_game_equipment_in_excerpt_catalogs(key, en):
+    detail = _detail(key)
+    detail["entry"].update(entity_id="er:weapon:1", subcategory="sword")
+    detail["sections"].append({
+        "kind": "skill", "availability": "available",
+        "data": {"records": [{"entity_id": "er:skill:1", "name_zh": "岚", "name_en": "Gale"}]},
+    })
+    page = _render(key, detail, en)
+    assert ("Associated Skills" if en else "关联战技") in page
+    assert 'er%3Askill%3A1' + ('?lang=en">Gale</a>' if en else '">岚</a>') in page
+
+
 def test_legacy_or_restricted_guide_does_not_gain_relationships():
     key = _GUIDES[0]
     detail = _detail(key)

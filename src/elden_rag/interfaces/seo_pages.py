@@ -827,6 +827,8 @@ def _render_entry_html(
     raw_desc = str(entry.get("description") or "").strip()
     sections = detail_dict.get("sections") or []
     guide = edition.is_guide and entry.get("subcategory") == "mod_guide"
+    if guide:
+        sections = [s for s in sections if isinstance(s, dict) and s.get("kind") in ("overview", "evidence")]
     citations = guide_citations(sections) if guide else []
     if is_en:
         en_desc = _extract_english_description(sections, entity_id, name_en, require_owner=guide)
