@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+import sqlite3
 from typing import Any
 
 from elden_rag.domain.detail_mechanics import ParamSourceRef
 from elden_rag.domain.equipment_evidence import has_measurements, valid_axes
 from elden_rag.storage.equipment_filtering import display_configuration
+from elden_rag.storage.equipment_inheritance import inherited_rows, mounted_baseline
 from elden_rag.storage.repository import ReadOnlyRepository
 
 
@@ -29,7 +31,7 @@ def _key(
     return entity_id, context, row["affinity"], row["upgrade_level"]
 
 
-def _original_rows(raw: str | None) -> list[dict[str, Any]]:
+def _original_rows(raw: str | None, required_schema: str | None = None) -> list[dict[str, Any]]:
     if not isinstance(raw, str) or not raw:
         return []
     try:
@@ -41,7 +43,11 @@ def _original_rows(raw: str | None) -> list[dict[str, Any]]:
     if not isinstance(computed, dict) or "_ov_patch" in computed:
         return []
     equipment = computed.get("equipment")
-    rows = equipment.get("rows") if isinstance(equipment, dict) else None
+    if not isinstance(equipment, dict):
+        return []
+    if required_schema is not None and equipment.get("schema_version") != required_schema:
+        return []
+    rows = equipment.get("rows")
     return rows if isinstance(rows, list) else []
 
 
@@ -59,35 +65,70 @@ def _references(row: dict[str, Any], version: str) -> _Refs:
     return tuple(refs)
 
 
-def _candidates(
-    repository: ReadOnlyRepository, version: str, requested: Mapping[_Key, list[int]],
+def iter_equipment_source_rows(
+    repository: ReadOnlyRepository, entity_ids: Sequence[str], contexts: Sequence[str], *,
+    row_filter: Callable[[Mapping[str, Any]], bool] | None = None, required_schema: str | None = None,
+    requested: Mapping[_Key, Any] | None = None,
 ) -> Iterator[tuple[_Key, dict[str, Any], _Refs]]:
-    ids = repository._normalise_id_batch(key[0] for key in requested)
-    contexts = tuple(dict.fromkeys(key[1] for key in requested))
-    context_params = ",".join("?" for _ in contexts)
+    """Yield complete rows. Empty refs still participate in the caller's key ambiguity check."""
+    options = repository.manifest.get("options")
+    version = options.get("detail_game_version") if isinstance(options, Mapping) else None
+    if repository.public_only or not isinstance(version, str) or not version:
+        return
+    ids = repository._normalise_id_batch(entity_ids)
+    scopes = tuple(dict.fromkeys(ctx for ctx in contexts if ctx in ("shared", "pve", "pvp")))
+    if not ids or not scopes:
+        return
+    context_params = ",".join("?" for _ in scopes)
     build_id = repository.build_id
+    base = mounted_baseline(repository)
+    if repository._overlay_mode and repository.manifest.get("overlay_base") and base is None:
+        return
+    if base:
+        # Avoid materialising the TEMP view's JSON patch wrappers. These local
+        # records are the only overlay branch that can own native row refs.
+        source = "main.ov_detail_records_local"
+        binding = "EXISTS (SELECT 1 FROM main.build_manifest WHERE build_id=?)"
+    else:
+        source = "temp.detail_records" if repository._overlay_mode else "main.detail_records"
+        binding = "build_id=?"
     for batch in repository._batches(ids):
-        # Literal IN placeholders let SQLite push the entity constraint into
-        # every branch of the mounted overlay's UNION ALL view.
         placeholders = ",".join("?" for _ in batch)
-        records = repository._ro_conn().execute(
-            f"""SELECT entity_id, context, affinity, upgrade_level, computed_json
-                FROM detail_records WHERE build_id=? AND entity_id IN ({placeholders})
-                AND game_version=? AND context IN ({context_params}) AND visibility='local_only'
-                AND detail_kind IN ('weapon','shield','ammo')""",
-            (build_id, *batch, version, *contexts),
-        )
+        sql = f"""SELECT entity_id, context, affinity, upgrade_level, computed_json
+                  FROM {source} AS d WHERE {binding} AND entity_id IN ({placeholders})
+                  AND game_version=? AND context IN ({context_params}) AND visibility='local_only'
+                  AND detail_kind IN ('weapon','shield','ammo')"""
+        # When both a sparse patch and a complete replacement claim an
+        # owner/context, neither record establishes a unique source.
+        guard = """ AND NOT EXISTS (SELECT 1 FROM main.ov_detail_record_patches p
+                                    WHERE p.entity_id=d.entity_id AND p.context=d.context)""" if base else ""
+        args = (build_id, *batch, version, *scopes)
+        connection = repository._ro_conn()
+        try:
+            records = connection.execute(sql + guard, args)
+        except sqlite3.OperationalError as exc:
+            if not guard or "no such table: main.ov_detail_record_patches" not in str(exc):
+                raise
+            records = connection.execute(sql, args)
         for eid, context, affinity, level, raw in records:
-            for row in _original_rows(raw):
+            for row in _original_rows(raw, required_schema):
                 if not isinstance(row, dict):
                     continue
                 key = _key(eid, context, row, version, build_id)
-                if key is None or key not in requested:
+                if key is None or (requested is not None and key not in requested):
                     continue
-                values = display_configuration(context, row, [])["values"]
                 valid = ((affinity is None or key[2] == affinity) and (level is None or key[3] == level)
-                         and has_measurements(values))
-                yield key, values, _references(row, version) if valid else ()
+                         and (row_filter is None or row_filter(row)))
+                yield key, row, _references(row, version) if valid else ()
+        if base is None:
+            continue
+        for origin, row in inherited_rows(repository, base, batch, scopes, version, required_schema):
+            key = (origin.owner, origin.context, origin.affinity, origin.level)
+            if requested is not None and key not in requested:
+                continue
+            valid = _key(origin.base_entity, origin.context, row, origin.base_version, origin.base_build)
+            refs = _references(row, origin.base_version) if valid and (row_filter is None or row_filter(row)) else ()
+            yield key, row, tuple({**ref, "_inheritance": origin} for ref in refs)
 
 
 def read_configuration_sources(
@@ -110,10 +151,15 @@ def read_configuration_sources(
                 requested.setdefault(key, []).append(index)
 
     seen: set[_Key] = set()
-    for key, values, refs in _candidates(repository, version, requested):
+    for key, row, refs in iter_equipment_source_rows(
+        repository, tuple(key[0] for key in requested), tuple(key[1] for key in requested), requested=requested,
+    ):
         # A second row on the same axes invalidates the first, even if its
         # visible numbers happen to differ or it lacks usable source refs.
         eid = key[0]
+        values = display_configuration(key[1], row, [])["values"]
+        if not has_measurements(values):
+            refs = ()
         for index in requested[key]:
             unique = key not in seen and rows_by_entity[eid][index]["values"] == values
             result[eid][index] = refs if unique else ()

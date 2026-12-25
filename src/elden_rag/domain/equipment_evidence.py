@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 import hashlib
 import json
 import math
+import re
 from typing import Any
 
 from elden_rag.domain.answer import Evidence, EvidenceSourceRef
@@ -57,13 +58,14 @@ def _canonical(value: Any) -> bytes:
 
 def configuration_fact(
     row: Mapping[str, Any], *, build_id: str, entity_id: str, game_version: str,
-    sources: Sequence[EvidenceSourceRef],
+    sources: Sequence[EvidenceSourceRef], inherited_from: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """Use a separate ID space for detail configurations. These are not rows of the stats table."""
     values = row.get("values")
     if (
         not build_id or not entity_id or not game_version or not sources
         or row.get("entity_id") != entity_id or row.get("unknown") or row.get("stat_id") is not None
+        or "inherited_from" in row or "_inheritance" in row
         or not valid_axes(row) or row.get("context") not in ("shared", "pve", "pvp")
         or not isinstance(values, Mapping)
         or row.get("game_version", game_version) != game_version or not has_measurements(values)
@@ -73,6 +75,16 @@ def configuration_fact(
         return None
     fact = {key: row[key] for key in _AXES}
     fact.update(values)
+    if inherited_from is not None:
+        if (
+            not isinstance(inherited_from, Mapping)
+            or inherited_from.keys() != {"dataset", "game_version", "build_id", "entity_id"}
+            or any(not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", v) or ".." in v
+                   for v in inherited_from.values())
+            or any(ref.dataset != inherited_from["dataset"] for ref in sources)
+        ):
+            return None
+        fact["inherited_from"] = dict(inherited_from)
     pointers = [ref.model_dump(mode="json", exclude_none=True) for ref in sources]
     fingerprint = _canonical((build_id, entity_id, game_version, fact, pointers))
     return {**fact, "configuration_id": CONFIGURATION_PREFIX + hashlib.sha256(fingerprint).hexdigest()}
@@ -94,7 +106,7 @@ def matches_detail_configuration(item: Evidence, rows: Sequence[Mapping[str, Any
         try:
             expected = configuration_fact(
                 row, build_id=item.build_id, entity_id=item.entity_id, game_version=item.game_version,
-                sources=item.source_refs,
+                sources=item.source_refs, inherited_from=item.structured_fact.get("inherited_from"),
             )
             if expected is not None and _canonical(item.structured_fact) == _canonical(expected):
                 return True

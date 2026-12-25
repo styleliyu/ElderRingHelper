@@ -9,6 +9,7 @@ from typing import Any
 from elden_rag.domain.answer import EvidenceSourceRef
 from elden_rag.domain.equipment_evidence import configuration_fact
 from elden_rag.domain.search import EvidenceView, ResultView, SearchResponse
+from elden_rag.storage.equipment_inheritance import InheritedConfiguration
 
 
 def _paired(repository: Any, detail: Any, build_id: str) -> bool:
@@ -22,7 +23,7 @@ def _paired(repository: Any, detail: Any, build_id: str) -> bool:
     )
 
 
-def _pointer(source: Mapping[str, Any]) -> EvidenceSourceRef | None:
+def _pointer(source: Mapping[str, Any], dataset: str | None = None) -> EvidenceSourceRef | None:
     # Pass only table and revision identifiers, never arbitrary metadata or local paths.
     fields = (source.get("source_id"), source.get("table"), source.get("record_id"))
     if not all(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]+", value)
@@ -32,26 +33,67 @@ def _pointer(source: Mapping[str, Any]) -> EvidenceSourceRef | None:
     if not isinstance(revision, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", revision):
         return None
     return EvidenceSourceRef(
-        kind="fact", source_id=fields[0], table=fields[1], record_ids=(fields[2],), revision=revision,
+        kind="fact", source_id=fields[0], table=fields[1], record_ids=(fields[2],), revision=revision, dataset=dataset,
+    )
+
+
+def _matches_mount(
+    origin: InheritedConfiguration, row: Mapping[str, Any], owner: str,
+    repository: Any, detail: Any, response: SearchResponse,
+) -> bool:
+    rag = repository.manifest.get("overlay_base")
+    base = detail.manifest.get("overlay_base")
+    options = detail.manifest.get("options")
+    if not isinstance(rag, Mapping) or not isinstance(base, Mapping) or not isinstance(options, Mapping):
+        return False
+    release = base.get("release")
+    return bool(
+        isinstance(release, Mapping) and release == rag.get("release")
+        and base.get("baseline_manifest_sha256")
+        and base["baseline_manifest_sha256"] == rag.get("baseline_manifest_sha256")
+        and release.get("dataset") == origin.base_dataset and release.get("release") == origin.base_version
+        and base.get("build_id") == origin.base_build and detail.build_id == origin.build_id
+        and options.get("detail_game_version") == origin.version and origin.owner == owner
+        and (origin.context, origin.affinity, origin.level)
+        == (row.get("context"), row.get("affinity"), row.get("upgrade_level"))
+        and all(scope.get("dataset_id") in (None, origin.dataset) for scope in (response.request, response.query_plan))
     )
 
 
 def _configuration_view(
-    row: Mapping[str, Any], owner: str, build_id: str, raw: Sequence[Mapping[str, Any]],
+    row: Mapping[str, Any], owner: str, raw: Sequence[Mapping[str, Any]],
+    repository: Any, detail: Any, response: SearchResponse,
 ) -> EvidenceView | None:
-    if not raw or not all(isinstance(source, Mapping) for source in raw):
+    if not raw or not all(isinstance(source, Mapping) and "inherited_from" not in source for source in raw):
         return None
     version = raw[0].get("game_version")
     if not isinstance(version, str) or not version or any(s.get("game_version") != version for s in raw):
         return None
+    origin = raw[0].get("_inheritance")
+    if any(source.get("_inheritance") != origin for source in raw):
+        return None
+    dataset = None
+    if origin is not None:
+        if (not isinstance(origin, InheritedConfiguration) or origin.base_version != version
+                or not _matches_mount(origin, row, owner, repository, detail, response)):
+            return None
+        # The fact is effective in the selected Mod. Its source rows belong
+        # to the pinned baseline and retain their own identity and version.
+        version, dataset = origin.version, origin.base_dataset
+    options = detail.manifest.get("options")
+    if isinstance(options, Mapping) and options.get("detail_game_version") != version:
+        return None
     pointers = []
     for source in raw:
-        pointer = _pointer(source)
+        pointer = _pointer(source, dataset)
         if pointer is None:
             return None
         if pointer not in pointers:
             pointers.append(pointer)
-    fact = configuration_fact(row, build_id=build_id, entity_id=owner, game_version=version, sources=pointers)
+    fact = configuration_fact(
+        row, build_id=response.build_id, entity_id=owner, game_version=version, sources=pointers,
+        inherited_from=origin.origin() if origin is not None else None,
+    )
     if fact is None:
         return None
     return EvidenceView(
@@ -86,7 +128,7 @@ def attach_configuration_evidence(response: SearchResponse, repository: Any, det
         if len(rows) != len(items):
             continue
         for (result, row), sources in zip(items, rows, strict=True):
-            evidence = _configuration_view(row, owner, response.build_id, sources)
+            evidence = _configuration_view(row, owner, sources, repository, detail, response)
             if evidence is None or any(prev.evidence_id == evidence.evidence_id for prev in result.evidence):
                 continue
             result.evidence.append(evidence)

@@ -15,6 +15,7 @@ from elden_rag.domain.equipment_evidence import matches_detail_configuration
 from elden_rag.domain.search import ResultGroup, ResultView, SearchResponse
 from elden_rag.retrieval import SearchRequest
 from elden_rag.storage import ReadOnlyRepository
+from elden_rag.storage.equipment_inheritance import InheritedConfiguration
 
 
 _OWNER = "demo:weapon:blade"
@@ -94,6 +95,83 @@ def test_wire_round_trip_preserves_the_selected_stat_and_its_source():
     assert item.structured_fact["weight"] == 2
     assert item.source_refs[0].record_ids == ("1234",)
     assert not matches_detail_configuration(item, [])
+
+
+def _inherited():
+    origin = InheritedConfiguration(
+        _OWNER, "mod", "p5-mod", "mod-2", "shared", "standard", 0,
+        "original:weapon:34", "original", "p5-original", "1.0",
+    )
+    sources = [dict(_SOURCE, _inheritance=origin), dict(_SOURCE, record_id="2", _inheritance=origin)]
+    response, hit = _search(_ROW)
+    response.request["dataset_id"] = "mod"
+    repo, detail, _ = _repositories(sources)
+    baseline = {
+        "release": {"dataset": "original", "release": "1.0", "game": "demo"},
+        "baseline_manifest_sha256": "f" * 64,
+    }
+    repo.manifest["overlay_base"] = dict(baseline, build_id="p1-original")
+    detail.build_id = "p5-mod"
+    detail.manifest.update(overlay_base=dict(baseline, build_id="p5-original"), options={"detail_game_version": "mod-2"})
+    return response, hit, repo, detail, sources
+
+
+def test_inherited_fact_keeps_current_owner_and_exposes_the_exact_original_evidence():
+    response, hit, repo, detail, _ = _inherited()
+    attach_configuration_evidence(response, repo, detail)
+    bundle = build_evidence_bundle(SearchResponse.model_validate_json(response.model_dump_json()))
+    item, = bundle.evidence
+    assert item.entity_id == _OWNER and item.game_version == "mod-2" and item.build_id == response.build_id
+    assert item.structured_fact["inherited_from"] == {
+        "entity_id": "original:weapon:34", "game_version": "1.0", "dataset": "original", "build_id": "p5-original",
+    }
+    assert all(ref.dataset == "original" for ref in item.source_refs)
+    assert "_inheritance" not in response.model_dump_json()
+    for field in ("entity_id", "game_version", "dataset", "build_id"):
+        forged = {**item.structured_fact["inherited_from"], field: "altered"}
+        fact = dict(item.structured_fact, inherited_from=forged)
+        assert not matches_detail_configuration(item.model_copy(update={"structured_fact": fact}),
+                                                hit.matching_configurations)
+
+
+@pytest.mark.parametrize("change", [
+    "owner", "target_dataset", "base_version", "target_version", "context", "affinity", "level", "base_entity",
+    "base_build", "target_build", "target_digest", "different_baseline", "missing_baseline",
+    "forged_row", "forged_ref", "untyped", "mixed",
+])
+def test_inheritance_requires_trusted_storage_bindings_for_every_source_and_active_mount(change):
+    response, hit, repo, detail, sources = _inherited()
+    origin = sources[0]["_inheritance"]
+    fields = {
+        "owner": "other", "base_version": "2.0", "context": "pvp", "affinity": "heavy",
+        "base_build": "p5-wrong", "level": 1, "base_entity": "private/path",
+    }
+    if change in fields:
+        for source in sources:
+            source["_inheritance"] = replace(origin, **{change: fields[change]})
+    elif change == "target_dataset":
+        response.query_plan["dataset_id"] = "other"
+    elif change == "target_version":
+        detail.manifest["options"]["detail_game_version"] = "mod-3"
+    elif change == "target_build":
+        detail.build_id = "other"
+    elif change == "target_digest":
+        repo.manifest["overlay_base"]["baseline_manifest_sha256"] = "c" * 64
+    elif change == "different_baseline":
+        repo.manifest["overlay_base"]["release"] = {"dataset": "other"}
+    elif change == "missing_baseline":
+        del detail.manifest["overlay_base"]
+    elif change == "forged_row":
+        hit.matching_configurations = [dict(_ROW, inherited_from=origin.origin())]
+    elif change == "forged_ref":
+        sources[0]["inherited_from"] = origin.origin()
+    elif change == "untyped":
+        for source in sources:
+            source["_inheritance"] = origin.origin()
+    else:
+        del sources[0]["_inheritance"]
+    attach_configuration_evidence(response, repo, detail)
+    assert not hit.evidence and not hit.source_refs
 
 
 @pytest.mark.parametrize("change", [
