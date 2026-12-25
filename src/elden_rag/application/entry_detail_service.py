@@ -17,6 +17,7 @@ import unicodedata
 from typing import Any, ClassVar
 from urllib.parse import quote
 
+from elden_rag.application.acquisition_clues import geographic_clue
 from elden_rag.application.acquisition_presentation import (
     sanitize_acquisition_dict,
     sanitize_acquisition_fields,
@@ -719,6 +720,17 @@ class EntryDetailService:
                         )
                     sections_by_kind[section.kind] = section
                     default_kinds.insert(1, section.kind)
+        acquisition = sections_by_kind.get("acquisition")
+        geography = sections_by_kind.get("geography")
+        if (isinstance(acquisition, AcquisitionSection) and acquisition.availability == "no_data"
+                and isinstance(geography, GeographySection) and entry.entity_id == request.entity_id):
+            repository = self.search_service.repository
+            clue = geographic_clue(
+                dataset=self.serving_dataset_id, build_id=getattr(repository, "build_id", None),
+                entry=entry, rows=acquisitions, geography=geography, lookup=getattr(repository, "get_entity", None),
+            )
+            if clue:
+                sections_by_kind["acquisition"], sections_by_kind["geography"] = clue
         archive = sections_by_kind.get("dialogue_archive")
         quest = sections_by_kind.get("questline")
         if isinstance(archive, DialogueArchiveSection) and archive.data:
@@ -1699,6 +1711,12 @@ class EntryDetailService:
 
         return result if has_projection else legacy_stats
 
+    def project_acquisition(self, row: Mapping[str, Any]) -> AcquisitionRecord | None:
+        """Use the same localized, actionable row for details and offline coverage checks."""
+        record = self._acquisition(row)
+        cleaned = sanitize_acquisition_dict(record.model_dump(mode="python"))
+        return AcquisitionRecord.model_validate(cleaned) if cleaned is not None else None
+
     def _acquisition_section(
         self,
         request: EntryDetailRequest,
@@ -1715,11 +1733,10 @@ class EntryDetailService:
         sanitized_records: list[AcquisitionRecord] = []
         kept_rows: list[dict[str, Any]] = []
         for row in rows:
-            record = self._acquisition(row)
-            cleaned = sanitize_acquisition_dict(record.model_dump(mode="python"))
-            if cleaned is None:
+            record = self.project_acquisition(row)
+            if record is None:
                 continue
-            sanitized_records.append(AcquisitionRecord.model_validate(cleaned))
+            sanitized_records.append(record)
             kept_rows.append(row)
         if not sanitized_records:
             return AcquisitionSection(
