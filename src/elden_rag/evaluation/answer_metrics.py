@@ -177,6 +177,11 @@ def evaluate_answer_case(
 
     value = _as_response(response)
     case_id = str(case.get("case_id") or case.get("query_id") or "<unknown-case>")
+    if bundle is not None:
+        if value.build_id != bundle.build_id or value.query != bundle.query:
+            raise ValueError(f"{case_id}: response and evidence bundle belong to different builds or queries")
+        if any(item.build_id not in (None, bundle.build_id) for item in value.evidence):
+            raise ValueError(f"{case_id}: response contains evidence from another build")
     expected_status = str(case.get("expected_status") or "ok")
     actual_status = str(value.status)
     status_correct = actual_status == expected_status

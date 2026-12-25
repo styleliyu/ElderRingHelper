@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 from jsonschema import Draft202012Validator
 
 from elden_rag.answering import (
@@ -426,6 +427,19 @@ def test_answer_metrics_track_coverage_and_stage_without_prose_matching() -> Non
         success.model_dump(mode="json"),
     )
     assert serialized_row.citation_coverage == 1.0
+
+
+@pytest.mark.parametrize("change", [
+    {"build_id": "other-build"},
+    {"query": "another question"},
+    {"evidence": [_evidence().model_copy(update={"build_id": "other-build"})]},
+])
+def test_answer_metrics_reject_mismatched_replays_even_when_citation_ids_match(change: dict[str, Any]) -> None:
+    bundle = _bundle(_evidence())
+    response = AnswerService(FakeProvider()).answer(bundle)
+    replay = {**response.model_dump(mode="json"), **change}
+    with pytest.raises(ValueError, match="replay-1"):
+        evaluate_answer_case({"case_id": "replay-1"}, replay, bundle=bundle)
 
 
 def test_p3_acceptance_schema_is_valid_and_has_at_least_sixty_cases() -> None:
