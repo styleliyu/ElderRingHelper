@@ -1,0 +1,110 @@
+.market-plan {
+  container: shopping / inline-size;
+  min-width: 0;
+  margin-block: .55rem .7rem;
+  font: 400 .9rem/1.5 var(--font-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.market-plan [hidden], .market-plan p:empty { display: none; }
+.market-plan__bar, .market-plan__toolbar, .market-plan__heading, .market-plan__line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .3rem .65rem;
+}
+.market-plan__bar { justify-content: start; gap: .45rem; }
+.market-plan button, .market-plan__quantity {
+  min-width: 0;
+  min-height: 2.4rem;
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+.market-plan button {
+  padding: .34rem .6rem;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--color-accent-strong);
+  font-weight: 550;
+  cursor: pointer;
+}
+.market-plan .market-plan__add { background: var(--color-accent-soft); }
+.market-plan .market-plan__toggle, .market-plan .market-plan__copy { border-color: var(--color-line); }
+.market-plan__toggle::after {
+  content: "";
+  display: inline-block;
+  width: .42rem;
+  height: .42rem;
+  margin: 0 .15rem .2rem .6rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.market-plan__toggle[aria-expanded=true]::after { transform: translateY(.2rem) rotate(-135deg); }
+.market-plan button:enabled:hover { background: var(--color-accent-soft); border-color: var(--color-line-strong); }
+.market-plan button:disabled { color: var(--color-muted); cursor: default; }
+.market-plan :is(button, input, textarea, a) { scroll-margin-block: 4.6rem 1rem; }
+.market-plan :focus-visible { outline: 2px solid var(--color-accent-strong); outline-offset: 2px; }
+.market-plan__body {
+  margin-top: .6rem;
+  padding: .7rem .8rem;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-canvas);
+}
+.market-plan__total, .market-plan__subtotal { font-weight: 650; color: var(--color-accent-strong); }
+.market-plan__total:not([data-runes]) { color: var(--color-error); }
+.market-plan__scope, .market-plan__message, .market-plan__session {
+  margin: .4rem 0 0;
+  color: var(--color-muted);
+  font-size: .84rem;
+}
+.market-plan__manual {
+  display: block;
+  width: 100%;
+  min-height: 7rem;
+  margin-top: .4rem;
+  font: inherit;
+}
+.market-plan :is(ul, h3) { margin: 0; padding: 0; list-style: none; }
+.market-plan__item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.65rem auto;
+  align-items: center;
+  gap: .28rem .65rem;
+  padding: .3rem 0;
+}
+.market-plan__item + .market-plan__item { border-top: 1px solid var(--color-line); }
+.market-plan__quantity {
+  width: 100%;
+  padding: .3rem;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  border: 1px solid var(--color-line-strong);
+  text-align: center;
+  font-size: 1rem;
+}
+.market-plan__quantity[aria-invalid=true] { border-color: var(--color-error); }
+.market-plan .market-plan__shortages {
+  margin-top: .6rem;
+  padding: .45rem .65rem;
+  border-inline-start: 2px solid var(--color-accent-strong);
+  background: var(--color-accent-soft);
+}
+.market-plan__shop { border-top: 1px solid var(--color-line-strong); margin-top: .65rem; padding-top: .55rem; }
+.market-plan .market-plan__heading { font-size: .94rem; font-weight: 650; }
+.market-plan__seller { color: var(--color-ink); text-underline-offset: .2em; }
+.market-plan__seller:hover { color: var(--color-accent-strong); }
+.market-plan__line { align-items: baseline; padding-top: .25rem; font-size: .87rem; }
+.market-plan__amount { color: var(--color-muted); }
+@container shopping (max-width: 24rem) {
+  .market-plan__body { padding: .55rem .6rem; }
+  .market-plan__bar > button { flex: 1 0 auto; max-width: 100%; padding-inline: .35rem; }
+  .market-plan__item { grid-template-columns: minmax(0, 1fr) auto; }
+  .market-plan__item > .market-plan__product { grid-column: 1 / -1; }
+  .market-plan__quantity { max-width: 7rem; }
+  .market-plan__line { flex-direction: column; gap: .05rem; }
+  .market-plan__line + .market-plan__line { padding-top: .45rem; }
+}

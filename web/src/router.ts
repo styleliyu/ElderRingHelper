@@ -1,4 +1,5 @@
 import { isEn } from "./i18n";
+import { datasetIds, selectedDatasets } from "./dataset-selection";
 
 export type Route =
   | { kind: "search"; query: URLSearchParams }
@@ -40,11 +41,24 @@ export function datasetComparisonHash(entityId: string, query?: URLSearchParams)
   return `#/dataset-comparisons/${encodeURIComponent(entityId)}${query?.size ? `?${query}` : ""}`;
 }
 
-export function datasetHref(datasetId: string, hash: string): string {
+export function selectionHref(datasetId: string, ids: string[], hash: string): string {
+  const [owner] = datasetIds([datasetId]);
+  if (!owner) throw new TypeError("Invalid dataset identifier");
+  const selected = datasetIds(ids);
+  if (!selected.includes(owner)) selected.unshift(owner);
   const params = new URLSearchParams();
-  if (datasetId !== "eldenring") params.set("dataset", datasetId);
+  if (owner !== "eldenring" || selected[0] !== owner) params.set("dataset", owner);
+  if (selected.length > 1) params.set("datasets", selected.join(","));
   if (isEn()) params.set("lang", "en");
   return `${window.location.pathname}${params.size ? `?${params}` : ""}${hash}`;
+}
+
+export function datasetHref(datasetId: string, hash: string): string {
+  const params = new URLSearchParams(window.location.search);
+  // A shared URL can name its owner separately from the other selected libraries.
+  const ids = params.has("datasets") ? selectedDatasets(params, []) : [];
+  const [target] = datasetIds([datasetId]);
+  return selectionHref(datasetId, target && ids.includes(target) ? ids : [], hash);
 }
 
 export function resolveRoute(hash: string): RouteResolution {

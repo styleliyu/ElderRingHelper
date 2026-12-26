@@ -107,7 +107,10 @@ it("groups guide excerpts, keeps the full localized name visible and omits unava
   expect(root.querySelector(".guide-scope")?.textContent).toContain(guide.label_en);
   expect(root.querySelector(".auxiliary-about__body")?.textContent).toContain(guide.label_en);
   expect(root.querySelector(".auxiliary-about__body")?.textContent).not.toContain("game params");
-  expect(root.querySelector('.compare-toggle, a[href^="#/compare"], .search-mode, .icon-trigger, .mod-diff-filter, .numeric-filters')).toBeNull();
+  expect(root.querySelector('.compare-toggle, a[href^="#/compare"], .icon-trigger, .mod-diff-filter, .numeric-filters')).toBeNull();
+  const modes = root.querySelector<HTMLSelectElement>(".search-mode")!;
+  expect([...modes.options].map(o => o.value)).toEqual(["text", "name"]);
+  expect(modes.value).toBe("text");
   expect(search).toHaveBeenCalledOnce();
   expect(visual).not.toHaveBeenCalled();
   expect(location.hash).toBe("#/search?q=blade&type=weapon");
@@ -134,6 +137,7 @@ it("keeps ordinary excerpt mods and non-excerpt suffixes distinct from guide exc
 it.each(["mechanic", "weapon", "skill"])("keeps %s guide text, language and public attribution together", async kind => {
   const api = createFixture(kind);
   mount(api, guide.id, entryPath);
+  await vi.dynamicImportSettled();
   await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")?.textContent).toBe("秋叶"));
   expect(root.querySelector(".detail-tag--dataset")?.textContent).toBe(guide.label);
   expect(root.querySelector(".detail-description")?.textContent).toBe("以树叶判断风向。");
@@ -198,7 +202,7 @@ it("does not mount guide entries via direct comparison links or the base compari
   expect(api.entryDetail).not.toHaveBeenCalled();
   history.pushState(null, "", "/ui/#/compare?l_ds=" + guide.id + "&l=" + encodeURIComponent(entity));
   window.dispatchEvent(new PopStateEvent("popstate"));
-  await vi.waitFor(() => expect(root.querySelector(".compare-slot-card__dataset")).not.toBeNull());
+  await vi.waitFor(() => expect(root.querySelector(".compare-slot-card__dataset")).not.toBeNull(), { timeout: 4000 });
   expect(root.querySelector('.compare-slot-card__dataset [value="reforged-guide"]')).toBeNull();
   expect(foreign).not.toHaveBeenCalled();
 });

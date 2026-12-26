@@ -1,5 +1,6 @@
 import type { SearchRequest, NumericCondition } from "../api/types";
 import { t } from "../i18n";
+import { CATEGORIES } from "./categories";
 
 export const ENTITY_TYPES = [
   ["weapon", "武器"],
@@ -27,8 +28,10 @@ export const ENTITY_TYPES = [
 
 export type ContentScope = "all" | "base" | "dlc";
 export type StatContext = "any" | "default_pve" | "shared" | "pve" | "pvp";
+export const CATALOG_SORTS = ["name_asc", "name_desc", "name_en_asc", "name_en_desc"] as const;
+export type CatalogSort = typeof CATALOG_SORTS[number];
 
-export const CATALOG_FILTER_KEYS = ["weapon_types", "effects", "regions", "acquisition_types", "factions", "subcategories", "armor_slots", "place_regions"] as const;
+export const CATALOG_FILTER_KEYS = ["weapon_types", "effects", "regions", "acquisition_types", "factions", "subcategories", "armor_slots", "place_regions", "guide_roles"] as const;
 
 export interface StructuredSearchFilters {
   theme?: string;
@@ -44,6 +47,7 @@ export interface StructuredSearchFilters {
 
 export interface SearchState {
   visual?: boolean;
+  nameOnly?: boolean;
   query: string;
   entityTypes: string[];
   contentScope: ContentScope;
@@ -52,6 +56,7 @@ export interface SearchState {
   filters: StructuredSearchFilters;
   cursor?: string;
   catalogFilters?: NonNullable<SearchRequest["catalog_filters"]>;
+  sort?: CatalogSort;
   offset?: number;
   category?: string;
   automaticConditions?: boolean;
@@ -81,6 +86,8 @@ function finiteNumber(value: string | null): number | undefined {
 export function parseSearchState(params: URLSearchParams): SearchState {
   const knownTypes = new Set(ENTITY_TYPES.map(([value]) => value));
   const entityTypes = [...new Set([...params.getAll("type"), ...params.getAll("types")].filter((value) => knownTypes.has(value as never)))].sort();
+  const category = CATEGORIES.find(([id]) => id === params.get("category"));
+  if (category && !entityTypes.length) entityTypes.push(...[...category[2]].sort());
   const filters: StructuredSearchFilters = {};
   for (const key of FILTER_TEXT_KEYS) {
     const value = params.get(key)?.trim();
@@ -93,6 +100,9 @@ export function parseSearchState(params: URLSearchParams): SearchState {
 
   const catalogFilters: NonNullable<SearchState["catalogFilters"]> = {};
   const offset = finiteNumber(params.get("offset"));
+  const query = params.get("q")?.trim() ?? "";
+  const nameOnly = params.get("mode") === "name";
+  const sort = (!query || nameOnly) && CATALOG_SORTS.find(value => value === params.get("sort"));
   const conditions: NumericCondition[] = [];
   for (const encoded of params.getAll("numeric")) {
     try {
@@ -103,6 +113,7 @@ export function parseSearchState(params: URLSearchParams): SearchState {
     } catch { /* An incomplete shared condition is not submitted. */ }
   }
   if (conditions.length) catalogFilters.numeric_conditions = conditions;
+  if (params.get("illustrated") === "1") catalogFilters.illustrated = true;
   for (const key of CATALOG_FILTER_KEYS) {
     const values = [...new Set(params.getAll(key).filter(Boolean))].sort();
     if (values.length) catalogFilters[key] = values;
@@ -113,8 +124,10 @@ export function parseSearchState(params: URLSearchParams): SearchState {
     catalogFilters.mod_diff = modDiff as NonNullable<SearchState["catalogFilters"]>["mod_diff"];
   }
   return {
-    query: params.get("q")?.trim() ?? "",
+    query,
+    ...(sort ? { sort } : {}),
     ...(params.get("mode") === "visual" ? { visual: true } : {}),
+    ...(nameOnly ? { nameOnly: true } : {}),
     entityTypes,
     contentScope: oneOf(params.get("scope"), ["all", "base", "dlc"], "all"),
     statContext: oneOf(
@@ -122,14 +135,14 @@ export function parseSearchState(params: URLSearchParams): SearchState {
       ["any", "default_pve", "shared", "pve", "pvp"],
       "any",
     ),
-    requireAllTerms: params.get("all") === "1",
+    requireAllTerms: !nameOnly && params.get("all") === "1",
     filters,
     category: params.get("category") || undefined,
-    cursor: params.get("cursor")?.trim() || undefined,
-    ...(params.get("auto") === "0" ? { automaticConditions: false } : {}),
-    ...(params.has("ignore") ? { ignoredConditions: params.getAll("ignore") } : {}),
+    cursor: nameOnly ? undefined : params.get("cursor")?.trim() || undefined,
+    ...(!nameOnly && params.get("auto") === "0" ? { automaticConditions: false } : {}),
+    ...(!nameOnly && params.has("ignore") ? { ignoredConditions: params.getAll("ignore") } : {}),
     ...(Object.keys(catalogFilters).length ? { catalogFilters } : {}),
-    ...(offset !== undefined && offset > 0 && !params.get("q")?.trim()
+    ...(offset !== undefined && offset > 0 && (!query || nameOnly)
       ? { offset: Math.min(1_000_000, Math.floor(offset)) } : {}),
   };
 }
@@ -139,10 +152,12 @@ export function serializeSearchState(state: SearchState): URLSearchParams {
   const query = state.query.trim();
   if (query) params.set("q", query);
   if (state.visual) params.set("mode", "visual");
+  else if (state.nameOnly) params.set("mode", "name");
   for (const entityType of [...new Set(state.entityTypes)].sort()) params.append("type", entityType);
   if (state.contentScope !== "all") params.set("scope", state.contentScope);
   if (state.statContext !== "any") params.set("context", state.statContext);
-  if (state.requireAllTerms) params.set("all", "1");
+  if (state.requireAllTerms && !state.nameOnly) params.set("all", "1");
+  if (state.catalogFilters?.illustrated) params.set("illustrated", "1");
   if (state.category && state.category !== "all") params.set("category", state.category);
   for (const condition of state.catalogFilters?.numeric_conditions ?? []) params.append("numeric", JSON.stringify(condition));
   for (const key of FILTER_TEXT_KEYS) {
@@ -151,15 +166,20 @@ export function serializeSearchState(state: SearchState): URLSearchParams {
   }
   if (state.filters.stat_min !== undefined) params.set("stat_min", String(state.filters.stat_min));
   if (state.filters.stat_max !== undefined) params.set("stat_max", String(state.filters.stat_max));
-  if (state.cursor) params.set("cursor", state.cursor);
-  if (state.automaticConditions === false) params.set("auto", "0");
-  for (const value of state.ignoredConditions ?? []) params.append("ignore", value);
+  if (!state.nameOnly) {
+    if (state.cursor) params.set("cursor", state.cursor);
+    if (state.automaticConditions === false) params.set("auto", "0");
+    for (const value of state.ignoredConditions ?? []) params.append("ignore", value);
+  }
   for (const key of CATALOG_FILTER_KEYS) for (const value of [...new Set(state.catalogFilters?.[key] ?? [])].sort()) params.append(key, value);
   if (state.catalogFilters?.effect_match === "all") params.set("effect_match", "all");
   if (state.catalogFilters?.mod_diff && state.catalogFilters.mod_diff !== "all") {
     params.set("mod_diff", state.catalogFilters.mod_diff);
   }
-  if (state.offset) params.set("offset", String(state.offset));
+  if (!query || state.nameOnly) {
+    if (state.sort) params.set("sort", state.sort);
+    if (state.offset) params.set("offset", String(state.offset));
+  }
   return params;
 }
 
@@ -171,6 +191,8 @@ export function searchHash(state: SearchState): string {
 export function toSearchRequest(state: SearchState, includeFacets?: boolean): SearchRequest {
   return {
     query: state.query.trim(),
+    // Keep the retrieval budget independent of the number of results shown per page.
+    limit: 80,
     retain_results: true,
     entity_types: state.entityTypes,
     content_scope: state.contentScope,
@@ -186,6 +208,15 @@ export function toSearchRequest(state: SearchState, includeFacets?: boolean): Se
 }
 
 export function validateSearchState(state: SearchState): string | null {
+  if (state.nameOnly) {
+    if (Array.from(state.query.trim()).length > 200) {
+      return t("按名称检索最多输入 200 个字符。", "A name search can contain up to 200 characters.");
+    }
+    if (state.statContext !== "any" || Object.values(state.filters).some(value => value !== undefined && value !== "")) {
+      return t("高级匹配仅适用于综合搜索。请切换模式或清除高级条件。",
+        "Advanced matching requires text search. Switch modes or clear the advanced filters.");
+    }
+  }
   if (!state.query.trim() && Object.values(state.filters).some(value => value !== undefined && value !== "")) {
     return t(
       "高级匹配需要填写关键词；只按分类、武器类型、效果、阵营或获取范围浏览时，可留空关键词。",

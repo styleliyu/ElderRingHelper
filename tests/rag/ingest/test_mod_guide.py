@@ -164,6 +164,8 @@ def test_guide_english_description_uses_own_body_without_a_vector_service(tmp_pa
                summary_en="Strike a bell for a buff to heavy attacks after each dodge."),
         _entry(slug="lake", zh="大湖", en="The Silent Lake", aliases=["Quiet Bay"],
                summary_en="Visit the submerged town by the lake at night."),
+        _entry(slug="pilot", zh="摆渡人", en="Ferryman", aliases=[],
+               summary_en="Row across the open water to reach the fishing village."),
     ])
     package = tmp_path / "package"
     build_guide(source, package)
@@ -183,3 +185,65 @@ def test_guide_english_description_uses_own_body_without_a_vector_service(tmp_pa
         ):
             result = service.search(SearchRequest(query=missing))
             assert not result.ordered_result_ids and not result.weak_results
+
+
+def test_guide_returns_the_requested_owner_not_the_items_used_as_clues(tmp_path):
+    source = _save(tmp_path / "src", [
+        _entry(slug="tide-runner", zh="踏浪人", en="Tide Runner", kind="class", aliases=[],
+               summary_zh="踏浪人一开始就有潮钟锤和灯芯盾。",
+               summary_en="The Tide Runner starts with a Tide Mace and a Wick Shield."),
+        _entry(slug="sun-runner", zh="逐日者", en="Sun Runner", kind="class", aliases=[],
+               summary_zh="逐日者开局有潮钟锤、落日弓和 17 支箭。",
+               summary_en="The Sun Runner starts with a Tide Mace, a Sunset Bow and 17 arrows."),
+        _entry(slug="wharf-trader", zh="码头商人", en="Wharf Merchant", kind="npc", aliases=[],
+               summary_zh="码头商人出售灯芯盾、潮钟锤和落日弓。",
+               summary_en="The Wharf Merchant sells a Wick Shield, a Tide Mace and a Sunset Bow."),
+        _entry(slug="boatman", zh="船夫", en="Ferryman", kind="npc", aliases=[],
+               summary_zh="船夫出售灯芯盾和落日弓。潮钟锤曾经是他的配武。",
+               summary_en="The Ferryman sells a Wick Shield and a Sunset Bow. He once wielded a Tide Mace."),
+        _entry(slug="bell", zh="潮钟锤", en="Tide Mace", kind="weapon", aliases=[],
+               summary_zh="两种初始职业都能同时带上潮钟锤和灯芯盾。",
+               summary_en="Find this Tide Mace next to a Wick Shield."),
+        _entry(slug="wick", zh="灯芯盾", en="Wick Shield", kind="shield", aliases=[],
+               summary_zh="在旧港口能买到灯芯盾。",
+               summary_en="Buy the medium shield near Old Harbour for a few coins."),
+        _entry(slug="wolf", zh="星狼", en="Starlit Wolf", kind="creature", aliases=[],
+               summary_zh="这是星狼的成年个体。",
+               summary_en="A wolf with two variants in the mountains."),
+        _entry(slug="wolf-ashes", zh="星狼的骨灰", en="Starlit Wolf Ashes", kind="spirit_ash", aliases=[],
+               summary_zh="星狼的两个骨灰变种位于山中。",
+               summary_en="Find both variants of Starlit Wolf Ashes in the mountains."),
+    ])
+    package = tmp_path / "package"
+    build_guide(source, package)
+    with ReadOnlyRepository.open_current(package / "rag") as repo, SearchService(repo) as service:
+        for query, expected in (
+            ("哪个出身一开始就有潮钟锤和灯芯盾？", "er:class:tidal-guide-tide-runner"),
+            ("Which class starts with a Tide Mace and a Wick Shield?", "er:class:tidal-guide-tide-runner"),
+            ("Which starting class gets a Tide Mace, a Sunset Bow and 17 arrows together?", "er:class:tidal-guide-sun-runner"),
+            ("开局想找同一个商人买潮钟锤、落日弓和灯芯盾，谁家这三样都有？", "er:npc:tidal-guide-wharf-trader"),
+            ("Which merchant sells a Wick Shield, a Tide Mace and a Sunset Bow?", "er:npc:tidal-guide-wharf-trader"),
+            ("Which medium shield is near Old Harbour?", "er:shield:tidal-guide-wick"),
+            ("Where are both variants of Starlit Wolf Ashes?", "er:spirit_ash:tidal-guide-wolf-ashes"),
+            ("潮钟锤", "er:weapon:tidal-guide-bell"),
+        ):
+            result = service.search(SearchRequest(query=query))
+            assert tuple(result.ordered_result_ids or ()) == (expected,), query
+        for query in (
+            "哪个出身开局有落日弓和灯芯盾？",
+            "Which class starts with a Sunset Bow and a Wick Shield?",
+            "Which starting class gets a Tide Mace, a Sunset Bow and 18 arrows together?",
+            "哪个商人同时出售落日弓与深海石？",
+            "Which medium shield is near the Sun Tower?",
+            "Which dungeons have variants of Winter Wolf Ashes?",
+        ):
+            response = service.search(SearchRequest(query=query))
+            assert not response.ordered_result_ids and not response.weak_results
+        plan = service.planner.plan
+        query = "哪个出身开局有潮钟锤和灯芯盾？"
+        assert plan(SearchRequest(query=query, entity_types=("weapon",))).entity_types == ("weapon",)
+        for override in (dict(automatic_conditions=False), dict(ignored_conditions=("type",)),
+                         dict(ignored_conditions=("question",))):
+            assert "guide_target" not in plan(SearchRequest(query=query, **override)).diagnostics
+        for query in ("哪个职业没有潮钟锤？", "Which class starts with A or B?", "variants of Beacon Ashes of War"):
+            assert "guide_target" not in plan(SearchRequest(query=query)).diagnostics

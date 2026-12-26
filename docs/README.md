@@ -1,6 +1,6 @@
 # ElderRingHelper 文档与交接
 
-从[项目交接](HANDOFF.md)开始。查看 [v0.7.0 七库发布记录](releases/v0.7.0/EXECUTION.md)和[当前状态](project/CURRENT-STATE.md)了解三个游戏数据库、四份双语指南以及各自的证据边界。
+从[项目交接](HANDOFF.md)开始。查阅 [Web 手册](guides/WEB.md)了解 v0.8.0 多库检索与分享。参阅[当前状态](project/CURRENT-STATE.md)和 [v0.7.0 七库发布记录](releases/v0.7.0/EXECUTION.md)了解数据与出处。
 
 | 要做什么 | 入口 |
 |---|---|

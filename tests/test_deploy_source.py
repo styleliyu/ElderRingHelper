@@ -524,3 +524,28 @@ def test_startup_wait_retains_180_second_limit_when_http_never_becomes_ready(mon
     with pytest.raises(RuntimeError, match='within 180 seconds'):
         deploy_source.wait_for_ui(['docker', 'compose'], 0)
     assert elapsed[0] == 180
+
+
+def test_illustrated_guide_checks_each_surface_and_rejects_borrowed_icons():
+    dataset = "tidal-guide"
+    binding, api = _guide_api()
+    image = {
+        name: {"url": f"/datasets/{dataset}/media/entry-images/ei-0123456789abcdef/{role}/00001.webp",
+               "width": 128, "height": 128}
+        for name, role in (("thumbnail", "thumb"), ("detail", "detail"))
+    }
+    api["catalog"]["items"][0]["image"] = image
+    hit = api["search"]["groups"][0]["results"][0]
+    hit["image"] = api["detail"]["image"] = image
+    sample = deploy_source._guide_sample(dataset, binding, api["catalog"])
+
+    def probe(name, path, body):
+        return api["search" if name == "name" else name]
+
+    deploy_source._guide_requests(dataset, binding, sample, probe)
+    hit["image"] = None
+    with pytest.raises(ValueError, match="search"):
+        deploy_source._guide_requests(dataset, binding, sample, probe)
+    image["detail"]["url"] = image["detail"]["url"].replace("tidal-guide", "other-guide")
+    with pytest.raises(ValueError, match="image"):
+        deploy_source._guide_sample(dataset, binding, api["catalog"])

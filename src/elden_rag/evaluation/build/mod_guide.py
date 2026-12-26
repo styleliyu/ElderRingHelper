@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from pathlib import Path
+from typing import TYPE_CHECKING
 import sqlite3
 
 from elden_rag.domain.dataset import Publication
@@ -23,13 +24,17 @@ from elden_rag.ingest.mod_guide_store import guide_link_rows, import_guide
 from elden_rag.retrieval.structured import StructuredRetriever
 from elden_rag.storage import ReadOnlyRepository
 
+if TYPE_CHECKING:
+    from elden_rag.evaluation.build.guide_vector_reuse import GuideVectorCache
 
-def build_guide(source: Path, output: Path, *, vectors: dict | None = None) -> dict:
+
+def build_guide(source: Path, output: Path, *, vectors: dict | None = None,
+                vector_cache: GuideVectorCache | None = None) -> dict:
     guide = load_guide(source)
     return build_package(
         source, output, populate=lambda db: import_guide(db, guide), purpose=guide.manifest.purpose,
         transfer_sha256=guide.digest, category=guide.manifest.label, chunk_version=guide.manifest.format,
-        base=None, vectors=vectors,
+        base=None, vectors=vectors, vector_cache=vector_cache,
     )
 
 

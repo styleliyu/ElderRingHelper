@@ -125,6 +125,7 @@ class PrimaryChannels:
             direct, count = condition_candidates(
                 self.retrievers["structured"], configurations=matched, routes=routes, skills=prepared.skills,
                 build_id=self.repository.build_id, limit=retained_limit,
+                guide_numeric_ids=plan.request.allowed_entity_ids if prepared.guide_numeric else None,
             )
             raw["structured"].extend(direct)
             if prepared.skills is not None and conditions["question"]["kind"] == "skill":

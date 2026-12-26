@@ -261,6 +261,47 @@ def is_guide(dataset, publication, version, rag, detail):
     return True
 
 
+def _guide_files(files, entry):
+    """Bind a guide's optional card index and WebPs to the registered pair of builds."""
+    key = entry["id"]
+    manifest = entry.get("mod_items_manifest")
+    root = entry.get("images_root")
+    pin = entry.get("mod_items_sha256")
+    if manifest is None and root is None and pin is None:
+        return False
+    if not isinstance(manifest, str) or not _is_digest(pin):
+        raise ValueError("Missing guide card manifest or digest")
+    cards = files.pinned_metadata(manifest, pin, 128 * 1024 * 1024)
+    if (not isinstance(cards, dict) or cards.get("format") != "mod-items-v1" or cards.get("dataset") != key
+            or cards.get("edition") != entry["version"] or not isinstance(cards.get("items"), dict)
+            or any(cards.get(field) != entry[field] for field in ("rag_build_id", "detail_build_id"))):
+        raise ValueError("Invalid guide card identity")
+    images = cards.get("images_sha256")
+    if root is None and images is None:
+        return False
+    if not isinstance(root, str) or not _is_digest(images):
+        raise ValueError("Missing guide images or digest")
+    data = files.pinned_metadata(PurePosixPath(root) / "manifest.json", images, 32 * 1024 * 1024)
+    if (not isinstance(data, dict) or data.get("schema_version") != 1
+            or data.get("rag_build_id") != entry["rag_build_id"]
+            or data.get("detail_build_ids") != [entry["detail_build_id"]]
+            or not re.fullmatch(r"ei-[a-f0-9]{16}", str(data.get("asset_version")))
+            or not isinstance(data.get("entries"), dict) or not data["entries"]):
+        raise ValueError("Invalid guide image manifest")
+    version = data["asset_version"]
+    for entity, variants in data["entries"].items():
+        if (entity not in cards["items"] or not re.fullmatch(r"er:[a-z_]+:" + re.escape(key) + r"-[a-z0-9-]+", entity)
+                or not isinstance(variants, dict)):
+            raise ValueError("Invalid guide image owner")
+        for role, folder in (("detail", "detail"), ("thumbnail", "thumb")):
+            variant = variants.get(role)
+            prefix = "/media/entry-images/" + version + "/" + folder + "/"
+            if not isinstance(variant, dict) or not re.fullmatch(prefix + r"[0-9]+[.]webp", str(variant.get("url"))):
+                raise ValueError("Invalid guide image location")
+            files.file(PurePosixPath(root) / version / folder / variant["url"].split("/")[-1])
+    return True
+
+
 def release_assets(container, selected=None):
     """Freeze registry and enabled feature inputs without copying model or database files."""
     env = dict(item.split("=", 1) for item in container["Config"].get("Env", []))
@@ -269,6 +310,7 @@ def release_assets(container, selected=None):
         files.bundle(env["ELDEN_RAG_RELEASE_MANIFEST"])
     datasets = {"eldenring"}
     guides = set()
+    illustrated = set()
     if env.get("ELDEN_RAG_DATASETS_CONFIG"):
         registry = files.metadata(env["ELDEN_RAG_DATASETS_CONFIG"])
         for entry in registry["datasets"]:
@@ -279,10 +321,12 @@ def release_assets(container, selected=None):
             if is_guide(key, entry.get("publication"), entry.get("version"),
                         entry.get("rag_build_id"), entry.get("detail_build_id")):
                 if (registry.get("schema_version") != 2 or entry.get("require_hybrid", True) is not True
-                        or entry.get("images_root") is not None or entry.get("image_mapping_manifest") is not None
+                        or entry.get("image_mapping_manifest") is not None
                         or "overlay_base" in entry or entry.get("overlay") or entry.get("overlay_isolated")
                         or entry.get("isolate_overlay_failure") or entry.get("baseline") is not None):
-                    raise ValueError("Expected an independent text-only guide")
+                    raise ValueError("Expected an independent guide")
+                if _guide_files(files, entry):
+                    illustrated.add(key)
                 guides.add(key)
     requested = {
         "visual_search": bool(env.get("ELDEN_RAG_VISUAL_ENCODER_ROOT")),
@@ -297,10 +341,13 @@ def release_assets(container, selected=None):
         raise ValueError("Incomplete optional feature configuration")
     if selected is None:
         selected = {key: requested for key in datasets - guides}
+        for key in illustrated:
+            selected[key] = {**requested, "dataset_comparison": False}
     if any(any(caps.get(name) for caps in selected.values()) != enabled for name, enabled in requested.items()):
         raise ValueError("Mounted capabilities differ from the selected feature configuration")
     for key, caps in sorted(selected.items()):
-        if key.endswith("-guide") and (key not in guides or any(caps.get(name) for name in requested)):
+        if key.endswith("-guide") and (key not in guides or caps.get("dataset_comparison")
+                                      or (key not in illustrated and any(caps.get(name) for name in requested))):
             raise ValueError("Invalid independent guide capabilities")
         if caps.get("icon_search") and not caps.get("similar_icons"):
             raise ValueError("Upload requires the matching icon index")

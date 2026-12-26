@@ -1,7 +1,8 @@
 import { ApiClientError, type ApiClient } from "./api/client";
 import { mountComparison, type CompareDatasetChoice, type CompareSlot, type MountComparisonOptions } from "./compare";
 import { createStatePanel } from "./components/state-panel";
-import { datasetDisplayLabel, t } from "./i18n";
+import { datasetReferenceLabel } from "./dataset-selection";
+import { t } from "./i18n";
 import { isGuideDataset } from "./datasets";
 
 type Registry = Promise<{ datasets: CompareDatasetChoice[] } | null>;
@@ -11,13 +12,18 @@ async function comparisonChoices(request: Registry, current: string) {
   try {
     const registry = await request;
     if (Array.isArray(registry?.datasets)) {
-      return { datasets: registry.datasets.filter(choice => choice.available && !isGuideDataset(choice)), notice: "" };
+      return {
+        datasets: registry.datasets.filter(choice =>
+          choice.available && (!isGuideDataset(choice) || Boolean(choice.mod_collection?.items))),
+        notice: "",
+      };
     }
     legacy = registry === null;
   } catch (error) {
     legacy = error instanceof ApiClientError && (error.status === 404 || error.status === 405);
   }
-  const datasets: CompareDatasetChoice[] = [{ id: current, label: datasetDisplayLabel(current), available: true }];
+  const datasets: CompareDatasetChoice[] = current.endsWith("-guide") ? []
+    : [{ id: current, label: datasetReferenceLabel(current), available: true }];
   const notice = legacy
     ? t("当前服务仅支持同库对比。", "This service supports comparisons within the current dataset only.")
     : t("暂时无法读取资料库列表。可先在当前库中对比，或刷新页面重试。",
@@ -50,9 +56,9 @@ export function mountRegisteredComparison(
     let note: HTMLParagraphElement | undefined;
     unmount = mountComparison(host, api, {
       ...options, datasets, slots,
-      onSlotsChange: next => {
+      onSlotsChange: (next, hash) => {
         if (!notice) note?.remove();
-        options.onSlotsChange?.(next);
+        options.onSlotsChange?.(next, hash);
       },
     });
     if (notice || skipped) {

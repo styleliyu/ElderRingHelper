@@ -20,7 +20,8 @@ from elden_rag.application.configuration_evidence import attach_configuration_ev
 from elden_rag.application.configuration_search import display_configuration_rows
 from elden_rag.application.intent_routing import configured_classifier
 from elden_rag.application.search_channels import PrimaryChannels
-from elden_rag.application.guide_conditions import add_guide_value_notice, guide_search_request
+from elden_rag.application.guide_conditions import GuideNumericFilter, add_guide_value_notice, guide_search_request
+from elden_rag.application.mod_fact_lookup import ModFactLookup
 from elden_rag.application.search_planning import PreparedQuery, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.related_candidates import formal_relation_candidates, quest_projection_candidates
@@ -34,6 +35,7 @@ from elden_rag.application.search_projection import (
     is_credible_name_correction,
     is_fuzzy_name_match,
     evidence_supports_entity as _evidence_supports_entity,
+    prepare_guide_query,
     projection_evidence_map,
     public_detail_row,
     public_relation,
@@ -68,7 +70,7 @@ from elden_rag.retrieval import (
 from elden_rag.retrieval.admission import annotate_admission
 from elden_rag.retrieval.base import Candidate
 from elden_rag.retrieval.base import allowed_stat_contexts
-from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator
+from elden_rag.retrieval.evidence_hydrator import EvidenceContract, EvidenceHydrator, HydrationResult
 from elden_rag.retrieval.hybrid import HybridEngine
 from elden_rag.retrieval.intent_classifier import IntentClassifier
 from elden_rag.retrieval.trace import build_stage_trace
@@ -136,6 +138,8 @@ class SearchService:
             raise ValueError("only local-full is supported")
         self.repository = repository
         self.search_results = SearchResults()
+        self.mod_fact_lookup: ModFactLookup | None = None
+        self.guide_numeric_filter: GuideNumericFilter | None = None
         self.player_results_enabled = player_results_enabled
         self.quest_projection_repository = quest_projection_repository or repository
         self.profile = profile
@@ -324,6 +328,25 @@ class SearchService:
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         self.close()
 
+    def _candidate_entities(
+        self, ids: tuple[str, ...], hydration: HydrationResult | None,
+    ) -> dict[str, Mapping[str, Any]]:
+        """Reuse validated entity reads only inside this search and repository."""
+        prefetched = {}
+        hydrator = self.evidence_hydrator
+        if isinstance(hydrator, EvidenceHydrator) and hydrator.repository is self.repository:
+            prefetched = hydrator.entity_rows(hydration)
+        missing = tuple(eid for eid in ids if eid not in prefetched)
+        loaded = {}
+        if missing:
+            get_many = getattr(self.repository, "get_entities_many", None)
+            if callable(get_many):
+                loaded = get_many(missing)
+            else:
+                loaded = {eid: self.repository.get_entity(eid) for eid in missing}
+        return {eid: prefetched[eid] if eid in prefetched else loaded[eid]
+                for eid in ids if eid in prefetched or eid in loaded}
+
     def search(
         self,
         request: SearchRequest,
@@ -332,18 +355,22 @@ class SearchService:
         trace_sink: list[dict[str, Any]] | None = None,
     ) -> SearchResponse:
         guide = getattr(self.repository, "is_mod_guide", False)
+        original_request = request
         if guide:
-            request = guide_search_request(request, scope_table=self.planner.rules.table("content_scope"))
+            request = guide_search_request(request, scope_table=self.planner.rules.table("content_scope"),
+                                           has_numeric_facts=self.guide_numeric_filter is not None)
         if request.cursor and request.retain_results and self.player_results_enabled and evidence_contract is None:
             response = self._resume_search(request)
             if request.include_configuration_sources:
                 attach_configuration_evidence(response, self.repository, self.quest_projection_repository)
             return response
+        reviewed = self.mod_fact_lookup.resolve(original_request) if guide and self.mod_fact_lookup else None
         timing = _SearchTiming(self.detailed_timing)
         prepared = prepare_query(
             request, planner=self.planner, detail=self.quest_projection_repository,
             retrievers=self.retrievers, player_results_enabled=self.player_results_enabled, timing=timing,
             classifier=self.intent_classifier, vector=self.vector_retriever,
+            reviewed=reviewed, guide_numeric_filter=self.guide_numeric_filter if guide else None,
         )
         if prepared.stopped:
             return self._empty_search(request, prepared, timing)
@@ -377,8 +404,8 @@ class SearchService:
             matched.load(c.entity_id for c in (*main_candidates, *weak_candidates))
         effect_entities = {}
         if semantic_conditions and hydration is not None:
-            effect_entities = self.repository.get_entities_many(
-                tuple(dict.fromkeys(c.entity_id for c in (*main_candidates, *weak_candidates)))
+            effect_entities = self._candidate_entities(
+                tuple(dict.fromkeys(c.entity_id for c in (*main_candidates, *weak_candidates))), hydration,
             )
         if clauses and hydration is not None:
             def matching_clauses(candidate):
@@ -396,16 +423,24 @@ class SearchService:
             weak_candidates = tuple(c for c in weak_candidates if matching_clauses(c))
         unsupported_descriptions = ()
         if hydration is not None and plan.diagnostics.get('descriptive_context'):
-            unsupported_descriptions = tuple(candidate for candidate in main_candidates if not condition_only and not semantic_conditions and not description_has_subject_support(
-                plan, candidate, hydration.evidence_rows_by_id,
-                entity=self.retrievers['structured'].entity_metadata(candidate.entity_id),
-            ))
+            guide_query = (
+                prepare_guide_query(replace(plan, original_query=plan.request.query) if prepared.guide_numeric else plan)
+                if plan.diagnostics.get('guide_description') and not semantic_conditions else None
+            )
+
+            def supported(candidate):
+                return description_has_subject_support(
+                    plan, candidate, hydration.evidence_rows_by_id, guide_query=guide_query,
+                    entity=self.retrievers['structured'].entity_metadata(candidate.entity_id),
+                )
+
+            unsupported_descriptions = tuple(
+                c for c in main_candidates if not condition_only and not semantic_conditions and not supported(c)
+            )
             unsupported_ids = {candidate.entity_id for candidate in unsupported_descriptions}
             main_candidates = tuple(candidate for candidate in main_candidates if candidate.entity_id not in unsupported_ids)
-            if plan.diagnostics.get('descriptive_context'):
-                weak_candidates = tuple(candidate for candidate in weak_candidates if semantic_conditions or description_has_subject_support(
-                    plan, candidate, hydration.evidence_rows_by_id,
-                    entity=self.retrievers['structured'].entity_metadata(candidate.entity_id)))
+            if not semantic_conditions:
+                weak_candidates = tuple(c for c in weak_candidates if supported(c))
         if plan.request.allowed_entity_ids is not None:
             main_candidates = tuple(c for c in main_candidates if c.entity_id in plan.request.allowed_entity_ids)
             weak_candidates = tuple(c for c in weak_candidates if c.entity_id in plan.request.allowed_entity_ids)
@@ -441,18 +476,12 @@ class SearchService:
             entity_ids = tuple(dict.fromkeys(
                 eid for key in entity_ids for eid in (key, *families.siblings.get(key, ()))
             ))
-        get_entities_many = getattr(self.repository, "get_entities_many", None)
         if effect_entities:
             entities = {eid: effect_entities.get(eid) for eid in entity_ids}
-        elif callable(get_entities_many):
-            entities = get_entities_many(entity_ids)
         else:
-            entities = {
-                candidate.entity_id: self.repository.get_entity(candidate.entity_id)
-                for candidate in all_candidates
-            }
+            entities = self._candidate_entities(entity_ids, hydration)
         display_repository = self.quest_projection_repository
-        if self.player_results_enabled and display_repository is not self.repository:
+        if entity_ids and self.player_results_enabled and display_repository is not self.repository:
             display_entities = display_repository.get_entities_many(entity_ids)
             for entity_id, display in display_entities.items():
                 if entity_id in entities and entities[entity_id] is not None:
@@ -463,7 +492,7 @@ class SearchService:
             exact_ids = {
                 str(row["entity_id"])
                 for row in self.repository.find_alias_matches(request.normalized_query, limit=10000)
-            }
+            } if main_candidates else set()
             query_key = unicodedata.normalize("NFKC", request.normalized_query).casefold()
             numeric_terms = tuple(dict.fromkeys(re.findall(r"\d+(?:\.\d+)?(?:%|秒|点)",
                 str(plan.diagnostics.get("description_rewrites") or plan.normalized_query)))) if plan.diagnostics.get("descriptive_context") else ()
@@ -544,18 +573,20 @@ class SearchService:
             folded = replace(folded, groups=tuple(sorted(folded.groups, key=player_sort_key)[:retained_limit]))
             weak_folded = replace(weak_folded, groups=tuple(sorted(weak_folded.groups, key=player_sort_key)[:retained_limit]))
         grouped: dict[str, tuple[Any, ...]] = folded.by_type()
+        group_totals = {kind: len(items) for kind, items in grouped.items()}
         if self.player_results_enabled:
             grouped = {"__main__": folded.groups}
         if weak_folded.groups:
             grouped["__weak__"] = weak_folded.groups
+        fingerprint = filter_hash(request)
         page = paginate_groups(
             grouped,
             limit_per_group=request.limit_per_group,
             cursor=request.cursor,
             build_id=self.build_id,
             filter_hash_value=(
-                filter_hash({"request": filter_hash(request), "ranking": "p10-natural-conditions-v7"})
-                if self.player_results_enabled else filter_hash(request)
+                filter_hash({"request": fingerprint, "ranking": "p10-natural-conditions-v7"})
+                if self.player_results_enabled else fingerprint
             ),
             key=player_sort_key if self.player_results_enabled else None,
         )
@@ -589,13 +620,12 @@ class SearchService:
             if name == "__weak__":
                 weak_results = projected
             elif name == "__main__":
-                totals = folded.by_type()
                 page_by_type = defaultdict(list)
                 for item in projected:
                     page_by_type[item.entity_type].append(item)
                 for entity_type, results in page_by_type.items():
                     result_groups.append(ResultGroup(
-                        name=entity_type, total=len(totals[entity_type]), results=results,
+                        name=entity_type, total=group_totals[entity_type], results=results,
                     ))
             else:
                 result_groups.append(
@@ -645,7 +675,7 @@ class SearchService:
             request=self._request_dict(request),
             query_plan=plan_payload,
             total=total,
-            group_totals={name: len(items) for name, items in folded.by_type().items()},
+            group_totals=group_totals,
             groups=result_groups,
             weak_total=weak_folded.total,
             weak_results=weak_results,
@@ -665,7 +695,9 @@ class SearchService:
             for item in folded.groups
             for eid in (item.entity_id, *item.variant_entity_ids)
         )
-        if guide and status == "ok":
+        if reviewed and reviewed.entity_id in response._strong_entity_ids:
+            response._reviewed_fact = (reviewed.entity_id, reviewed.fact)
+        elif guide and status == "ok":
             add_guide_value_notice(plan, response.query_conditions, response._strong_entity_ids)
         if matching_configurations:
             for group in response.groups:
@@ -679,7 +711,7 @@ class SearchService:
             response.next_cursor = self.search_results.retain(
                 main=sorted(folded.groups, key=player_sort_key), weak=sorted(weak_folded.groups, key=player_sort_key),
                 configurations=matching_configurations, template=response, version=self._results_version(),
-                fingerprint=filter_hash(request), limit=request.limit_per_group,
+                fingerprint=fingerprint, limit=request.limit_per_group,
             )
             if response.next_cursor is None:
                 response.query_conditions = {**response.query_conditions, 'retention_unavailable': True,
@@ -702,7 +734,7 @@ class SearchService:
                     main_candidates=main_candidates,
                     weak_candidates=weak_candidates,
                     stage_timings_ms=response.query_plan.get("diagnostics", {}).get("stage_timings_ms"),
-                    has_numeric_conditions=configuration_query is not None,
+                    has_numeric_conditions=configuration_query is not None or prepared.guide_numeric,
                 )
             )
         return response

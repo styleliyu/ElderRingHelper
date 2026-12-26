@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import re
 from typing import Any
 
+from elden_rag.application.guide_conditions import asks_for_guide_value
 from elden_rag.retrieval.base import SearchRequest
+from elden_rag.retrieval.guide_text import has_other_guide_clues
 from elden_rag.retrieval.intent import QueryIntent
 from elden_rag.retrieval.planner import CoveragePass, QueryPlan
 
@@ -42,6 +45,26 @@ def question_notice(
     return replace(plan, diagnostics=diagnostics)
 
 
+_CLAUSE_BOUNDARY = re.compile(r"[，,;；。！？!?]")
+
+
+def _self_contained_guide_question(plan: QueryPlan, reasons: set[str]) -> bool:
+    if not plan.diagnostics.get("guide_description") or not reasons <= {"missing_context", "missing_subject"}:
+        return False
+    conditions = plan.diagnostics["query_conditions"]
+    if any(conditions.get(key) for key in ("issues", "route", "branches", "equipment", "clauses", "preferences")):
+        return False
+    # A follow-up like "what about the other one?" can refer to a full
+    # description in the preceding clause of this same request.
+    text = plan.original_query.casefold()
+    for boundary in _CLAUSE_BOUNDARY.finditer(text):
+        if not text[boundary.end():].strip(" ?？。!"):
+            continue
+        if has_other_guide_clues(text, ((boundary.start(), len(text)),)):
+            return True
+    return False
+
+
 def focus_question(plan: QueryPlan, request: SearchRequest) -> QueryPlan:
     question = plan.question
     if not question or not plan.request or "question" in request.ignored_conditions or explicit_conditions(request):
@@ -63,11 +86,15 @@ def focus_question(plan: QueryPlan, request: SearchRequest) -> QueryPlan:
                 message_en="Enter the missing value for the comparison.",
             )
         if {"missing_context", "missing_subject"} & reasons:
+            if goals == {"clarify"} and _self_contained_guide_question(plan, reasons):
+                return plan
             return question_notice(
                 plan, kind, message="请说明要查询的词条名称或描述它的特征。",
                 message_en="Please name the entry or describe its features.",
             )
 
+    if plan.diagnostics.get("guide_target"):
+        return plan
     if not plan.mention_matches or not goals <= {"lookup", "detail", "acquisition"}:
         return plan
     if plan.intent is QueryIntent.AMBIGUOUS or plan.relationship_enabled:
@@ -78,6 +105,13 @@ def focus_question(plan: QueryPlan, request: SearchRequest) -> QueryPlan:
         return plan
     if any(conditions.get(k) for k in ("issues", "route", "branches", "equipment", "clauses", "preferences")):
         return plan
+    if plan.diagnostics.get("guide_description"):
+        spans = tuple((m["span"][0], m["span"][1]) for m in plan.mention_matches if m.get("span"))
+        ids = [eid for mention in plan.mention_matches for eid in mention["entity_ids"]]
+        location_only = bool(ids) and all(eid.startswith("er:location:") for eid in ids)
+        value_question = asks_for_guide_value(conditions.get("description") or "")
+        if (location_only or not value_question) and has_other_guide_clues(plan.normalized_query, spans):
+            return replace(plan, diagnostics={**plan.diagnostics, "guide_contextual_mention": True})
     if len(plan.mention_matches) > 1 and goals != {"lookup"}:
         if any(len(p.subjects) != 1 for p in question.parts):
             return plan

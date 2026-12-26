@@ -1,0 +1,326 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiClientError, type ApiClient } from "../api/client";
+import type { DatasetChoice } from "../api/types";
+import { setLocale } from "../i18n";
+import { entryHash, selectionHref } from "../router";
+import { multiIconButton, type MultiIconOptions } from "./multi-icon";
+import { parseSearchState } from "./state";
+import type { VisualResponse } from "./visual";
+
+const crop = vi.hoisted(() => ({
+  realControls: false,
+  opened: vi.fn(),
+  released: vi.fn(),
+  reset: () => {},
+  token: "confirmed-crop",
+}));
+
+vi.mock("./icon-dialog", async importOriginal => {
+  const original = await importOriginal<typeof import("./icon-dialog")>();
+  return {
+    ...original,
+    mountCropControls(dialog: HTMLDialogElement, submit: (value: string) => void, reset: () => void) {
+      if (crop.realControls) return original.mountCropControls(dialog, submit, reset);
+      crop.opened();
+      crop.reset = reset;
+      const canvas = document.createElement("canvas");
+      const send = document.createElement("button");
+      send.type = "button";
+      send.onclick = () => submit(crop.token);
+      dialog.append(canvas, send);
+      return crop.released;
+    },
+  };
+});
+
+const base: DatasetChoice = { id: "eldenring", available: true, label: "原版", capabilities: { icon_search: true } };
+const mod: DatasetChoice = { id: "echo-guide", available: true, label: "回响", label_en: "Echo", version: "2.1",
+  capabilities: { icon_search: true } };
+const unsupported: DatasetChoice = { id: "no-upload", available: true, label: "摘录", capabilities: { visual_search: true } };
+const offline: DatasetChoice = { ...base, id: "offline", label: "离线库", available: false };
+
+function response(id: string, n = 1): VisualResponse {
+  const prefix = id.endsWith("-guide") ? `er:weapon:${id}-` : "er:weapon:";
+  return {
+    dataset_id: id, build_id: "test", cards: Array.from({ length: n }, (_, i) => ({
+      thumbnail: `/datasets/${id}/media/entry-images/asset/thumb/${i}.webp`,
+      match: "strong", entries: [
+        { id: prefix + i, name: "青剑", type: "weapon" },
+        { id: prefix + "other-" + i, name: "短剑", type: "weapon" },
+      ],
+    })),
+  };
+}
+
+function client(datasetId: string) {
+  return {
+    datasetId, iconSearch: vi.fn(async (_body: Record<string, unknown>, _signal: AbortSignal) => response(datasetId)),
+  };
+}
+
+const pages: AbortController[] = [];
+function open(query = "", choices = [base, mod, unsupported, offline]) {
+  const page = new AbortController();
+  pages.push(page);
+  const root = document.createElement("div");
+  root.className = "multi-search";
+  document.body.append(root);
+  const ids = choices.map(choice => choice.id);
+  const vanilla = client(base.id), other = client(mod.id);
+  const forDataset = vi.fn((id: string) => {
+    if (id === vanilla.datasetId) return vanilla;
+    if (id === other.datasetId) return other;
+    throw new Error();
+  });
+  const options: MultiIconOptions = {
+    api: { forDataset } as unknown as ApiClient, choices,
+    entryHref: (owner, entityId) => selectionHref(owner, ids, entryHash(entityId)),
+    resultActions: owner => id => {
+      const button = document.createElement("button");
+      button.className = "save";
+      button.dataset.owner = owner;
+      button.dataset.item = id;
+      return button;
+    },
+  };
+  const trigger = multiIconButton(options, () => parseSearchState(new URLSearchParams(query)), page.signal);
+  root.append(trigger);
+  trigger.click();
+  const dialog = () => root.querySelector<HTMLDialogElement>(".multi-icon-dialog")!;
+  const send = () => dialog().querySelector<HTMLButtonElement>(".multi-icon-crop button")!.click();
+  const section = (id: string) => root.querySelector<HTMLElement>(`.multi-icon-group[data-dataset-id="${id}"]`)!;
+  const checkbox = (id: string) => root.querySelector<HTMLInputElement>(`.multi-icon-choice input[value="${id}"]`)!;
+  const ready = () => vi.waitFor(() => expect(dialog()).not.toBeNull(), { timeout: 10000, interval: 10 });
+  return { trigger, page, dialog, section, checkbox, vanilla, other, forDataset, send, ready };
+}
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  crop.realControls = false;
+  crop.token = "confirmed-crop";
+});
+afterEach(() => {
+  for (const page of pages.splice(0)) page.abort();
+  document.body.replaceChildren();
+  setLocale("zh", false);
+});
+
+describe("multi-dataset image search", () => {
+  it("keeps the shared file picker and drop handler inside the dialog, rejecting invalid input before any request", async () => {
+    crop.realControls = true;
+    const { dialog, ready, forDataset } = open();
+    await ready();
+    const input = dialog().querySelector<HTMLInputElement>(".multi-icon-crop input[type=file]")!;
+    expect(input.accept).toBe("image/png,image/jpeg,image/webp");
+    const invalid = new File(["plain text"], "notes.txt", { type: "text/plain" });
+    const drop = new Event("drop", { cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { files: [invalid] } });
+    dialog().dispatchEvent(drop);
+    expect(drop.defaultPrevented).toBe(true);
+    expect(dialog().querySelector(".multi-icon-crop [role=status]")?.textContent).toContain("无法读取图片");
+    expect(dialog().querySelector<HTMLButtonElement>(".multi-icon-crop button")?.disabled).toBe(true);
+    expect(forDataset).not.toHaveBeenCalled();
+  });
+
+  it("loads the cropper once, waits for confirmation, and never sends pixels to unavailable datasets", async () => {
+    const { dialog, checkbox, trigger, ready, send, vanilla, other, forDataset } = open("q=sword&illustrated=1");
+    trigger.click();
+    await ready();
+    expect(crop.opened).toHaveBeenCalledOnce();
+    expect(dialog().querySelector(".multi-icon-privacy")?.textContent).toContain("原图留在本机");
+    expect(dialog().querySelector(".multi-icon-skipped")?.textContent).toContain("2 库不参与");
+    expect(checkbox(unsupported.id).disabled).toBe(true);
+    expect(checkbox(offline.id).disabled).toBe(true);
+    expect(checkbox(mod.id).checked).toBe(true);
+    expect(forDataset).not.toHaveBeenCalled();
+    send();
+    await tick();
+    expect(forDataset.mock.calls.map(call => call[0])).toEqual([base.id, mod.id]);
+    for (const api of [vanilla, other]) {
+      expect(api.iconSearch).toHaveBeenCalledOnce();
+      expect(api.iconSearch.mock.calls[0]![0]).toMatchObject({
+        query: "", rgb: crop.token, offset: 0, limit: 12, illustrated: true, strict_scope: false,
+      });
+    }
+    expect(location.href).not.toContain(crop.token);
+    expect(dialog().textContent).not.toContain(crop.token);
+  });
+
+  it("renders each response independently and keeps entry links, shared icons and actions with their dataset", async () => {
+    const { vanilla, other, section, send, ready } = open();
+    let resolve!: (data: VisualResponse) => void;
+    vanilla.iconSearch.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    other.iconSearch.mockResolvedValueOnce(response(mod.id, 5));
+    await ready();
+    send();
+    await tick();
+    expect(section(base.id).dataset.status).toBe("pending");
+    expect(section(mod.id).dataset.status).toBe("ready");
+    const links = [...section(mod.id).querySelectorAll<HTMLAnchorElement>("a.result-link")];
+    expect(links).toHaveLength(10);
+    for (const link of links) {
+      const url = new URL(link.href);
+      expect(url.searchParams.get("datasets")).toBe("eldenring,echo-guide,no-upload,offline");
+      expect(url.searchParams.get("dataset")).toBe(mod.id);
+      expect(link.dataset.datasetId).toBe(mod.id);
+    }
+    expect(section(mod.id).querySelector<HTMLButtonElement>(".save")?.dataset.owner).toBe(mod.id);
+    const more = section(mod.id).querySelector<HTMLButtonElement>(".multi-icon-more")!;
+    more.click();
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    resolve(response(base.id));
+    await tick();
+    expect(section(base.id).querySelector(".result-link")?.id).not.toBe(links[0]!.id);
+    expect(section(mod.id).querySelector(".result-link")).toBe(links[0]);
+  });
+
+  it("does not broaden a DLC filter until it is explicitly removed, then searches only the checked datasets", async () => {
+    setLocale("en", false);
+    const { ready, send, dialog, checkbox, vanilla, other } = open("scope=dlc&type=weapon&sort=name_en_asc");
+    await ready();
+    expect(checkbox(mod.id).disabled).toBe(true);
+    expect(dialog().querySelector(".multi-icon-excluded")?.textContent).toContain("DLC");
+    send();
+    await tick();
+    expect(vanilla.iconSearch.mock.calls[0]![0]).toMatchObject({ scope: "dlc", strict_scope: true, types: ["weapon"] });
+    expect(vanilla.iconSearch.mock.calls[0]![0]).not.toHaveProperty("sort");
+    expect(other.iconSearch).not.toHaveBeenCalled();
+    dialog().querySelector<HTMLInputElement>(".multi-icon-apply input")!.click();
+    checkbox(base.id).click();
+    expect(checkbox(mod.id).disabled).toBe(false);
+    expect(other.iconSearch).not.toHaveBeenCalled();
+    send();
+    await tick();
+    expect(other.iconSearch.mock.calls[0]![0]).toMatchObject({ scope: "all", strict_scope: false, types: [] });
+    expect(vanilla.iconSearch).toHaveBeenCalledOnce();
+    checkbox(base.id).click();
+    expect(vanilla.iconSearch).toHaveBeenCalledOnce();
+    send();
+    await tick();
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(2);
+    expect(other.iconSearch).toHaveBeenCalledOnce();
+  });
+
+  it("retries only the failed source with the same crop and leaves focus on the retried group", async () => {
+    const { section, other, vanilla, send, ready } = open();
+    other.iconSearch.mockRejectedValueOnce(new ApiClientError("timeout", "timeout"));
+    await ready();
+    send();
+    await tick();
+    const first = section(base.id).querySelector("a");
+    expect(section(mod.id).dataset.status).toBe("failed");
+    expect(section(mod.id).textContent).toContain("超时");
+    section(mod.id).querySelector<HTMLButtonElement>("button")!.click();
+    await tick();
+    expect(other.iconSearch).toHaveBeenCalledTimes(2);
+    expect(other.iconSearch.mock.calls[1]![0]).toEqual(other.iconSearch.mock.calls[0]![0]);
+    expect(vanilla.iconSearch).toHaveBeenCalledOnce();
+    expect(section(base.id).querySelector("a")).toBe(first);
+    expect(section(mod.id).dataset.status).toBe("ready");
+    expect(document.activeElement).toBe(section(mod.id).querySelector("h3"));
+  });
+
+  it("rejects a mismatched dataset or remote thumbnail and distinguishes no matches from a failure", async () => {
+    const { vanilla, other, send, section, ready } = open();
+    vanilla.iconSearch.mockResolvedValueOnce(response(mod.id));
+    const incorrect = response(mod.id);
+    incorrect.cards[0]!.thumbnail = "//elsewhere.invalid/icon";
+    other.iconSearch.mockResolvedValueOnce(incorrect).mockResolvedValueOnce(response(mod.id, 0));
+    await ready();
+    send();
+    await tick();
+    for (const id of [base.id, mod.id]) {
+      expect(section(id).dataset.status).toBe("failed");
+      expect(section(id).querySelector("img")).toBeNull();
+    }
+    section(mod.id).querySelector<HTMLButtonElement>("button")!.click();
+    await tick();
+    expect(section(mod.id).dataset.status).toBe("ready");
+    expect(section(mod.id).textContent).toContain("未找到");
+  });
+
+  it("counts only verified cards after filtering out entries from a different guide", async () => {
+    const { other, section, send, ready } = open();
+    const mixed = response(mod.id, 5);
+    mixed.cards[0]!.entries[0]!.id = "er:weapon:other-guide-blade";
+    mixed.cards[1]!.entries[1]!.id = "er:weapon:another-guide-sword";
+    other.iconSearch.mockResolvedValueOnce(mixed);
+    await ready();
+    send();
+    await tick();
+    const owner = section(mod.id);
+    expect(owner.dataset.status).toBe("ready");
+    expect(owner.querySelector(".multi-icon-status")?.textContent).toBe("4 个图标");
+    expect(owner.querySelectorAll(".result-link")).toHaveLength(7);
+    expect(owner.querySelector(".multi-icon-more")).toBeNull();
+  });
+
+  it("does not present an entirely foreign response as a legitimate zero-hit search", async () => {
+    const { other, section, send, ready } = open();
+    const unverified = response(mod.id);
+    unverified.cards[0]!.entries[0]!.id = "er:weapon:other-guide-sword";
+    other.iconSearch.mockResolvedValueOnce(unverified);
+    await ready();
+    send();
+    await tick();
+    expect(section(mod.id).dataset.status).toBe("failed");
+    expect(section(mod.id).querySelector(".result-link")).toBeNull();
+    expect(section(base.id).dataset.status).toBe("ready");
+  });
+
+  it("cancels superseded selections and ignores late responses, releasing the cropper on navigation", async () => {
+    const { dialog, ready, section, vanilla, other, page, send } = open();
+    let resolve!: (response: VisualResponse) => void;
+    vanilla.iconSearch.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    await ready();
+    send();
+    crop.reset();
+    expect(vanilla.iconSearch.mock.calls[0]![1].aborted).toBe(true);
+    crop.token = "second-selection";
+    send();
+    await tick();
+    const current = section(base.id).querySelector(".result-link");
+    expect(current).not.toBeNull();
+    resolve(response(base.id, 0));
+    await tick();
+    expect(section(base.id).querySelector(".result-link")).toBe(current);
+    expect(other.iconSearch.mock.calls.at(-1)![0].rgb).toBe("second-selection");
+    page.abort();
+    expect(other.iconSearch.mock.calls.at(-1)![1].aborted).toBe(true);
+    expect(dialog()).toBeNull();
+    expect(crop.released).toHaveBeenCalledOnce();
+  });
+
+  it("dismisses cleanly before imports resolve or after opening, without issuing a request", async () => {
+    const first = open();
+    first.page.abort();
+    await tick();
+    expect(first.dialog()).toBeNull();
+    const second = open();
+    await second.ready();
+    second.dialog().dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(second.dialog()).toBeNull();
+    expect(second.trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(second.forDataset).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(second.trigger);
+  });
+
+  it("keeps user-selected crops as RGB even when libraries also support indexed references", async () => {
+    const indexed = [base, mod].map(choice => ({
+      ...choice, capabilities: { ...choice.capabilities, indexed_icon_sources: [base.id, mod.id] },
+    }));
+    const { vanilla, other, ready, send, dialog } = open("", indexed);
+    await ready();
+    expect(dialog().querySelector(".multi-icon-transport")).toBeNull();
+    send();
+    await tick();
+    for (const api of [vanilla, other]) {
+      const body = api.iconSearch.mock.calls[0]![0];
+      expect(body.rgb).toBe(crop.token);
+      expect(body).not.toHaveProperty("reference");
+      expect(body).not.toHaveProperty("entity_id");
+    }
+  });
+});

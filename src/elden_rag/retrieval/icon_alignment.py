@@ -21,6 +21,34 @@ def suppress_shading(patch: ndarray, background: ndarray) -> ndarray:
     return patch - _box(patch[None] - background, 4)[0] / 81
 
 
+def foreground_anchor(observed: ndarray, rgba: ndarray, background: ndarray) -> ndarray | None:
+    """Estimate a second alignment from foreground centroids and radial spread."""
+    import numpy as np
+
+    # A short segment of a thin blade can outscore the entire blade in a sliding
+    # window. Integrating contrast over the full icon also accounts for its ends.
+    reference = rgba[..., :3] - rgba[..., 3:4].astype(np.float32) / 255 * background
+    weights = np.abs(np.stack((observed - background, reference))).sum(axis=-1)
+    mass = weights.sum(axis=(1, 2))
+    if np.any(mass < 1):
+        return None
+    axis = np.arange(32, dtype=np.float32) + 0.5
+    profiles = np.stack((weights.sum(axis=2), weights.sum(axis=1)), axis=1) / mass[:, None, None]
+    centers = profiles @ axis
+    variances = (profiles * (axis - centers[..., None]) ** 2).sum(axis=(1, 2))
+    if np.any(variances < 1):
+        return None
+    scale = np.sqrt(variances[1] / variances[0])
+    side = 32 * scale
+    if not 22 <= side <= 38:
+        return None
+    origin = centers[1] - centers[0] * scale
+    # Allow one pixel of estimation error beyond the original probe grid.
+    if np.any(origin < min(0, 32 - side) - 1) or np.any(origin > max(0, 32 - side) + 1):
+        return None
+    return np.array([*origin, side], dtype=np.float32)
+
+
 def appearance_scores(
     gallery: ndarray, observed: ndarray, visible: ndarray, background: ndarray,
 ) -> ndarray:

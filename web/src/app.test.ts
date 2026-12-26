@@ -16,7 +16,7 @@ describe("application shell", () => {
     try {
       await vi.waitFor(() => expect(root.querySelector(".result-link")).not.toBeNull());
       visit("/ui/?dataset=bad%20name#/search?q=blade");
-      expect(root.textContent).toContain("链接中的数据集标识无效");
+      expect(root.textContent).toContain("链接里的资料库不可用，请重新选择");
       visit("/ui/#/search?q=blade");
       expect(root.querySelector(".app-shell")).not.toBeNull();
       root.querySelector<HTMLButtonElement>(".settings-orb")!.click();
@@ -34,6 +34,7 @@ describe("application shell", () => {
     const detail = vi.spyOn(api, "entryDetail");
     const root = document.createElement("div"); document.body.append(root);
     const dispose = createApp(root, { api });
+    await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")).not.toBeNull());
     const calls = detail.mock.calls.length;
     const selector = root.querySelector<HTMLSelectElement>('[aria-label="选择资料集"]')!;
@@ -147,8 +148,8 @@ describe("application shell", () => {
     root.querySelector(".settings-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(false));
     expect(root.querySelector(".chat-thread")).toBe(thread);
-    expect(thread.textContent).toContain("聊天界面已经准备好");
-    expect(thread.textContent).toContain("DeepSeek 已为当前会话启用");
+    expect(thread.textContent).toContain("可以直接查本地图鉴");
+    expect(thread.textContent).toContain("已开启问答，现在可以提问");
     root.querySelector<HTMLAnchorElement>('.settings-actions a')!.click();
     expect(root.querySelector('[role="dialog"]')).toBeNull();
     expect(root.querySelector(".chat-thread")).toBe(thread);
@@ -159,7 +160,7 @@ describe("application shell", () => {
     [...root.querySelectorAll("button")].find((button) => button.textContent === "清除本次网页配置")!.click();
     await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(true));
     expect(root.querySelector(".chat-thread")).toBe(thread);
-    expect(thread.textContent).toContain("DeepSeek 已为当前会话启用");
+    expect(thread.textContent).toContain("已开启问答，现在可以提问");
     expect(root.querySelector(".chat-setup")).not.toBeNull();
     dispose();
   });

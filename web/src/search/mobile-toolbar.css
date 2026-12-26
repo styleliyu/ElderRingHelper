@@ -1,0 +1,158 @@
+/* Phone search only. Keep the controls in their original focus and scroll order. */
+@media (max-width: 36rem) {
+  .app-shell--search .atlas-heading {
+    min-height: 3rem;
+    padding-block: .18rem;
+    gap: .15rem;
+  }
+  .app-shell--search .atlas-heading__intro {
+    width: 100%;
+    gap: .12rem .6rem;
+  }
+  .app-shell--search .atlas-heading__intro .dataset-coverage__trigger {
+    margin-inline-start: auto;
+    min-height: 2.5rem;
+    min-width: 2.5rem;
+  }
+  .app-shell--search .atlas-heading:not(.atlas-heading--multiple) .atlas-heading__intro {
+    display: grid;
+    grid-template-columns: fit-content(57%) minmax(0, 1fr) auto;
+  }
+  .app-shell--search .atlas-heading__intro .page-title { min-width: 0; overflow-wrap: anywhere; }
+  .app-shell--search .search-workspace { row-gap: .22rem; }
+  .app-shell--search .search-primary { gap: .08rem; }
+  .app-shell--search .search-options { gap: .1rem .25rem; }
+  .app-shell--search .search-options .search-all-terms {
+    min-width: 0;
+    min-height: 2.5rem;
+    flex: 1 1 5.25rem;
+    white-space: normal;
+  }
+  .app-shell--search .search-options :is(.search-actions .button, .filter-orb) {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+  }
+
+  .app-shell--search .search-options .search-actions .merchant-button::before { display: none; }
+  .app-shell--search .search-options:has(.merchant-button) .search-all-terms {
+    flex-basis: 4.6rem;
+    line-height: 1.28;
+  }
+  .app-shell--search .search-options .search-all-terms span { text-wrap: balance; }
+  @media (23rem < width <= 28rem) {
+    .app-shell--search .search-options:has(.merchant-button) .search-actions .button { padding-inline: .2rem; }
+  }
+  @media (max-width: 23rem) {
+    .app-shell--search .search-options .search-actions .merchant-button {
+      width: 3.65rem;
+      font-size: .76rem;
+      line-height: 1.24;
+      white-space: normal;
+      text-wrap: balance;
+    }
+  }
+
+  /* Each slot uses the width of the rail, independent of the arrows being
+     hidden. Counts arriving later can then remove both arrows without reflow loops. */
+  @supports (width: 1cqi) {
+    .search-primary .category-rail { container: categories / inline-size; }
+    .search-primary .category-rail > .category-quick {
+      --slots: 4;
+      gap: 0;
+      mask-image: none;
+      scroll-snap-type: x mandatory;
+    }
+    .search-primary .category-rail > .category-quick:lang(en) { --slots: 2; }
+    @container categories (max-width: 17rem) {
+      .search-primary .category-rail > .category-quick:lang(zh) { --slots: 3; }
+    }
+    @container categories (min-width: 21rem) {
+      .search-primary .category-rail > .category-quick { --slots: 5; }
+      .search-primary .category-rail > .category-quick:lang(en) { --slots: 3; }
+    }
+    @container categories (min-width: 27rem) {
+      .search-primary .category-rail > .category-quick { --slots: 6; }
+      .search-primary .category-rail > .category-quick:lang(en) { --slots: 4; }
+    }
+    .search-primary .category-rail .category-quick button[data-category] {
+      flex: 1 0 calc((100cqi - 2 * min(2.75rem, 18cqi)) / var(--slots));
+      min-width: 0;
+      padding: .1rem;
+      line-height: 1.23;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-wrap: balance;
+      scroll-snap-align: start;
+    }
+  }
+
+  .app-shell--search .search-workspace .search-results { row-gap: .28rem; }
+  .app-shell--search .search-results > .results-header {
+    gap: .1rem .25rem;
+    min-height: 2.5rem;
+  }
+  .app-shell--search .results-header :is(.catalog-sort, .multi-size) {
+    min-height: 2.5rem;
+    padding-inline: .25rem;
+  }
+  .app-shell--search .results-header .catalog-view button {
+    min-width: 2.3rem;
+    min-height: 2.3rem;
+  }
+  .app-shell--search .search-results .count-badge { padding-inline: .3rem; }
+  .app-shell--search .multi-heading .multi-counts { gap: .08rem .3rem; }
+
+  .search-results > .results-header > h2 + .catalog-sort:has(option[value="default"]:checked) {
+    flex: 0 1 6rem;
+    min-width: 4.9rem;
+  }
+  .search-results:not(.multi-results) .results-header .catalog-view { margin-left: auto; }
+  .search-results > .results-header > h2 + .catalog-sort:lang(en):has(option[value="default"]:checked) {
+    flex-basis: 6.4rem;
+    padding-inline: .16rem;
+    min-width: 6.4rem;
+  }
+  .search-results:not(.multi-results) .results-header .catalog-view button { padding-inline: .22rem; }
+
+  .multi-search .multi-heading:has(.multi-size:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    column-gap: .2rem;
+  }
+  .multi-search .multi-heading:has(.catalog-sort[hidden]) { grid-template-columns: minmax(0, 1fr) auto; }
+  .multi-search .multi-heading .multi-counts { grid-column: 1 / -1; }
+  .multi-search .multi-heading :is(.catalog-sort, .multi-size) { width: 100%; }
+
+  /* Stack the progress under the total when the labels fit a single row. */
+  @container multi-overview (min-width: 22rem) {
+    .multi-search .multi-heading:lang(zh):has(.catalog-sort:not([hidden]) option[value="default"]:checked) {
+      grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1.08fr) auto;
+    }
+    .multi-search .multi-heading:has(.catalog-sort[hidden] + .multi-size:not([hidden])) {
+      grid-template-columns: max-content minmax(0, 1fr) auto;
+    }
+    .multi-search .multi-heading:lang(zh):has(.catalog-sort:not([hidden]) option[value="default"]:checked) .multi-counts,
+    .multi-search .multi-heading:has(.catalog-sort[hidden] + .multi-size:not([hidden])) .multi-counts {
+      display: grid;
+      grid-column: auto;
+      grid-template-columns: auto auto;
+      gap: 0 .2rem;
+      line-height: 1.25;
+    }
+    .multi-search .multi-heading .multi-progress { grid-column: 1 / -1; line-height: 1.3; }
+  }
+
+  /* Keep refresh beside the title and pair the count with the source version.
+     A merchant shortcut or missing caption still uses the flexible layout. */
+  .multi-results .multi-group__heading:has(.multi-group__info:not([hidden]) + .results-refresh) {
+    display: grid;
+    grid-template-columns: fit-content(40%) minmax(0, 1fr) auto;
+    grid-template-areas: "library count refresh" "library version refresh";
+    column-gap: .48rem;
+    line-height: 1.35;
+  }
+  .multi-group__heading .multi-group__title { grid-area: library; }
+  .multi-group__heading .multi-group__count { grid-area: count; }
+  .multi-group__heading .multi-group__info { grid-area: version; line-height: 1.35; }
+  .multi-group__heading .results-refresh { grid-area: refresh; min-height: 2.5rem; min-width: 2.5rem; }
+}

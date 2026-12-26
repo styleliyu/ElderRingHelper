@@ -2,7 +2,9 @@
 
 ## 线上版本与隔离复验
 
-v0.7.0 的 `player-v5` 七库整包已上线。三个游戏库共 14,034 个目录主条，10,178 条绑定主图。四份文字指南另有 238 条。共享主图的词条分别计数。见[当前状态](project/CURRENT-STATE.md)。
+v0.8.0 为十库整包更新。三个游戏库沿用原有数据，七份独立图鉴逐库绑定检索索引、详情、图标和适用的视觉索引。使用隔离目录和本机端口验证候选，保留原七库快照供回退。普通源码推送沿用当前挂载。详见[交接步骤](HANDOFF.md)和[当前状态](project/CURRENT-STATE.md)。
+
+### v0.7.0 七库基线的复验
 
 按[图鉴手册](guides/CATALOG.md)和[目录版本表](../config/rag/catalog-release.json)核对每层构建与摘要。隔离容器使用获准材料的独立只读副本和空反馈目录。采用嵌套挂载时，先在只读检索卷下创建对应的 `onnx-runtime` 目录。重回巅峰的 `baseline` 在 `player-v5` 与展示原版的两层指纹一致，仍要按发布树保留基线目录。复测 `player-v4` 时使用该版声明的旧原版基线。不要单独改动基线指针或跨版拼接映射、视觉包与数据库。
 
@@ -71,7 +73,7 @@ PYTHONPATH="$PWD/src" python -B -m scripts.audit_player_catalog_repair --base-ur
 | 生产 Web | [ElderRingHelper](https://rag.still-fantasy.com/ui/) |
 | API 状态 | [健康检查](https://rag.still-fantasy.com/v1/health) · [数据集](https://rag.still-fantasy.com/v1/datasets) · [诊断](https://rag.still-fantasy.com/v1/diagnostics) |
 | 代码与自动发布 | [GitHub 仓库](https://github.com/styleliyu/ElderRingHelper) · [发布工作流](https://github.com/styleliyu/ElderRingHelper/actions/workflows/deploy.yml) · [本地工作流文件](../.github/workflows/deploy.yml) |
-| 已发布组合 | **v0.7.0**，`f209eb4`，`player-v5` 和四份双语指南。备用组合保留七库并关闭视觉能力。见[交付记录](releases/v0.7.0/EXECUTION.md)。 |
+| 七库数据基线 | **v0.7.0**，`f209eb4`，`player-v5` 和四份双语指南。备用组合保留七库并关闭视觉能力。见[交付记录](releases/v0.7.0/EXECUTION.md)。 |
 | 宿主机部署入口 | 部署目录 `/opt/elder-rag`，生效组合由该目录的私有 `.env` 中的 `COMPOSE_FILE` 指定。应用回环监听 `127.0.0.1:18081`，对外由 Nginx 提供 HTTPS。 |
 | 私有资料和恢复记录 | 私有根目录为 `/opt/elder-rag-private`，各库资料、模型、图集和反馈路径从运行组合查。发布记录位于 `releases/current-release.json` 与 `releases/rollback-release.json`。 |
 | SSH 与账号 | 复用已获授权的部署身份和已核对的主机指纹。CI 由已有 `DEPLOY_*` secrets 提供连接参数。新接手者通过项目维护者获得对应服务器访问权限。 |

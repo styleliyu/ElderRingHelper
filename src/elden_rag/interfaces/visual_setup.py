@@ -8,14 +8,15 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from elden_rag.application.visual_search_service import IconSearchService, VisualEncoderPool, VisualSearchService
-from elden_rag.storage.visual_store import VisualStore
+from elden_rag.storage.visual_store import MountedIconFiles, VisualStore
 
 
 _UNAVAILABLE = (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError)
 _LOG = logging.getLogger(__name__)
 
 
-def install_visual_services(app: FastAPI, encoders: VisualEncoderPool | None = None) -> None:
+def install_visual_services(app: FastAPI, encoders: VisualEncoderPool | None = None, *,
+                            icon_files: MountedIconFiles | None = None) -> None:
     state = app.state
     state.visual_encoders = encoders or VisualEncoderPool(
         layout_sha256=os.environ.get("ELDEN_RAG_VISUAL_ENCODER_LAYOUT_SHA256"),
@@ -32,7 +33,8 @@ def install_visual_services(app: FastAPI, encoders: VisualEncoderPool | None = N
 
     encoder = Path(encoder_root) if encoder_root else None
     try:
-        store = VisualStore.open(Path(visual_root), state.entry_images, state.catalog_service.build_id)
+        store = VisualStore.open(Path(visual_root), state.entry_images, state.catalog_service.build_id,
+                                 icon_files=icon_files)
         visual = VisualSearchService(store, state.entry_images, encoder, encoders=state.visual_encoders)
     except _UNAVAILABLE:
         _LOG.warning("Visual catalog disabled for %s", state.dataset_id)

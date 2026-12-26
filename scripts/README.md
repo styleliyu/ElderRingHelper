@@ -6,6 +6,10 @@
 
 | 脚本 | 用途 |
 |---|---|
+| `local_atlas.py` / `verify_catalog_release.py` / `compare_atlas_inventory.py` | 在本机按清单加载资料，逐库检查详情、检索、图标，并比较两份目录 |
+| `prepare_mod_collection.py` / `build_mod_visuals.py` | 生成单库候选与独立图标索引，仅处理已核对的本地资料 |
+| `reuse_guide_visuals.py` / `reuse_illustrated_vectors.py` | 校验后复用已有的视觉索引或向量 |
+| `estimate_guide_vectors.py` / `benchmark_guide_projection.py` | 估算向量规模并测量指南投影 |
 | `prepare_scaling_indexes.py` | 从已核对的三个游戏数据库离线生成[补正索引及独立清单](../docs/deployment-linux.md#构建与校验补正索引)。使用新的树外输出目录，缺少可用索引时按原始配置核对 |
 | `check_public_pages.py` | [本地核验](../docs/guides/PUBLIC-PAGES.md)公开目录、站点地图、规范网址、双语互链、指南引文与撤回后的清单 |
 | `check_serving_tree.py` | 用 `--build-to` [重建读取投影](../docs/deployment-linux.md#重建与验收读取投影)。计入独立基线后，三库 8 份，七库 16 份。独立子进程核验运行产物绑定和整树搬迁（`--verify-relocation`） |
@@ -27,7 +31,7 @@
 | `import_tht_standard.py` / `build_tht_overlay.py` / `review_tht_diff.py` | 重回巅峰标准库导入、叠加层构建与差异复核 |
 | `build_player_repair_v2_candidates.py` / `rebind_detail_candidate.py` | 玩家图鉴修复候选构建与详情重绑 |
 | `build_serving_vectors.py` / `export_p23_onnx_embedding.py` | 精简共享编码器向量与 ONNX 模型导出 |
-| `prepare_visual_encoder.py` | 构建[文字搜图外置词表](../docs/deployment-linux.md#七库候选视觉与容量)所需的四份文件，输出 `layout_sha256` |
+| `prepare_visual_encoder.py` | 构建[文字搜图外置词表](../docs/deployment-linux.md#七库视觉与容量)所需的四份文件，输出 `layout_sha256` |
 | `prepare_serving_catalog.py` / `prepare_fuzzy_index.py` | 预建目录与纠错索引 |
 | `prepare_catalog_images.py` / `prepare_entry_images.py` / `prepare_tht_images.py` / `dedup_entry_images.py` / `extract_convergence_native_images.py` | 三库图包提取、绑定清单与硬链接去重 |
 | `audit_dataset_schema.py` / `audit_detail_compatibility.py` / `check_dataset_migration.py` / `verify_standard.py` / `describe_standard_store.py` | 离线标准库 Schema 与迁移兼容性检查 |

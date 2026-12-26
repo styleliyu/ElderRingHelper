@@ -846,6 +846,7 @@ class EntryDetailService:
                 evidence_en=self._safe_text(row.evidence_en),
                 qualifier_zh=self._safe_text(row.qualifier_zh),
                 qualifier_en=self._safe_text(row.qualifier_en),
+                recipe=row.recipe,
             ))
         return tuple(linked)
 

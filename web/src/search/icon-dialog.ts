@@ -12,6 +12,19 @@ export function squareCrop(start: Point, end: Point, width: number, height: numb
   return { x, y, size };
 }
 
+function initialCrop({ width, height }: ImageBitmap): Box {
+  const size = Math.min(width, height);
+  return { x: (width - size) / 2, y: (height - size) / 2, size };
+}
+
+function boundCrop(x: number, y: number, size: number, source: ImageBitmap): Box {
+  return {
+    x: Math.min(source.width - size, Math.max(0, x)),
+    y: Math.min(source.height - size, Math.max(0, y)),
+    size,
+  };
+}
+
 function button(label: string): HTMLButtonElement {
   const node = document.createElement("button");
   node.type = "button";
@@ -20,14 +33,22 @@ function button(label: string): HTMLButtonElement {
   return node;
 }
 
-function encodeSelection(source: ImageBitmap, box: Box): string {
-  const scaled = document.createElement("canvas");
+export function encodeSelection(
+  source: ImageBitmap | HTMLImageElement, box?: Box, scaled = document.createElement("canvas"),
+): string {
   scaled.width = scaled.height = 224;
   const ctx = scaled.getContext("2d")!;
   ctx.fillStyle = "#222222";
   ctx.fillRect(0, 0, 224, 224);
   ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(source, box.x, box.y, box.size, box.size, 0, 0, 224, 224);
+  if (box) {
+    ctx.drawImage(source, box.x, box.y, box.size, box.size, 0, 0, 224, 224);
+  } else {
+    const w = source instanceof HTMLImageElement ? source.naturalWidth : source.width;
+    const h = source instanceof HTMLImageElement ? source.naturalHeight : source.height;
+    const ratio = 224 / Math.max(w, h);
+    ctx.drawImage(source, (224 - w * ratio) / 2, (224 - h * ratio) / 2, w * ratio, h * ratio);
+  }
   const rgba = ctx.getImageData(0, 0, 224, 224).data;
   let bytes = "";
   for (let i = 0; i < rgba.length; i += 4) {
@@ -47,11 +68,11 @@ export function matchesImageHeader(type: string, header: Uint8Array): boolean {
   }
 }
 
-function mountCropControls(dialog: HTMLDialogElement, submit: (rgb: string) => void, reset: () => void): () => void {
+export function mountCropControls(dialog: HTMLDialogElement, submit: (rgb: string) => void, reset: () => void): () => void {
   const instructions = document.createElement("p");
   instructions.textContent = t(
-    "选择、粘贴或拖入 PNG、JPEG 或 WebP（最多 2 MiB）。拖动框选单个图标，方向键移动，＋／－调整大小。确认后仅向当前服务发送 224 × 224 的选区像素。",
-    "Choose, paste or drop a PNG, JPEG or WebP (2 MiB max). Drag to select one icon, move with arrow keys and resize with +/−. Only the 224 × 224 selection is sent to this service on confirmation.",
+    "选择、粘贴或拖入 PNG、JPEG 或 WebP（最多 2 MiB）。拖动框选单个图标，点按或用方向键移动，＋／－调整大小。确认后只发送选中的部分，原图留在本机。",
+    "Choose, paste or drop a PNG, JPEG or WebP (2 MiB max). Drag to select one icon, tap or use arrows to move, +/− to resize. Only the crop is sent after you confirm. The original stays on this device.",
   );
   const input = document.createElement("input");
   input.type = "file";
@@ -61,14 +82,29 @@ function mountCropControls(dialog: HTMLDialogElement, submit: (rgb: string) => v
   canvas.tabIndex = 0;
   canvas.hidden = true;
   canvas.setAttribute("aria-label", t("框选一个图标", "Crop one icon"));
+  canvas.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown - = Home");
   const status = document.createElement("p");
   status.setAttribute("role", "status");
   const send = button(t("用选区搜图", "Search selection"));
   send.disabled = true;
-  dialog.append(instructions, input, status, canvas, send);
+  const adjust = document.createElement("div");
+  adjust.className = "icon-crop-tools";
+  adjust.setAttribute("role", "group");
+  adjust.setAttribute("aria-label", t("调整选区", "Adjust selection"));
+  adjust.hidden = true;
+  const shrink = button("−"), grow = button("+"), restore = button(t("重置选区", "Reset crop"));
+  shrink.title = t("缩小选区", "Shrink selection");
+  grow.title = t("扩大选区", "Enlarge selection");
+  shrink.setAttribute("aria-label", shrink.title);
+  grow.setAttribute("aria-label", grow.title);
+  const dimensions = document.createElement("output");
+  dimensions.setAttribute("aria-label", t("选区尺寸", "Selection size"));
+  adjust.append(shrink, dimensions, grow, restore);
+  dialog.append(instructions, input, status, canvas, send, adjust);
   let source: ImageBitmap | undefined;
   let box: Box;
   let start: Point | undefined;
+  let dragged = false;
   let generation = 0;
   function draw(): void {
     if (!source) return;
@@ -77,16 +113,43 @@ function mountCropControls(dialog: HTMLDialogElement, submit: (rgb: string) => v
     ctx.fillStyle = "#222222";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(source, 0, 0);
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(0, 0, canvas.width, box.y);
+    ctx.fillRect(0, box.y + box.size, canvas.width, canvas.height - box.y - box.size);
+    ctx.fillRect(0, box.y, box.x, box.size);
+    ctx.fillRect(box.x + box.size, box.y, canvas.width - box.x - box.size, box.size);
     ctx.strokeStyle = "#ffd67d";
     ctx.lineWidth = Math.max(2, canvas.width / 220);
     ctx.strokeRect(box.x, box.y, box.size, box.size);
     send.disabled = box.size < 16;
+    adjust.hidden = false;
+    const full = initialCrop(source);
+    const length = Math.round(box.size);
+    dimensions.value = `${length} × ${length}`;
+    shrink.disabled = box.size <= 16;
+    grow.disabled = box.size >= full.size;
+    restore.disabled = box.size === full.size && box.x === full.x && box.y === full.y;
   }
+  function change(next: Box): void {
+    if (next.size === box.size && next.x === box.x && next.y === box.y) return;
+    box = next;
+    draw();
+  }
+  function resize(direction: number): void {
+    if (!source) return;
+    const step = Math.max(1, Math.round(box.size / 20));
+    const size = Math.min(source.width, source.height, Math.max(16, box.size + direction * step));
+    const shift = (box.size - size) / 2;
+    change(boundCrop(box.x + shift, box.y + shift, size, source));
+  }
+  shrink.onclick = () => resize(-1);
+  grow.onclick = () => resize(1);
+  restore.onclick = () => { if (source) change(initialCrop(source)); };
   function clearPreview(): void {
     source?.close();
     source = undefined;
     start = undefined;
-    send.disabled = canvas.hidden = true;
+    send.disabled = canvas.hidden = adjust.hidden = true;
     canvas.width = canvas.height = 0;
   }
   async function load(file?: File): Promise<void> {
@@ -106,7 +169,7 @@ function mountCropControls(dialog: HTMLDialogElement, submit: (rgb: string) => v
       const size = Math.min(width, height);
       source = image;
       if (size < 16 || Math.max(width, height) > 4096) throw new Error();
-      box = { x: (width - size) / 2, y: (height - size) / 2, size };
+      box = initialCrop(source);
       canvas.width = width;
       canvas.height = height;
       canvas.hidden = false;
@@ -127,22 +190,34 @@ function mountCropControls(dialog: HTMLDialogElement, submit: (rgb: string) => v
     const rect = canvas.getBoundingClientRect();
     return { x: (event.clientX - rect.left) * canvas.width / rect.width, y: (event.clientY - rect.top) * canvas.height / rect.height };
   };
-  canvas.onpointerdown = event => { start = point(event); canvas.setPointerCapture(event.pointerId); };
+  canvas.onpointerdown = event => {
+    if (!source || start || event.button !== 0) return;
+    start = point(event);
+    dragged = false;
+    canvas.setPointerCapture(event.pointerId);
+  };
   canvas.onpointermove = event => {
-    if (!start) return;
+    if (!start || !canvas.hasPointerCapture(event.pointerId)) return;
     const candidate = squareCrop(start, point(event), canvas.width, canvas.height);
-    if (candidate.size >= 16) { box = candidate; draw(); }
+    if (candidate.size >= 16) { dragged = true; change(candidate); }
+  };
+  canvas.onpointerup = event => {
+    if (!start || !canvas.hasPointerCapture(event.pointerId)) return;
+    if (source && !dragged) {
+      change(boundCrop(start.x - box.size / 2, start.y - box.size / 2, box.size, source));
+    }
+    start = undefined;
   };
   canvas.onlostpointercapture = () => { start = undefined; };
   canvas.onkeydown = event => {
-    if (!source || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "=", "-"].includes(event.key)) return;
+    if (!source || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "=", "-", "Home"].includes(event.key)) return;
     event.preventDefault();
+    if (event.key === "Home") return change(initialCrop(source));
+    if (!event.key.startsWith("Arrow")) return resize(event.key === "-" ? -1 : 1);
     const step = Math.max(1, Math.round(box.size / 20));
     const x = box.x + (event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0);
     const y = box.y + (event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0);
-    const size = Math.max(16, box.size + (event.key === "-" ? -step : ["+", "="].includes(event.key) ? step : 0));
-    box = squareCrop({ x, y }, { x: x + size, y: y + size }, source.width, source.height);
-    draw();
+    change(boundCrop(x, y, box.size, source));
   };
   send.onclick = () => { if (source) submit(encodeSelection(source, box)); };
   return () => {

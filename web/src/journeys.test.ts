@@ -21,7 +21,7 @@ describe("representative P6 journeys", () => {
     );
 
     visit("#/entry/er%3Aweapon%3Adark-moon-greatsword?context=pve&upgrade=10");
-    await vi.waitFor(() => expect(root.textContent).toContain("物品说明"));
+    await vi.waitFor(() => expect(root.querySelector(".content-panel")?.textContent).toContain("物品说明"), { timeout: 4000 });
     expect(root.textContent).toContain("240");
     expect(root.textContent).not.toContain("er:weapon:dark-moon-greatsword");
     expect(root.querySelectorAll("h1")).toHaveLength(1);
@@ -44,7 +44,7 @@ describe("representative P6 journeys", () => {
 
     visit("#/integrations");
     await vi.waitFor(() => expect(root.textContent).toContain("询问交界地"));
-    expect(root.textContent).toContain("配置 DeepSeek 后开始问答");
+    expect(root.textContent).toContain("开启问答");
     expect(root.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
     expect(root.textContent).not.toContain("ELDEN_RAG_DATA_ROOT");
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
+from functools import partial
 import logging
 import json
 import os
@@ -49,6 +50,7 @@ from elden_rag.config import (
 from elden_rag.domain.answer import AnswerRequest, AnswerResponse
 from elden_rag.domain.crafting import CraftingLinks, CraftingRequest
 from elden_rag.domain.entry_detail import EntryDetail, EntryDetailRequest
+from elden_rag.domain.mod_items import ModItemPreview
 from elden_rag.domain.relation_graph import RelationGraph, RelationGraphRequest
 from elden_rag.interfaces.mcp import (
     MCP_HTTP_PATH,
@@ -57,8 +59,10 @@ from elden_rag.interfaces.mcp import (
 )
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository, RepositoryVersionError
+from elden_rag.storage.visual_store import MountedIconFiles
 from elden_rag.application.random_entry_service import RandomEntryRequest, RandomEntryResponse
 from elden_rag.application.catalog import CatalogService
+from elden_rag.application.mod_source_version import mod_source_version
 from elden_rag.application.visual_search_service import VisualEncoderPool
 from elden_rag.domain.p0 import EntityType
 from elden_rag.domain.scope import (
@@ -73,6 +77,7 @@ from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
 from elden_rag.storage.entry_images import EntryImageStore
 from .catalog_routes import install_catalog_routes
+from .entry_suggestions import install_entry_suggestions
 from .comparison_routes import install_comparison_route
 from .feedback import create_feedback_router
 from .search_routes import FilterBody, SearchBody, install_search_route
@@ -122,6 +127,7 @@ class EntrySummaryItem(BaseModel):
     name_zh: str | None = None
     name_en: str | None = None
     image: Any | None = None
+    mod_item: ModItemPreview | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class EntrySummaryResponse(BaseModel):
@@ -381,6 +387,7 @@ def create_app(
     detail_output_root: Path | str | None = None,
     mount_context: Any | None = None,
     visual_encoders: VisualEncoderPool | None = None,
+    _icon_files: MountedIconFiles | None = None,
 ) -> FastAPI:
     """Create an app; an unavailable index remains inspectable via health/version."""
 
@@ -622,6 +629,12 @@ def create_app(
             else:
                 logging.getLogger(__name__).warning("Entry images unavailable; continuing with text-only entries")
 
+    if catalog_service is not None and image_store is not None:
+        catalog_service.bind_illustrations({
+            eid for eid in catalog_service.article_names
+            if image_store.get(eid, build_id=catalog_service.build_id) is not None
+        })
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
@@ -697,6 +710,12 @@ def create_app(
     app.state.ui_available = ui_available
     app.state.ui_answering_enabled = effective_ui_answering_enabled
     app.state.entry_images = image_store
+    app.state.mod_items = {}
+    app.state.mod_stats = {}
+    app.state.mod_routes = {}
+    app.state.guide_smithing = {}
+    app.state.guide_outfits = {}
+    app.state.mod_replacements = {}
     app.state.ui_default_active = ui_available and effective_ui_default_entry
     if app.state.ui_default_active:
 
@@ -993,7 +1012,13 @@ def create_app(
         503: {"model": ErrorResponse, "description": "Index not ready"},
     }
 
-    install_catalog_routes(app, visual_encoders=visual_encoders)
+    registry = datasets_config_path or os.environ.get("ELDEN_RAG_DATASETS_CONFIG")
+    if dataset_id == "eldenring":
+        _icon_files = MountedIconFiles() if registry and image_store is not None else None
+    elif not entry_image_mapping_path:
+        _icon_files = None
+    install_catalog_routes(app, visual_encoders=visual_encoders, icon_files=_icon_files)
+    install_entry_suggestions(app)
     install_comparison_route(app)
     install_search_route(app, require_facade, error_responses)
 
@@ -1097,10 +1122,11 @@ def create_app(
             if row is None:
                 missing.append(eid)
                 continue
+            article_id = catalog_service.article_links.get(eid) if catalog_service is not None else None
+            lookup_id = article_id or eid
+            card = app_state.mod_items.get(lookup_id)
             img = None
             if image_store is not None:
-                article_id = catalog_service.article_links.get(eid) if catalog_service is not None else None
-                lookup_id = article_id or eid
                 img_model = image_store.get(lookup_id, build_id=active_bid) or image_store.get(lookup_id, build_id=rag_bid)
                 if img_model is not None:
                     img = img_model.model_dump(mode="json")
@@ -1112,6 +1138,7 @@ def create_app(
                     name_zh=row.get("name_zh"),
                     name_en=row.get("name_en"),
                     image=img,
+                    mod_item=card.preview(source_version=mod_source_version(dataset_id, card)) if card else None,
                 )
             )
         return EntrySummaryResponse(
@@ -1160,6 +1187,18 @@ def create_app(
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             response = require_facade().get_entry_detail(request)
+            eid = response.entry.entity_id
+            item = app_state.mod_items.get(eid)
+            replacements = app_state.mod_replacements.get(eid, ())
+            if (item or replacements) and response.build_id == app_state.detail_diagnostics.get("build_id"):
+                response = response.model_copy(update={
+                    "mod_item": item,
+                    "mod_stats": app_state.mod_stats.get(eid),
+                    "mod_routes": app_state.mod_routes.get(eid, ()),
+                    "guide_smithing": app_state.guide_smithing.get(eid),
+                    "guide_outfit": app_state.guide_outfits.get(eid),
+                    "replacements": replacements,
+                })
             image_store = app_state.entry_images
             if image_store is not None:
                 response = response.model_copy(update={"image": image_store.get(response.entry.entity_id, build_id=response.build_id)})
@@ -1377,8 +1416,12 @@ def create_app(
             for resource in (service if owns_service else None, detail_projection_service, catalog_service):
                 if resource is not None:
                     mounting.callback(resource.close)
-            install_datasets(app, datasets_config_path or os.environ.get("ELDEN_RAG_DATASETS_CONFIG"),
-                             create_child=create_app, optional=optional_datasets)
+            create_child = partial(create_app, _icon_files=_icon_files) if _icon_files else create_app
+            try:
+                install_datasets(app, registry, create_child=create_child, optional=optional_datasets)
+            finally:
+                if _icon_files:
+                    _icon_files.clear()
             catalogs = mounted_catalogs(app)
             for mounted in (app, *app.state.dataset_apps.values()):
                 mounted.state.public_catalogs = catalogs

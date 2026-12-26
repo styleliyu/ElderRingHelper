@@ -1,0 +1,79 @@
+.guide-lore {
+  container: lore / inline-size;
+  min-width: 0;
+  margin-block: .8rem;
+  padding-block-start: .7rem;
+  border-block-start: 1px solid var(--color-line);
+  color: var(--color-ink);
+  font: .93rem/1.5 var(--font-body);
+  overflow-wrap: anywhere;
+}
+.guide-lore__heading {
+  margin: 0 0 .35rem;
+  font-size: 1rem;
+}
+.guide-lore__group {
+  display: grid;
+  grid-template-columns: minmax(7rem, 23%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: .1rem 1rem;
+}
+.guide-lore__theme {
+  margin: 0;
+  font-size: .86rem;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+.guide-lore__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.guide-lore__row {
+  position: relative;
+  padding: 0;
+  margin: 0;
+}
+.guide-lore__row + .guide-lore__row,
+.guide-lore__group + .guide-lore__group { border-block-start: 1px solid var(--color-line); }
+.guide-lore__target, .guide-lore__source {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--color-accent-strong);
+  text-decoration: underline;
+  text-decoration-thickness: .06em;
+  text-underline-offset: .2em;
+}
+.guide-lore__target { max-width: calc(100% - 7rem); font-weight: 600; }
+.guide-lore__source { font-size: .86rem; }
+.guide-lore__toggle {
+  position: absolute;
+  inset: 0 0 auto auto;
+  padding: .65rem .25rem;
+  min-height: 2.75rem;
+  color: var(--color-muted);
+  cursor: pointer;
+  font-size: .84rem;
+}
+.guide-lore__target:hover, .guide-lore__source:hover,
+.guide-lore__toggle:hover { color: var(--color-ink); }
+.guide-lore__quote {
+  margin: .15rem 0 0;
+  padding: .45rem .75rem;
+  color: var(--color-ink);
+  border-inline-start: .16rem solid var(--color-accent-strong);
+  background: var(--color-accent-soft);
+  font-size: .88rem;
+}
+.guide-lore :focus-visible { outline: 2px solid var(--color-accent-strong); outline-offset: 2px; }
+
+@container lore (max-width: 33rem) {
+  .guide-lore__group { display: block; }
+  .guide-lore__theme { padding-block-start: .42rem; }
+}
+@container lore (max-width: 18rem) {
+  .guide-lore__target { max-width: 100%; }
+  .guide-lore__toggle { position: static; }
+}

@@ -1,35 +1,38 @@
 # 当前项目状态
 
-**[线上服务](https://rag.still-fantasy.com/ui/)运行 v0.7.0 七库版，发布提交为 `f209eb4`。** `player-v5` 标识游戏目录契约。四份玩法指南另有自己的版次与核验文件。实际挂载列表及逐库能力见 [`/v1/datasets`](https://rag.still-fantasy.com/v1/datasets)。
+**v0.8.0 支持十库复选与跨库检索。** [在线使用](https://rag.still-fantasy.com/ui/)或查看[实际挂载和逐库能力](https://rag.still-fantasy.com/v1/datasets)。三个游戏库沿用 `player-v5`。每份独立图鉴按各自的资料版次更新。
 
-## 七库的收录范围
+## 十库的收录范围
 
 | 资料库 | 目录主条 | 能核对的内容 |
 |---|---:|---|
 | 原版与黄金树幽影 `eldenring` | 3,961 | 数值、路线、自带战技和可装战灰。可区分本体和 DLC |
 | 法魂 `convergence` | 5,772 | 已收录的装备配置、获取线索与自带战技。可装战灰的证据不完整 |
 | 重回巅峰标准模式 `the-hollow-throne` | 4,301 | 数值、获取线索、自带战技和可装战灰。继承项保留原版证据 |
-| 法环重铸 `reforged-guide` | 71 | 双语玩法说明、出处与相关条目 |
-| GRACEBORNE `graceborne-guide` | 51 | 双语玩法说明、出处与相关条目 |
-| Clever’s Moveset Modpack `clever-guide` | 62 | 双语指南及 1 组自带战技记录 |
-| 鬼武者 `onimusha-guide` | 54 | 双语指南及 2 组固定战技记录 |
+| 法环重铸 `reforged-guide` | 2,233 | 610 条配有独立物品图标 |
+| Graceborne `graceborne-guide` | 253 | 暂无已核对图标 |
+| Clever 招式包 `clever-guide` | 115 | 47 条配有独立物品图标 |
+| 鬼武者 `onimusha-guide` | 345 | 233 条配有独立物品图标 |
+| 褪色燃烧·黄金时代 `golden-age-guide` | 324 | 暂无已核对图标 |
+| 法环污染版（ERTE） `erte-guide` | 126 | 暂无已核对图标 |
+| 黑夜时代 `age-of-night-guide` | 178 | 32 条配有独立物品图标 |
 
-七库合计 **14,272 个目录主条**。三个游戏库共 14,034 条，其中 10,178 条绑定主图。同一张图可以对应多个词条。四份[独立指南](../guides/MOD-GUIDES.md)另有 238 条，每条指南的中英文页面合并计作一个主条。指南未收录完整的逐件装备参数、战灰兼容表和图标。缺少记录时不能断定装备不兼容。上游更新与本站收录版次的差异见 [Mod 版本核对](../guides/MOD-VERSIONS.md)。
+十库共 **17,608 条**，其中 **11,100 条有主图**。三个游戏库 14,034 条，10,178 条有主图。七份[独立图鉴](../guides/MOD-GUIDES.md)收录 3,574 条，922 条有主图。中英文合计一次，同一张图对应多个词条时按词条计。各库只覆盖已核对的部分，缺少记录不能据此断定装备不兼容。
 
-## 验证范围与限制
+## v0.7.0 历史验证范围与限制
 
 | 范围 | 已验证 | 限制与后续观测 |
 |---|---|---|
-| 目录与检索 | 三个游戏库、独立原版基线和四份指南共 16 份读取投影均已验证。线上七库均使用混合检索 | 更新时按整包重建并复核构建、映射、版次和摘要 |
+| 目录与检索 | 当时的三个游戏库、独立原版基线和四份指南共 16 份读取投影，七库均使用混合检索 | 更新时按整包重建并复核构建、映射、版次和摘要 |
 | [视觉检索](../guides/VISUAL-REHEARSAL.md) | 三个游戏库启用文字搜图、上传与相似图标，已完成 Linux 容量和真实容器快照恢复 | 仅针对菜单图标，整屏实机场景效果未验证 |
 | [条件检索](../guides/SEARCH-CONDITIONS.md)与[问答](../guides/ANSWER-QUALITY.md) | 核对同一配置的数值、同一路线的获取条件及对应证据，区分指南中的已核实关联与阅读入口 | 真实跨库映射须逐项审核。生成式回答另行验收 |
 | 网页与[公开页面](../guides/PUBLIC-PAGES.md) | Web 测试 430 项通过，七份站点地图列出 28,559 个网址。隔离实例逐页核对 476 个双语指南页 | 外部搜索引擎的实际收录与引用尚需观察 |
 
-[本次交付记录](../releases/v0.7.0/EXECUTION.md)与[检索指标](../METRICS.md)分别记录实现范围和质量限制。更新时按[交接步骤](../HANDOFF.md)和[部署手册](../deployment-linux.md)复核数据、代码、配置、模型和恢复点。
+[七库数据交付记录](../releases/v0.7.0/EXECUTION.md)与[检索指标](../METRICS.md)分别记录实现范围和质量限制。更新时按[交接步骤](../HANDOFF.md)和[部署手册](../deployment-linux.md)复核数据、代码、配置、模型和恢复点。
 
 ## 生产交付记录
 
-2026-12-26 上线 [v0.7.0](https://github.com/styleliyu/ElderRingHelper/releases/tag/v0.7.0)。当前组合与备用组合使用同一镜像和七库数据。备用组合关闭视觉入口，保留目录、详情、全文和语义检索。容器内存上限为 1,800 MiB，另有 848 MiB Swap，选择依据见[服务器实测](SERVER-CAPACITY.md)。升级前为 `v0.3.1` / `player-v3`，历史结果见[三库发布记录](../archive/releases/v0.3.1/EXECUTION.md)。
+2026-12-26 上线 [v0.7.0](https://github.com/styleliyu/ElderRingHelper/releases/tag/v0.7.0)。该次发布的主备组合使用同一镜像和七库数据。备用组合关闭视觉入口，保留目录、详情、全文和语义检索。容器内存上限为 1,800 MiB，另有 848 MiB Swap，选择依据见[服务器实测](SERVER-CAPACITY.md)。升级前为 `v0.3.1` / `player-v3`，历史结果见[三库发布记录](../archive/releases/v0.3.1/EXECUTION.md)。
 
 ## 历史与后续工作
 

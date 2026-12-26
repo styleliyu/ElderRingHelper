@@ -1,0 +1,371 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ApiClient } from "./api/client";
+import type { EntryDetailResponse } from "./api/types";
+import { compareHash, compareSlotsHash, mountComparison, parseCompareSlots, type CompareSlot } from "./compare";
+import { mountRegisteredComparison } from "./compare-registry";
+import { setLocale } from "./i18n";
+
+const base = { id: "eldenring", label: "原版", available: true };
+const mod = { id: "convergence", label: "法魂", available: true };
+const guide = {
+  id: "reforged-guide", label: "法环重铸 · 玩法指南", label_en: "Reforged · Gameplay Guide", available: true,
+  scope: "excerpt" as const, mod_collection: { items: 7, with_facts: 6, illustrated: 3 }, version: "2.3.4.1-guide-2026-12-25.4",
+};
+const slots: [CompareSlot, CompareSlot] = [{ dataset: base.id, id: "same" }, { dataset: mod.id, id: "same" }];
+
+function weapon(name: string, weight: number, upgrade = 0, affinity = "standard") {
+  return {
+    entry: { entity_id: "same", entity_type: "weapon", detail_kind: "weapon", name_zh: name },
+    sections: [{ kind: "weapon", data: {
+      available_upgrade_levels: [0, 1], available_affinities: ["standard", "heavy"],
+      stats: [{ weight, context: "shared", upgrade_level: upgrade, affinity,
+        attack_power: { physical: 100 }, requirements: { strength: null, faith: 8 } }],
+    } }],
+  } as unknown as EntryDetailResponse;
+}
+
+function clients(detail: (source: string, id: string, query: URLSearchParams) => Promise<EntryDetailResponse>) {
+  function create(datasetId: string): ApiClient {
+    return {
+      datasetId, forDataset: create,
+      entryDetail: (id: string, query: URLSearchParams) => detail(datasetId, id, query),
+    } as unknown as ApiClient;
+  }
+  return create(base.id);
+}
+
+const host = document.createElement("div");
+let dispose: (() => void) | undefined;
+afterEach(() => {
+  dispose?.();
+  host.remove();
+  host.replaceChildren();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  setLocale("zh", false);
+  history.replaceState(null, "", "/ui/");
+});
+
+describe("comparison identity and configuration", () => {
+  it("round trips independent slots, rejects malformed sources and preserves old same-dataset links", () => {
+    const pair: [CompareSlot, CompareSlot] = [
+      { dataset: "convergence", id: "er:weapon:1&amp=#", upgrade: 0, affinity: "ordinary", context: "pvp" },
+      { dataset: "eldenring", id: "er:weapon:1", upgrade: 10, affinity: "cold", context: "pvp" },
+    ];
+    const parse = (hash: string) => parseCompareSlots(new URLSearchParams(hash.split("?")[1]), "convergence");
+    expect(parse(compareSlotsHash(pair))).toEqual(pair);
+    expect(parse(compareHash(pair))).toEqual(pair);
+    expect(parse(compareSlotsHash([null, { dataset: "convergence", id: "boss", phase: 1 }]))).toEqual(
+      [null, { dataset: "convergence", id: "boss", phase: 1 }]);
+    expect(parse("#/compare?id=a&id=b")).toEqual([{ dataset: mod.id, id: "a" }, { dataset: mod.id, id: "b" }]);
+    expect(parse("#/compare?l=a&r=b&r_ds=base")).toEqual([{ dataset: mod.id, id: "a" }, { dataset: base.id, id: "b" }]);
+    expect(parse("#/compare?l=a&l_ds=bad%2Fsource&r=b&r_upgrade=100&r_phase=-1")).toEqual([null, { dataset: mod.id, id: "b" }]);
+  });
+
+  it("keeps the ready side usable throughout a slow or failed foreign request, retry and swap", async () => {
+    let fail!: () => void;
+    const detail = vi.fn((source: string) => source === base.id
+      ? Promise.resolve(weapon("原版剑", 8))
+      : new Promise<EntryDetailResponse>((_, reject) => { fail = () => reject(new Error("failed")); }));
+    const changed = vi.fn();
+    dispose = mountComparison(host, clients(detail), {
+      defaultDataset: base.id, slots, datasets: [base, mod], onSlotsChange: changed, returnSearchHash: "#/search?q=sword",
+    });
+    await vi.waitFor(() => expect(host.querySelector(".compare-slot-card__title")?.textContent).toBe("原版剑"));
+    expect(host.querySelector("table")).toBeNull();
+    expect(host.querySelector<HTMLAnchorElement>(".compare-toolbar a")?.hash).toBe("#/search?q=sword");
+    fail();
+    await vi.waitFor(() => expect(host.textContent).toContain("部分资料读取失败"));
+    expect(host.querySelector(".compare-slot-card__title")?.textContent).toBe("原版剑");
+    detail.mockResolvedValueOnce(weapon("法魂剑", 10));
+    host.querySelector<HTMLButtonElement>('[data-compare-side="right"] .compare-slot-actions button')!.click();
+    await vi.waitFor(() => expect(host.querySelector("table")).not.toBeNull());
+    expect(detail.mock.calls.map(call => call[0])).toEqual([base.id, mod.id, mod.id]);
+    expect(host.querySelector("tbody td:last-child")?.textContent).toBe("+2");
+    host.querySelector<HTMLButtonElement>(".compare-swap")!.click();
+    expect(host.querySelector("tbody td:last-child")?.textContent).toBe("-2");
+    expect(host.querySelector<HTMLAnchorElement>(".compare-slot-card__title")?.href).toContain("?dataset=convergence#/entry/same");
+    expect(changed.mock.calls.at(-1)?.[1]).toBe(compareSlotsHash([slots[1], slots[0]]));
+    expect(detail).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not assume the same ID exists when the source dataset changes", async () => {
+    const detail = vi.fn(async () => weapon("原版剑", 3));
+    const changed = vi.fn();
+    dispose = mountComparison(host, clients(detail), { defaultDataset: base.id, slots: [slots[0], null],
+      datasets: [base, mod], onSlotsChange: changed });
+    await vi.waitFor(() => expect(host.textContent).toContain("原版剑"));
+    const select = host.querySelector<HTMLSelectElement>(".compare-slot-card__dataset")!;
+    select.value = mod.id;
+    select.dispatchEvent(new Event("change"));
+    expect(detail).toHaveBeenCalledTimes(1);
+    expect(changed).toHaveBeenCalledWith([null, null], "#/compare");
+    expect(host.querySelector<HTMLInputElement>(".compare-picker__input")?.value).toBe("原版剑");
+    expect(host.querySelector(".compare-slot-card__title")).toBeNull();
+  });
+
+  it("shares exact configurations and lets the reader isolate differences without dropping zero", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    history.replaceState(null, "", "/ui/?dataset=convergence&ignored=1#/compare");
+    const detail = vi.fn(async (source: string, _id: string, query: URLSearchParams) =>
+      weapon("剑", source === mod.id ? 4 : 0, Number(query.get("upgrade_level") ?? 0)));
+    const changed = vi.fn();
+    dispose = mountComparison(host, clients(detail), {
+      defaultDataset: mod.id, slots, datasets: [base, mod], onSlotsChange: changed,
+    });
+    await vi.waitFor(() => expect(host.querySelector("table")).not.toBeNull());
+    expect(host.querySelector(".cell-zero")?.textContent).toBe("0");
+    host.querySelector<HTMLButtonElement>('[data-compare-filter="different"]')!.click();
+    expect(host.querySelectorAll("tbody tr:not([hidden])")).toHaveLength(1);
+    expect(host.querySelector("tbody tr:not([hidden])")?.textContent).toContain("重量");
+    const level = host.querySelector<HTMLSelectElement>('[data-compare-control="upgrade"]')!;
+    expect(level.options).toHaveLength(2);
+    level.value = "1";
+    level.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(host.querySelector("table")).not.toBeNull());
+    expect(detail.mock.calls.at(-1)?.[2].get("upgrade_level")).toBe("1");
+    const hash = "#/compare?l_ds=eldenring&l=same&l_upgrade=1&r_ds=convergence&r=same&r_upgrade=1";
+    expect(changed.mock.calls.at(-1)?.[1]).toBe(hash);
+    host.querySelector<HTMLButtonElement>('[data-action="copy-comparison"]')!.click();
+    expect(writeText).toHaveBeenCalledWith(window.location.origin + "/ui/?dataset=convergence" + hash);
+    expect(host.querySelector<HTMLAnchorElement>(".compare-slot-card__title")?.hash).toBe("#/entry/same?upgrade=1");
+  });
+
+  it("keeps the stat filter local across upgrades and swaps the two source versions with their values", async () => {
+    document.body.append(host);
+    const detail = vi.fn(async (source: string, _id: string, query: URLSearchParams) => {
+      const result = weapon("剑", 3, Number(query.get("upgrade_level")));
+      Object.assign((result.sections[0]!.data!.stats as object[])[0]!, {
+        requirements: { strength: source === base.id ? 10 : 14, dexterity: 8, intelligence: 0, faith: 0, arcane: 0 },
+        guard_absorption: { physical: 50, magic: 30, holy: 20, lightning: 25 },
+        scaling_coefficients: { strength: 0.4 },
+      });
+      return result;
+    });
+    const changed = vi.fn();
+    dispose = mountComparison(host, clients(detail), {
+      defaultDataset: base.id, slots, datasets: [{ ...base, version: "1.16" }, { ...mod, version: "2.4" }],
+      onSlotsChange: changed,
+    });
+    const search = () => host.querySelector<HTMLInputElement>(".comparison-filter__search")!;
+    const versions = () => [...host.querySelectorAll(".comparison-version")].map(el => el.textContent);
+    const rows = () => host.querySelectorAll("tbody tr:not([hidden])");
+    await vi.waitFor(() => expect(search()).not.toBeNull());
+    expect(versions()).toEqual(["1.16", "2.4"]);
+    search().focus();
+    search().value = "STR";
+    search().dispatchEvent(new Event("input"));
+    expect(rows()).toHaveLength(2);
+    host.querySelector<HTMLButtonElement>('[data-compare-filter="different"]')!.click();
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]?.textContent).toContain("力气需求");
+    expect(changed).not.toHaveBeenCalled();
+    const level = host.querySelector<HTMLSelectElement>('[data-compare-control="upgrade"]')!;
+    level.value = "1";
+    level.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(search()?.value).toBe("STR"));
+    expect(rows()).toHaveLength(1);
+    host.querySelector<HTMLButtonElement>(".compare-swap")!.click();
+    expect(versions()).toEqual(["2.4", "1.16"]);
+    expect(rows()[0]?.lastElementChild?.textContent).toBe("-4");
+    expect(changed.mock.calls.at(-1)?.[1]).not.toContain("STR");
+    expect(search().value).toBe("STR");
+    search().focus();
+    search().value = "防御减伤";
+    search().dispatchEvent(new Event("input"));
+    expect(rows()).toHaveLength(0);
+    expect(host.querySelector(".comparison-filter__status")?.textContent).toContain("没有匹配项");
+    search().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(search().value).toBe("");
+    expect(document.activeElement).toBe(search());
+    expect(rows()).toHaveLength(1);
+    expect(detail).toHaveBeenCalledTimes(4);
+  });
+
+  it("pins an explicitly chosen baseline to the entry through swaps without changing comparison links", async () => {
+    document.body.append(host);
+    const detail = vi.fn(async (source: string) => weapon("剑", source === base.id ? 5 : 3));
+    const changed = vi.fn();
+    dispose = mountComparison(host, clients(detail), {
+      defaultDataset: base.id, slots, datasets: [{ ...base, version: "1.16" }, { ...mod, version: "2.4" }],
+      onSlotsChange: changed,
+    });
+    const baseline = (side: string) => host.querySelector<HTMLButtonElement>('[data-compare-baseline="' + side + '"]')!;
+    const delta = () => host.querySelector("tbody td:last-child")?.textContent;
+    await vi.waitFor(() => expect(delta()).toBe("-2"));
+    const right = baseline("right");
+    right.focus();
+    right.click();
+    expect(document.activeElement).toBe(right);
+    expect(delta()).toBe("+2");
+    expect(changed).not.toHaveBeenCalled();
+    expect(right.closest("th")?.querySelector(".comparison-source")?.textContent).toContain("2.4");
+    host.querySelector<HTMLButtonElement>(".compare-swap")!.click();
+    expect(baseline("left").getAttribute("aria-pressed")).toBe("true");
+    expect(baseline("left").closest("th")?.querySelector(".comparison-source")?.textContent).toContain("2.4");
+    expect(delta()).toBe("+2");
+    expect(detail).toHaveBeenCalledTimes(2);
+    expect(changed.mock.calls[0]?.[1]).not.toContain("baseline");
+    expect(changed.mock.calls[0]?.[0]?.[0].dataset).toBe(mod.id);
+  });
+
+  it("never computes a cross-dataset delta on different configurations", async () => {
+    dispose = mountComparison(host, clients(async source => weapon("剑", 5, source === mod.id ? 1 : 0)), {
+      defaultDataset: base.id, slots, datasets: [base, mod],
+    });
+    await vi.waitFor(() => expect(host.textContent).toContain("已隐藏差值"));
+    expect(host.querySelectorAll("thead th")).toHaveLength(3);
+    expect(host.querySelector(".comparison-filter")).toBeNull();
+  });
+
+  it("uses the actual shared and per-side upgrade limits and lets unavailable configurations be reset", async () => {
+    const detail = vi.fn(async (source: string, _id: string, query: URLSearchParams) => {
+      const result = weapon("剑", 5, Number(query.get("upgrade_level") ?? 0));
+      result.sections[0]!.data!.available_upgrade_levels = source === base.id ? [0, 10, 25] : [0, 10];
+      if (query.get("affinity") === "invalid") result.sections[0]!.data = null;
+      return result;
+    });
+    const changed = vi.fn();
+    dispose = mountComparison(host, clients(detail), {
+      defaultDataset: base.id, slots: [{ ...slots[0], affinity: "invalid" }, slots[1]],
+      datasets: [base, mod], onSlotsChange: changed,
+    });
+    const control = (name: string) => host.querySelector<HTMLButtonElement>('[data-compare-control="' + name + '"]');
+    await vi.waitFor(() => expect(host.textContent).toContain("左侧缺少当前配置的数值"));
+    control("reset")!.click();
+    await vi.waitFor(() => expect(control("common")?.textContent).toContain("+10"));
+    control("highest")!.click();
+    await vi.waitFor(() => expect(host.textContent).toContain("已隐藏差值"));
+    expect(changed.mock.calls.at(-1)?.[0].map((slot: CompareSlot) => slot.upgrade)).toEqual([25, 10]);
+    control("common")!.click();
+    await vi.waitFor(() => expect(host.querySelector(".comparison-filter")).not.toBeNull());
+    expect(changed.mock.calls.at(-1)?.[0].map((slot: CompareSlot) => slot.upgrade)).toEqual([10, 10]);
+  });
+});
+
+it("keeps guide facts bilingual and independent from base-game stat comparisons", async () => {
+  setLocale("en", false);
+  const detail = vi.fn(async (source: string, _id: string, _query: URLSearchParams) => {
+    const result = weapon("Sword", 3);
+    if (source === guide.id) {
+      result.entry.detail_kind = "generic";
+      result.mod_item = {
+        summary_zh: "重铸说明", summary_en: "Reforged summary", sources: [],
+        facts: [{ label_zh: "获取", label_en: "Acquisition", value_zh: "测试商人", value_en: "Test merchant" }],
+      };
+    }
+    return result;
+  });
+  dispose = mountRegisteredComparison(host, clients(detail), Promise.resolve({ datasets: [base, guide, mod] }), {
+    slots: [slots[0], { dataset: guide.id, id: "same", upgrade: 12 }], defaultDataset: base.id,
+    selectedDatasets: [base.id, guide.id],
+  });
+  await vi.waitFor(() => expect(host.textContent).toContain("Test merchant"));
+  expect(host.textContent).toContain("Reforged summary");
+  expect(host.textContent).not.toContain("重铸说明");
+  expect(host.textContent).toContain("2.3.4.1");
+  expect(host.textContent).toContain("Guide 2026-12-25");
+  expect(host.textContent).not.toContain(guide.version);
+  const option = host.querySelector<HTMLOptionElement>('option[value="reforged-guide"]')!;
+  expect(option.title).toBe("2.3.4.1 · Guide 2026-12-25");
+  expect(host.querySelectorAll("thead th")).toHaveLength(3);
+  expect(host.querySelectorAll(".entry-thumbnail, [data-compare-control], .diff-neutral")).toHaveLength(0);
+  expect(detail.mock.calls.find(call => call[0] === guide.id)?.[2].size).toBe(0);
+});
+
+it("offers basic settings for a native and guide pair, leaving the guide source and identity intact", async () => {
+  document.body.append(host);
+  const detail = vi.fn(async (source: string, _id: string, query: URLSearchParams) => {
+    const result = weapon("剑", 6, Number(query.get("upgrade_level") ?? 0));
+    if (source === guide.id) {
+      result.entry.detail_kind = "generic";
+      result.mod_item = { summary_zh: "说明", summary_en: "Summary", facts: [], sources: [] };
+      result.mod_stats = { weight: 4.5 };
+    }
+    return result;
+  });
+  const changed = vi.fn();
+  dispose = mountComparison(host, clients(detail), {
+    defaultDataset: base.id, datasets: [base, guide],
+    slots: [{ ...slots[0]!, upgrade: 1 }, { dataset: guide.id, id: "same" }], onSlotsChange: changed,
+  });
+  const reset = () => host.querySelector<HTMLButtonElement>('[data-action="compare-base-settings"]');
+  await vi.waitFor(() => expect(reset()).not.toBeNull());
+  expect(host.querySelector(".comparison-baseline")).toBeNull();
+  reset()!.click();
+  await vi.waitFor(() => expect(host.querySelector("tbody td:last-child")?.textContent).toBe("-1.5"));
+  expect(reset()).toBeNull();
+  expect(changed.mock.calls[0]?.[0].map((s: CompareSlot) => s.dataset)).toEqual([base.id, guide.id]);
+  expect(changed.mock.calls[0]?.[1]).not.toContain("upgrade");
+  expect(detail.mock.calls.filter(([dataset]) => dataset === guide.id)).toHaveLength(1);
+  const sources = [...host.querySelectorAll("thead")].map(head =>
+    [...head.querySelectorAll(".comparison-source")].map(el => el.textContent));
+  expect(sources).toHaveLength(2);
+  expect(sources[0]).toEqual(sources[1]);
+});
+
+it("supports arrow navigation and Enter in the picker without submitting during IME composition", async () => {
+  document.body.append(host);
+  const catalog = vi.fn(async () => ({ items: [
+    { id: "first", name: "第一个", type: "weapon" },
+    { id: "second", name: "第二个", type: "weapon" },
+  ] }));
+  const api = clients(async () => weapon("第二个", 4));
+  const changed = vi.fn();
+  Object.assign(api, { catalog });
+  dispose = mountComparison(host, api, { defaultDataset: base.id, slots: [null, null], datasets: [base], onSlotsChange: changed });
+  const input = host.querySelector<HTMLInputElement>(".compare-picker__input")!;
+  input.focus();
+  await vi.waitFor(() => expect(host.querySelectorAll('[role="option"]')).toHaveLength(2));
+  const press = (key: string, isComposing = false) => input.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing }));
+  press("Enter", true);
+  expect(changed).not.toHaveBeenCalled();
+  press("ArrowDown"); press("ArrowDown");
+  expect(host.querySelector('[aria-selected="true"]')?.textContent).toContain("第二个");
+  press("Enter");
+  expect(changed.mock.calls[0]?.[0][0]).toMatchObject({ dataset: "eldenring", id: "second" });
+  expect(input.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("shows player versions and gameplay facts while retaining opaque keys only on links and data", async () => {
+  const raw = "er:weapon:9060000";
+  const title = "Sword of Night";
+  const release = "convergence-3.0.2.0/regulation-11711000";
+  const unknownVersion = "dev-build-123-private";
+  const detail = vi.fn(async (source: string) => {
+    const result = weapon(raw, 3);
+    result.entry.entity_id = raw;
+    result.entry.name_en = title;
+    result.data_version = unknownVersion;
+    if (source === guide.id) {
+      result.entry.detail_kind = "generic";
+      result.mod_item = {
+        summary_zh: "击败守卫后获得", summary_en: "Defeat the guard", sources: [],
+        facts: [
+          { label_zh: "骨灰编号", label_en: "Ash ID", value_zh: "368000", value_en: "368000" },
+          { label_zh: "构建号", label_en: "build_id", value_zh: unknownVersion, value_en: unknownVersion },
+          { label_zh: "来源", label_en: "Origin", value_zh: "葬谷", value_en: "Graveyard" },
+          { label_zh: "躲避", label_en: "Avoid", value_zh: "翻滚", value_en: "Roll" },
+          { label_zh: "版本", label_en: "Version", value_zh: "2.3.4.1", value_en: "2.3.4.1" },
+        ],
+      };
+    }
+    return result;
+  });
+  dispose = mountComparison(host, clients(detail), {
+    slots: [{ dataset: mod.id, id: raw, label: raw }, { dataset: guide.id, id: raw, label: raw }],
+    defaultDataset: mod.id, datasets: [{ ...mod, version: release }, { ...guide, version: unknownVersion }],
+  });
+  expect(host.textContent).not.toContain(raw);
+  await vi.waitFor(() => expect(host.textContent).toContain("葬谷"));
+  expect(host.textContent).toContain(title);
+  expect(host.textContent).toContain("翻滚");
+  expect(host.textContent).toContain("3.0.2.0");
+  expect(host.textContent).toContain("2.3.4.1");
+  const hints = [...host.querySelectorAll("[title], [aria-label]")]
+    .flatMap(el => [el.getAttribute("title"), el.getAttribute("aria-label")]).join(" ");
+  expect(host.textContent + hints).not.toMatch(/er:weapon:9060000|regulation-|dev-build|build_id|骨灰编号|368000/);
+  expect(host.querySelector<HTMLAnchorElement>(".compare-slot-card__title")?.hash).toContain(encodeURIComponent(raw));
+  expect(detail).toHaveBeenCalledTimes(2);
+});

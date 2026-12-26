@@ -198,13 +198,38 @@ def _passage_facts(text: str) -> tuple[tuple[Quantity, ...], frozenset[str]]:
     return _facts(text)
 
 
+_AFFINITY = r"(?:affinit(?:y|ies)|infusions?)"
+_AFFINITY_LABEL = re.compile(rf"\b{_AFFINITY}\b|质变")
+_EN_OPTION = r"([a-z][a-z-]{1,24}(?: [a-z][a-z-]{1,24})??)"
+_EN_AFFINITIES = re.compile(
+    r"\b(?:choose|pick|compare|difference between)(?:,\s*|\s+)(?:between )?(?:the )?"
+    rf"{_EN_OPTION}(?: {_AFFINITY})? (?:and|or|with|vs\.?) (?:the )?{_EN_OPTION} {_AFFINITY}\b"
+)
+_ZH_AFFINITIES = re.compile(
+    r"(?:对比|比较|选择?|^|[\s,，。；;:：?？])([\u3400-\u9fff]{2,3}?)(?:质变)?"
+    r"(?:和|与|还是|或|、)([\u3400-\u9fff]{2,3})质变"
+)
+
+
+def _compared_affinities(query: str) -> tuple[str, ...]:
+    """Bind the two names only for an explicit comparison with a shared noun."""
+    text = query.casefold()
+    if not _AFFINITY_LABEL.search(text):
+        return ()
+    pair = _EN_AFFINITIES.search(text)
+    if not pair and re.search(r"选|对比|比较|区别|分别|哪[种个]", text):
+        pair = _ZH_AFFINITIES.search(text)
+    return pair.groups() if pair else ()
+
+
 class GuideRequirements(NamedTuple):
     quantities: tuple[Quantity, ...]
     flags: frozenset[str]
+    affinities: tuple[str, ...] = ()
 
     @classmethod
     def parse(cls, query: str) -> GuideRequirements:
-        return cls(*_facts(query))
+        return cls(*_facts(query), _compared_affinities(query))
 
     @property
     def measured(self) -> bool:
@@ -212,6 +237,13 @@ class GuideRequirements(NamedTuple):
 
     def matches(self, text: str) -> bool:
         """A different version, timestamp or stat cannot establish a requested value."""
+        if self.affinities:
+            folded = text.casefold()
+            if not _AFFINITY_LABEL.search(folded) or not all(
+                re.search(rf"\b{re.escape(name)}\b", folded) if name.isascii() else name in folded
+                for name in self.affinities
+            ):
+                return False
         if not self.quantities and not self.flags:
             return True
         facts, flags = _passage_facts(text)

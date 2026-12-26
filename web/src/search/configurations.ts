@@ -1,5 +1,6 @@
 import type { MatchedConfiguration } from "../api/types";
-import { AFFINITY_LABELS_ZH, isEn, localizeAffinity, MECHANIC_LABELS_EN, t } from "../i18n";
+import { AFFINITY_LABELS_ZH, isEn, localizeAffinity, MECHANIC_LABELS_EN, STAT_FILTER_LABELS_EN, t } from "../i18n";
+import { playerName } from "./player-display";
 
 const namesZh: Record<string, string> = {
   weight: "重量", fp_cost: "专注值消耗", stamina_cost: "精力消耗",
@@ -11,37 +12,38 @@ const namesEn: Record<string, string> = {
 };
 
 function fieldName(key: string): string {
-  return (isEn() ? namesEn[key] : namesZh[key]) ?? key;
+  return Object.hasOwn(namesZh, key) ? (isEn() ? namesEn[key] : namesZh[key]) ?? "" : "";
 }
 
 function configurationLabel(row: MatchedConfiguration, displayName: string): string {
-  const name = row.entity_name && row.entity_name !== displayName ? row.entity_name + " · " : "";
+  const title = playerName(row.entity_name);
+  const name = title && title !== displayName ? title + " · " : "";
   const affinity = row.affinity
-    ? Object.hasOwn(AFFINITY_LABELS_ZH, row.affinity) ? localizeAffinity(row.affinity) : t("匹配配置", "Matched Config")
-    : t("原始配置", "Base Config");
+    ? Object.hasOwn(AFFINITY_LABELS_ZH, row.affinity) ? localizeAffinity(row.affinity) : t("未标明质变", "Unspecified affinity")
+    : t("基础数值", "Base stats");
   const level = row.upgrade_level == null ? "" : ` +${row.upgrade_level}`;
   const maximum = row.is_max_upgrade ? t("（已收录最高强化）", " (highest recorded upgrade)") : "";
   const context = row.context === "pvp" ? "PvP" : row.context === "pve" ? "PvE" : t("通用数值", "General Stats");
-  const branches = row.branches?.map(i => i + 1) ?? [];
-  const branch = branches.length ? t(
-    ` · 命中自动条件分支 ${branches.join("、")}`, ` · Matched auto-filter branch ${branches.join(", ")}`,
-  ) : "";
-  return `${name}${affinity}${level}${maximum} · ${context}${branch}`;
+  return `${name}${affinity}${level}${maximum} · ${context}`;
 }
 
 function configurationValues(row: MatchedConfiguration): string[] {
-  const grades = Object.entries(row.scaling_grades ?? {}).map(([field, grade]) => {
+  const grades = Object.entries(row.scaling_grades ?? {}).flatMap(([field, grade]) => {
     const stat = fieldName(field);
-    return t(`${stat}补正 ${grade}`, `${stat} scaling ${grade}`);
+    if (!stat || !/^(?:S\+\+|[SABCDE][+-]?|U|-)$/.test(grade)) return [];
+    return [t(`${stat}补正 ${grade}`, `${stat} scaling ${grade}`)];
   });
   const values = Object.entries(row.values ?? {}).flatMap(([key, value]) => {
-    if (typeof value === "number") return [`${fieldName(key)} ${value}`];
+    if (typeof value === "number") {
+      const label = fieldName(key);
+      return label ? [`${label} ${value}`] : [];
+    }
     if (!value || typeof value !== "object") return [];
-    return Object.entries(value)
-      .filter(([, n]) => typeof n === "number")
-      .map(([field, n]) => isEn()
-        ? `${fieldName(field)} ${key === "requirements" ? "Req" : "Buildup"} ${n}`
-        : `${fieldName(field)}${key === "requirements" ? "需求" : "积累"} ${n}`);
+    return Object.entries(value).flatMap(([field, n]) => {
+      const stat = STAT_FILTER_LABELS_EN[`${key}.${field}`];
+      if (!stat || typeof n !== "number") return [];
+      return [isEn() ? `${stat} ${n}` : `${fieldName(field)}${key === "requirements" ? "需求" : "积累"} ${n}`];
+    });
   });
   return [...grades, ...values];
 }
@@ -50,7 +52,7 @@ export function matchingConfigurations(rows: MatchedConfiguration[], displayName
   const details = document.createElement("details");
   details.className = "result-matched-configuration";
   const summary = document.createElement("summary");
-  const title = t("匹配配置", "Matching Configurations");
+  const title = t("符合条件的数值", "Matching stats");
   const first = rows[0];
   summary.textContent = first && (first.is_max_upgrade || first.scaling_grades)
     ? `${title} · ${configurationLabel(first, displayName)}`

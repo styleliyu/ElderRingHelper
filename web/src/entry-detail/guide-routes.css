@@ -1,0 +1,41 @@
+.guide-routes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem 1rem;
+  min-width: 0;
+  padding-block-start: 0.25rem;
+  border-block-start: 1px solid var(--color-line);
+  font-size: 0.88rem;
+  color: var(--color-muted);
+}
+
+.guide-routes .guide-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  max-width: 100%;
+  min-height: 2.4rem;
+  padding-block: 0.25rem;
+  color: var(--color-accent-strong);
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.guide-route::after {
+  content: "";
+  flex: none;
+  width: 0.36rem;
+  height: 0.36rem;
+  border-block-start: 1px solid;
+  border-inline-end: 1px solid;
+  transform: rotate(45deg);
+}
+
+@media (max-width: 36rem) {
+  .guide-routes { padding-block-start: 0.6rem; }
+  .guide-routes > span { flex-basis: 100%; }
+  .guide-routes .guide-route { min-height: 2.6rem; }
+}

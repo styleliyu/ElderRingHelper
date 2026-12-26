@@ -8,8 +8,11 @@ from elden_rag.application.acquisition_search import RouteMatches
 from elden_rag.application.configuration_search import (
     ConfigurationMatches, ConfigurationQuery, configuration_issue, restrict_equipment_subjects,
 )
-from elden_rag.application.guide_conditions import guide_configuration_issue
+from elden_rag.application.guide_conditions import (
+    GuideNumericFilter, guide_configuration_issue, guide_numeric_remainder, guide_numeric_supported, guide_numeric_text,
+)
 from elden_rag.application.intent_routing import assist_question
+from elden_rag.application.mod_fact_lookup import ReviewedAnswer
 from elden_rag.application.search_projection import directional_place_lookup
 from elden_rag.application.search_subjects import focus_question
 from elden_rag.application.search_timing import SearchTiming
@@ -32,6 +35,7 @@ class PreparedQuery:
     routes: RouteMatches | None = None
     stopped: Literal["conditions", "configurations"] | None = None
     skills: SkillMatches | None = None
+    guide_numeric: bool = False
 
     @property
     def form_boundary_ids(self) -> tuple[str, ...]:
@@ -43,7 +47,7 @@ class PreparedQuery:
         plan = self.plan
         if self.skills is not None:
             return True
-        return bool(self.configurations or self.routes) and (
+        return bool(self.configurations or self.routes or self.guide_numeric) and (
             only_condition_target(str(self.conditions.get("description") or ""))
             and (plan.diagnostics.get("condition_subject_ids") or not (
                 plan.entity_anchor_ids or plan.form_anchor_ids or plan.identity_anchor_ids
@@ -131,6 +135,53 @@ def _equipment_subject_scope(
                    diagnostics={**plan.diagnostics, "query_conditions": conditions})
 
 
+def _guide_numeric_scope(
+    plan: QueryPlan, request: SearchRequest, conditions: dict[str, Any],
+    matcher: GuideNumericFilter, structured: Any,
+) -> tuple[QueryPlan, bool]:
+    if (not request.automatic_conditions or not conditions.get("branches") or plan.request is None
+            or request.numeric_conditions or request.condition_branches
+            or conditions.get("equipment") or request.filters.values()):
+        return plan, False
+    matches = matcher(conditions, plan.request.entity_types) if guide_numeric_supported(plan, conditions) else None
+    if matches is None:
+        conditions.update(
+            issues=["当前图鉴无法在所选类别中核实全部条件。请调整筛选条件，或关闭自动识别后搜索原文。"],
+            issues_en=["This guide cannot verify every condition for the selected types. "
+                       "Adjust the filters or disable automatic conditions to search the text."],
+        )
+        return plan, False
+    eligible = matches & structured.eligible_entity_ids(plan.request)
+    if not eligible:
+        conditions["notices"] = [*conditions.get("notices", ()), "没有已核实的图鉴条目满足这些条件。"]
+        conditions["notices_en"] = [*conditions.get("notices_en", ()),
+                                    "No verified guide entries meet these conditions."]
+    return replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
+                   diagnostics={**plan.diagnostics, "query_conditions": conditions,
+                                "numeric_eligible_count": len(eligible)}), True
+
+
+def _guide_numeric_retrieval(plan: QueryPlan, conditions: dict[str, Any], planner: QueryPlanner) -> QueryPlan:
+    """Search remaining words normally, keeping the verified range and its condition chips."""
+    assert plan.request is not None and plan.request.allowed_entity_ids is not None
+    text = guide_numeric_remainder(conditions["description"], has_type=bool(conditions.get("entity_types")))
+    if not text or plan.mention_matches:
+        return plan
+    # The numeric part has already been proved. Asking for the comparison to
+    # occur in prose as well would reject even exact keyword matches.
+    residual = planner.plan(replace(plan.request, query=text, automatic_conditions=False))
+    if residual.request is None or residual.is_empty:
+        return plan
+    eligible = plan.request.allowed_entity_ids
+    if residual.request.allowed_entity_ids is not None:
+        eligible &= residual.request.allowed_entity_ids
+    return replace(
+        residual, original_query=plan.original_query,
+        request=replace(residual.request, allowed_entity_ids=eligible),
+        diagnostics={**residual.diagnostics, "query_conditions": conditions, "numeric_eligible_count": len(eligible)},
+    )
+
+
 def _route_scope(
     plan: QueryPlan, conditions: dict[str, Any], request: SearchRequest,
     retrievers: dict[str, Any], timing: SearchTiming,
@@ -164,9 +215,18 @@ def prepare_query(
     timing: SearchTiming,
     classifier: IntentClassifier | None = None,
     vector: VectorRetriever | None = None,
+    reviewed: ReviewedAnswer | None = None,
+    guide_numeric_filter: GuideNumericFilter | None = None,
 ) -> PreparedQuery:
     planning_started = timing.begin()
-    plan = _plan_query(request, planner, detail, classifier, vector)
+    planning_request = request
+    if planner.guide_text is True and guide_numeric_filter and request.automatic_conditions and not reviewed:
+        text = guide_numeric_text(request.query)
+        if text != request.query:
+            planning_request = replace(request, query=text)
+    plan = reviewed.plan(request, planner) if reviewed else _plan_query(planning_request, planner, detail, classifier, vector)
+    if planning_request is not request:
+        plan = replace(plan, original_query=request.query)
     timing.end("planning", planning_started)
     configurations_started = timing.begin()
     conditions = dict(plan.diagnostics.get('query_conditions') or {})
@@ -174,14 +234,19 @@ def prepare_query(
         timing.end("configuration_filtering", configurations_started)
         return PreparedQuery(plan, conditions, request.limit, stopped="conditions")
     configuration_query = None
+    guide_numeric = False
     if planner.guide_text is True and not conditions.get("issues"):
-        if issue := guide_configuration_issue(request, conditions):
+        if guide_numeric_filter is not None:
+            plan, guide_numeric = _guide_numeric_scope(
+                plan, request, conditions, guide_numeric_filter, retrievers["structured"],
+            )
+        if not guide_numeric and not conditions.get("issues") and (issue := guide_configuration_issue(request, conditions)):
             conditions.update(issues=[issue[0]], issues_en=[issue[1]])
     subjects = tuple(plan.diagnostics.get("condition_subject_ids") or ())
     numeric_subject = bool(plan.skill or subjects) and (
         request.filters.stat_min is not None or request.filters.stat_max is not None
     )
-    if (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions or numeric_subject
+    if not guide_numeric and (conditions.get("branches") or conditions.get("equipment") or request.numeric_conditions or numeric_subject
             or request.condition_branches) and plan.request is not None:
         try:
             configuration_query = ConfigurationQuery.from_request(plan.request, conditions)
@@ -190,10 +255,11 @@ def prepare_query(
     if ((conditions.get("armor_slots") and request.manual_weapon_types)
             or (conditions.get("weapon_types") and request.manual_armor_slots)):
         conditions["issues"] = [*conditions.get("issues", ()), "防具部位与武器类型冲突，请调整其中一项。"]
-    plan = _weapon_scope(plan, conditions, request, detail)
-    plan = _subtype_scope(plan, conditions, conditions.get("armor_slots"), request.manual_armor_slots,
-                          getattr(detail, "eligible_armor_slots", None), "防具部位")
-    if (subjects and configuration_query and plan.request is not None and not conditions.get("issues")
+    if not guide_numeric:
+        plan = _weapon_scope(plan, conditions, request, detail)
+        plan = _subtype_scope(plan, conditions, conditions.get("armor_slots"), request.manual_armor_slots,
+                              getattr(detail, "eligible_armor_slots", None), "防具部位")
+    if (subjects and (configuration_query or guide_numeric) and plan.request is not None and not conditions.get("issues")
             and plan.skill is None and not plan.relationship_enabled):
         plan = _equipment_subject_scope(plan, conditions, subjects, retrievers["structured"])
     skills = None
@@ -211,6 +277,8 @@ def prepare_query(
         return PreparedQuery(plan, conditions, request.limit, stopped="conditions")
 
     assert plan.request is not None
+    if guide_numeric:
+        plan = _guide_numeric_retrieval(plan, conditions, planner)
     matched = None
     if configuration_query:
         # Armor stats live in the structured rows. The separate equipment
@@ -242,4 +310,4 @@ def prepare_query(
     timing.end('configuration_filtering', configurations_started)
     retained_limit = 80 if player_results_enabled and plan.diagnostics.get('descriptive_context') else request.limit
     plan = replace(plan, request=replace(plan.request, limit=max(request.limit, retained_limit)))
-    return PreparedQuery(plan, conditions, retained_limit, matched, routes, skills=skills)
+    return PreparedQuery(plan, conditions, retained_limit, matched, routes, skills=skills, guide_numeric=guide_numeric)

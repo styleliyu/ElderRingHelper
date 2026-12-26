@@ -1,0 +1,18 @@
+/* The probe measures a square source. Keep that square inside the flexible
+   artwork slot so percentage translations also work on wide cards. */
+[data-layout="grid"] .catalog-results > li > .entry-thumbnail--fitted {
+  overflow: clip;
+}
+[data-layout="grid"] .catalog-results > li > .entry-thumbnail--fitted > img {
+  flex: none;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  transform: var(--entry-icon-fit);
+}
+@container multi-card (min-width: 27rem) {
+  .multi-results[data-layout="grid"] .catalog-results > li > .entry-thumbnail.entry-thumbnail--fitted > img {
+    max-height: min(100%, 12rem);
+  }
+}

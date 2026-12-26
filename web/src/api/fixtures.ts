@@ -374,7 +374,7 @@ function fixtureRequest(init?: RequestInit): SearchRequest {
 }
 
 export function fixtureResponse(path: string, init?: RequestInit): unknown {
-  if (path === "/v1/datasets") return { default: "eldenring", datasets: [{ id: "eldenring", label: "艾尔登法环", available: true }] };
+  if (path.split("?")[0] === "/v1/datasets") return { default: "eldenring", datasets: [{ id: "eldenring", label: "艾尔登法环", available: true }] };
   if (path === "/v1/health") return fixtureHealth;
   if (path === "/v1/diagnostics") return fixtureDiagnostics;
   if (path === "/v1/catalog") return { build_id: "fixture-local-full", total: 0, offset: 0, limit: 30, items: [], facets: {} };

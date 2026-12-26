@@ -10,8 +10,8 @@ import re
 from typing import Any
 import unicodedata
 
-from elden_rag.retrieval.guide_evidence import GuideRequirements
-from elden_rag.retrieval.guide_text import english_hits, supports_chinese, supports_english
+from elden_rag.retrieval.guide_owner import guide_owner
+from elden_rag.retrieval.guide_text import GuideQuery, english_hits, has_guide_terms, supports_chinese, supports_english
 from elden_rag.retrieval.query import description_text
 from elden_rag.retrieval.condition_language import (
     RECOVERY_SOURCE_PATTERNS, expand_shared_recovery, requested_attack_boost, requested_effects, supports_effects,
@@ -182,7 +182,10 @@ def _normalized_passage(text: str) -> str:
     return description_text(text)
 
 
-def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], entity=None, *, include_dialogue: bool = True, descriptions_only: bool = False) -> tuple[str, ...]:
+def _description_texts(
+    candidate: Any, rows: Mapping[str, Mapping[str, Any]], entity=None, *,
+    include_dialogue: bool = True, descriptions_only: bool = False, preserve_english: bool = False,
+) -> tuple[str, ...]:
     texts = []
     names = {unicodedata.normalize('NFKC', str((entity or {}).get(key) or '')).casefold() for key in ('name_zh', 'name_en')} - {''}
     for evidence_id in candidate.evidence_ids:
@@ -201,37 +204,62 @@ def _description_texts(candidate: Any, rows: Mapping[str, Mapping[str, Any]], en
             own_description = unicodedata.normalize('NFKC', str((entity or {}).get('description') or '')).casefold()
             if title not in names and not (own_description and own_description in text):
                 continue
-        # Share only the pure transform of bounded source text, never ownership or user queries.
-        texts.append(_normalized_passage(text) if len(text) <= 2048 else description_text(text))
+        # Effect normalization rewrites English phrases into Chinese. English
+        # guide clues and their numeric qualifiers need the original wording.
+        if not preserve_english:
+            text = _normalized_passage(text) if len(text) <= 2048 else description_text(text)
+        texts.append(text)
     return tuple(texts)
 
 
-def description_has_subject_support(plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]], *, entity=None) -> bool:
+def prepare_guide_query(plan: Any) -> GuideQuery:
+    query = unicodedata.normalize("NFKC", getattr(plan, "original_query", "")).casefold()
+    return GuideQuery.prepare(query, plan.diagnostics.get("guide_english_clues") or ())
+
+
+def description_has_subject_support(
+    plan: Any, candidate: Any, rows: Mapping[str, Mapping[str, Any]], *, entity=None,
+    guide_query: GuideQuery | None = None,
+) -> bool:
     """A category-only overlap cannot establish an unknown described object.
 
     This is a conservative admission check for heuristic description routes;
     explicitly resolved names and ordinary semantic detail routes keep their
     existing contracts. A leading semantic match can be a full paraphrase.
     """
-    terms = getattr(plan, "diagnostics", {}).get("description_subject_terms", ())
-    matched = set()
-    required = min(2, len(terms))
-    supported_texts = _description_texts(candidate, rows, entity)
     if getattr(plan, "diagnostics", {}).get("guide_description"):
-        if candidate.entity_id in plan.entity_anchor_ids or candidate.entity_id in plan.identity_anchor_ids:
+        target = plan.diagnostics.get("guide_target")
+        if (not target and not plan.diagnostics.get("guide_contextual_mention")
+                and (candidate.entity_id in plan.entity_anchor_ids or candidate.entity_id in plan.identity_anchor_ids)):
             return True
-        query = unicodedata.normalize("NFKC", getattr(plan, "original_query", "")).casefold()
-        requirements = GuideRequirements.parse(query)
-        if clues := plan.diagnostics.get("guide_english_clues"):
-            return any(supports_english(clues, text, requirements=requirements) for text in supported_texts)
+        subject = guide_query or prepare_guide_query(plan)
+        clues = plan.diagnostics.get("guide_english_clues")
+        supported_texts = subject.level_evidence(
+            _description_texts(candidate, rows, entity, preserve_english=bool(clues or target)),
+        )
+        if target:
+            owner = guide_owner(subject.query)
+            if owner is not None and owner.kind == target["kind"]:
+                return any(owner.matches(text) for text in supported_texts)
+            supported_texts = tuple(text for text in supported_texts if has_guide_terms(text, target["required"]))
+            if target["kind"] == "class":
+                return any(subject.requirements.matches(text) for text in supported_texts)
+        if clues:
+            return any(supports_english(clues, text, requirements=subject.requirements, forms=subject.forms)
+                       for text in supported_texts)
         channels = candidate.diagnostics.get("channel_diagnostics", {})
         semantic = channels.get("vector", ())
         vectors = (semantic,) if isinstance(semantic, Mapping) else semantic
         similarity = max((float(v["vector_score"]) for v in vectors if v.get("vector_score") is not None),
                          default=None)
         clues = plan.diagnostics.get("description_match_terms", ())
-        return any(supports_chinese(clues, text, semantic=similarity, query=query, requirements=requirements)
+        return any(supports_chinese(clues, text, semantic=similarity, query=subject.query,
+                                    requirements=subject.requirements, concepts=subject.concepts)
                    for text in supported_texts)
+    terms = getattr(plan, "diagnostics", {}).get("description_subject_terms", ())
+    matched = set()
+    required = min(2, len(terms))
+    supported_texts = _description_texts(candidate, rows, entity)
     purpose_query = description_text(str(getattr(plan, 'request', None).query if getattr(plan, 'request', None) else plan.normalized_query))
     # An item that mentions a destination or ailment does not necessarily
     # transport the player or cure it. Require the action in its own prose.
@@ -314,8 +342,9 @@ def description_matches(plan: Any, candidate: Any, rows: Mapping[str, Mapping[st
     terms = getattr(plan, "diagnostics", {}).get("description_match_terms", ())
     if not terms:
         return 0
-    texts = _description_texts(candidate, rows, entity)
-    if getattr(plan, "diagnostics", {}).get("guide_english_clues"):
+    english = bool(plan.diagnostics.get("guide_english_clues"))
+    texts = _description_texts(candidate, rows, entity, preserve_english=english)
+    if english:
         return max((len(english_hits(terms, text)) for text in texts), default=0)
     return sum(any(term in text for text in texts) for term in terms)
 
@@ -342,15 +371,17 @@ def description_coverage_scores(
                 features.setdefault(character, 1.0)
     passages = {}
 
+    english = bool(plan.diagnostics.get("guide_english_clues"))
+
     def hits(text: str) -> frozenset[str]:
-        if plan.diagnostics.get("guide_english_clues"):
+        if english:
             return english_hits(terms, text)
         return frozenset(term for term in features if term in text)
 
     for candidate in candidates:
         entity = entities.get(candidate.entity_id)
-        direct = set(_description_texts(candidate, rows, entity, include_dialogue=False))
-        all_texts = set(_description_texts(candidate, rows, entity))
+        direct = set(_description_texts(candidate, rows, entity, include_dialogue=False, preserve_english=english))
+        all_texts = set(_description_texts(candidate, rows, entity, preserve_english=english))
         passages[candidate.entity_id] = tuple(
             (hits(text), 1.0 if text in direct else 0.25)
             for text in all_texts
@@ -402,13 +433,12 @@ def description_purpose_adjustment(plan: Any, candidate: Any, rows: Mapping[str,
     """Distinguish an actual tool from instructions about a tool, without hiding either."""
     query = str(getattr(plan, 'normalized_query', ''))
     instruction = str((entity or {}).get('subcategory') or '').startswith('items.documents.instructions')
-    supported = _description_texts(candidate, rows, entity, include_dialogue=False)
-    if not supported:
+    if not instruction or not _description_texts(candidate, rows, entity, include_dialogue=False):
         return 0.0
     if re.search(r'怎么用|怎么使用|如何使用|使用方法|使用规则|联机规则|联机机制|操作说明|说明书', query):
-        return 0.12 if instruction else 0.0
+        return 0.12
     if re.search(r'道具|物品|戒指|护符|能|可以|用于|用来|求救|请求|求助', query):
-        return -0.12 if instruction else 0.0
+        return -0.12
     return 0.0
 
 

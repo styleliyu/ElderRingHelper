@@ -3,8 +3,22 @@
 import pytest
 
 from elden_rag.retrieval.guide_text import (
-    chinese_question, english_clues, english_hits, lexical_query, preferred_kind, supports_chinese, supports_english,
+    chinese_question, english_clues, english_hits, has_other_guide_clues, lexical_query, preferred_kind,
+    supports_chinese, supports_english,
 )
+
+
+@pytest.mark.parametrize(("query", "name", "expected"), [
+    ("请问潮钟锤的战技效果是什么", "潮钟锤", False),
+    ("在哪里能获取潮钟锤的具体资料", "潮钟锤", False),
+    ("how do i get the frost bell and what are its stats", "frost bell", False),
+    ("what is the upgrade cost of the frost bell", "frost bell", False),
+    ("在远航码头遇到的海妖会在涨潮时召唤红色风暴吗", "远航码头", True),
+    ("which banner from the ferryman raises the tide and calls a crimson storm", "ferryman", True),
+])
+def test_named_questions_retain_additional_descriptive_evidence(query, name, expected):
+    start = query.index(name)
+    assert has_other_guide_clues(query, ((start, start + len(name)),)) is expected
 
 
 @pytest.mark.parametrize("query", ["Nightfall", "石像鬼 and rain", "???", "Who am I?", "20 30"])

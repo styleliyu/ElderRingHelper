@@ -152,6 +152,37 @@ describe("upload dialog lifetime", () => {
     } finally { view.remove(); }
   });
 
+  it("resizes around the centre, moves inside a wide image and restores it without sending", async () => {
+    const view = await setup();
+    try {
+      const bitmap = { ...image(1200), height: 1024 };
+      view.decode.mockResolvedValue(bitmap);
+      const { dialog, canvas, send } = view.open();
+      drop(dialog);
+      const tools = dialog.querySelector<HTMLElement>(".icon-crop-tools")!;
+      const [shrink, grow, restore] = Array.from(tools.querySelectorAll("button"));
+      await vi.waitFor(() => expect(tools.hidden).toBe(false));
+      expect(grow!.disabled).toBe(true);
+      expect(restore!.disabled).toBe(true);
+      shrink!.click();
+      expect(tools.querySelector("output")!.value).toBe("973 × 973");
+      expect(grow!.disabled).toBe(false);
+      expect(view.search).not.toHaveBeenCalled();
+      send.click();
+      expect(view.drawImage).toHaveBeenLastCalledWith(bitmap, 113.5, 25.5, 973, 973, 0, 0, 224, 224);
+      canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }));
+      expect(view.search.mock.calls[0]?.[1]?.aborted).toBe(true);
+      send.click();
+      expect(view.drawImage).toHaveBeenLastCalledWith(bitmap, 113.5, 0, 973, 973, 0, 0, 224, 224);
+      restore!.click();
+      expect(restore!.disabled).toBe(true);
+      send.click();
+      expect(view.drawImage).toHaveBeenLastCalledWith(bitmap, 88, 0, 1024, 1024, 0, 0, 224, 224);
+      canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "Home" }));
+      expect(view.search.mock.calls[2]?.[1]?.aborted).toBe(false);
+    } finally { view.remove(); }
+  });
+
   it("keeps the preview across viewport changes and clears it when the document enters the back-forward cache", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
     const view = await setup();

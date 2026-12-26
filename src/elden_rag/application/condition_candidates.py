@@ -13,6 +13,7 @@ from elden_rag.retrieval.structured import StructuredRetriever
 def condition_candidates(
     structured: StructuredRetriever, *, configurations: ConfigurationMatches | None,
     routes: RouteMatches | None, build_id: str, limit: int, skills: SkillMatches | None = None,
+    guide_numeric_ids: frozenset[str] | None = None,
 ) -> tuple[list[Candidate], int]:
     identities = defaultdict(list)
     if configurations is not None:
@@ -21,6 +22,8 @@ def condition_candidates(
         ids = routes.by_owner
     elif skills is not None:
         ids = skills
+    elif guide_numeric_ids is not None:
+        ids = guide_numeric_ids
     else:
         return [], 0
     for eid in sorted(ids):
@@ -56,6 +59,9 @@ def condition_candidates(
             evidence.extend(routes.by_owner[eid][:3])
             fields.append("acquisition")
             reasons.append("同一条获取记录满足全部路线条件")
+        if guide_numeric_ids is not None:
+            fields.append("guide_numeric_conditions")
+            reasons.append("同一条图鉴记录的双语数值满足筛选条件")
         if configurations is not None:
             member_rows = configurations.rows
             if not member_rows.get(eid):

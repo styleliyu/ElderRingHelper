@@ -28,6 +28,145 @@ async function rendered(container: HTMLElement): Promise<void> {
 }
 
 describe("entry detail page", () => {
+  it("compares only loaded weapon values against the pinned configuration and keeps known zeroes", async () => {
+    const make = (upgrade: number, context: "pve" | "pvp" = "pve"): EntryDetailResponse => {
+      const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+      detail.sections = [{
+        kind: "weapon", availability: "available", source_refs: [], context: {},
+        data: { available_upgrade_levels: [0, 1, 2], stats: [{
+          projection_version: "p10-equipment-v1", context, game_version: "1.17.1",
+          upgrade_level: upgrade, affinity: "standard", weight: 5, requirements: { strength: 10 },
+          attack_power: { physical: upgrade ? 159.9 : 139.2, fire: upgrade ? 7 : 0, magic: upgrade ? 15 : null },
+          guard_absorption: { fire: upgrade ? 32.2 : 34.6 },
+        }] },
+      }];
+      detail.links = { self: "#", legacy_entity: "#" };
+      return detail;
+    };
+    const entryDetail = vi.fn().mockResolvedValueOnce(make(0)).mockResolvedValueOnce(make(1))
+      .mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(make(2, "pvp"));
+    const { container, dispose } = mount({ entryDetail } as unknown as ApiClient);
+    const url = location.href;
+    try {
+      await rendered(container);
+      const toggle = container.querySelector<HTMLButtonElement>(".stat-reference-toggle")!;
+      const upgrade = container.querySelector<HTMLSelectElement>(".weapon-upgrade-selector select")!;
+      const changeLevel = (level: string) => {
+        upgrade.value = level;
+        upgrade.dispatchEvent(new Event("change"));
+      };
+      toggle.click();
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(entryDetail).toHaveBeenCalledTimes(1);
+      changeLevel("1");
+      await vi.waitFor(() => expect(container.querySelectorAll(".stat-delta")).toHaveLength(3));
+      expect([...container.querySelectorAll(".stat-delta")].map(node => node.textContent)).toEqual(["+20", "+7", "−2.4 百分点"]);
+      expect(container.querySelector(".stat-reference-note")?.textContent).toContain("3 项变化");
+      changeLevel("2");
+      await vi.waitFor(() => expect(container.querySelector(".stat-refresh-status")?.textContent).toContain("恢复上次选择"));
+      expect(container.querySelectorAll(".stat-delta")).toHaveLength(3);
+      changeLevel("2");
+      await vi.waitFor(() => expect(container.querySelector(".stat-reference-note")?.textContent).toContain("数值条件不同"));
+      expect(container.querySelector(".stat-delta")).toBeNull();
+      toggle.click();
+      expect(container.querySelector(".stat-reference-note")?.textContent).toBe("");
+    } finally {
+      dispose();
+      history.replaceState(null, "", url);
+    }
+  });
+
+  it("starts with player stats and offers keyboard navigation to a shareable section", async () => {
+    const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+    const container = document.createElement("main");
+    document.body.append(container);
+    const updateQuestAnchor = vi.fn();
+    const dispose = mountEntryDetailPage(container, {
+      entityId: detail.entry.entity_id,
+      api: { entryDetail: vi.fn().mockResolvedValue(detail) } as unknown as ApiClient,
+      query: new URLSearchParams("anchor=section-acquisition"), navigate: vi.fn(), updateQuestAnchor,
+      currentUrl: () => location.href,
+    });
+    try {
+      await rendered(container);
+      const first = container.querySelector<HTMLButtonElement>(".detail-directory button")!;
+      const last = container.querySelector<HTMLButtonElement>(".detail-directory button:last-child")!;
+      expect(first.getAttribute("aria-controls")).toBe("section-weapon");
+      expect(document.activeElement).toBe(container.querySelector("#section-acquisition"));
+      expect(container.querySelector(".detail-directory [aria-current]")?.textContent).toBe("获取");
+      first.focus();
+      first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      expect(document.activeElement).toBe(last);
+      last.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+      expect(document.activeElement).toBe(first);
+      first.click();
+      expect(updateQuestAnchor).toHaveBeenLastCalledWith("section-weapon");
+      expect(document.activeElement).toBe(container.querySelector("#section-weapon"));
+    } finally { dispose(); container.remove(); }
+  });
+
+  it("restores the last loaded stats and selection on failed, stale or incomplete refreshes", async () => {
+    function weapon(affinity: string, upgrade: number, power: number): EntryDetailResponse {
+      const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+      detail.sections = [{
+        kind: "weapon", availability: "available", source_refs: [], context: {},
+        data: {
+          available_affinities: ["standard", "heavy"], available_upgrade_levels: [0, 5],
+          stats: [{ affinity, upgrade_level: upgrade, projection_version: "p10-equipment-v1",
+            attack_power: { physical: power } }],
+        },
+      }];
+      detail.links = { self: "#", legacy_entity: "#" };
+      return detail;
+    }
+    let stale!: (detail: EntryDetailResponse) => void;
+    const delayed = new Promise<EntryDetailResponse>(resolve => { stale = resolve; });
+    const entryDetail = vi.fn()
+      .mockResolvedValueOnce(weapon("standard", 0, 120))
+      .mockResolvedValueOnce(weapon("heavy", 0, 135))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ...weapon("heavy", 5, 155), sections: [] })
+      .mockResolvedValueOnce(weapon("standard", 5, 160))
+      .mockResolvedValueOnce(delayed)
+      .mockResolvedValueOnce(weapon("standard", 5, 165));
+    const { container, dispose } = mount({ entryDetail } as unknown as ApiClient);
+    const original = window.location.href;
+    try {
+      await rendered(container);
+      const affinity = container.querySelector<HTMLSelectElement>(".weapon-affinity-selector select")!;
+      const level = container.querySelector<HTMLSelectElement>(".weapon-upgrade-selector select")!;
+      const status = container.querySelector<HTMLElement>(".stat-refresh-status")!;
+      const change = (field: HTMLSelectElement, value: string) => {
+        field.value = value;
+        field.dispatchEvent(new Event("change"));
+      };
+      change(affinity, "heavy");
+      await vi.waitFor(() => expect(container.textContent).toContain("135"));
+      const confirmed = location.hash;
+      expect(confirmed).toContain("affinity=heavy");
+      for (let i = 0; i < 3; i++) {
+        change(level, "5");
+        await vi.waitFor(() => expect(status.textContent).toContain("恢复上次选择"));
+        expect([affinity.value, level.value]).toEqual(["heavy", "0"]);
+        expect(container.textContent).toContain("135");
+        expect(location.hash).toBe(confirmed);
+      }
+      change(level, "5");
+      change(affinity, "standard");
+      await vi.waitFor(() => expect(container.textContent).toContain("165"));
+      stale(weapon("heavy", 5, 155));
+      await delayed;
+      expect(status.textContent).toBe("");
+      expect([affinity.value, level.value]).toEqual(["standard", "5"]);
+      expect(container.textContent).toContain("165");
+      expect(location.hash).toContain("upgrade=5");
+      expect(location.hash).not.toContain("affinity=heavy");
+    } finally {
+      dispose();
+      history.replaceState(null, "", original);
+    }
+  });
+
   it("keeps custom Mod affinity names and selects the concrete old link", async () => {
     const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
     detail.entry.entity_id = "er:weapon:1000500";

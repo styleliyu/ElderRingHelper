@@ -13,8 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from elden_rag.application import KnowledgeFacade, SearchResponse, SearchService
 from elden_rag.application.acquisition_presentation import sanitize_public_text
 from elden_rag.application.catalog import CatalogFilters, CatalogQuery, CatalogService
+from elden_rag.application.guide_conditions import guide_literal_terms
+from elden_rag.application.mod_source_version import mod_source_version
 from elden_rag.application.search_service import ResultView
 from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate
+from elden_rag.domain.mod_items import ModItem
 from elden_rag.domain.scope import resolve_scope_request
 from elden_rag.retrieval import SearchRequest, StructuredFilters
 from elden_rag.storage import ReadOnlyRepository
@@ -104,6 +107,13 @@ def _normalize_search_body(
     return body, filters_dump
 
 
+def _catalog_terms(body: SearchBody, request: SearchRequest, catalog: CatalogService | None) -> str:
+    if (request.require_all_terms and getattr(catalog, "uses_guide_traits", False) is True
+            and any(catalog.numeric_fields.values())):
+        return guide_literal_terms(request)
+    return body.query
+
+
 def _request(
     body: SearchBody, active_catalog_filters: dict[str, Any],
     catalog_service: CatalogService | None, service: SearchService | None,
@@ -111,12 +121,18 @@ def _request(
     try:
         request = body.to_domain()
         needs_catalogue = bool(active_catalog_filters) or "ammo" in body.entity_types or body.require_all_terms
+        guide_traits = getattr(catalog_service, "uses_guide_traits", False) is True
+        # Native equipment conditions require a single game configuration. A
+        # reviewed guide has one fact set per card and no configuration rows.
+        if guide_traits:
+            request = replace(request, numeric_conditions=(), manual_weapon_types=(), manual_armor_slots=())
+        literal = _catalog_terms(body, request, catalog_service)
         selected_catalog_query = CatalogQuery(
-            **{**body.catalog_filters.model_dump(), 'numeric_conditions': []},
+            **body.catalog_filters.model_dump(exclude=set() if guide_traits else {"numeric_conditions"}),
             types=body.entity_types,
             scope=body.content_scope,
-            query=body.query,
-            require_all_terms=body.require_all_terms,
+            query=literal,
+            require_all_terms=body.require_all_terms and bool(literal),
         )
         if needs_catalogue or (body.entity_types and catalog_service is not None):
             if catalog_service is None:
@@ -165,10 +181,11 @@ def _facets(
             relaxed_req = replace(relaxed_body.to_domain(), include_configuration_sources=False,
                                   supports_content_scope=supports_content_scope)
             if body.require_all_terms:
+                literal = _catalog_terms(relaxed_body, relaxed_req, catalog_service)
                 relaxed_allowed = catalog_service.eligible_entity_ids(
                     CatalogQuery(
-                        query=body.query,
-                        require_all_terms=True,
+                        query=literal,
+                        require_all_terms=bool(literal),
                         scope="all",
                     )
                 )
@@ -197,11 +214,18 @@ def _facets(
 def _decorate(
     response: SearchResponse, catalog_service: CatalogService | None,
     image_store: EntryImageStore | None, dataset_id: str, *, full: bool,
+    mod_items: dict[str, ModItem] | None = None, query: str = "",
 ) -> SearchResponse:
     def decorate(result: ResultView) -> ResultView:
         updates: dict[str, Any] = {}
         article_id = catalog_service.article_links.get(result.entity_id) if catalog_service is not None else None
         resolved_id = article_id or result.entity_id
+        if mod_items and (item := mod_items.get(resolved_id)):
+            match = getattr(response, "_reviewed_fact", None)
+            updates["mod_item"] = item.preview(
+                query, source_version=mod_source_version(dataset_id, item),
+                reviewed=match[1] if match and match[0] == resolved_id else None,
+            )
         if catalog_service is not None:
             updates['name_en'] = catalog_service.article_names_en.get(resolved_id)
             clean_name = catalog_service.article_names.get(resolved_id)
@@ -265,7 +289,11 @@ def install_search_route(
                                          supports_content_scope=scope.supported))
         facets, facet_scope = _facets(normalized, filters, response, state.catalog_service, facade, dataset_id,
                                      supports_content_scope=scope.supported)
-        response = _decorate(response, state.catalog_service, state.entry_images, dataset_id, full=view == "full")
+        cards = getattr(state, "mod_items", None)
+        if cards and response.build_id != state.search_service.repository.build_id:
+            raise HTTPException(status_code=503, detail="资料版本已变更，请重新搜索")
+        response = _decorate(response, state.catalog_service, state.entry_images, dataset_id,
+                             full=view == "full", mod_items=cards, query=normalized.query)
         response = response.model_copy(update={
             "facets": facets, "facet_scope": facet_scope,
             "requested_scope": resolved.requested_scope, "effective_scope": resolved.effective_scope,

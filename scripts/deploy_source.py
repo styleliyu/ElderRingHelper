@@ -55,7 +55,8 @@ def runtime_contract():
         publication = {key: item.get(key) for key in ("version", "release", "baseline", "scope")}
         if state.is_guide(dataset, dict(item, identity=item.get("release")), item.get("version"),
                           health["build_id"], detail["build_id"]):
-            if (item.get("api_prefix") != prefix or any(features.values())
+            if (item.get("api_prefix") != prefix or features["dataset_comparison"]
+                    or (features["icon_search"] and not features["similar_icons"])
                     or not all(capabilities.get(k) is True for k in ("hybrid", "detail", "catalog"))):
                 raise ValueError("Invalid independent guide capabilities")
             publication["languages"] = item["languages"]
@@ -246,6 +247,26 @@ def wait_for_ui(prefix, started):
     raise RuntimeError("New application did not serve its homepage within 180 seconds")
 
 
+def _guide_image(dataset, image):
+    if image is None:
+        return None
+    if not isinstance(image, dict) or image.get("alternatives"):
+        raise ValueError("Invalid guide image")
+    identity = None
+    for name, directory in (("thumbnail", "thumb"), ("detail", "detail")):
+        variant = image.get(name)
+        if (not isinstance(variant, dict) or any(type(variant.get(k)) is not int or variant[k] <= 0
+                                                 for k in ("width", "height"))):
+            raise ValueError("Invalid guide image dimensions")
+        prefix = "/datasets/" + re.escape(dataset) + "/media/entry-images/"
+        match = re.fullmatch(prefix + r"(ei-[a-f0-9]{16})/" + directory + r"/([0-9]+)[.]webp",
+                             str(variant.get("url")))
+        if not match or (identity is not None and identity != match.groups()):
+            raise ValueError("Invalid guide image pair")
+        identity = match.groups()
+    return image
+
+
 def _guide_sample(dataset, binding, catalog, expected=None):
     """Bind a probe to one actual guide entry without recording its content."""
     items, total = catalog.get("items"), catalog.get("total")
@@ -261,11 +282,11 @@ def _guide_sample(dataset, binding, catalog, expected=None):
     entity = item.get("id")
     match = isinstance(entity, str) and re.fullmatch(
         r"er:([a-z_]+):" + re.escape(dataset) + r"-([a-z0-9]+(?:-[a-z0-9]+)*)", entity)
-    if (not match or len(match.group(2)) > 80 or item.get("image") is not None
+    if (not match or len(match.group(2)) > 80
             or item.get("type") != ("other_npc" if match.group(1) == "npc" else match.group(1))
             or any(not isinstance(item.get(k), str) or not item[k].strip() for k in ("name", "name_en"))):
         raise ValueError("Invalid guide catalog entry: " + dataset)
-    return total, entity, match.group(1), item["name"], item["name_en"]
+    return total, entity, match.group(1), item["name"], item["name_en"], _guide_image(dataset, item.get("image"))
 
 
 def _guide_requests(dataset, binding, previous, probe):
@@ -278,21 +299,21 @@ def _guide_requests(dataset, binding, previous, probe):
         sample = _guide_sample(dataset, binding, filtered, expected=previous[1])
     if sample[1:] != previous[1:]:
         raise ValueError("Source deployment changed the guide catalog: " + dataset)
-    _, entity, kind, zh, en = sample
+    _, entity, kind, zh, en, image = sample
     search = probe("name", "/v1/search", {"query": zh, "limit_per_group": 5})
     ordered = search.get("ordered_result_ids")
     if (search.get("dataset_id", dataset) != dataset or search.get("build_id") != binding["rag"]
             or search.get("degraded_reason") or search.get("status") not in ("ok", "ambiguous")
             or not isinstance(ordered, list) or entity not in ordered[:3]
             or not any(hit.get("entity_id") == entity and hit.get("entity_type") == kind
-                       and hit.get("image") is None
+                       and hit.get("image") == image
                        for group in search.get("groups", []) for hit in group.get("results", []))):
         raise ValueError("First guide search failed or degraded: " + dataset)
     detail = probe("detail", "/v1/entries/" + entity + "/detail", None)
     entry = detail.get("entry") or {}
     sections = {row["kind"]: row for row in detail.get("sections") or []}
     if (detail.get("dataset_id", dataset) != dataset or detail.get("build_id") != binding["detail"]
-            or detail.get("image") is not None or entry.get("subcategory") != "mod_guide"
+            or detail.get("image") != image or entry.get("subcategory") != "mod_guide"
             or entry.get("entity_id") != entity or entry.get("entity_type") != kind
             or entry.get("name_zh") != zh or entry.get("name_en") != en
             or not isinstance(entry.get("description"), str) or not entry["description"].strip()

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from elden_rag.application.serving_projection import prepare_catalog, prepare_search
 from elden_rag.domain.dataset import Publication
@@ -14,6 +15,9 @@ from elden_rag.evaluation.player_coverage import require_ignored
 from elden_rag.ingest.knowledge import Writer, create_store
 from elden_rag.storage.guide_snapshot import write_guide_snapshot_pair
 from elden_rag.storage.snapshot_writer import write_snapshot_pair
+
+if TYPE_CHECKING:
+    from elden_rag.evaluation.build.guide_vector_reuse import GuideVectorCache
 
 
 def require_private_output(path: Path) -> None:
@@ -29,9 +33,13 @@ def require_private_output(path: Path) -> None:
 def build_package(
     source: Path, output: Path, *, populate: Callable[[sqlite3.Connection], tuple[Writer, dict, dict]],
     purpose: str, transfer_sha256: str, category: str, chunk_version: str,
-    base: Publication | None, vectors: dict | None,
+    base: Publication | None, vectors: dict | None, vector_cache: GuideVectorCache | None = None,
 ) -> dict:
     output, source = output.resolve(), source.resolve()
+    if vector_cache is not None:
+        if chunk_version != "mod-guide-v1" or base is not None or vectors is None:
+            raise ValueError("vector reuse requires an independent hybrid guide")
+        vector_cache.require_separate(source, output)
     if output.exists():
         raise FileExistsError("select a fresh package directory")
     if output.is_relative_to(source):
@@ -58,7 +66,10 @@ def build_package(
         prepare_fuzzy(root / "rag", PROJECT_ROOT / "config/rag/fuzzy.toml")
         prepare_catalog(root / "detail", detail=True)
         if vectors is not None:
-            build_vector_index(root / "rag", release, dataset, vectors)
+            if vector_cache is None:
+                build_vector_index(root / "rag", release, dataset, vectors)
+            else:
+                build_vector_index(root / "rag", release, dataset, vectors, vector_cache=vector_cache)
         write(root / "publication.json", publication.model_dump())
         report = dict(purpose=purpose, transfer_sha256=transfer_sha256,
                       baseline=base.model_dump(mode="json") if base else None, hybrid=vectors is not None,

@@ -1,0 +1,1042 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiClientError, type ApiClient } from "../api/client";
+import type { DatasetChoice, PlayerSearchResponse, SearchRequest } from "../api/types";
+import { setLocale } from "../i18n";
+import { entryHash, selectionHref } from "../router";
+import { SavedLibrary, savedToggle } from "../saved";
+import type { SearchPosition } from "./cache";
+import type { CatalogResponse } from "./catalog";
+import { mountMultiSearchPage } from "./multi";
+import { DatasetQueries } from "./multi-query";
+import { GROUP_SIZE, multiSearchHash, readMultiView } from "./multi-state";
+import { parseSearchState } from "./state";
+
+const base: DatasetChoice = { id: "eldenring", label: "原版", available: true, scope: "snapshot",
+  capabilities: { catalog: true, visual_search: true, content_scope: {
+    supported: true, status: "supported", supported_scopes: ["all", "base", "dlc"],
+  } } };
+const mod: DatasetChoice = { id: "mod", label: "雾之国", label_en: "Mists", available: true, version: "2.1", scope: "overlay" };
+const guide: DatasetChoice = { id: "echo-guide", label: "回响", label_en: "Echo", available: true, scope: "excerpt",
+  mod_collection: { items: 8, with_facts: 8, illustrated: 3 } };
+
+interface BrowseRequest {
+  scope: string; offset: number; limit: number; types: string[];
+  sort?: string; acquisition_types?: string[]; illustrated?: boolean;
+}
+const catalog = (request: BrowseRequest): CatalogResponse => ({
+  total: 14, offset: request.offset, limit: request.limit,
+  items: [{ id: "weapon:" + request.offset, name: "青剑", name_en: "Blue Sword", type: "weapon", dlc: null }],
+  category_counts: { all: 14, armor: 0, weapons: 12, spells: 2 },
+  type_counts: { weapon: 12, incantation: 2 },
+  facets: { acquisition_types: [{ value: "merchant", count: 4 }], regions: [{ value: "Limgrave", count: 4 }] },
+  numeric_fields: { weapon: ["weight"] },
+});
+function search(id: string, request: SearchRequest): PlayerSearchResponse {
+  const page = request.cursor ? 2 : 1;
+  const result = (index: number) => ({ display_name: "青剑" + index, group_id: "group-" + index,
+    entity_id: "entry-" + index, entity_type: "weapon", article_entity_id: "article-" + index });
+  return {
+    schema_version: "1", build_id: id + "-version", status: "ok", total: 4, weak_results: [],
+    groups: [{ name: "weapon", total: 4, results: [result(page * 2 - 1), result(page * 2)] }],
+    ordered_result_ids: [`entry-${page * 2}`, `entry-${page * 2 - 1}`],
+    next_cursor: page === 1 ? id + "-cursor" : null,
+    facet_scope: page === 1 ? "strong_matches" : null,
+    facets: page === 1 ? { acquisition_types: [{ value: "merchant", count: 1 }] } : null,
+  };
+}
+
+function client(id: string) {
+  return {
+    datasetId: id,
+    catalog: vi.fn(async (request: BrowseRequest, _signal?: AbortSignal) => catalog(request)),
+    search: vi.fn(async (request: SearchRequest, _signal?: AbortSignal) => search(id, request)),
+    visualSearch: vi.fn(async () => ({ dataset_id: id, build_id: "version", cards: [{
+      thumbnail: "/item.webp", match: "strong", entries: [{ id: "weapon:1", type: "weapon", name: "青剑" }],
+    }] })),
+  };
+}
+
+function clients() {
+  const vanilla = client(base.id), other = client(mod.id), echo = client(guide.id);
+  const byId = new Map([vanilla, other, echo].map(api => [api.datasetId, api]));
+  const api = { forDataset: vi.fn((id: string) => byId.get(id)) } as unknown as ApiClient;
+  return { vanilla, other, echo, api };
+}
+
+function largerRegistry() {
+  const choices: DatasetChoice[] = Array.from({ length: 10 }, (_, index) => ({
+    id: "lib-" + (index + 1), label: "资料库" + (index + 1), available: true, scope: "snapshot",
+  }));
+  choices[9]!.label = "一".repeat(32);
+  const sources = choices.map(choice => client(choice.id));
+  const byId = new Map(sources.map(api => [api.datasetId, api]));
+  const api = { forDataset: (id: string) => byId.get(id) } as unknown as ApiClient;
+  return { apis: { ...clients(), api }, sources, choices };
+}
+
+const cleanup: (() => void)[] = [];
+function mount(
+  query = "", apis = clients(), choices = [base, mod], restored: SearchPosition | null = null,
+) {
+  const container = document.createElement("main");
+  document.body.append(container);
+  const navigate = vi.fn(), replaceNavigate = vi.fn(), writePosition = vi.fn();
+  const ids = choices.map(choice => choice.id);
+  const library = new SavedLibrary();
+  const copyText = vi.fn(async (_url: string) => {});
+  const dispose = mountMultiSearchPage(container, {
+    api: apis.api, query: new URLSearchParams(query), choices, navigate, replaceNavigate,
+    library, copyText, currentUrl: () => "https://test.invalid/?datasets=" + ids.join(",") + "#/search?" + query,
+    resultActions: dataset => (id, label, entryType) => savedToggle(library, dataset, () => ({ kind: "entry", id, label, entryType })),
+    entryHref: (dataset, id) => selectionHref(dataset, ids, entryHash(id)),
+    readPosition: () => restored, writePosition,
+  });
+  const group = (id: string) => container.querySelector<HTMLElement>(`.multi-group[data-dataset-id="${id}"]`)!;
+  const click = (selector: string) => container.querySelector<HTMLButtonElement>(selector)!.click();
+  const remove = () => { dispose(); container.remove(); };
+  cleanup.push(remove);
+  return { ...apis, navigate, replaceNavigate, writePosition, copyText, library, container, click, group, remove };
+}
+const tick = () => new Promise(resolve => window.setTimeout(resolve, 0));
+afterEach(() => {
+  for (const dispose of cleanup.splice(0)) dispose();
+  localStorage.clear();
+  setLocale("zh", false);
+});
+
+describe("name-only browsing across datasets", () => {
+  it("uses the native name filter with independent offsets, visible matches and repeatable sorting", async () => {
+    const apis = clients();
+    apis.other.catalog.mockImplementation(async request => ({
+      ...catalog(request), items: [{
+        id: "weapon:1", name: "山泉", name_en: "Spring", type: "weapon", dlc: null, matched_name: "泉水大剑",
+      }],
+    }));
+    const { container, other, vanilla, group, navigate } =
+      mount("q=大剑&mode=name&per=12&sort=name_desc&page.mod=2&all=1&cursor=old", apis);
+    await tick();
+    expect(vanilla.catalog.mock.calls.at(-1)?.[0]).toMatchObject({
+      query: "大剑", name_only: true, sort: "name_desc", offset: 0, limit: 12,
+    });
+    expect(other.catalog.mock.calls.at(-1)?.[0]).toMatchObject({
+      query: "大剑", name_only: true, sort: "name_desc", offset: 12,
+    });
+    expect(other.search).not.toHaveBeenCalled();
+    expect(vanilla.visualSearch).not.toHaveBeenCalled();
+    expect(group("mod").querySelector(".catalog-matched-name")?.textContent).toContain("泉水大剑");
+    const sort = container.querySelector<HTMLSelectElement>(".catalog-sort")!;
+    expect(sort.hidden).toBe(false);
+    sort.value = "name_en_asc";
+    sort.dispatchEvent(new Event("change"));
+    await tick();
+    expect(other.catalog.mock.calls.at(-1)?.[0]).toMatchObject({ query: "大剑", offset: 0, sort: "name_en_asc" });
+    expect(navigate.mock.calls.at(-1)?.[0]).toContain("mode=name");
+    expect(navigate.mock.calls.at(-1)?.[0]).not.toContain("cursor");
+  });
+
+  it("keeps name and ranked caches separate and does not repeat a primary name as an alias", async () => {
+    const apis = clients();
+    apis.other.catalog.mockImplementation(async request => ({
+      ...catalog(request),
+      items: [{ id: "weapon:1", name: "青剑", name_en: "Blue Sword", matched_name: "Blue Sword",
+        type: "weapon", dlc: null }],
+    }));
+    const { group, remove } = mount("q=Blue&mode=name", apis);
+    await tick();
+    expect(group("mod").querySelector(".catalog-matched-name")).toBeNull();
+    remove();
+    const { other } = mount("q=Blue", apis);
+    await tick();
+    expect(other.search.mock.calls[0]?.[0]).toMatchObject({ query: "Blue", limit: 80, limit_per_group: 6 });
+  });
+});
+
+describe("page size for each selected library", () => {
+  it.each(["", "per=0", "per=012", "per=-1", "per=24.5", "per=9000", "per=12&per=24"])(
+    "keeps the original six-entry pages for %s", params => {
+      const ids = [base.id, mod.id];
+      const query = new URLSearchParams(params);
+      query.set("page.mod", "2");
+      const view = readMultiView(query, ids);
+      expect(view.per).toBe(6);
+      expect(multiSearchHash(view, ids)).toBe("#/search?page.mod=2");
+    },
+  );
+
+  it("resets all offsets when changing size while keeping the scope, order and visible library", async () => {
+    const { container, navigate, vanilla, other } = mount("sort=name_desc&show=mod&page.mod=2&page.eldenring=2");
+    await tick();
+    const size = container.querySelector<HTMLSelectElement>("#multi-size")!;
+    expect(size.value).toBe("6");
+    for (const n of [24, 12, 6]) {
+      size.value = String(n);
+      size.dispatchEvent(new Event("change"));
+      await tick();
+      const params = new URLSearchParams(navigate.mock.calls.at(-1)![0].split("?")[1]);
+      expect(params.get("per")).toBe(n === 6 ? null : String(n));
+      expect(params.get("sort")).toBe("name_desc");
+      expect(params.get("show")).toBe("mod");
+      expect(params.has("page.mod") || params.has("page.eldenring")).toBe(false);
+      for (const api of [vanilla, other]) {
+        expect(api.catalog.mock.calls.at(-1)?.[0]).toMatchObject({ offset: 0, limit: n, sort: "name_desc" });
+      }
+    }
+  });
+
+  it("keeps neighboring prefetches, cached results and cursor chains scoped to their original size", async () => {
+    const apis = clients();
+    apis.other.catalog.mockImplementation(async request => ({
+      ...catalog(request), total: 201, items: Array.from({ length: request.limit }, (_, i) => ({
+        id: "item:" + (request.offset + i), name: "测试", type: "item", dlc: null, name_en: "Test",
+      })),
+    }));
+    const queries = new DatasetQueries(apis.api, mod);
+    const state = parseSearchState(new URLSearchParams());
+    const signal = new AbortController().signal;
+    for (const [per, page, offset] of [[12, 2, 12], [12, 3, 24], [24, 2, 24], [6, 2, 6]] as const) {
+      const result = await queries.request(state, page, signal, false, per);
+      if (result.kind !== "catalog") throw new Error("Expected catalog");
+      expect(result.data.items).toHaveLength(per);
+      expect(result.data.items[0]?.id).toBe("item:" + offset);
+      expect(result.data.offset).toBe(offset);
+    }
+    expect(apis.other.catalog).toHaveBeenCalledTimes(3);
+    for (const per of [12, 24, 12] as const) {
+      await queries.request({ ...state, query: "blade" }, 2, signal, false, per);
+    }
+    expect(apis.other.search.mock.calls.map(([body]) => [body.limit_per_group, body.cursor])).toEqual([
+      [12, null], [12, "mod-cursor"], [24, null], [24, "mod-cursor"],
+    ]);
+  });
+
+  it("rejects impossible offsets and leaves visual results unpaged", async () => {
+    const ids = [base.id, mod.id];
+    const params = new URLSearchParams("per=24&page.mod=41668&page.eldenring=41667");
+    expect(multiSearchHash(readMultiView(params, ids), ids)).toBe("#/search?per=24&page.eldenring=41667");
+    const { container, vanilla } = mount("q=Sword&mode=visual&per=24&page.mod=2");
+    await tick();
+    expect(container.querySelector<HTMLSelectElement>("#multi-size")!.hidden).toBe(true);
+    expect(vanilla.visualSearch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("dynamic dataset selections", () => {
+  it("promotes a selected library and a manual retry past slow peers and cancels the queue on exit", async () => {
+    const { apis, sources, choices } = largerRegistry();
+    const finish: (() => void)[] = [];
+    for (const source of sources.slice(0, 4)) {
+      source.catalog.mockImplementationOnce(request => new Promise(resolve => {
+        finish.push(() => resolve(catalog(request)));
+      }));
+    }
+    sources[9]!.catalog.mockRejectedValueOnce(new ApiClientError("Timeout", "timeout"));
+    const { container, click, group, remove } = mount("", apis, choices);
+    expect(finish).toHaveLength(4);
+    expect(sources.slice(4).every(source => !source.catalog.mock.calls.length)).toBe(true);
+    expect(container.querySelectorAll(".multi-tab[data-dataset-id]")).toHaveLength(10);
+    const picker = container.querySelector<HTMLSelectElement>(".multi-source")!;
+    expect(picker.length).toBe(11);
+    click("#dataset-tab-lib-10");
+    await tick();
+    expect(group("lib-10").dataset.status).toBe("error");
+    click("#multi-next");
+    await tick();
+    expect(picker.value).toBe("");
+    click("#dataset-results-lib-10 .multi-group__notice button");
+    await tick();
+    expect(group("lib-10").dataset.status).toBe("ready");
+    expect(group("lib-5").dataset.status).toBe("loading");
+    click("#multi-previous");
+    await tick();
+    expect(picker.title).toBe(`14 · ${choices[9]!.label}`);
+    expect(container.querySelector("#dataset-tab-lib-10 .multi-tab__name")?.textContent).toBe(choices[9]!.label);
+    const link = group("lib-10").querySelector<HTMLAnchorElement>(".result-link")!;
+    expect(new URL(link.href).searchParams.get("datasets")).toBe(choices.map(choice => choice.id).join(","));
+    remove();
+    finish.forEach(release => release());
+    await tick();
+    expect(sources.slice(4, 9).every(source => !source.catalog.mock.calls.length)).toBe(true);
+    expect(sources[9]!.catalog).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves keyboard focus in the open issue list when a slower library finishes", async () => {
+    const apis = clients();
+    let release!: () => void;
+    apis.vanilla.catalog.mockImplementationOnce(request => new Promise(resolve => {
+      release = () => resolve(catalog(request));
+    }));
+    apis.other.catalog.mockRejectedValueOnce(new ApiClientError("Timeout", "timeout"));
+    const { container, click } = mount("", apis, [base, mod, guide]);
+    await tick();
+    expect(container.querySelector(".multi-progress")?.textContent).toContain("1/3");
+    container.querySelector<HTMLDetailsElement>(".multi-coverage")!.open = true;
+    container.querySelector<HTMLButtonElement>("#multi-issue-mod")!.focus();
+    release();
+    await tick();
+    expect(document.activeElement?.id).toBe("multi-issue-mod");
+    expect(container.querySelector(".multi-progress")?.textContent).toContain("2/3");
+    click("#multi-retry");
+    await tick();
+    expect(container.querySelector(".multi-progress")?.textContent).toContain("3/3");
+    expect(apis.other.catalog).toHaveBeenCalledTimes(2);
+    expect(apis.echo.catalog).toHaveBeenCalledOnce();
+  });
+
+  it("applies filters to all ten libraries without losing the last selected source", async () => {
+    const { apis, sources, choices } = largerRegistry();
+    const { container, click, navigate } = mount("show=lib-10", apis, choices);
+    click("[name=illustrated]");
+    await tick();
+    expect(container.querySelector(".multi-progress")?.textContent).toContain("10/10");
+    expect(navigate).toHaveBeenLastCalledWith("#/search?illustrated=1&show=lib-10");
+    for (const source of sources) expect(source.catalog.mock.calls.at(-1)?.[0].illustrated).toBe(true);
+  });
+
+  it("drops queued and active work on a new search, ahead of optional category lookups", async () => {
+    const { apis, sources, choices } = largerRegistry();
+    const order: string[] = [];
+    const late: (() => void)[] = [];
+    for (const source of sources) {
+      source.search.mockImplementation(async request => {
+        const response = search(source.datasetId, request);
+        if (request.query === "old") {
+          return new Promise<PlayerSearchResponse>(resolve => late.push(() => resolve({ ...response, total: 99 })));
+        }
+        order.push(source.datasetId);
+        return response;
+      });
+      source.catalog.mockImplementation(async request => {
+        order.push("metadata");
+        return catalog(request);
+      });
+    }
+    const { container } = mount("q=old", apis, choices);
+    expect(late).toHaveLength(4);
+    container.querySelector<HTMLInputElement>("[name=query]")!.value = "new";
+    container.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await tick();
+    expect(order.slice(0, 10)).toEqual(choices.map(choice => choice.id));
+    expect(order.slice(10)).toEqual(Array(10).fill("metadata"));
+    expect(late).toHaveLength(4);
+    for (const source of sources.slice(0, 4)) expect(source.search.mock.calls[0]?.[1]?.aborted).toBe(true);
+    late.forEach(release => release());
+    await tick();
+    expect(container.querySelector(".multi-heading .count-badge")?.textContent).toBe("40");
+  });
+
+  it("loads a deep-linked group first and rejects obsolete pages without consuming search slots", async () => {
+    const { apis, sources, choices } = largerRegistry();
+    const { group } = mount("q=blue&show=lib-10&page.lib-9=999", apis, choices);
+    expect(sources[9]!.search.mock.invocationCallOrder[0]!).toBeLessThan(sources[0]!.search.mock.invocationCallOrder[0]!);
+    await tick();
+    expect(sources[8]!.search).not.toHaveBeenCalled();
+    expect(group("lib-9").dataset.status).toBe("error");
+    expect(group("lib-9").textContent).toContain("返回第一页");
+    expect(group("lib-10").dataset.status).toBe("ready");
+  });
+});
+
+describe("multi-page lifecycle", () => {
+  it.each([
+    ["per=12&page.eldenring=2", ".catalog-page-jump input", "per=12&page.eldenring=2&page.mod=2"],
+    ["q=blue&show=mod", ".multi-pages button:last-child", "q=blue&show=mod&page.mod=2"],
+  ])("returns to the originating pager after leaving %s", async (query, selector, next) => {
+    const first = mount(query);
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    await tick();
+    const trigger = first.group("mod").querySelector<HTMLElement>(selector)!;
+    const sibling = first.group("eldenring").querySelector<HTMLElement>(selector)!;
+    expect(trigger.id).not.toBe(sibling.id);
+    vi.stubGlobal("scrollY", 860);
+    try {
+      if (trigger instanceof HTMLInputElement) {
+        trigger.focus();
+        trigger.value = "2";
+        trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      } else trigger.click();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    await tick();
+    expect(first.navigate).toHaveBeenLastCalledWith("#/search?" + next);
+    const previous = first.writePosition.mock.calls.filter(([saved]) => saved.hash === "#/search?" + query).at(-1)?.[0];
+    expect(previous).toMatchObject({ focus: trigger.id, scrollY: 860 });
+    expect(document.activeElement).toBe(first.group("mod").querySelector("h3"));
+    first.remove();
+
+    // A changed card count must not move focus to a different button in the group.
+    const apis = clients();
+    apis.other.catalog.mockImplementation(async request => {
+      const page = catalog(request);
+      page.items.push({ ...page.items[0]!, id: "weapon:extra" });
+      return page;
+    });
+    const back = mount(query, apis, [base, mod], previous);
+    await tick();
+    expect(document.activeElement).toBe(back.group("mod").querySelector(selector));
+    expect(scroll).toHaveBeenCalledWith({ top: previous.scrollY, behavior: "instant" });
+    expect(back.navigate).not.toHaveBeenCalled();
+  });
+
+  it("keeps both catalog page numbers but only focuses the most recent page action", async () => {
+    const { click, vanilla, navigate, group, writePosition } = mount();
+    await tick();
+    let release!: () => void;
+    vanilla.catalog.mockImplementationOnce(request => new Promise(resolve => {
+      release = () => resolve(catalog(request));
+    }));
+    click("#dataset-results-eldenring .catalog-pagination button:nth-of-type(2)");
+    click("#dataset-results-mod .catalog-pagination button:nth-of-type(2)");
+    await tick();
+    expect(document.activeElement?.id).toBe("dataset-title-mod");
+    release();
+    await tick();
+    expect(navigate).toHaveBeenLastCalledWith("#/search?page.eldenring=2&page.mod=2");
+    expect(writePosition.mock.calls.at(-1)?.[0]).toMatchObject({
+      hash: "#/search?page.mod=2", focus: "dataset-title-mod",
+    });
+    expect(group("eldenring").querySelector<HTMLElement>(".result-link")?.dataset.entityId).toBe("weapon:6");
+    expect(document.activeElement?.id).toBe("dataset-title-mod");
+  });
+
+  it("finishes a search page without pulling focus away from the next draft", async () => {
+    const { click, other, group, container } = mount("q=blue&illustrated=1");
+    await tick();
+    let release!: () => void;
+    other.search.mockImplementationOnce(request => new Promise(resolve => {
+      release = () => resolve(search("mod", request));
+    }));
+    click("#dataset-results-mod .multi-pages button:last-child");
+    const input = container.querySelector<HTMLInputElement>("[name=query]")!;
+    input.focus();
+    input.value = "unfinished";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    release();
+    await tick();
+    expect(group("mod").querySelector(".result-link")?.textContent).toBe("青剑4");
+    expect(other.search.mock.calls.at(-1)?.[0].catalog_filters).toMatchObject({ illustrated: true });
+    expect(input.value).toBe("unfinished");
+    expect(document.activeElement?.id).toBe(input.id);
+  });
+
+  it("does not keep the last browsed page of entries in the inventory cache", async () => {
+    const { api, other } = clients();
+    const queries = new DatasetQueries(api, mod);
+    const signal = new AbortController().signal;
+    const state = parseSearchState(new URLSearchParams());
+    const result = await queries.request(state, 2, signal);
+    expect(result.kind === "catalog" && result.data.items[0]?.id).toBe("weapon:6");
+    expect(queries.inventory).toMatchObject({ offset: 0, limit: 1, items: [], total: 14 });
+    expect((await queries.loadInventory(signal)).type_counts?.weapon).toBe(12);
+    expect(other.catalog).toHaveBeenCalledOnce();
+  });
+
+  it.each(["illustrated=1", "q=blue&illustrated=1"])("leaves a valid cached page intact when a refresh is abandoned (%s)", async query => {
+    const apis = clients();
+    const first = mount(query, apis);
+    await tick();
+    let late!: () => void;
+    if (query.startsWith("q=")) {
+      apis.other.search.mockImplementationOnce(request => new Promise(resolve => {
+        late = () => resolve({ ...search("mod", request), total: 99 });
+      }));
+    } else {
+      apis.other.catalog.mockImplementationOnce(request => new Promise(resolve => {
+        late = () => resolve({ ...catalog(request), total: 99 });
+      }));
+    }
+    first.click("#dataset-refresh-mod");
+    first.remove();
+    const back = mount(query, apis);
+    late();
+    await tick();
+    const method = query.startsWith("q=") ? apis.other.search : apis.other.catalog;
+    expect(method.mock.calls[1]?.[1]?.aborted).toBe(true);
+    expect(method).toHaveBeenCalledTimes(2);
+    expect(back.group("mod").dataset.status).toBe("ready");
+    expect(back.group("mod").querySelector(".multi-group__count")?.textContent).not.toContain("99");
+    expect(back.container.querySelector(".multi-retry")).toBeNull();
+  });
+});
+
+describe("multi-dataset catalog", () => {
+  it("separates identical IDs, merges real coverage and saves each entry under its owner", async () => {
+    const { container, group, library, click } = mount();
+    await tick();
+    expect(container.querySelector(".multi-heading .count-badge")?.textContent).toBe("28");
+    expect(group("mod").querySelector(".multi-group__info")?.textContent).toContain("2.1");
+    expect(container.querySelector("[value=weapons] + .category-choice .category-count")?.textContent).toBe("24");
+    expect(container.querySelector("[value=armor]")?.closest("label")?.hidden).toBe(true);
+    expect(container.querySelector(".catalog-facets")?.textContent).toContain("(8)");
+    const links = [...container.querySelectorAll<HTMLAnchorElement>(".result-link")];
+    expect(links).toHaveLength(2);
+    expect(links[0]!.id).not.toBe(links[1]!.id);
+    expect(new URL(links[1]!.href).searchParams.get("dataset")).toBe("mod");
+    expect(new URL(links[1]!.href).searchParams.get("datasets")).toBe("eldenring,mod");
+    click("#dataset-results-mod .save-toggle");
+    expect(library.list("mod")[0]?.id).toBe("weapon:0");
+    expect(library.list("eldenring")).toEqual([]);
+    expect(group("eldenring").querySelector(".save-toggle")?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("keeps sibling pages intact, changes the server sort for every group and copies the selection", async () => {
+    const { vanilla, other, container, click, group, navigate, library, copyText } = mount("sort=name_desc");
+    await tick();
+    click("#dataset-results-mod .catalog-pagination button:nth-of-type(2)");
+    await tick();
+    expect(other.catalog.mock.calls.at(-1)?.[0]).toMatchObject({ offset: GROUP_SIZE, sort: "name_desc" });
+    expect(vanilla.catalog).toHaveBeenCalledOnce();
+    expect(navigate).toHaveBeenLastCalledWith("#/search?sort=name_desc&page.mod=2");
+    click("#dataset-tab-mod");
+    expect(group("eldenring").hidden).toBe(true);
+    expect(navigate).toHaveBeenLastCalledWith("#/search?sort=name_desc&show=mod&page.mod=2");
+    click(".search-actions .save-toggle");
+    expect(library.list("eldenring")[0]?.id).toBe("#/search?sort=name_desc&datasets=eldenring%2Cmod");
+    expect(library.list("eldenring")[0]?.position).toBe("show=mod&page.mod=2");
+    click("[data-action=copy-url]");
+    expect(copyText.mock.calls[0]?.[0]).toContain("?datasets=eldenring,mod");
+    const sort = container.querySelector<HTMLSelectElement>(".catalog-sort")!;
+    sort.value = "name_en_asc";
+    sort.dispatchEvent(new Event("change"));
+    await tick();
+    expect(navigate).toHaveBeenLastCalledWith("#/search?sort=name_en_asc&show=mod");
+    for (const api of [vanilla, other]) expect(api.catalog.mock.calls.at(-1)?.[0]).toMatchObject({ offset: 0, sort: "name_en_asc" });
+    click("#dataset-tab-all");
+    expect(group("eldenring").hidden).toBe(false);
+  });
+
+  it("restores a shared catalog page and exact focus from the per-library cache", async () => {
+    const apis = clients();
+    const first = mount("page.mod=2", apis);
+    await tick();
+    const link = first.group("mod").querySelector<HTMLAnchorElement>(".result-link")!;
+    link.focus();
+    const position: SearchPosition = { hash: "#/search?page.mod=2", scrollY: 42, focus: link.id };
+    expect(first.writePosition.mock.calls.at(-1)?.[0]).toMatchObject({ hash: position.hash, focus: position.focus });
+    first.remove();
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    mount("page.mod=2", apis, [base, mod], position);
+    await tick();
+    expect(document.activeElement?.id).toBe(link.id);
+    expect(scroll).toHaveBeenCalledWith({ top: 42, behavior: "instant" });
+    expect(apis.vanilla.catalog).toHaveBeenCalledOnce();
+    expect(apis.other.catalog).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a compact source picker, keyboard changes and step buttons in sync without refetching", async () => {
+    const { container, vanilla, other, click, group, navigate } = mount("show=mod&page.mod=2");
+    await tick();
+    const picker = container.querySelector<HTMLSelectElement>(".multi-source")!;
+    const count = () => container.querySelector(".multi-heading .count-badge")?.textContent;
+    expect(picker.value).toBe("mod");
+    expect(picker.selectedOptions[0]?.text).toContain("14");
+    expect(count()).toBe("14");
+    click("#multi-next");
+    await tick();
+    expect(count()).toBe("28");
+    expect(picker.value).toBe("");
+    expect(group("eldenring").hidden).toBe(false);
+    picker.value = "eldenring";
+    picker.dispatchEvent(new Event("change"));
+    await tick();
+    expect(group("mod").hidden).toBe(true);
+    expect(navigate).toHaveBeenLastCalledWith("#/search?show=eldenring&page.mod=2");
+    click("#multi-previous");
+    await tick();
+    expect(picker.value).toBe("");
+    expect(other.catalog).toHaveBeenCalledOnce();
+    expect(vanilla.catalog).toHaveBeenCalledOnce();
+  });
+
+  it("reuses adjacent catalog pages on repeated turns and localizes the same data on language changes", async () => {
+    const apis = clients();
+    apis.other.catalog.mockImplementation(async request => ({
+      ...catalog(request), total: 45, items: Array.from({ length: request.limit }, (_, index) => ({
+        id: "sword/" + (request.offset + index), name: "青剑", name_en: "Blue Sword", type: "weapon", dlc: null,
+      })),
+    }));
+    const first = mount("show=mod", apis);
+    await tick();
+    for (const offset of [GROUP_SIZE, GROUP_SIZE * 2, GROUP_SIZE * 3]) {
+      first.click("#dataset-results-mod .catalog-pagination button:nth-of-type(2)");
+      await tick();
+      const links = first.group("mod").querySelectorAll<HTMLAnchorElement>(".result-link");
+      expect(links).toHaveLength(GROUP_SIZE);
+      expect(links[0]?.dataset.entityId).toBe("sword/" + offset);
+    }
+    first.remove();
+    setLocale("en", false);
+    const resumed = mount("show=mod&page.mod=4", apis);
+    await tick();
+    expect(resumed.group("mod").querySelector(".result-link")?.textContent).toBe("Blue Sword");
+    expect(resumed.group("mod").querySelector(".multi-group__title")?.textContent).toBe("Mists");
+    expect(resumed.group("mod").querySelector(".result-link")?.getAttribute("data-entity-id")).toBe("sword/18");
+    expect(apis.other.catalog).toHaveBeenCalledTimes(2);
+    expect(apis.vanilla.catalog).toHaveBeenCalledOnce();
+  });
+
+  it("restores an entry focus while an earlier dataset is still waiting", async () => {
+    const apis = clients();
+    apis.vanilla.catalog.mockImplementationOnce(() => new Promise(() => {}));
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const saved = { hash: "#/search", scrollY: 550, focus: "search-result-mod:weapon%3A0" };
+    const { group } = mount("", apis, [base, mod], saved);
+    await tick();
+    expect(group("eldenring").dataset.status).toBe("loading");
+    expect(document.activeElement?.id).toBe(saved.focus);
+    expect(scroll).toHaveBeenCalledWith({ top: saved.scrollY, behavior: "instant" });
+  });
+});
+
+describe("multi-dataset search", () => {
+  function subset(id: string, n: number): PlayerSearchResponse {
+    const sample = search(id, { query: "blade" });
+    const original = sample.groups[0]!;
+    return {
+      ...sample, total: n, next_cursor: null, ordered_result_ids: [],
+      groups: n ? [{ ...original, total: n, results: original.results.slice(0, n) }] : [],
+    };
+  }
+
+  it("places short groups next to each other, keeps controls mounted and folds only confirmed empty sources", async () => {
+    const apis = clients();
+    apis.vanilla.search.mockResolvedValue(subset(base.id, 1));
+    apis.other.search.mockResolvedValue(subset(mod.id, 2));
+    apis.echo.search.mockResolvedValue(subset(guide.id, 0));
+    const { container, group, click, navigate, library } = mount("q=blade", apis, [base, mod, guide]);
+    await tick();
+    const panels = container.querySelector<HTMLElement>(".multi-groups")!;
+    const link = group(mod.id).querySelector<HTMLAnchorElement>(".result-link")!;
+    const misses = container.querySelector<HTMLElement>(".multi-misses")!;
+    expect(panels.dataset.columns).toBe("3");
+    expect(group(base.id).dataset.cards).toBe("1");
+    expect(group(mod.id).dataset.cards).toBe("2");
+    expect(group(guide.id).hidden).toBe(true);
+    expect(misses.hidden).toBe(false);
+    expect(misses.querySelectorAll("button:not([hidden])")).toHaveLength(1);
+    expect(misses.querySelector("button:not([hidden])")?.textContent).toBe("回响");
+    link.focus();
+    click('.catalog-view [data-layout="list"]');
+    click('.catalog-view [data-layout="grid"]');
+    expect(document.activeElement).toBe(link);
+    click("#dataset-results-mod .save-toggle");
+    expect(library.list(mod.id)[0]?.id).toBe("article-1");
+    click("#multi-empty-echo-guide");
+    expect(navigate).toHaveBeenLastCalledWith("#/search?q=blade&show=echo-guide");
+    expect(document.activeElement).toBe(group(guide.id).querySelector("h3"));
+    expect(panels.dataset.columns).toBeUndefined();
+    expect(misses.hidden).toBe(true);
+    expect(group(guide.id).hidden).toBe(false);
+    await tick();
+    const back = container.querySelector<HTMLButtonElement>(".multi-summary button")!;
+    back.focus();
+    back.click();
+    await tick();
+    expect(document.activeElement).toBe(container.querySelector("#dataset-tab-all"));
+    expect(panels.dataset.columns).toBe("3");
+    expect(group(mod.id).querySelector(".result-link")).toBe(link);
+    for (const api of [apis.vanilla, apis.other, apis.echo]) expect(api.search).toHaveBeenCalledOnce();
+  });
+
+  it("keeps suggested entries, offline datasets and failures visible even with no strong hits", async () => {
+    const apis = clients();
+    apis.vanilla.search.mockResolvedValue({ ...subset(base.id, 0), weak_results: subset(base.id, 1).groups[0]!.results });
+    apis.other.search.mockRejectedValueOnce(new Error("offline"));
+    const { container, group } = mount("q=blade", apis, [base, mod, { ...guide, available: false }]);
+    await tick();
+    expect(container.querySelector<HTMLElement>(".multi-misses")?.hidden).toBe(true);
+    expect(group(base.id).querySelector(".multi-related .result-link")).not.toBeNull();
+    expect(group(mod.id).querySelector(".multi-group__notice button")).not.toBeNull();
+    expect(group(guide.id).dataset.status).toBe("unavailable");
+    for (const id of [base.id, mod.id, guide.id]) expect(group(id).hidden).toBe(false);
+  });
+
+  it("keeps focus while an outstanding dataset makes a four-card overview possible", async () => {
+    const apis = clients();
+    let settle!: (response: PlayerSearchResponse) => void;
+    apis.vanilla.search.mockResolvedValue(subset(base.id, 2));
+    apis.other.search.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+    const { container, group } = mount("q=blade", apis);
+    await tick();
+    const link = group(base.id).querySelector<HTMLAnchorElement>(".result-link")!;
+    link.focus();
+    expect(group(mod.id).dataset.status).toBe("loading");
+    expect(group(mod.id).hidden).toBe(false);
+    settle(subset(mod.id, 2));
+    await tick();
+    expect(container.querySelector<HTMLElement>(".multi-groups")?.dataset.columns).toBe("4");
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("ranks within a dataset, never mixes retained cursors and replays shareable page numbers", async () => {
+    const { group, vanilla, other, click, navigate, container, remove } = mount("q=blade");
+    await tick();
+    expect(container.querySelector<HTMLSelectElement>(".catalog-sort")!.hidden).toBe(true);
+    expect(group("mod").querySelector(".result-link")?.getAttribute("data-entity-id")).toBe("article-2");
+    expect(container.querySelector(".catalog-facets")?.textContent).toContain("(2)");
+    click("#dataset-results-mod .multi-pages button:last-child");
+    await tick();
+    expect(other.search.mock.calls.at(-1)?.[0].cursor).toBe("mod-cursor");
+    expect(vanilla.search).toHaveBeenCalledOnce();
+    expect(navigate).toHaveBeenLastCalledWith("#/search?q=blade&page.mod=2");
+    expect(group("mod").querySelector(".result-link")?.textContent).toBe("青剑4");
+    expect(group("eldenring").querySelector(".result-link")?.textContent).toBe("青剑2");
+    remove();
+    const fresh = mount("q=blade&page.eldenring=2&cursor=other&offset=12");
+    await tick();
+    expect(fresh.vanilla.search.mock.calls.map(([body]) => body.cursor)).toEqual([null, "eldenring-cursor"]);
+    expect(fresh.other.search.mock.calls.map(([body]) => body.cursor)).toEqual([null]);
+    expect(fresh.replaceNavigate).toHaveBeenCalledWith("#/search?q=blade&page.eldenring=2");
+  });
+
+  it("shows fast results before a slow failure, never counts offline libraries as misses, retries just one", async () => {
+    const apis = clients();
+    let fail!: (reason: Error) => void;
+    apis.other.search.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    const { group, container, click } = mount("q=blade", apis, [base, mod, { ...guide, available: false }]);
+    await tick();
+    expect(group("mod").dataset.status).toBe("loading");
+    expect(group("eldenring").querySelector(".result-link")).not.toBeNull();
+    expect(container.querySelector(".multi-progress")?.textContent).toContain("1/3");
+    expect(group("echo-guide").dataset.status).toBe("unavailable");
+    expect(apis.echo.search).not.toHaveBeenCalled();
+    fail(new ApiClientError("timeout", "timeout"));
+    await tick();
+    expect(group("mod").textContent).toContain("超时");
+    expect(group("mod").querySelector(".multi-group__count")?.textContent).toBe("失败");
+    click("#dataset-results-mod .multi-group__notice button");
+    await tick();
+    expect(apis.other.search).toHaveBeenCalledTimes(2);
+    expect(apis.vanilla.search).toHaveBeenCalledOnce();
+    expect(container.querySelector(".multi-progress")?.textContent).toContain("2/3");
+  });
+
+  it("retries only temporary failures together, preserving page targets, existing cards and keyboard focus", async () => {
+    const apis = clients();
+    apis.other.catalog.mockRejectedValueOnce(new ApiClientError("timeout", "timeout"));
+    apis.echo.catalog.mockRejectedValueOnce(new ApiClientError("temporary", "http", 503));
+    const { container, group, click } = mount("page.mod=2", apis, [base, mod, guide,
+      { id: "disabled", label: "不可用库", available: false }]);
+    await tick();
+    const preserved = group(base.id).querySelector(".result-link");
+    expect(container.querySelector(".multi-retry")?.textContent).toBe("重试 2 库");
+    expect(container.querySelector(".multi-retry")?.getAttribute("title")).toContain("雾之国");
+    click("#multi-retry");
+    await tick();
+    expect(apis.vanilla.catalog).toHaveBeenCalledOnce();
+    expect(apis.other.catalog).toHaveBeenCalledTimes(2);
+    expect(apis.other.catalog.mock.calls.at(-1)?.[0].offset).toBe(GROUP_SIZE);
+    expect(apis.echo.catalog).toHaveBeenCalledTimes(2);
+    expect(group("disabled").dataset.status).toBe("unavailable");
+    expect(group(base.id).querySelector(".result-link")).toBe(preserved);
+    expect(container.querySelector(".multi-retry")).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector(".multi-progress"));
+    expect(container.querySelector(".multi-progress")?.textContent).toContain("3/4");
+  });
+
+  it("retains existing rows on an expired cursor and restarts only its source", async () => {
+    const { group, vanilla, other, click, navigate } = mount("q=blade");
+    await tick();
+    other.search.mockRejectedValueOnce(new ApiClientError("expired", "http", 409, "cursor_mismatch"));
+    click("#dataset-results-mod .multi-pages button:last-child");
+    await tick();
+    expect(group("mod").dataset.status).toBe("stale");
+    expect(group("mod").closest(".multi-results")?.querySelector(".multi-retry")).toBeNull();
+    expect(group("mod").querySelector(".result-link")?.textContent).toBe("青剑2");
+    expect(navigate).not.toHaveBeenCalled();
+    click("#dataset-results-mod .multi-group__notice button");
+    await tick();
+    expect(other.search.mock.calls.at(-1)?.[0].cursor).toBeNull();
+    expect(vanilla.search).toHaveBeenCalledOnce();
+    expect(group("mod").dataset.status).toBe("ready");
+  });
+
+  it("cancels pending searches and suppresses late returns after typing a new query", async () => {
+    const apis = clients();
+    let release!: (response: PlayerSearchResponse) => void;
+    apis.other.search.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const { container, group } = mount("q=old", apis);
+    const input = container.querySelector<HTMLInputElement>("[name=query]")!;
+    input.value = "new";
+    container.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await tick();
+    release({ ...search("mod", { query: "old" }), total: 100 });
+    await tick();
+    expect(apis.other.search.mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(apis.other.search.mock.calls.at(-1)?.[0].query).toBe("new");
+    expect(group("mod").querySelector(".multi-group__count")?.textContent).toBe("4 条命中");
+  });
+});
+
+describe("multi-dataset capability boundaries", () => {
+  const textOnly = {
+    total: 14, illustrated: 0, category_counts: { all: 14, weapons: 12 }, type_counts: { weapon: 12 },
+    numeric_fields: {}, category_labels: {}, mod_diff_applicable: false,
+    facets: { acquisition_types: [{ value: "merchant", count: 4 }] },
+  };
+
+  it("keeps a known text-only dataset selectable without an empty panel and removes just the icon requirement", async () => {
+    const { container, group, vanilla, other, click, navigate } = mount(
+      "q=blue&illustrated=1&acquisition_types=merchant&per=12", clients(), [
+        { ...base, catalog_summary: textOnly }, { ...mod, catalog_summary: { ...textOnly, illustrated: 3 } },
+      ],
+    );
+    await tick();
+    expect(group(base.id).hidden).toBe(true);
+    expect(group(mod.id).hidden).toBe(false);
+    expect(vanilla.search).not.toHaveBeenCalled();
+    expect(other.search).toHaveBeenCalledOnce();
+    expect(container.querySelector(".multi-coverage summary")?.textContent).toContain("1 库暂无已核实图标");
+    expect(container.querySelector("#multi-include-text")).toBeNull();
+    click(".multi-coverage summary");
+    click("#multi-issue-eldenring");
+    await tick();
+    expect(group(base.id).hidden).toBe(false);
+    expect(document.activeElement).toBe(group(base.id).querySelector("h3"));
+    const include = container.querySelector<HTMLButtonElement>("#multi-include-text")!;
+    include.focus();
+    include.click();
+    await tick();
+    expect(container.querySelector<HTMLInputElement>("[name=illustrated]")?.checked).toBe(false);
+    expect(container.querySelector("#multi-include-text")).toBeNull();
+    const hash = new URLSearchParams(navigate.mock.calls.at(-1)?.[0].split("?")[1]);
+    expect(Object.fromEntries(hash)).toEqual({ q: "blue", acquisition_types: "merchant", per: "12", show: base.id });
+    expect(vanilla.search.mock.calls.at(-1)?.[0]).toMatchObject({
+      query: "blue", catalog_filters: { acquisition_types: ["merchant"] }, limit_per_group: 12,
+    });
+    expect(group(base.id).dataset.status).toBe("ready");
+    expect(group(base.id).querySelector(".multi-group__info")?.textContent).toContain("暂无图标");
+    expect(group(mod.id).querySelector(".multi-group__info")?.textContent).not.toContain("暂无图标");
+  });
+
+  it("offers a focused recovery when every available dataset lacks icons, even with an offline dataset", async () => {
+    setLocale("en", false);
+    const { container, vanilla, other, group, navigate, click } = mount("illustrated=1&sort=name_en_asc", clients(), [
+      { ...base, catalog_summary: textOnly }, { ...mod, catalog_summary: textOnly }, { ...guide, available: false },
+    ]);
+    await tick();
+    expect(group(guide.id).hidden).toBe(false);
+    expect(group(base.id).hidden).toBe(true);
+    expect(group(mod.id).hidden).toBe(true);
+    expect(container.querySelector(".multi-coverage summary")?.textContent).toContain("2 without verified icons");
+    expect(container.querySelector("#multi-include-text")?.textContent).toContain("text-only");
+    expect(vanilla.catalog).not.toHaveBeenCalled();
+    expect(other.catalog).not.toHaveBeenCalled();
+    click("#multi-include-text");
+    await tick();
+    expect(navigate).toHaveBeenLastCalledWith("#/search?sort=name_en_asc");
+    expect(group(base.id).hidden).toBe(false);
+    expect(group(mod.id).hidden).toBe(false);
+    expect(group(base.id).querySelector(".multi-group__info")?.textContent).toContain("No icons");
+  });
+
+  it("moves down from the dataset rail to the icon filter action when no result panel is visible", async () => {
+    const { container } = mount("illustrated=1", clients(), [
+      { ...base, catalog_summary: textOnly }, { ...mod, catalog_summary: textOnly },
+    ]);
+    await tick();
+    expect(container.querySelector(".multi-group:not([hidden])")).toBeNull();
+    const all = container.querySelector<HTMLButtonElement>("#dataset-tab-all")!;
+    all.focus();
+    all.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    expect(document.activeElement?.id).toBe("multi-include-text");
+    expect(document.activeElement?.textContent).toContain("取消“仅带图标”");
+  });
+
+  it("distinguishes an empty filtered result and a timed-out source from a verified zero icon inventory", async () => {
+    const apis = clients();
+    apis.vanilla.catalog.mockImplementationOnce(async req => ({ ...catalog(req), total: 0, items: [], illustrated: 0 }));
+    apis.other.catalog.mockRejectedValueOnce(new ApiClientError("Timeout", "timeout"));
+    const { container, group, click, other } = mount("illustrated=1", apis, [
+      { ...base, capabilities: { ...base.capabilities, icon_search: false } }, mod, { ...guide, catalog_summary: textOnly },
+    ]);
+    await tick();
+    expect(group(guide.id).hidden).toBe(true);
+    expect(group(base.id).dataset.status).toBe("ready");
+    expect(container.querySelector<HTMLButtonElement>("#multi-empty-eldenring")?.hidden).toBe(false);
+    expect(group(mod.id).dataset.status).toBe("error");
+    expect(group(mod.id).hidden).toBe(false);
+    click("#multi-retry");
+    await tick();
+    expect(other.catalog).toHaveBeenCalledTimes(2);
+    expect(group(mod.id).dataset.status).toBe("ready");
+    expect(group(guide.id).hidden).toBe(true);
+  });
+
+  it("waits for an unfiltered inventory before summarizing a library with no published icon count", async () => {
+    const apis = clients();
+    let finish!: () => void;
+    apis.vanilla.catalog.mockImplementationOnce(request => new Promise(resolve => {
+      finish = () => resolve({ ...catalog(request), illustrated: 0 });
+    }));
+    const { group, vanilla, container } = mount("acquisition_types=merchant&illustrated=1", apis);
+    await tick();
+    expect(group(base.id).dataset.status).toBe("loading");
+    expect(group(base.id).hidden).toBe(false);
+    finish();
+    await tick();
+    expect(group(base.id).dataset.status).toBe("missing-icons");
+    expect(group(base.id).hidden).toBe(true);
+    expect(vanilla.catalog).toHaveBeenCalledOnce();
+    expect(vanilla.catalog.mock.calls[0]?.[0]).not.toHaveProperty("illustrated");
+    expect(container.querySelector("#multi-issue-eldenring")).not.toBeNull();
+  });
+
+  it("sums verified icon counts over available sources, skips empty collections explicitly and preserves the filter", async () => {
+    const summary = {
+      total: 14, illustrated: 7, category_counts: { all: 14, weapons: 12, armor: 0 },
+      type_counts: { weapon: 12 }, numeric_fields: {}, category_labels: {},
+      mod_diff_applicable: false, facets: {},
+    };
+    const { container, vanilla, echo, other, group, navigate } = mount("illustrated=1", clients(), [
+      { ...base, catalog_summary: summary }, { ...mod, catalog_summary: { ...summary, illustrated: 4 } },
+      { ...guide, catalog_summary: { ...summary, illustrated: 0 } },
+      { ...base, id: "offline", available: false, catalog_summary: summary },
+    ]);
+    await tick();
+    expect(container.querySelector(".illustrated-filter small")?.textContent).toBe("11");
+    expect(group(guide.id).dataset.status).toBe("missing-icons");
+    expect(group(guide.id).textContent).toContain("暂无已核实图标");
+    expect(group(guide.id).querySelector(".multi-group__notice button")).toBeNull();
+    expect(echo.catalog).not.toHaveBeenCalled();
+    for (const api of [vanilla, other]) {
+      expect(api.catalog).toHaveBeenCalledOnce();
+      expect(api.catalog.mock.calls[0]?.[0]).toMatchObject({ illustrated: true });
+    }
+    container.querySelector<HTMLInputElement>("[name=query]")!.value = "blue";
+    container.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await tick();
+    expect(navigate).toHaveBeenLastCalledWith("#/search?q=blue&illustrated=1");
+    expect(vanilla.search.mock.calls.at(-1)?.[0].catalog_filters).toMatchObject({ illustrated: true });
+    expect(echo.search).not.toHaveBeenCalled();
+    container.querySelector<HTMLInputElement>("[name=illustrated]")!.click();
+    await tick();
+    expect(echo.search).toHaveBeenCalledOnce();
+    expect(group(guide.id).dataset.status).toBe("ready");
+    expect(navigate).toHaveBeenLastCalledWith("#/search?q=blue");
+  });
+  it("uses registry coverage for a shared query without extra catalog calls and displays only search facet counts", async () => {
+    const published = {
+      total: 14, illustrated: 7, category_counts: { all: 14, weapons: 12, armor: 0 },
+      type_counts: { weapon: 12 }, numeric_fields: { weapon: ["weight"] }, category_labels: {},
+      mod_diff_applicable: false, facets: { acquisition_types: [{ value: "merchant", count: 4 }] },
+    };
+    const { container, vanilla, echo } = mount("q=blade&acquisition_types=merchant", clients(), [
+      { ...base, catalog_summary: published }, { ...guide, catalog_summary: published },
+    ]);
+    await tick();
+    for (const api of [vanilla, echo]) {
+      expect(api.catalog).not.toHaveBeenCalled();
+      expect(api.search).toHaveBeenCalledOnce();
+      expect(api.search.mock.calls[0]?.[0].catalog_filters?.acquisition_types).toEqual(["merchant"]);
+    }
+    expect(container.querySelector("[value=weapons] + .category-choice .category-count")?.textContent).toBe("24");
+    expect(container.querySelector(".catalog-facets")?.textContent).toContain("(2)");
+    expect(container.querySelector(".catalog-facets")?.textContent).not.toContain("(8)");
+  });
+
+  it("uses strict DLC scope and excludes unsupported datasets without sending broader requests", async () => {
+    const { vanilla, other, group, container } = mount("scope=dlc");
+    await tick();
+    expect(vanilla.catalog.mock.calls[0]?.[0]).toMatchObject({ strict_scope: true, scope: "dlc" });
+    expect(other.catalog).not.toHaveBeenCalled();
+    expect(group("mod").dataset.status).toBe("skipped");
+    expect(container.querySelector(".multi-summary")?.textContent).toContain("雾之国");
+  });
+
+  it("accepts verified acquisition filters in guide collections, preserves unknown totals and skips unsupported facets", async () => {
+    const apis = clients();
+    apis.other.catalog.mockImplementation(async body => ({ ...catalog(body), facets: { acquisition_types: [] } }));
+    const { group, echo, other, container } = mount("acquisition_types=merchant", apis, [mod, guide]);
+    await tick();
+    expect(echo.catalog.mock.calls.at(-1)?.[0]).toMatchObject({ acquisition_types: ["merchant"] });
+    expect(other.catalog).toHaveBeenCalledOnce();
+    expect(group("mod").dataset.status).toBe("skipped");
+    expect(group("echo-guide").dataset.status).toBe("ready");
+    expect(container.querySelector<HTMLInputElement>("[name=acquisition_types]")?.checked).toBe(true);
+  });
+
+  it("does not remove the numeric filter when a guide does not support it", async () => {
+    const numeric = encodeURIComponent(JSON.stringify({ field: "weight", operator: "gt", value: 2 }));
+    const { echo, vanilla, group, container } = mount("category=weapons&numeric=" + numeric, clients(), [guide, base]);
+    await tick();
+    expect(echo.catalog).not.toHaveBeenCalled();
+    expect(group(guide.id).dataset.status).toBe("skipped");
+    expect(vanilla.catalog.mock.calls.at(-1)?.[0]).toMatchObject({ numeric_conditions: [{ field: "weight", value: 2 }] });
+    expect(container.querySelector<HTMLInputElement>("[name=numeric_value]")?.value).toBe("2");
+  });
+
+  it("applies category and acquisition changes to every eligible library without submitting a draft query", async () => {
+    const { container, vanilla, echo, navigate } = mount("", clients(), [base, guide]);
+    await tick();
+    container.querySelector<HTMLInputElement>("[name=query]")!.value = "draft";
+    container.querySelector<HTMLInputElement>("[name=category][value=weapons]")!.click();
+    await tick();
+    container.querySelector<HTMLInputElement>("[name=acquisition_types][value=merchant]")!.click();
+    await tick();
+    for (const api of [vanilla, echo]) {
+      const request = api.catalog.mock.calls.at(-1)?.[0];
+      expect(request).toMatchObject({ acquisition_types: ["merchant"], offset: 0 });
+      expect(request?.types).toContain("weapon");
+      expect(api.search).not.toHaveBeenCalled();
+    }
+    expect(navigate.mock.calls.at(-1)?.[0]).toContain("acquisition_types=merchant");
+    expect(container.querySelector<HTMLInputElement>("[name=query]")?.value).toBe("draft");
+  });
+
+  it("never presents a broader scope as a match or lets malformed facet data affect siblings", async () => {
+    const apis = clients();
+    apis.other.catalog.mockImplementation(async body => ({ ...catalog(body), effective_scope: "all", scope_adjusted: true }));
+    apis.echo.catalog.mockImplementation(async body => ({ ...catalog(body), facets: { effects: [{ value: "bleed", count: -1 }] } }));
+    const { group, container } = mount("scope=base", apis, [base,
+      { ...mod, capabilities: base.capabilities }, { ...guide, capabilities: base.capabilities }]);
+    await tick();
+    expect(group(mod.id).dataset.status).toBe("skipped");
+    expect(group(guide.id).dataset.status).toBe("error");
+    expect(group(base.id).dataset.status).toBe("ready");
+    expect(container.querySelector(".multi-heading .count-badge")?.textContent).toBe("14");
+  });
+
+  it("explains the actual subset of regions used per library and skips libraries with no overlap", async () => {
+    const apis = clients();
+    apis.other.catalog.mockImplementation(async body => ({ ...catalog(body), facets: { regions: [{ value: "Caelid", count: 2 }] } }));
+    const { vanilla, other, group } = mount("regions=Limgrave&regions=Liurnia", apis);
+    await tick();
+    expect(vanilla.catalog.mock.calls.at(-1)?.[0]).toMatchObject({ regions: ["Limgrave"] });
+    expect(group(base.id).querySelector(".multi-group__notice")?.textContent).toContain("Limgrave");
+    expect(other.catalog).toHaveBeenCalledOnce();
+    expect(group(mod.id).dataset.status).toBe("skipped");
+  });
+
+  it("does not apply a mod-only filter to the base game", async () => {
+    const apis = clients();
+    apis.other.catalog.mockImplementation(async body => ({ ...catalog(body), facets: { mod_diff: [{ value: "added", count: 1 }] } }));
+    const { vanilla, other, group } = mount("mod_diff=added", apis);
+    await tick();
+    expect(vanilla.catalog).not.toHaveBeenCalled();
+    expect(group(base.id).dataset.status).toBe("skipped");
+    expect(other.catalog.mock.calls.at(-1)?.[0]).toMatchObject({ mod_diff: "added" });
+  });
+
+  it("keeps appearance queries in supported libraries and provides keyboard access to search and filters in English", async () => {
+    setLocale("en", false);
+    const { echo, vanilla, group, container, click } = mount("q=blue&mode=visual", clients(), [base, guide]);
+    await tick();
+    expect(vanilla.visualSearch).toHaveBeenCalledOnce();
+    expect(echo.visualSearch).not.toHaveBeenCalled();
+    expect(group(guide.id).textContent).toContain("Appearance search unavailable");
+    expect(group(base.id).querySelector(".result-link")?.getAttribute("data-entity-id")).toBe("weapon:1");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/" }));
+    expect(document.activeElement).toBe(container.querySelector("[name=query]"));
+    click(".filter-orb");
+    expect(container.querySelector(".search-filters")?.getAttribute("aria-modal")).toBe("true");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(container.querySelector(".filter-orb")?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps only valid source-specific pages and spotlight IDs, and never serializes unrelated cursors", () => {
+    const ids = [base.id, mod.id];
+    const params = new URLSearchParams("page.mod=-3&page.unknown=8&page.eldenring=2&show=unknown&cursor=raw");
+    expect(multiSearchHash(readMultiView(params, ids), ids)).toBe("#/search?page.eldenring=2");
+  });
+});

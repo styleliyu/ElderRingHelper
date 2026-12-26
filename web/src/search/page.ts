@@ -2,14 +2,21 @@ import { createSearchForm, stateFromForm } from "./filters";
 import { renderVisualResults, type VisualResponse } from "./visual";
 import { iconSearchButton } from "./icon-dialog";
 import { ApiClientError, type ApiClient } from "../api/client";
+import { MARKET_OWNER, merchantButton } from "../components/merchant-button";
 import type { DiagnosticsResponse, ScopeCapability, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { isEn, t } from "../i18n";
 import { matchingConfigurations } from "./configurations";
+import { playerName, playerText } from "./player-display";
 import { SearchCache, type SearchPosition } from "./cache";
 import { bindingLabel, originalQueryButton, prepareSearchPresentation, renderQuestionNotice, type SearchPresentation } from "./question";
 import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse, type ResultActions } from "./catalog";
+import { catalogSortSelect, catalogTextKey, catalogViewSwitch } from "./catalog-view";
+import { mountFilterPanel } from "./filter-panel";
+import { categoryCoverage } from "./categories";
 import { type SavedLibrary, savedSearch, savedToggle } from "../saved";
+import "./catalog.css";
+import "./single-layout.css";
 import {
   parseSearchState,
   searchHash,
@@ -18,8 +25,12 @@ import {
   validateSearchState,
 } from "./state";
 
+type SearchCatalogSummary = Pick<CatalogResponse,
+  "total" | "facets" | "category_counts" | "type_counts" | "numeric_fields" | "category_labels" | "mod_diff_applicable"
+>;
+
 interface SearchPageOptions {
-  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog" | "datasetId" | "visualSearch" | "iconSearch">>;
+  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog" | "datasetId" | "visualSearch" | "iconSearch" | "merchantStock">>;
   visualAvailable?: Promise<boolean>;
   guide?: boolean;
   iconAvailable?: Promise<boolean>;
@@ -35,6 +46,7 @@ interface SearchPageOptions {
   readPosition?: () => SearchPosition | null;
   writePosition?: (position: SearchPosition) => void;
   scopeCapability?: ScopeCapability | null;
+  catalogSummary?: SearchCatalogSummary | PromiseLike<SearchCatalogSummary | null | undefined>;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -47,25 +59,34 @@ function articleId(result: PlayerSearchResult): string {
   return result.article_entity_id || result.entity_id;
 }
 
-function renderSearchResult(
+function usesCatalog(state: SearchState): boolean {
+  return !state.query || Boolean(state.nameOnly && !state.visual);
+}
+
+export function renderSearchResult(
   result: PlayerSearchResult, actions?: ResultActions, datasetId?: string, binding?: string,
 ): HTMLLIElement {
   const context = element("div");
   if (binding) context.append(element("p", "muted result-skill-binding", binding));
-  if (result.same_name_hint) context.append(element("p", "result-same-name-hint", `${t("同名词条说明：", "Same-name note: ")}${result.same_name_hint}`));
-  if (result.article_name && result.article_name !== result.display_name) {
-    context.append(element("p", "muted result-matched-configuration", `${t("匹配配置：", "Matched config: ")}${result.display_name}`));
+  const sameName = playerText(result.same_name_hint);
+  const article = playerName(result.article_name);
+  const display = playerName(result.display_name);
+  if (sameName) context.append(element("p", "result-same-name-hint", t("同名词条说明 · ", "Same-name note · ") + sameName));
+  if (article && display && ![article, result.name_en].some(name =>
+    name && catalogTextKey(name) === catalogTextKey(display))) {
+    context.append(element("p", "muted result-matched-configuration", t("匹配名称 · ", "Matched name · ") + display));
   }
   if (result.matching_configurations?.length) {
     context.append(matchingConfigurations(result.matching_configurations, result.display_name));
   }
   const row = renderCatalogItem({
     id: articleId(result),
-    name: result.article_name || result.display_name || t("未命名词条", "Untitled Entry"),
+    name: article || display,
     name_en: result.name_en,
     type: result.entity_type,
     dlc: null,
     image: result.image,
+    mod_item: result.mod_item,
     equipment_hint: result.equipment_hint,
     disambiguation_hint: result.disambiguation_hint,
     disambiguation_hint_en: result.disambiguation_hint_en,
@@ -120,7 +141,7 @@ function renderResponse(
   headingBar.append(headingTitle);
   target.append(headingBar);
 
-  if (response.status === "ambiguous" && !presentation.prompt && !response.query_conditions?.issues?.length) {
+  if (response.status === "ambiguous" && !presentation.prompt && !presentation.conditions?.issues?.length) {
     target.append(statusNotice(
       "ambiguous",
       t("找到多个可能的词条", "Multiple possible entries found"),
@@ -143,7 +164,7 @@ function renderResponse(
       : searchedQuery
         ? (isEn()
           ? `No entries matched "${searchedQuery}" in the current scope. Try another keyword, clear filters, or switch datasets.`
-          : `当前范围下没有与「${searchedQuery}」匹配的词条。可以换个关键词、减少筛选条件，或确认当前资料集。`)
+          : `当前范围下没有与「${searchedQuery}」匹配的词条。可以换个关键词、减少筛选条件，或切换资料库。`)
         : t("试试换个关键词，或减少筛选条件。", "Try a different keyword or fewer filters.");
     target.append(createStatePanel({
       kind: "empty",
@@ -180,7 +201,7 @@ function renderResponse(
     next.addEventListener("click", () => nextPage(response.next_cursor as string));
     pagination.append(next);
     target.append(pagination);
-  } else if (response.query_conditions?.retention_unavailable) {
+  } else if (presentation.conditions?.retention_unavailable) {
     target.append(element("p", "muted result-end", t("请缩小范围重新搜索。", "Narrow your filters and search again.")));
   }
   return presentation;
@@ -218,24 +239,23 @@ function errorState(error: unknown): { title: string; message: string } {
     if (error.kind === "timeout") {
       return {
         title: t("检索超时", "Search Timed Out"),
-        message: t("请稍后重试，当前检索条件已保留。", "Please try again; your filters have been kept."),
+        message: t("请稍后重试，已保留当前筛选条件。", "Your filters are still active. Try again later."),
       };
     }
     if (error.kind === "network") {
       return {
         title: t("无法连接资料库", "Connection Error"),
-        message: t("请检查网络后重试，当前检索条件已保留。", "Check your network connection and retry; your filters have been kept."),
+        message: t("请检查网络后重试，已保留当前筛选条件。", "Check your connection and try again. Your filters are still active."),
       };
     }
     if (error.code === "cursor_mismatch" || error.code === "invalid_cursor") {
       return {
         title: t("更多结果暂不可用", "Cannot Load More Results"),
-        message: t("排序结果可能已过期，或资料、条件已变化。已保留现有内容，请重新搜索。", "The pagination state expired or filters changed. Existing results are kept; please search again."),
+        message: t("资料或筛选条件可能已变化，请重新搜索。", "The entries or your filters may have changed. Search again to see the latest results."),
       };
     }
-    return { title: t("检索请求失败", "Search Failed"), message: t("请重试。", "Please try again.") };
   }
-  return { title: t("检索请求失败", "Search Failed"), message: t("请重试。", "Please try again.") };
+  return { title: t("暂时无法搜索", "Search unavailable"), message: t("已保留当前筛选条件，请重试。", "Your filters are still active. Please try again.") };
 }
 
 export function mountSearchPage(container: HTMLElement, options: SearchPageOptions): () => void {
@@ -261,8 +281,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   void options.iconAvailable?.then(available => {
     if (!available || disposed || !options.api.iconSearch) return;
     const button = iconSearchButton(options.api.iconSearch.bind(options.api), dataset,
-      () => ({ ...toCatalogRequest(stateFromForm(form)), offset: 0 }), false, lifetime.signal);
-    form.querySelector(".search-primary")?.append(button);
+      () => toCatalogRequest({ ...stateFromForm(form), nameOnly: false, offset: 0 }), false, lifetime.signal);
+    form.querySelector(".search-bar")?.append(button);
   });
   const visualReady = options.visualAvailable?.then(available => {
     if (!available || disposed || !options.api.visualSearch) return false;
@@ -291,8 +311,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
 
   const scopeNoticeText = (cap: ScopeCapability | null): string =>
     isEn()
-      ? (cap?.message_en || "Base/DLC scope is unavailable for this dataset; switched to all content.")
-      : (cap?.message_zh || "当前数据集没有可靠的本体／DLC 范围资料，已改为显示全部内容。");
+      ? (playerText(cap?.message_en) || "This library cannot separate the base game and DLC. Showing all content.")
+      : (playerText(cap?.message_zh) || "当前资料库无法区分本体和 DLC，已改为显示全部内容。");
 
   const showScopeAdjustmentBanner = (cap: ScopeCapability | null): void => {
     if (!scopeBanner) {
@@ -342,31 +362,73 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     if (scopeSelect) scopeSelect.value = "all";
     scopeField?.remove();
   }
-  let catalogMeta: Pick<CatalogResponse, "numeric_fields" | "category_labels"> = {};
+  const catalogMeta: Pick<CatalogResponse, "numeric_fields" | "category_labels" | "category_counts" | "type_counts"> = {};
   let metaLoaded = false;
   let facetSignature = "";
   let lastDynamicFacets: CatalogResponse["facets"] | null = null;
-  const updateFacets = (data: CatalogResponse): void => {
+  const updateFacets = (data: CatalogResponse, metadataOnly = false): void => {
     if (data.numeric_fields) catalogMeta.numeric_fields = data.numeric_fields;
     if (data.category_labels) catalogMeta.category_labels = data.category_labels;
+    if (data.category_counts) catalogMeta.category_counts = data.category_counts;
+    if (data.type_counts) catalogMeta.type_counts = data.type_counts;
     if (data.numeric_fields || data.category_labels) metaLoaded = true;
-    lastDynamicFacets = data.facets;
+    if (!metadataOnly) lastDynamicFacets = data.facets;
     const merged: CatalogResponse = {
       ...data,
       numeric_fields: data.numeric_fields ?? catalogMeta.numeric_fields,
       category_labels: data.category_labels ?? catalogMeta.category_labels,
+      category_counts: catalogMeta.category_counts,
+      type_counts: catalogMeta.type_counts,
     };
-    const signature = JSON.stringify([merged.facets, merged.numeric_fields, merged.category_labels, merged.mod_diff_applicable]);
+    if (metadataOnly) {
+      form.dispatchEvent(new CustomEvent("facetmeta", { detail: merged }));
+      return;
+    }
+    const signature = JSON.stringify([merged.facets, merged.numeric_fields, merged.category_labels,
+      merged.category_counts, merged.type_counts, merged.mod_diff_applicable]);
     if (signature === facetSignature && !form.dataset.modDiffAutoAdjusted) return;
     facetSignature = signature;
     const before = JSON.stringify(toCatalogRequest(stateFromForm(form)));
     form.dispatchEvent(new CustomEvent("facetdata", { detail: merged }));
     const autoAdjusted = Boolean(form.dataset.modDiffAutoAdjusted);
-    if (before !== JSON.stringify(toCatalogRequest(stateFromForm(form))) || autoAdjusted) {
+    const after = JSON.stringify(toCatalogRequest(stateFromForm(form)));
+    const submitted = JSON.stringify(toCatalogRequest({ ...state, sort: undefined, offset: 0 }));
+    if ((before !== after && after !== submitted) || autoAdjusted) {
       form.dispatchEvent(new CustomEvent("filterschange", { detail: { debounce: false, replace: autoAdjusted } }));
     }
   };
   const results = element("section", "search-results");
+  const layout = catalogViewSwitch(results);
+  const showLayout = (): void => {
+    const header = results.querySelector(".results-header");
+    if (!header || !results.querySelector(".catalog-results > li")) return;
+    if (usesCatalog(state)) {
+      const sortSelect = catalogSortSelect(state, sort => {
+        const sortedState = { ...state, sort, offset: undefined, cursor: undefined };
+        navigate(sortedState);
+        void run(sortedState).then(() => {
+          if (!disposed && state === sortedState && document.activeElement === document.body) {
+            results.querySelector<HTMLSelectElement>(".catalog-sort")?.focus({ preventScroll: true });
+          }
+        });
+      });
+      header.append(sortSelect);
+    }
+    if (state.query && !header.querySelector("[data-action=clear-query]")) {
+      const browse = element("button", "button button--quiet results-browse", t("清除关键词", "Clear query"));
+      browse.type = "button";
+      browse.dataset.action = "clear-query";
+      browse.title = t("保留筛选条件，返回浏览", "Browse with the current filters");
+      browse.onclick = () => {
+        const query = form.querySelector<HTMLInputElement>("[name=query]")!;
+        query.value = "";
+        query.focus({ preventScroll: true });
+        form.requestSubmit();
+      };
+      header.insertBefore(browse, header.querySelector(".catalog-sort"));
+    }
+    header.append(layout);
+  };
   results.setAttribute("aria-label", t("检索结果", "Search results"));
   results.setAttribute("aria-live", "polite");
   workspace.append(form, results);
@@ -375,57 +437,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     options.replaceNavigate?.(searchHash(state));
   }
   container.replaceChildren(workspace);
-  const filterToggle = element("button", "filter-orb", t("筛选", "Filters"));
-  filterToggle.type = "button";
-  filterToggle.setAttribute("aria-controls", "search-filter-panel");
-  filterToggle.setAttribute("aria-expanded", "false");
-  const primary = form.querySelector<HTMLElement>(".search-primary")!;
-  const selectedFilters = form.querySelector(".selected-filters")!;
-  const updateFilterCount = (): void => {
-    const count = selectedFilters.childElementCount;
-    filterToggle.textContent = count ? `${t("筛选", "Filters")} (${count})` : t("筛选", "Filters");
-  };
-  const filterObserver = new MutationObserver(updateFilterCount);
-  filterObserver.observe(selectedFilters, { childList: true });
-  updateFilterCount();
-  primary.append(filterToggle);
-  const backdrop = element("div", "filter-backdrop"); backdrop.hidden = true;
-  let previousOverflow = "";
-  const filterBackground = (): HTMLElement[] => [primary, results, ...container.closest(".app-shell")?.querySelectorAll<HTMLElement>(".site-header, .page-title") ?? []];
-  const closeFilters = (): void => {
-    if (!workspace.classList.contains("filters-open")) return;
-    workspace.classList.remove("filters-open"); backdrop.hidden = true;
-    filterToggle.setAttribute("aria-expanded", "false");
-    filterPanel.removeAttribute("role"); filterPanel.removeAttribute("aria-modal");
-    document.body.style.overflow = previousOverflow;
-    filterBackground().forEach(node => { node.inert = false; });
-    if (!disposed) filterToggle.focus({ preventScroll: true });
-  };
-  filterToggle.onclick = () => {
-    previousOverflow = document.body.style.overflow; document.body.style.overflow = "hidden";
-    workspace.classList.add("filters-open"); backdrop.hidden = false;
-    filterToggle.setAttribute("aria-expanded", "true"); filterPanel.setAttribute("role", "dialog");
-    filterBackground().forEach(node => { node.inert = true; });
-    filterPanel.setAttribute("aria-modal", "true"); filterPanel.querySelector<HTMLElement>("button")?.focus();
-  };
-  backdrop.onclick = closeFilters;
-  form.querySelector<HTMLButtonElement>(".filter-close")!.onclick = closeFilters;
-  const resizeFilters = (): void => {
-    if (window.matchMedia("(min-width: 58rem)").matches) closeFilters();
-  };
-  window.addEventListener("resize", resizeFilters);
-  const modalKeydown = (event: KeyboardEvent): void => {
-    if (!workspace.classList.contains("filters-open")) return;
-    if (event.key === "Escape") { event.preventDefault(); closeFilters(); }
-    if (event.key === "Tab") {
-      const controls = [...filterPanel.querySelectorAll<HTMLElement>("button,input,select,summary")].filter(control => !control.closest("[hidden]") && !control.hasAttribute("disabled"));
-      const first = controls[0], last = controls.at(-1);
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    }
-  };
-  document.addEventListener("keydown", modalKeydown);
-  workspace.append(backdrop);
+  const disposePanel = mountFilterPanel(workspace, form, results);
+  const filterToggle = form.querySelector<HTMLButtonElement>(".filter-orb")!;
+  const selectedFilters = form.querySelector<HTMLElement>(".selected-filters")!;
 
   const validation = form.querySelector<HTMLElement>("#search-form-error");
   const copyButton = form.querySelector<HTMLButtonElement>("[data-action=copy-url]");
@@ -459,11 +473,26 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     || sequence !== requestSequence
     || (options.api.datasetId ?? "eldenring") !== dataset;
 
-  const loadFacets = (metaOnly = false): void => {
+  const summaryReady = options.catalogSummary && Promise.resolve(options.catalogSummary).then(summary => {
+    if (!summary || disposed || (options.api.datasetId ?? "eldenring") !== dataset) return;
+    const shops = summary.facets?.guide_roles?.find(role => role.value === "shop_stock")?.count;
+    if (dataset === MARKET_OWNER && shops && options.api.merchantStock) {
+      form.querySelector(".search-actions")?.prepend(merchantButton({
+        selected: [dataset], signal: lifetime.signal,
+        load: options.api.merchantStock.bind(options.api), count: shops,
+      }));
+    }
+    if (metaLoaded) return;
+    updateFacets({ ...summary, facets: lastDynamicFacets ?? summary.facets, items: [], offset: 0, limit: 30 }, true);
+    assignFocusIds();
+  }, () => undefined);
+
+  const loadFacets = async (metaOnly = false): Promise<void> => {
     const controller = requestController;
     const sequence = requestSequence;
-    if (!controller || controller.signal.aborted || !options.api.catalog) return;
-    if (metaOnly && metaLoaded) return;
+    if (!controller || !options.api.catalog) return;
+    if (metaOnly && summaryReady) await summaryReady;
+    if (isStaleResponse(sequence, controller) || (metaOnly && metaLoaded)) return;
     const request = toCatalogRequest({ ...state, offset: 0 });
     if (metaOnly) request.limit = 1;
     void options.api.catalog<CatalogResponse>(request, controller.signal)
@@ -499,6 +528,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     if (!cf) return false;
     return Boolean(
       (cf.mod_diff && cf.mod_diff !== "all")
+      || cf.illustrated
+      || cf.guide_roles?.length
       || cf.weapon_types?.length
       || cf.effects?.length
       || cf.regions?.length
@@ -509,6 +540,51 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       || cf.place_regions?.length
       || cf.numeric_conditions?.length,
     );
+  };
+
+  const clearFiltersAndRetry = (submitted: SearchState): void => {
+    clearTimeout(numericTimer);
+    const relaxed: SearchState = {
+      ...parseSearchState(new URLSearchParams()), query: submitted.query,
+      ...(submitted.nameOnly ? { nameOnly: true, sort: submitted.sort } : {}),
+    };
+    form.dispatchEvent(new CustomEvent("clearfilters", { detail: { nameOnly: submitted.nameOnly } }));
+    form.querySelector<HTMLInputElement>("[name=query]")!.value = submitted.query;
+    navigate(relaxed);
+    void run(relaxed, true);
+  };
+
+  const showNameIssue = (submitted: SearchState, unavailable = false): void => {
+    const panel = createStatePanel(unavailable ? {
+      kind: "error",
+      title: t("按名称检索暂不可用", "Name search unavailable"),
+      message: t("请稍后重试，或切换到综合搜索。", "Try again later or switch to text search."),
+    } : {
+      kind: "empty",
+      title: t("未找到匹配的名称", "No matching names"),
+      message: t(
+        `当前范围内没有名称匹配「${submitted.query}」的词条。试试更短的名称，或切换到综合搜索查找描述。`,
+        `No names match “${submitted.query}” in the current scope. Try a shorter name or switch to text search to include descriptions.`,
+      ),
+    });
+    const choices = element("div", "search-empty-actions");
+    if (!unavailable && (submitted.entityTypes.length || hasExtraActiveFilters(submitted))) {
+      const clear = element("button", "button button--secondary", t("清除筛选重试", "Clear filters & retry"));
+      clear.type = "button";
+      clear.dataset.action = "clear-empty-filters";
+      clear.onclick = () => clearFiltersAndRetry(submitted);
+      choices.append(clear);
+    }
+    const text = element("button", "button button--quiet", t("切换到综合搜索", "Switch to text search"));
+    text.type = "button";
+    text.dataset.action = "switch-to-text";
+    text.onclick = () => {
+      const mode = form.querySelector<HTMLSelectElement>("[name=mode]")!;
+      mode.value = "text";
+      mode.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    choices.append(text);
+    results.replaceChildren(panel, choices);
   };
 
   const run = async (nextState: SearchState, refresh = false, restore = false, append = false): Promise<void> => {
@@ -537,6 +613,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         if (!enabled || !options.api.visualSearch) {
           nextState = { ...nextState, visual: undefined };
           replaceState(nextState);
+          form.dispatchEvent(new Event("disablevisual"));
           const notice = element("p", "muted search-query-hint", t("当前库未启用外观检索，已切回综合搜索。", "Appearance search is unavailable here. Using standard search."));
           notice.setAttribute("role", "status");
           form.querySelector(".search-primary")?.append(notice);
@@ -558,9 +635,12 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           return;
         }
       }
-      if (!nextState.query) {
+      if (usesCatalog(nextState)) {
+        displayed = null;
+        firstCursor = null;
         if (!options.api.catalog) {
-          results.replaceChildren(createStatePanel({
+          if (nextState.nameOnly) showNameIssue(nextState, true);
+          else results.replaceChildren(createStatePanel({
             kind: "empty",
             title: t("浏览所选范围", "Browse Catalog"),
             message: t("输入关键词搜索，或按分类浏览词条。", "Enter a keyword to search, or browse entries by category."),
@@ -571,19 +651,37 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         const response = await options.api.catalog<CatalogResponse>(toCatalogRequest(nextState), controller.signal);
         if (isStaleResponse(sequence, controller)) return;
         nextState = applyScopeCapability(nextState, response.scope_capability, response.scope_adjusted);
+        if (options.guide && !nextState.query && !response.category_counts && !nextState.entityTypes.length && !hasExtraActiveFilters(nextState)) {
+          catalogMeta.category_counts = categoryCoverage(response);
+        }
         updateFacets(response);
         if (isStaleResponse(sequence, controller)) return;
-        renderCatalogResults(results, response, (offset) => {
+        const changePage = (offset: number) => {
           const pageState = { ...nextState, offset };
           navigate(pageState);
-          void run(pageState);
-        }, actions, dataset, {
-          category: form.dataset.category,
-          hasActiveFilters: hasExtraActiveFilters(nextState),
-          onClearFilters: () => {
-            form.dispatchEvent(new Event("reset", { cancelable: true }));
-          },
-        });
+          void run(pageState).then(() => {
+            if (disposed || state !== pageState) return;
+            const title = results.querySelector<HTMLElement>("h2");
+            if (title) {
+              title.tabIndex = -1;
+              title.focus({ preventScroll: true });
+              results.scrollIntoView?.({ block: "start", behavior: "instant" });
+            }
+          });
+        };
+        if (nextState.nameOnly && nextState.query && response.total === 0) {
+          showNameIssue(nextState);
+        } else {
+          renderCatalogResults(results, response, changePage, actions, dataset, {
+            category: form.dataset.category,
+            hasActiveFilters: hasExtraActiveFilters(nextState),
+            onClearFilters: () => {
+              if (nextState.nameOnly) clearFiltersAndRetry(nextState);
+              else form.dispatchEvent(new Event("reset", { cancelable: true }));
+            },
+          });
+        }
+        showLayout();
         results.setAttribute("aria-busy", "false");
         assignFocusIds();
         if (restore && restored?.hash === searchHash(nextState)) {
@@ -657,13 +755,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
           if (selectedFilters.childElementCount > 0) {
             const clearAll = element("button", "button button--secondary", t("清除筛选重试", "Clear filters & retry"));
             clearAll.type = "button";
-            clearAll.onclick = () => {
-              const relaxed = { ...parseSearchState(new URLSearchParams()), query: baseState.query };
-              form.dispatchEvent(new Event("clearfilters"));
-              form.querySelector<HTMLInputElement>("[name=query]")!.value = baseState.query;
-              navigate(relaxed);
-              void run(relaxed, true);
-            };
+            clearAll.onclick = () => clearFiltersAndRetry(baseState);
             next.append(clearAll);
           }
           const report = element("a", "text-link", t("反馈这次搜索", "Report an issue with this search"));
@@ -740,6 +832,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       const headerHost = results.querySelector(".results-header");
       if (headerHost) headerHost.append(refreshButton);
       else results.append(refreshButton);
+      showLayout();
       assignFocusIds();
       if (restore && restored?.hash === searchHash(nextState)) {
         if (restored.focus) document.getElementById(restored.focus)?.focus({ preventScroll: true });
@@ -762,7 +855,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         const noticeEl = form.querySelector<HTMLElement>(".filter-notice");
         if (noticeEl) {
           noticeEl.hidden = false;
-          noticeEl.textContent = t("当前搜索筛选计数暂不可用，已选条件仍生效。", "Facet counts are temporarily unavailable; active filters still apply.");
+          noticeEl.textContent = t("各筛选项的数量暂不可用，已选条件仍然生效。", "Filter counts are temporarily unavailable. Your filters still apply.");
         }
       } else if (!append && !lastDynamicFacets) {
         loadFacets(false);
@@ -780,7 +873,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         results.querySelector(".pagination button")?.removeAttribute("disabled"); }
       else {
         results.replaceChildren(panel);
-        if (state.query) loadFacets();
+        if (!usesCatalog(nextState)) loadFacets();
       }
     }
   };
@@ -788,10 +881,19 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     clearTimeout(numericTimer);
-    if (form.dataset.numericComplete === "false") return;
+    if (form.dataset.numericComplete === "false") {
+      if (filterToggle.getClientRects().length && !workspace.classList.contains("filters-open")) filterToggle.click();
+      form.querySelector<HTMLInputElement>(".numeric-row [name=numeric_value]")?.focus();
+      return;
+    }
     const draft = stateFromForm(form);
-    const nextState = { ...draft, ...(draft.query === state.query ? {
-      automaticConditions: state.automaticConditions, ignoredConditions: state.ignoredConditions } : {}) };
+    const nextState = {
+      ...draft,
+      ...(usesCatalog(draft) && state.sort ? { sort: state.sort } : {}),
+      ...(!draft.nameOnly && draft.query === state.query ? {
+        automaticConditions: state.automaticConditions, ignoredConditions: state.ignoredConditions,
+      } : {}),
+    };
     const invalid = validateSearchState(nextState);
     if (invalid) {
       if (validation) {
@@ -811,7 +913,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       if (disposed) return;
       const draft = stateFromForm(form);
       // Filtering applies to submitted words, preserving an unfinished draft.
-      const next = { ...draft, query: state.query, automaticConditions: state.automaticConditions, ignoredConditions: state.ignoredConditions };
+      const submitted = { ...draft, query: state.query };
+      const next = { ...submitted, ...(usesCatalog(submitted) ? { sort: state.sort } : {}),
+        ...(!draft.nameOnly ? { automaticConditions: state.automaticConditions, ignoredConditions: state.ignoredConditions } : {}) };
       navigate(next, Boolean(detail?.replace));
       void run(next);
     };
@@ -850,10 +954,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     disposed = true;
     lifetime.abort();
     clearTimeout(numericTimer);
-    closeFilters();
-    filterObserver.disconnect();
-    document.removeEventListener("keydown", modalKeydown);
-    window.removeEventListener("resize", resizeFilters);
+    disposePanel();
     requestController?.abort();
     window.removeEventListener("scroll", savePosition);
   };

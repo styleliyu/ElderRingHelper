@@ -1,5 +1,6 @@
 import { fixtureResponse } from "./fixtures";
-import { isEn, t } from "../i18n";
+import { t } from "../i18n";
+import { requestErrorMessage } from "./player-messages";
 import type {
   AnsweringSettingsResponse,
   AnsweringSettingsTestResponse,
@@ -12,6 +13,7 @@ import type {
   DiagnosticsResponse,
   EntrySummaryItem,
   EntrySummaryResponse,
+  EntrySuggestions,
   HealthResponse,
   PlayerSearchResponse,
   SearchRequest,
@@ -47,11 +49,6 @@ function normalizeBaseUrl(value: string): string {
   return trimmed.replace(/\/$/, "");
 }
 
-function errorMessage(payload: ApiErrorPayload, fallback: string): string {
-  const candidate = payload.message ?? payload.detail;
-  return typeof candidate === "string" && candidate.trim() ? candidate : fallback;
-}
-
 export class ApiClient {
   private readonly baseUrl: string;
   private readonly mode: ApiMode;
@@ -72,7 +69,7 @@ export class ApiClient {
 
   forDataset(datasetId: string): ApiClient {
     if (!/^[a-z][a-z0-9-]{0,47}$/.test(datasetId)) {
-      throw new ApiClientError(t("数据集标识无效。", "Invalid dataset identifier."), "invalid-response");
+      throw new ApiClientError(t("请选择有效的资料库。", "Choose an available library."), "invalid-response");
     }
     if (datasetId === this.selectedDataset) return this;
     return new ApiClient({
@@ -85,7 +82,7 @@ export class ApiClient {
   }
 
   setDataset(value: string): void {
-    if (!/^[a-z][a-z0-9-]{0,47}$/.test(value)) throw new ApiClientError(t("数据集标识无效。", "Invalid dataset identifier."), "invalid-response");
+    if (!/^[a-z][a-z0-9-]{0,47}$/.test(value)) throw new ApiClientError(t("请选择有效的资料库。", "Choose an available library."), "invalid-response");
     if (value === this.selectedDataset) return;
     for (const request of this.pending) request.abort("dataset_changed");
     this.pending.clear();
@@ -93,7 +90,15 @@ export class ApiClient {
   }
 
   datasets(signal?: AbortSignal): Promise<{ default: string; datasets: DatasetChoice[] }> {
-    return this.request("/v1/datasets", { signal }, this.timeoutMs, true);
+    return this.request("/v1/datasets?include_unavailable=true", { signal }, this.timeoutMs, true);
+  }
+
+  suggestions(query: string, datasets: string[], signal: AbortSignal): Promise<EntrySuggestions> {
+    if (this.mode === "fixture") return Promise.resolve({ items: [], unavailable: [] });
+    const limit = Math.min(12, Math.max(8, datasets.length));
+    return this.request("/v1/entry-suggestions", {
+      method: "POST", body: JSON.stringify({ query, datasets, limit }), signal,
+    }, Math.min(this.timeoutMs, 2600), true);
   }
 
   datasetComparisons(entityId: string, signal?: AbortSignal): Promise<DatasetComparisonResponse> {
@@ -117,6 +122,10 @@ export class ApiClient {
 
   catalog<T>(body: unknown, signal?: AbortSignal): Promise<T> {
     return this.request<T>("/v1/catalog", { method: "POST", body: JSON.stringify(body), signal });
+  }
+
+  merchantStock<T>(signal?: AbortSignal): Promise<T> {
+    return this.request<T>("/v1/catalog/merchant-stock", { signal, cache: "no-store" });
   }
 
   visualSearch<T>(body: unknown, signal?: AbortSignal): Promise<T> {
@@ -274,11 +283,8 @@ export class ApiClient {
     if (this.mode === "fixture") {
       try {
         return fixtureResponse(path, init) as T;
-      } catch (error) {
-        throw new ApiClientError(
-          error instanceof Error ? error.message : "fixture request failed",
-          "fixture",
-        );
+      } catch {
+        throw new ApiClientError(t("示例资料暂不可用，请换个词条试试。", "Sample data is unavailable. Try a different entry."), "fixture");
       }
     }
 
@@ -299,15 +305,16 @@ export class ApiClient {
       if (timeoutController.signal.aborted) throw timeoutController.signal.reason;
       if (!response.ok) {
         const errorPayload = payload && typeof payload === "object" ? payload as ApiErrorPayload : {};
+        const code = typeof errorPayload.code === "string" ? errorPayload.code : undefined;
         throw new ApiClientError(
-          errorMessage(errorPayload, isEn() ? `Request failed (HTTP ${response.status})` : `请求失败（HTTP ${response.status}）`),
+          requestErrorMessage(path, response.status, code),
           "http",
           response.status,
-          errorPayload.code,
+          code,
         );
       }
       if (payload === null || typeof payload !== "object") {
-        throw new ApiClientError(t("服务返回了无法识别的响应。", "The server returned an unrecognized response."), "invalid-response", response.status);
+        throw new ApiClientError(t("无法读取资料，请刷新页面后重试。", "Could not read the data. Refresh the page and try again."), "invalid-response", response.status);
       }
       return payload as T;
     } catch (error) {
@@ -320,7 +327,7 @@ export class ApiClient {
           "timeout",
         );
       }
-      throw new ApiClientError(t("无法连接到本地知识库服务。", "Unable to connect to the knowledge base service."), "network");
+      throw new ApiClientError(t("连接中断，请确认助手正在运行并重试。", "Connection lost. Check that the helper is running and try again."), "network");
     } finally {
       window.clearTimeout(timeoutId);
       this.pending.delete(timeoutController);

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient, ApiClientError } from "../api/client";
-import type { DatasetChoice, DatasetComparisonField, DatasetComparisonResponse } from "../api/types";
+import { fixtureEntryDetail } from "../api/fixtures";
+import type { DatasetChoice, DatasetComparisonField, DatasetComparisonResponse, WeaponDetailData } from "../api/types";
 import { createApp } from "../app";
 import { setLocale } from "../i18n";
 
@@ -39,9 +40,8 @@ const payload: DatasetComparisonResponse = {
 };
 
 let dispose: (() => void) | undefined;
-function start(url = path, datasets = choices) {
+function start(url = path, datasets = choices, api = new ApiClient({ mode: "fixture" })) {
   window.history.replaceState(null, "", "/ui/" + url);
-  const api = new ApiClient({ mode: "fixture" });
   vi.spyOn(api, "datasets").mockResolvedValue({ default: "eldenring", datasets });
   const load = vi.spyOn(api, "datasetComparisons").mockResolvedValue(payload);
   const root = document.createElement("div");
@@ -58,11 +58,24 @@ afterEach(() => {
 });
 
 describe("cross-dataset comparison", () => {
-  it("links from the canonical detail, preserving the configuration without prefetching a comparison", async () => {
-    const { root, load } = start(detail + "?upgrade=3&affinity=cold&unrelated=1");
+  it.each([
+    { affinity: "cold", level: 3, expected: "?upgrade=3&affinity=cold" },
+    { affinity: "standard", level: 10, expected: "?upgrade=10" },
+  ])("links from the canonical detail using confirmed $affinity +$level without prefetching a comparison", async ({
+    affinity, level, expected,
+  }) => {
+    const api = new ApiClient({ mode: "fixture" });
+    const response = structuredClone(fixtureEntryDetail(id));
+    const stats = response.sections.find(section => section.kind === "weapon")!.data!.stats as WeaponDetailData["stats"];
+    Object.assign(stats[0]!, { affinity, upgrade_level: level });
+    const read = vi.spyOn(api, "entryDetail").mockResolvedValue(response);
+    const { root, load } = start(detail + "?upgrade=3&affinity=cold&unrelated=1", choices, api);
+    await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(root.querySelector(".dataset-comparison-link")).not.toBeNull());
+    expect(read.mock.calls[0]?.[0]).toBe(id);
+    expect(read.mock.calls[0]?.[1]?.toString()).toBe("upgrade_level=3&affinity=cold");
     const link = root.querySelector<HTMLAnchorElement>(".dataset-comparison-link")!;
-    expect(link.hash).toBe(path + "?upgrade=3&affinity=cold");
+    expect(link.hash).toBe(path + expected);
     expect(root.querySelector(".compare-toggle")).not.toBeNull();
     expect(load).not.toHaveBeenCalled();
   });
@@ -107,6 +120,24 @@ describe("cross-dataset comparison", () => {
     root.querySelector<HTMLButtonElement>('main [data-action="copy-url"]')!.click();
     await vi.waitFor(() => expect(root.textContent).toContain("Link copied"));
     expect(writeText).toHaveBeenCalledWith(window.location.origin + "/ui/?dataset=convergence&lang=en#/dataset-comparisons/er%3Aweapon%3A2");
+  });
+
+  it("opens the confirmed ID pair and filters changed fields without hiding a removed target", async () => {
+    const { root } = start();
+    await vi.waitFor(() => expect(root.querySelectorAll(".version-pair__link")).toHaveLength(1));
+    const link = root.querySelector<HTMLAnchorElement>(".version-pair__link")!;
+    const query = new URLSearchParams(link.hash.split("?")[1]);
+    expect(query.get("l_ds")).toBe(original.dataset_id);
+    expect(query.get("l")).toBe(original.entity_id);
+    expect(query.get("r_ds")).toBe(target.dataset_id);
+    expect(query.get("r")).toBe(target.entity_id);
+    const toggle = root.querySelector<HTMLButtonElement>(".version-pair__actions button")!;
+    toggle.click();
+    expect(root.querySelectorAll("tr[data-comparison]:not([hidden])")).toHaveLength(1);
+    expect(root.querySelector('tr[data-comparison="modified"]')?.hasAttribute("hidden")).toBe(false);
+    expect(root.querySelector('td[colspan="3"]')?.textContent).toContain("移除了该词条");
+    toggle.click();
+    expect(root.querySelectorAll("tr[data-comparison]:not([hidden])")).toHaveLength(2);
   });
 
   it("explains a disabled deep link without calling the endpoint", async () => {

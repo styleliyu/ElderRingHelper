@@ -27,32 +27,62 @@ function guideSourceUrl(value?: string | null): URL | null {
   return url;
 }
 
-function publicRevision(value?: string | null): string {
-  if (typeof value !== "string" || value.includes("..") || /[0-9a-f]{16,}/i.test(value)) return "";
-  return /^[\p{L}\p{N}_ .’'·()+（）–-]{1,96}$/u.test(value) ? value : "";
+export function internalGuideText(value: string): boolean {
+  return /[0-9a-f]{16,}|\b(?:sha(?:-?(?:1|224|256|384|512))?|md5|checksum|hash|engus|zhocn|jpnjp)\b/i.test(value)
+    || /\b(?:(?:raw|row|icon|asset|param|item|skill|entity|source|effect|text|model|spirit_ash)[_ -]?)?id(?:[mf])?\b/i.test(value)
+    || /\b(?:EquipParam\w*|\w*ParamId|(?:Weapon|Goods|Gem|Accessory|Protector|Npc|Arts|Magic)(?:Name|Caption|Info)(?:_dlc0[12])?|SB_Icon\w*|MENU_\w+)\b/i.test(value)
+    || /\.(?:fmg|tpf|dds|dcx|csv|xml|jsonl?|sqlite3?|bnd|bin|param|layout|xlsx?|tsv|zip|7z|rar|png|jpe?g|webp)\b/i.test(value)
+    || /\b(?:native menu (?:atlas|icon)|local (?:package|item identity)|same-release equipment parameters|(?:model|item) review|row\s*#?\d+)\b/i.test(value)
+    || /(?:^|\s)er:[a-z_]+:|[a-z]:[\\/]|\\\\|参数表|导出文件|哈希|校验和|骨灰编号/i.test(value);
 }
 
-export function appendGuideSources(container: HTMLElement, sources: DetailSourceReference[]): void {
-  const links = new Map<string, { host: string; revision: string }>();
+function publicRevision(value?: string | null): string {
+  if (typeof value !== "string" || value.includes("..") || !/^[\p{L}\p{N}_ .’'·()+（）–-]{1,96}$/u.test(value)) return "";
+  return value.replace(/(?:公开索引|public index read|reviewed|consulted) (?=\d{4}-\d{2}-\d{2})/gi, "")
+    .split(/\s*·\s*/).filter(part => part && !internalGuideText(part)
+      && !/^(?:(?:r|oldid |wiki )\d+|\d{5,}|[a-z-]+-guide|public table snapshot)$/i.test(part)).join(" · ");
+}
+
+function publicLocator(value?: string | null): string {
+  if (!value || typeof value !== "string" || value.length > 200) return "";
+  const normalized = value.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, "time").replaceAll(" / ", " ");
+  if (normalized.includes("..") || internalGuideText(value) || /^\d+$|(?:^|\s)\d{5,}(?=\s|$)/.test(normalized)) return "";
+  return /^[\p{L}\p{N}_ .’'·()+（）,，、–—×-]+$/u.test(normalized) ? value : "";
+}
+
+type GuideSource = Pick<DetailSourceReference, "url" | "revision"> & { locator?: string | null; source_id?: string };
+
+export function appendGuideSources(
+  container: HTMLElement,
+  sources: GuideSource[],
+  imageUrl?: string | null,
+): void {
+  const links = new Map<string, { host: string; revision: string; locator: string }>();
+  const image = guideSourceUrl(imageUrl);
   for (const source of sources) {
-    const url = guideSourceUrl(source.url);
-    if (!url || links.has(url.href)) continue;
+    const url = guideSourceUrl(source?.url);
+    if (!url) continue;
     const revision = publicRevision(source.revision);
-    links.set(url.href, { host: url.hostname, revision });
+    const locator = publicLocator(source.locator);
+    const previous = links.get(url.href);
+    if (previous && (previous.locator || (!locator && previous.revision))) continue;
+    links.set(url.href, { host: url.hostname, revision, locator });
   }
+  if (image && !links.has(image.href)) links.set(image.href, { host: image.hostname, revision: "", locator: "" });
   if (!links.size) return;
-  const row = document.createElement("div");
+  const row = document.createElement("details");
   row.className = "guide-sources";
-  const heading = document.createElement("strong");
-  heading.textContent = t("资料来源", "Sources");
+  const heading = document.createElement("summary");
+  heading.textContent = t("资料来源", "Sources") + " · " + links.size;
   row.append(heading);
-  for (const [href, { host, revision }] of links) {
+  for (const [href, { host, revision, locator }] of links) {
     const anchor = document.createElement("a");
     anchor.className = "text-link";
     anchor.href = href;
     anchor.target = "_blank";
     anchor.rel = "noopener noreferrer";
-    anchor.textContent = [host, revision].filter(Boolean).join(" · ") + " ↗";
+    const credit = href === image?.href ? t("配图", "Image") : "";
+    anchor.textContent = [...new Set([credit, host, locator, revision].filter(Boolean))].join(" · ") + " ↗";
     row.append(anchor);
   }
   container.append(row);

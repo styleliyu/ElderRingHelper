@@ -1,0 +1,224 @@
+import { ApiClientError } from "../api/client";
+import type { DatasetChoice } from "../api/types";
+import { datasetShortName, datasetVersion } from "../datasets";
+import { t } from "../i18n";
+import { resolveRoute } from "../router";
+import { toCatalogRequest } from "./catalog";
+import type { MultiIconOptions } from "./multi-icon";
+import { iconMethod, ownedIconPath, ownsEntry, type DisplayedIcon, type IconMethod } from "./multi-icon-source";
+import { DatasetQueries } from "./multi-query";
+import { button, node } from "./multi-results";
+import { iconCount, selectedRegions, unsupportedFilter } from "./multi-state";
+import { parseSearchState, type SearchState } from "./state";
+import { renderVisualResults, type VisualResponse } from "./visual";
+
+type Target = { request?: Record<string, unknown>; note?: string };
+
+function targetFor(
+  options: MultiIconOptions, choice: DatasetChoice, state: SearchState, method?: IconMethod, source?: DisplayedIcon,
+): Target {
+  if (!choice.available) return { note: t("资料库不可用", "Offline") };
+  if (!method) {
+    if (!source) return { note: t("未启用以图搜图", "Image search unavailable") };
+    const supported = choice.capabilities?.indexed_icon_sources;
+    return { note: Array.isArray(supported) && supported.length
+      ? t("暂时无法在本库查找这张图标", "This library cannot search with this icon yet")
+      : t("暂不支持查找相似图标", "Similar icon search is unavailable") };
+  }
+  const catalog = new DatasetQueries(options.api, choice).inventory;
+  if (iconCount(choice, catalog) === 0) return { note: t("暂无已核实图标", "No verified icons") };
+  const unsupported = unsupportedFilter(choice, state, catalog);
+  if (unsupported) return { note: unsupported };
+  const request = { ...toCatalogRequest(state), strict_scope: state.contentScope !== "all", limit: 12 };
+  const regions = state.catalogFilters?.regions;
+  if (catalog && regions?.length) {
+    const subset = selectedRegions(regions, catalog);
+    if (subset.length < regions.length) {
+      const names = subset.join(t("、", ", "));
+      return { request: { ...request, regions: subset }, note: t(`仅收录 ${names}`, `Only ${names} available`) };
+    }
+  }
+  return { request };
+}
+
+export function iconFilters(state: SearchState, apply: boolean): SearchState {
+  const empty = parseSearchState(new URLSearchParams());
+  return apply ? {
+    ...empty, entityTypes: state.entityTypes, contentScope: state.contentScope, catalogFilters: state.catalogFilters,
+  } : empty;
+}
+
+function validCards(data: VisualResponse, owner: string, source?: DisplayedIcon): boolean {
+  if (typeof data.build_id !== "string" || !data.build_id.trim()) return false;
+  if (data.dataset_id !== owner || !Array.isArray(data.cards) || data.cards.length > 12) return false;
+  return data.cards.every(card => {
+    if (!Array.isArray(card?.entries) || !card.entries.length || !["possible", "strong"].includes(card.match)) return false;
+    if (typeof card.thumbnail !== "string" || !card.thumbnail.startsWith("/")) return false;
+    if (source && !ownedIconPath(owner, card.thumbnail, "thumb")) return false;
+    const url = new URL(card.thumbnail, location.href);
+    if (url.origin !== location.origin) return false;
+    const match = /^\/datasets\/([^/]+)\//.exec(url.pathname);
+    return (!match || match[1] === owner) && card.entries.every(entry =>
+      !!entry && typeof entry.id === "string" && !!entry.id && typeof entry.name === "string" && typeof entry.type === "string"
+      && (!source || ownsEntry(owner, entry.id, entry.type)));
+  });
+}
+
+function renderCards(body: HTMLElement, data: VisualResponse, options: MultiIconOptions, labelId: string): number {
+  const id = data.dataset_id;
+  if (!data.cards.length) {
+    body.replaceChildren(node("p", "muted", t("未找到足够相似的图标。", "No close matches.")));
+    return 0;
+  }
+  const content = document.createElement("div");
+  renderVisualResults(content, data, options.resultActions(id), true);
+  const grid = content.querySelector<HTMLElement>(".visual-grid");
+  if (!grid?.childElementCount) throw new Error();
+  grid.id = `multi-icon-grid-${id}`;
+  for (const [index, link] of grid.querySelectorAll<HTMLAnchorElement>("a.result-link").entries()) {
+    const route = resolveRoute(link.hash).route;
+    if (route.kind !== "entry") throw new Error();
+    link.href = options.entryHref(id, route.entityId);
+    link.dataset.datasetId = id;
+    link.dataset.entityId = route.entityId;
+    link.id = `multi-icon-link-${id}-${index}`;
+    link.setAttribute("aria-describedby", labelId);
+  }
+  body.replaceChildren(grid);
+  const count = grid.childElementCount;
+  if (count <= 4) return count;
+  const rest = count - 4;
+  const more = t(`再看 ${rest} 个相似图标`, `Show ${rest} more icons`);
+  const expand = button("button button--quiet multi-icon-more", more, () => {
+    const open = grid.classList.toggle("multi-icon-expanded");
+    expand.setAttribute("aria-expanded", String(open));
+    expand.textContent = open ? t("收起", "Show fewer") : more;
+  });
+  expand.setAttribute("aria-controls", grid.id);
+  expand.setAttribute("aria-expanded", "false");
+  body.append(expand);
+  return count;
+}
+
+export function createIconGroup(
+  options: MultiIconOptions, choice: DatasetChoice, changed: () => void, source?: DisplayedIcon,
+) {
+  const id = choice.id;
+  const method = iconMethod(choice, source);
+  const mode = source && method ? {
+    reference: t("找相似外观", "Similar icons"),
+    entity: t("在本库找相似外观", "Similar icons in this library"),
+    rgb: t("找同款图标", "Same icon"),
+  }[method] : "";
+  const name = datasetShortName(choice);
+  const version = datasetVersion(choice);
+  const selector = node("label", "multi-icon-choice");
+  const check = node("input", "");
+  check.type = "checkbox";
+  check.value = id;
+  check.checked = true;
+  const note = node("small", "muted");
+  selector.append(check, node("span", "", name), note);
+  selector.title = [name, version].filter(Boolean).join(" · ");
+  const section = node("section", "multi-icon-group");
+  section.dataset.datasetId = id;
+  if (source) section.dataset.method = method ?? "unavailable";
+  const heading = node("header", "");
+  const title = node("h3", "", name);
+  title.id = `multi-icon-title-${id}`;
+  section.setAttribute("aria-labelledby", title.id);
+  const status = node("span", "multi-icon-status");
+  status.setAttribute("role", "status");
+  heading.append(title);
+  if (version) heading.append(node("small", "muted", version));
+  if (mode) heading.append(node("small", "muted multi-icon-method", mode));
+  heading.append(status);
+  const body = node("div", "multi-icon-cards");
+  section.append(heading, body);
+  section.hidden = true;
+  let target: Target = {};
+  let enabled = true;
+  let controller: AbortController | undefined;
+
+  function clear(): void {
+    controller?.abort();
+    controller = undefined;
+    section.hidden = true;
+    section.removeAttribute("aria-busy");
+    delete section.dataset.status;
+    status.textContent = "";
+    body.replaceChildren();
+  }
+
+  function configure(state: SearchState): void {
+    target = targetFor(options, choice, state, method, source);
+    check.disabled = !target.request;
+    check.checked = !check.disabled && enabled;
+    note.textContent = [!check.disabled && mode, target.note].filter(Boolean).join(" · ");
+    note.hidden = !note.textContent;
+  }
+
+  check.onchange = () => {
+    enabled = check.checked;
+    if (!enabled) clear();
+    changed();
+  };
+
+  async function search(readPixels: () => string): Promise<void> {
+    if (!check.checked || !target.request || !method) return;
+    clear();
+    section.hidden = false;
+    section.dataset.status = "pending";
+    section.setAttribute("aria-busy", "true");
+    status.textContent = t("匹配中…", "Matching…");
+    const active = controller = new AbortController();
+    const current = () => !active.signal.aborted && section.isConnected;
+    try {
+      if (source && !source.current()) throw new Error();
+      const client = options.api.forDataset(id);
+      if (client.datasetId !== id) throw new Error();
+      if (method !== iconMethod(choice, source)) throw new Error();
+      const input = method === "reference" && source ? { reference: source.reference }
+        : method === "entity" && source ? { entity_id: source.id }
+        : { rgb: readPixels() };
+      const data = await client.iconSearch<VisualResponse>({ ...target.request, ...input }, active.signal);
+      if (!current()) return;
+      if (client.datasetId !== id || !validCards(data, id, source) || (source && !source.current())) throw new Error();
+      const matches = source?.owner === id
+        ? { ...data, cards: data.cards.filter(card => !card.entries.some(entry => entry.id === source.id)) }
+        : data;
+      const n = renderCards(body, matches, options, title.id);
+      section.dataset.status = "ready";
+      status.textContent = t(`${n} 个图标`, n === 1 ? "1 icon" : `${n} icons`);
+    } catch (error) {
+      if (!current()) return;
+      section.dataset.status = "failed";
+      status.textContent = error instanceof ApiClientError && error.kind === "timeout" ?
+        t("请求超时", "Timed out") : t("未能完成匹配", "Search failed");
+      if (source && !source.current()) {
+        status.textContent = t("图标已更改，请返回词条重试。", "Icon changed. Return to the entry to try again.");
+        return;
+      }
+      if (error instanceof ApiClientError && error.status === 422) {
+        status.textContent = source ? t("该库无法匹配此图标", "This dataset cannot match this icon")
+          : t("该库无法使用当前选区或筛选条件", "Check the crop or filters for this dataset");
+      }
+      const retry = button("button button--quiet", t("重试", "Retry"), () => {
+        if (!current()) return;
+        title.tabIndex = -1;
+        title.focus({ preventScroll: true });
+        void search(readPixels);
+        changed();
+      });
+      retry.setAttribute("aria-label", t(`重试${name}`, `Retry ${name}`));
+      body.replaceChildren(retry);
+    } finally {
+      if (current()) {
+        section.setAttribute("aria-busy", "false");
+        changed();
+      }
+    }
+  }
+
+  return { selector, check, section, configure, clear, search, method };
+}

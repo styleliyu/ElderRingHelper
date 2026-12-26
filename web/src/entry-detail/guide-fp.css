@@ -1,0 +1,64 @@
+.guide-fp {
+  container: fp-cost / inline-size;
+  min-width: 0;
+  margin: .15rem 0 .65rem;
+  border-block: 1px solid var(--color-line);
+  font-size: .9rem;
+  color: var(--color-ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.guide-fp > summary {
+  padding-block: .58rem;
+  font-weight: 550;
+  color: var(--color-accent-strong);
+  cursor: pointer;
+}
+.guide-fp__controls {
+  display: grid;
+  grid-template-columns: auto minmax(0, 8rem) auto;
+  align-items: center;
+  justify-content: start;
+  gap: .35rem .6rem;
+}
+.guide-fp__controls :is(input, button) {
+  min-width: 0;
+  min-height: 2.4rem;
+  border-radius: var(--radius-sm);
+  padding: .35rem .6rem;
+  font: inherit;
+}
+.guide-fp__controls input {
+  width: 100%;
+  font-size: 1rem;
+  border: 1px solid var(--color-line-strong);
+  color: var(--color-ink);
+  background: var(--color-surface);
+}
+.guide-fp__controls button {
+  border: 0;
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+  cursor: pointer;
+}
+.guide-fp__controls button:disabled { color: var(--color-muted); cursor: default; }
+.guide-fp__controls button:enabled:hover { background: var(--color-accent-glow); }
+.guide-fp :focus-visible { outline: 2px solid var(--color-accent-strong); outline-offset: 2px; }
+.guide-fp output:not(:empty) {
+  display: block;
+  margin-top: .55rem;
+  font-weight: 600;
+  color: var(--color-accent-strong);
+}
+.guide-fp:has([aria-invalid=true]) output { color: var(--color-error); }
+.guide-fp > p {
+  margin: .5rem 0 .7rem;
+  font-size: .84rem;
+  line-height: 1.5;
+  color: var(--color-muted);
+  max-width: 65ch;
+}
+@container fp-cost (max-width: 18rem) {
+  .guide-fp__controls { grid-template-columns: minmax(0, 1fr) auto; justify-content: stretch; }
+  .guide-fp__controls label { grid-column: 1 / -1; }
+}

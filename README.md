@@ -23,30 +23,33 @@
 | 法魂 The Convergence | [搜索](https://rag.still-fantasy.com/ui/?dataset=convergence) · [目录](https://rag.still-fantasy.com/datasets/convergence/entries/) | 5,772 |
 | 重回巅峰 The Hollow Throne 标准模式 | [搜索](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne) · [目录](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/) | 4,301 |
 
-**v0.7.0 收录七个资料库，共 14,272 个目录主条。** 上表三个游戏数据库占 14,034 条，四份双语指南另有 238 条。可在[资料库清单](https://rag.still-fantasy.com/v1/datasets)核对实际启用的版本。作者发布的新版与本站收录版本分开记录，见 [Mod 版本核对](docs/guides/MOD-VERSIONS.md)。
+**v0.8.0 十库共 17,608 个目录主条。** 上表三个游戏库共 14,034 条，七份双语 Mod 图鉴共 3,574 条。可在[资料库清单](https://rag.still-fantasy.com/v1/datasets)核对实际启用的版本。
 
-### 四份可检索的 Mod 指南
+### 七份可复选的 Mod 图鉴
 
-在资料库下拉框的“玩法指南”组选库，搜索中英文名称、别名或描述。打开词条可查看出处和资料版次。
+在顶栏打开资料库选择器，勾选一个或多个库后点“应用”。试试[同时查原版与法魂中的暗月大剑](https://rag.still-fantasy.com/ui/?dataset=eldenring&datasets=eldenring,convergence#/search?q=暗月大剑)。每个库单独标明来源和结果，同名条目可分别打开、收藏和分享。空关键词可以翻阅图鉴。
 
-| 指南 | 中英双语词条 | 试搜 |
-|---|---:|---|
-| [法环重铸 · ELDEN RING Reforged](https://rag.still-fantasy.com/ui/?dataset=reforged-guide) | 71 | 完美格挡、主命运与副命运 |
-| [GRACEBORNE](https://rag.still-fantasy.com/ui/?dataset=graceborne-guide) | 51 | 捕人斧、枪反 |
-| [Clever’s Moveset Modpack](https://rag.still-fantasy.com/ui/?dataset=clever-guide) | 62 | 银牙、Silverfang |
-| [艾尔登法环 × 鬼武者](https://rag.still-fantasy.com/ui/?dataset=onimusha-guide) | 54 | 雷斩刀、Wolf Necklace |
+| 图鉴 | 双语词条 | 带图标的词条 |
+|---|---:|---:|
+| [法环重铸](https://rag.still-fantasy.com/ui/?dataset=reforged-guide) | 2,233 | 610 |
+| [Graceborne](https://rag.still-fantasy.com/ui/?dataset=graceborne-guide) | 253 | 0 |
+| [Clever 招式包](https://rag.still-fantasy.com/ui/?dataset=clever-guide) | 115 | 47 |
+| [鬼武者](https://rag.still-fantasy.com/ui/?dataset=onimusha-guide) | 345 | 233 |
+| [褪色燃烧·黄金时代](https://rag.still-fantasy.com/ui/?dataset=golden-age-guide) | 324 | 0 |
+| [法环污染版（ERTE）](https://rag.still-fantasy.com/ui/?dataset=erte-guide) | 126 | 0 |
+| [黑夜时代](https://rag.still-fantasy.com/ui/?dataset=age-of-night-guide) | 178 | 32 |
 
-四份[独立指南](docs/guides/MOD-GUIDES.md)收录了 960 个别名、476 条来源标注和 107 条词条关联。104 条关联用于延伸阅读，3 条有明确的自带或固定战技记录。完整 Mod 的逐件装备参数、战灰兼容表、图标和原版差异仍待核验。
+[Mod 图鉴](docs/guides/MOD-GUIDES.md)按词条标注作者资料与社区 Wiki 等来源。图标来自菜单图集或独立图标文件。无图或缺少参数表示本站尚未核对该项。
 
 ## 从一个问题开始
 
 | 想解决的问题 | 查找方法 |
 |---|---|
 | 记得装备名，想知道在哪里拿 | 搜索中英文名，打开详情核对地区、来源和前置条件。标为待确认的线索不能保证触发 |
-| 想比较同一把武器 | 分别在两个资料库打开详情，选相同强化等级和质变。只有经过审核的映射才能直接显示跨库对照 |
+| 想比较同一把武器 | 将两个库中的武器分别加入对比，先核对强化与质变。自动跨库对照还需要已审核的对应关系 |
 | 想补全制作材料或任务路线 | 从词条进入关联图谱、配方或 NPC 支线。可以在本机收藏词条，或复制链接分享 |
 
-### v0.7.0 新增的查找方式
+### 检索与对比
 
 - **按外观找图**。在搜索框切换模式，输入颜色、形状、材质。记得“石像鬼”这类系列名时也可一起写。一个图标可能对应多个词条，可继续按类别筛选。
 - **以图搜图**。在启用该能力的库中，裁剪菜单图标查找相似候选，也可从词条打开“找相似图标”。实机场景、角色建模和整屏截图尚未完成验证。
@@ -91,7 +94,7 @@ uv run --group onnx elden-rag serve --config config/rag/local-full.toml --host 1
 ## 开发与维护
 
 - [版本路线](docs/ROADMAP.md) · [当前状态](docs/project/CURRENT-STATE.md) · [架构与依赖边界](docs/architecture/OVERVIEW.md)
-- [维护七库目录](docs/guides/CATALOG.md) · [脚本索引](scripts/README.md) · [服务器准备](docs/deployment-linux.md)
+- [维护目录](docs/guides/CATALOG.md) · [脚本索引](scripts/README.md) · [服务器准备](docs/deployment-linux.md)
 - [检索实测](docs/METRICS.md) · [问答与引用评测](docs/guides/ANSWER-QUALITY.md)
 
 这是由玩家维护的非官方工具。维护者负责资料范围与验收，Codex、Gemini 等工具参与开发和测试。游戏及 Mod 内容归相应权利人所有。本仓库提供程序、界面、处理管线和合成测试，不分发游戏原文、原始参数、Mod 归档、私有索引、模型权重或访问密钥。

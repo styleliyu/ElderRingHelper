@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, fields, is_dataclass, replace
 import json
 from threading import RLock
 import time
@@ -34,9 +34,24 @@ def _reference(group: DisplayGroup) -> DisplayGroup:
             for channel, records in channels.items()
         }}
         return replace(candidate, diagnostics=diagnostics)
-    variants = tuple(replace(v, candidate=trimmed(v.candidate)) for v in group.variants)
-    return replace(group, representative=trimmed(group.representative), variants=variants,
+    representative = trimmed(group.representative)
+    variants = tuple(
+        replace(v, candidate=representative if v.candidate is group.representative else trimmed(v.candidate))
+        for v in group.variants
+    )
+    return replace(group, representative=representative, variants=variants,
                    diagnostics={'same_name_difference': bool(group.diagnostics.get('same_name_difference'))})
+
+
+def _reference_json(value: Any) -> Any:
+    """Project one dataclass at a time, leaving nested fields to the JSON encoder."""
+    if is_dataclass(value) and not isinstance(value, type):
+        return {field.name: getattr(value, field.name) for field in fields(value)}
+    return str(value)
+
+
+def _json_size(values: Sequence[Any], *, default: Any = str) -> int:
+    return len(json.dumps(values, ensure_ascii=False, default=default).encode("utf-8"))
 
 
 def annotate_same_names(
@@ -89,14 +104,30 @@ class SearchResults:
     ) -> str | None:
         if len(main) <= limit and len(weak) <= limit:
             return None
-        main, weak = tuple(map(_reference, main)), tuple(map(_reference, weak))
-        ids = {v.entity_id for group in (*main, *weak) for v in group.variants}
-        configurations = {eid: rows for eid, rows in configurations.items() if eid in ids}
-        template = template.model_copy(update={'groups': [], 'weak_results': [], 'next_cursor': None, 'ordered_result_ids': []}, deep=True)
-        size = len(json.dumps([*[asdict(g) for g in (*main, *weak)], configurations, template.model_dump()],
-                              ensure_ascii=False, default=str).encode('utf-8'))
+        if configurations:
+            ids = {v.entity_id for source in (main, weak) for group in source for v in group.variants}
+            configurations = {eid: rows for eid, rows in configurations.items() if eid in ids}
+        else:
+            configurations = {}
+        template = template.model_copy(update={
+            'groups': [], 'weak_results': [], 'next_cursor': None, 'ordered_result_ids': [],
+        })
+        size = _json_size([configurations, template.model_dump()])
         if size > self.max_bytes:
             return None
+        # With the default JSON separators, the two brackets around each extra
+        # nonempty batch cost exactly as many UTF-8 bytes as the joining ", ".
+        kept_main: list[DisplayGroup] = []
+        kept_weak: list[DisplayGroup] = []
+        for source, kept in ((main, kept_main), (weak, kept_weak)):
+            for offset in range(0, len(source), 32):
+                batch = [_reference(group) for group in source[offset:offset + 32]]
+                size += _json_size(batch, default=_reference_json)
+                if size > self.max_bytes:
+                    return None
+                kept.extend(batch)
+        main, weak = tuple(kept_main), tuple(kept_weak)
+        template = template.model_copy(deep=True)
         key = uuid4().hex
         entry = RankedReferences(main, weak, configurations, template, version, fingerprint, time.monotonic()+self.ttl, size)
         with self.lock:

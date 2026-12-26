@@ -86,10 +86,17 @@ _EFFECT_RULES = {
     ),
 }
 _ANY_HEIGHT = r"(?:无论多高|不论多高|不管多高|任何高度|任意高度|再高)(?:的?(?:地方|位置))?"
-_EFFECT_PATTERN = re.compile("|".join(
-    f"(?P<{label}>{_ACTIVE}(?:{'|'.join(patterns)}))"
+# Check negation once at a possible match, shared by every rule in priority order.
+_EFFECT_PATTERN = re.compile(_ACTIVE + "(?:" + "|".join(
+    f"(?P<{label}>{'|'.join(patterns)})"
     for label, patterns in _EFFECT_RULES.items()
-), re.IGNORECASE)
+) + ")", re.IGNORECASE)
+# Every rule above concerns falling, an ailment, damage, or stamina. Most
+# bilingual guide passages have none of these words.
+_EFFECT_TOPIC = re.compile(
+    rf"{_FALL}|摔死|摔不死|毒|腐败|{_DAMAGE}|耐力|精力|体力|fall|poison|scarlet|damage|stamina",
+    re.IGNORECASE,
+)
 _STATUS_REFERENCE = re.compile(
     r"(?P<statuses>(?:中毒|猩红腐败)(?:(?:、|和|与|及)(?:中毒|猩红腐败))*)"
     r"(?:量表|量槽)?的累积[，,\s]+(?:并)?(?:解除|治愈|消除)(?:上述|这些|同样的)异常状态"
@@ -100,6 +107,8 @@ def normalize_effect_text(value: str) -> str:
     """Share effect vocabulary between player phrasing and source passages."""
     value = normalize_combat_effects(value)
     value = re.sub(_ANY_HEIGHT + rf"(?=\s*{_FALL})", "任何高度", value)
+    if not _EFFECT_TOPIC.search(value):
+        return value
     return _EFFECT_PATTERN.sub(lambda match: match.lastgroup, value)
 
 

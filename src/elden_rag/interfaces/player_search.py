@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from pydantic import Field
+
 from elden_rag.domain.entry_images import EntryImage
+from elden_rag.domain.mod_items import ModItemPreview
 from elden_rag.domain.p0 import StrictModel
 
 
@@ -15,6 +18,7 @@ class PlayerSearchResult(StrictModel):
     name_en: str | None
     hit_channels: list[str]
     image: EntryImage | None
+    mod_item: ModItemPreview | None = Field(default=None, exclude_if=lambda value: value is None)
     equipment_hint: dict[str, int | float | dict[str, float] | None] | None
     article_entity_id: str | None
     article_name: str | None

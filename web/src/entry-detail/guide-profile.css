@@ -1,0 +1,97 @@
+.guide-profile {
+  container: guide-sheet / inline-size;
+}
+
+.mod-fact-book {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 1rem;
+}
+
+.mod-fact-group {
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.mod-fact-group > h3 {
+  margin: 0 0 .42rem;
+  font-size: .94rem;
+  line-height: 1.45;
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.mod-fact-book .mod-facts > div {
+  grid-template-columns: min(32%, 9rem) minmax(0, 1fr);
+}
+
+.mod-fact-book:lang(en) .mod-facts > div {
+  grid-template-columns: min(32%, 18cqi, 12.5rem) minmax(0, 1fr);
+}
+
+.mod-fact-book :is(dt, dd) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mod-fact-book dt {
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.mod-fact-book dd,
+.mod-fact-group .mod-fact__fp-note {
+  max-width: 84ch;
+}
+
+@container guide-sheet (min-width: 54rem) {
+  .mod-fact-book {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: clamp(1.5rem, 3cqi, 2.75rem);
+  }
+  .mod-fact-group:nth-child(odd):last-child { grid-column: 1 / -1; }
+}
+
+.mod-fact-group:is([data-group="attack"], [data-group="defense"]) .mod-facts > div {
+  padding-block: .46rem;
+}
+
+.mod-facts .mod-fact--version dd {
+  font-weight: 450;
+}
+
+.mod-fact-group .mod-fact__fp-note {
+  margin: .1rem 0 .7rem;
+  padding-inline-start: .8rem;
+  border-inline-start: 2px solid var(--color-accent-strong);
+  color: var(--color-muted);
+  font-size: .86rem;
+  font-weight: 450;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.mod-fact__fp-note a {
+  display: inline-block;
+}
+
+@container (max-width: 35rem) {
+  .mod-fact-book .mod-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mod-fact-book .mod-facts > div,
+  .mod-fact-book:lang(en) .mod-facts > div {
+    grid-template-columns: min(33%, 9rem) minmax(0, 1fr);
+    gap: .6rem;
+  }
+}
+
+@container (max-width: 24rem) {
+  .mod-fact-book .mod-facts .mod-fact--long,
+  .mod-fact-book:lang(en) .mod-facts .mod-fact--long {
+    grid-template-columns: minmax(0, 1fr);
+    gap: .15rem;
+  }
+}

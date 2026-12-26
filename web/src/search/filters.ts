@@ -1,16 +1,12 @@
 import type { NumericCondition } from "../api/types";
-import { CATEGORY_LABELS_EN, ENTITY_TYPE_LABELS_EN, STAT_FILTER_LABELS_EN, isEn, t } from "../i18n";
+import { ENTITY_TYPE_LABELS_EN, STAT_FILTER_LABELS_EN, isEn, t } from "../i18n";
 import { catalogFiltersFromForm, renderCatalogFilters, type CatalogResponse } from "./catalog";
+import { CATEGORIES, coveredCategoryLabel, createCategories } from "./categories";
+import { configureNumericRow, numericCondition, validateNumbers } from "./numeric-editor";
 import { ENTITY_TYPES, type SearchState } from "./state";
+import "./stat-filters.css";
 
-export const CATEGORIES = [
-  ["all", "全部", []], ["classes", "职业", ["class"]], ["weapons", "武器", ["weapon", "shield", "ammo"]],
-  ["armor", "防具", ["armor"]], ["talismans", "护符", ["talisman"]],
-  ["arts", "战灰／战技", ["ash_of_war", "skill"]], ["spells", "法术", ["sorcery", "incantation"]],
-  ["spirits", "骨灰", ["spirit_ash"]], ["characters", "人物", ["character", "other_npc"]],
-  ["creatures", "生物／首领", ["creature", "boss"]], ["locations", "地点", ["location"]],
-  ["items", "物品", ["material", "consumable", "item"]], ["mechanics", "机制", ["mechanic"]],
-] as const;
+export { CATEGORIES } from "./categories";
 
 export const STAT_LABELS: Record<string, string> = {
   "requirements.strength": "力量需求", "requirements.dexterity": "灵巧需求", "requirements.intelligence": "智力需求",
@@ -52,30 +48,22 @@ function typesFromForm(form: HTMLFormElement): string[] {
   if (custom.length) return custom;
   return [...(CATEGORIES.find(([id]) => id === form.dataset.category)?.[2] ?? [])];
 }
-function conditionsFromForm(form: HTMLFormElement, onlyComplete = false): NumericCondition[] | null {
-  const result: NumericCondition[] = [];
-  for (const row of form.querySelectorAll<HTMLElement>(".numeric-row")) {
-    const field = row.querySelector<HTMLSelectElement>("[name=numeric_field]")!.value;
-    const operator = row.querySelector<HTMLSelectElement>("[name=numeric_operator]")!.value as NumericCondition["operator"];
-    const lower = row.querySelector<HTMLInputElement>("[name=numeric_value]")!.value;
-    const upper = row.querySelector<HTMLInputElement>("[name=numeric_upper]")!.value;
-    if (!field || !lower.trim() || (operator === "between" && !upper.trim())) { if (onlyComplete) continue; return null; }
-    const value = Number(lower), end = Number(upper);
-    if (!Number.isFinite(value) || (operator === "between" && (!Number.isFinite(end) || value > end))) { if (onlyComplete) continue; return null; }
-    result.push({ field, operator, value, ...(operator === "between" ? { upper: end } : {}) });
-  }
-  return result;
-}
+
+// Preserve advanced conditions from shared links until name-mode validation or an explicit reset.
+const advancedMatch = new WeakMap<HTMLFormElement, Pick<SearchState, "filters" | "statContext">>();
 
 export function stateFromForm(form: HTMLFormElement): SearchState {
   const data = new FormData(form);
+  const mode = data.get("mode");
+  const advanced = mode === "name" ? advancedMatch.get(form) : undefined;
   const filters = catalogFiltersFromForm(form) ?? {};
-  const numeric = conditionsFromForm(form, true);
-  if (numeric?.length) filters.numeric_conditions = numeric;
+  const numeric = [...form.querySelectorAll<HTMLElement>(".numeric-row")].flatMap(row => numericCondition(row) ?? []);
+  if (numeric.length) filters.numeric_conditions = numeric;
   return { query: String(data.get("query") ?? "").trim(), entityTypes: typesFromForm(form),
-    ...(data.get("mode") === "visual" ? { visual: true } : {}),
+    ...(mode === "visual" ? { visual: true } : mode === "name" ? { nameOnly: true } : {}),
     category: form.dataset.category, contentScope: (data.get("content_scope") ?? "all") as SearchState["contentScope"],
-    statContext: "any", requireAllTerms: data.get("require_all_terms") === "on", filters: {},
+    statContext: advanced?.statContext ?? "any", requireAllTerms: mode === "text" && data.get("require_all_terms") === "on",
+    filters: { ...advanced?.filters },
     ...(Object.keys(filters).length ? { catalogFilters: filters } : {}) };
 }
 
@@ -117,11 +105,9 @@ function placeholderForCategory(categoryId: string): string {
     : (CATEGORY_PLACEHOLDERS_ZH[categoryId] ?? CATEGORY_PLACEHOLDERS_ZH.all!);
 }
 
-function categoryLabel(id: string, zh: string): string {
-  return isEn() ? (CATEGORY_LABELS_EN[id] ?? zh) : zh;
-}
 function statLabel(key: string): string {
-  return isEn() ? (STAT_FILTER_LABELS_EN[key] ?? STAT_LABELS[key] ?? key) : (STAT_LABELS[key] ?? key);
+  if (!Object.hasOwn(STAT_LABELS, key)) return t("未标明的属性", "Unknown stat");
+  return (isEn() && STAT_FILTER_LABELS_EN[key]) || STAT_LABELS[key]!;
 }
 function operatorLabels(): Record<string, string> {
   return isEn()
@@ -185,45 +171,107 @@ function isModDiffApplicableFromResponse(data: CatalogResponse): boolean {
   );
 }
 
-export function createSearchForm(state: SearchState, datasetId = "eldenring", guide = false): HTMLFormElement {
+export function createSearchForm(
+  state: SearchState,
+  datasetId = "eldenring",
+  guide = false,
+  multi = false,
+): HTMLFormElement {
   const form = node("form", "search-form"); form.noValidate = true; form.dataset.category = categoryFor(state);
+  if (state.statContext !== "any" || Object.keys(state.filters).length) {
+    advancedMatch.set(form, { filters: { ...state.filters }, statContext: state.statContext });
+  }
+  form.setAttribute("role", "search");
+  form.setAttribute("aria-label", t("搜索图鉴", "Search the catalog"));
   if (isCrossCategoryTypes(state.entityTypes)) {
     form.dataset.customTypes = [...new Set(state.entityTypes)].sort().join(",");
   } else {
     delete form.dataset.customTypes;
   }
   const primary = node("div", "search-primary");
+  const bar = node("div", "search-bar");
+  const options = node("div", "search-options");
   const queryLabel = node("label", "search-query");
   queryLabel.append(node("span", "field__label", t("检索词", "Search")));
   const query = node("input"); query.type = "search"; query.name = "query"; query.value = state.query;
-  const placeholder = () => guide ? t("搜索指南", "Search guide")
-    : placeholderForCategory(form.dataset.category!);
+  const placeholder = () => multi ? t("名称或描述", "Name or description")
+    : guide ? t("名称、别名或玩法", "Name, alias or gameplay")
+      : placeholderForCategory(form.dataset.category!);
   query.placeholder = placeholder(); query.autocomplete = "off";
-  queryLabel.append(query);
+  query.setAttribute("aria-keyshortcuts", "/");
+  const key = node("kbd", "search-shortcut", "/");
+  key.setAttribute("aria-hidden", "true");
+  queryLabel.append(query, key);
   const submit = node("button", "button button--primary", t("搜索", "Search")); submit.type = "submit";
   const all = node("label", "check-field search-all-terms");
   const allInput = node("input"); allInput.type = "checkbox"; allInput.name = "require_all_terms"; allInput.checked = state.requireAllTerms;
   all.append(allInput, node("span", "", t("要求全部检索词命中", "Match all terms")));
-  const hint = node("p", "muted search-query-hint", t("留空浏览所选范围；多个关键词用空格分开", "Leave blank to browse; separate keywords with spaces"));
+  const hint = node("p", "muted search-query-hint", t("关键词用空格分隔，留空浏览所选范围", "Separate terms with spaces. Leave blank to browse your selection."));
   hint.id = "search-query-hint"; query.setAttribute("aria-describedby", hint.id);
-  primary.append(queryLabel, submit, all, hint);
+  bar.append(queryLabel, submit);
+  options.append(all, hint);
+  primary.append(bar, options);
   const defaultHint = hint.textContent;
-  const mode = select("mode", { text: t("综合搜索", "Search"), visual: t("按外观找图", "Find by appearance") },
-    state.visual ? "visual" : "text", t("搜索模式", "Search mode"));
+  let restoreVisual = !!state.visual;
+  const mode = select("mode", { text: t("综合搜索", "Text"), name: t("按名称", "Name") },
+    state.nameOnly && !restoreVisual ? "name" : "text", t("搜索模式", "Search mode"));
   mode.classList.add("search-mode");
+  bar.prepend(mode);
+  const nameHint = t(
+    "在中英文名称与别名中匹配完整短语，不查正文。忽略大小写，最多 200 字，留空可浏览。",
+    "Match a phrase in Chinese or English names and aliases. Case-insensitive, up to 200 characters. Leave blank to browse.",
+  );
+  function markNameLength(): void {
+    if (mode.value === "name" && Array.from(query.value.trim()).length > 200) query.setAttribute("aria-invalid", "true");
+    else query.removeAttribute("aria-invalid");
+  }
+  query.addEventListener("input", markNameLength);
   function refreshMode(): void {
-    const visual = primary.contains(mode) && mode.value === "visual";
-    all.hidden = allInput.disabled = visual;
-    if (visual) allInput.checked = false;
-    hint.textContent = visual
+    const visual = mode.value === "visual", nameOnly = mode.value === "name";
+    all.hidden = allInput.disabled = visual || nameOnly;
+    if (allInput.disabled) allInput.checked = false;
+    hint.textContent = nameOnly ? nameHint : visual
       ? t("可描述颜色、轮廓或材质，也可以加上系列名。仅搜索有图标的词条。", "Describe the colour, shape or material, or add a family name. Only entries with icons are included.")
       : defaultHint;
-    query.placeholder = visual ? t("例如，金色弯曲的长剑、石像鬼大剑", "Try a curved golden sword, or Gargoyle’s Greatsword")
+    query.placeholder = nameOnly ? t("名称或别名", "Name or alias")
+      : visual ? t("例如，金色弯曲的长剑、石像鬼大剑", "Try a curved golden sword, or Gargoyle’s Greatsword")
       : placeholder();
+    markNameLength();
   }
-  form.addEventListener("enablevisual", () => { primary.prepend(mode); refreshMode(); refreshSelected(); });
+  form.addEventListener("enablevisual", () => {
+    if (!mode.querySelector("[value=visual]")) mode.add(new Option(t("按外观找图", "Find by appearance"), "visual"));
+    if (restoreVisual && mode.value === "text") mode.value = "visual";
+    restoreVisual = false;
+    refreshMode();
+    refreshSelected();
+  });
+  form.addEventListener("disablevisual", () => {
+    restoreVisual = false;
+    if (mode.value === "visual") mode.value = "text";
+    mode.querySelector("[value=visual]")?.remove();
+    refreshMode();
+    refreshSelected();
+  });
 
   const aside = node("aside", "search-filters"); aside.id = "search-filter-panel"; aside.setAttribute("aria-label", t("筛选词条", "Filters"));
+  const art = node("label", "check-field illustrated-filter");
+  const artInput = node("input");
+  artInput.type = "checkbox";
+  artInput.name = "illustrated";
+  artInput.checked = state.catalogFilters?.illustrated === true;
+  const artTitle = t("仅带图标", "With icons only");
+  const artCount = node("small", "muted");
+  art.append(artInput, node("span", "", artTitle), artCount);
+  art.hidden = !multi && !artInput.checked;
+  function updateArt(event: Event): void {
+    const count = (event as CustomEvent<CatalogResponse>).detail.illustrated;
+    if (multi || count == null) return;
+    artCount.textContent = String(count);
+    artCount.title = t("本库有独立图标的词条数", "All entries with icons in this dataset");
+    art.hidden = count === 0 && !artInput.checked;
+  }
+  form.addEventListener("facetmeta", updateArt);
+  form.addEventListener("facetdata", updateArt);
   const heading = node("div", "filter-heading"); heading.append(node("h2", "", t("筛选词条", "Filters")));
   const close = node("button", "button button--quiet filter-close", t("完成", "Done")); close.type = "button"; heading.append(close);
   const scopeLabel = node("label", "field"); scopeLabel.append(node("span", "field__label", t("内容范围", "Scope")), select("content_scope", { all: t("本体 + DLC", "Base + DLC"), base: t("仅本体", "Base Game Only"), dlc: t("仅 DLC", "DLC Only") }, state.contentScope, t("内容范围", "Scope")));
@@ -247,40 +295,44 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring", gu
     );
     modDiffField.append(node("span", "field__label", t("与原版差异", "Diff vs. Base Game")), modDiffSelect);
   }
-  const categories = node("fieldset", "filter-fieldset category-fieldset"); categories.append(node("legend", "", t("分类", "Category")));
-  const grid = node("div", "category-grid");
-  for (const [id, label] of CATEGORIES) {
-    const choice = node("label", "category-chip"); const input = node("input");
-    input.type = "radio"; input.name = "category"; input.value = id; input.checked = id === form.dataset.category;
-    choice.append(input, node("span", "", categoryLabel(id, label))); grid.append(choice);
-  }
-  categories.append(grid);
+  const categories = createCategories(form.dataset.category!, multi);
+  primary.append(categories.quick);
   const subtypes = node("div", "category-subtypes");
   const facets = node("div", "catalog-facets");
   const numeric = node("section", "numeric-filters");
   numeric.append(node("h3", "", t("数值条件", "Stat Filters")), node("p", "muted", t("同时满足以下条件", "Must satisfy all conditions")));
+  if (guide || multi) numeric.append(node("p", "stat-source muted", t(
+    "按资料中明确标注的数值筛选，未标注项不参加匹配。",
+    "Only documented values are matched. Entries missing a requested stat are excluded.",
+  )));
   const shortcuts = node("div", "numeric-shortcuts"), rows = node("div", "numeric-rows");
+  const numericMessage = node("p", "numeric-message");
+  numericMessage.id = "numeric-message";
+  numericMessage.hidden = true;
+  numericMessage.setAttribute("role", "status");
   const add = node("button", "button button--quiet", t("＋ 添加条件", "+ Add condition")); add.type = "button";
-  numeric.append(shortcuts, rows, add);
+  numeric.append(shortcuts, rows, numericMessage, add);
   const selected = node("div", "selected-filters"); selected.setAttribute("aria-label", t("已选筛选条件", "Active filters"));
   const notice = node("p", "filter-notice muted"); notice.setAttribute("role", "status"); notice.hidden = true;
   const validation = node("p", "form-error"); validation.id = "search-form-error"; validation.setAttribute("role", "alert"); validation.hidden = true;
   const actions = node("div", "search-actions");
-  const reset = node("button", "button button--quiet", t("清除筛选", "Clear filters")); reset.type = "reset";
-  const copy = node("button", "button button--quiet", t("复制当前链接", "Copy link")); copy.type = "button"; copy.dataset.action = "copy-url";
+  const reset = node("button", "button button--quiet filter-reset", t("重置", "Reset")); reset.type = "reset";
+  reset.title = t("清除关键词和全部筛选条件", "Clear the query and all filters");
+  const copy = node("button", "button button--quiet", t("复制链接", "Copy link")); copy.type = "button"; copy.dataset.action = "copy-url";
   const copyStatus = node("span", "copy-status"); copyStatus.setAttribute("role", "status");
-  actions.append(reset, copy, copyStatus);
-  aside.append(heading);
+  actions.append(copy, copyStatus);
+  options.append(actions);
+  close.before(reset);
+  aside.append(heading, selected, notice, validation, art);
   if (!guide) aside.append(scopeLabel);
   if (modDiffField) aside.append(modDiffField);
-  aside.append(categories, subtypes, facets);
-  if (!guide) aside.append(numeric);
-  aside.append(selected, notice, validation, actions);
+  aside.append(categories.field, subtypes, facets);
   form.append(primary, aside);
   let data: CatalogResponse = { total: 0, offset: 0, limit: 30, items: [], facets: {} };
   let fields: Record<string, string> = {};
-  let initialCategory = true;
+  let restoreSubtype = true;
   const modDiffSupportMap = (() => {
+    if (multi) return new Map<string, boolean>();
     let existing = knownModDiffSupportByDataset.get(datasetId);
     if (!existing) {
       existing = new Map<string, boolean>();
@@ -300,18 +352,18 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring", gu
     notice.hidden = false;
     if (kind === "suspended") {
       notice.textContent = t(
-        "当前分类暂无与原版差异对照数据，已暂时停用差异筛选；切回支持的分类后将自动恢复。",
-        "Base-game diff filtering is unavailable for this category and has been paused; it will restore when switching back.",
+        "当前分类暂无原版对照，已暂时停用差异筛选。切回支持的分类后会自动恢复。",
+        "This category has no base-game comparison. Your filter will resume when you switch back.",
       );
     } else if (kind === "restored") {
       notice.textContent = t(
         "已恢复此前的差异筛选条件。",
-        "Restored your previous diff filter.",
+        "Restored your base-game comparison filter.",
       );
     } else {
       notice.textContent = t(
-        "当前分类暂无与原版差异对照数据，差异筛选不适用。",
-        "Base-game diff filtering is not applicable to this category.",
+        "当前分类暂无原版对照，无法按差异筛选。",
+        "This category has no base-game comparison.",
       );
     }
   }
@@ -320,13 +372,13 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring", gu
     selected.replaceChildren();
     const category = CATEGORIES.find(([id]) => id === form.dataset.category);
     if (category && category[0] !== "all") {
-      const chip = node("button", "filter-chip", `${categoryLabel(category[0], category[1])} ×`); chip.type = "button";
+      const chip = node("button", "filter-chip", `${coveredCategoryLabel(category, data.type_counts)} ×`); chip.type = "button";
       chip.onclick = () => form.querySelector<HTMLInputElement>('[name=category][value=all]')!.click();
       selected.append(chip);
     }
     const customTypes = (form.dataset.customTypes ?? "").split(",").filter(Boolean);
     for (const type of customTypes) {
-      const label = isEn() ? (ENTITY_TYPE_LABELS_EN[type] ?? type) : (ENTITY_TYPE_LABELS_ZH[type] ?? type);
+      const label = (isEn() ? ENTITY_TYPE_LABELS_EN[type] : ENTITY_TYPE_LABELS_ZH[type]) ?? t("其他类型", "Other type");
       const chip = node("button", "filter-chip", `${label} ×`); chip.type = "button";
       chip.onclick = () => {
         const remaining = customTypes.filter((item) => item !== type);
@@ -359,77 +411,157 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring", gu
     if (modDiffSelect && !modDiffSelect.disabled && modDiffSelect.value !== "all") {
       const chip = node("button", "filter-chip", `${modDiffSelect.selectedOptions[0]?.textContent ?? modDiffSelect.value} ×`); chip.type = "button";
       chip.onclick = () => {
-        writeSuspendedModDiff(datasetId, null);
+        if (!multi) writeSuspendedModDiff(datasetId, null);
         modDiffSelect!.value = "all";
         modDiffSelect!.dispatchEvent(new Event("change", { bubbles: true }));
       };
       selected.append(chip);
     }
+    if (artInput.checked) {
+      const chip = node("button", "filter-chip", artTitle + " ×");
+      chip.type = "button";
+      chip.onclick = () => artInput.click();
+      selected.append(chip);
+    } else if (artCount.textContent === "0") art.hidden = true;
     if (allInput.checked) {
       const chip = node('button', 'filter-chip', `${t('全部检索词命中', 'Match all terms')} ×`); chip.type = 'button';
       chip.onclick = () => { allInput.checked = false; allInput.dispatchEvent(new Event('change', { bubbles: true })); };
       selected.append(chip);
     }
     for (const input of form.querySelectorAll<HTMLInputElement>(".catalog-facets input:checked, [name=entity_type]:checked")) {
-      const chip = node("button", "filter-chip", `${input.dataset.label ?? input.closest("label")?.textContent ?? input.value} ×`); chip.type = "button";
+      if (category && input.name === "entity_type" && input.closest("label")?.textContent === coveredCategoryLabel(category, data.type_counts)) continue;
+      const chip = node("button", "filter-chip", `${input.dataset.label || input.closest("label")?.textContent || t("其他条件", "Other filter")} ×`); chip.type = "button";
       chip.onclick = () => { input.checked = false; input.dispatchEvent(new Event("change", { bubbles: true })); };
       selected.append(chip);
     }
     for (const row of rows.querySelectorAll<HTMLElement>(".numeric-row")) {
+      if (!numericCondition(row)) continue;
       const caption = row.querySelector<HTMLSelectElement>("select")!.selectedOptions[0]?.textContent;
       if (!caption) continue;
       const operator = row.querySelector<HTMLSelectElement>("[name=numeric_operator]")!;
       const value = row.querySelector<HTMLInputElement>("[name=numeric_value]")!.value;
       const upper = row.querySelector<HTMLInputElement>("[name=numeric_upper]")!.value;
       const chip = node("button", "filter-chip", `${caption} ${operator.selectedOptions[0]?.textContent ?? ""} ${value}${operator.value === "between" ? (isEn() ? `–${upper}` : `～${upper}`) : ""} ×`); chip.type = "button";
-      chip.onclick = () => { row.remove(); changed(); }; selected.append(chip);
+      chip.onclick = () => removeCondition(row); selected.append(chip);
     }
     selected.hidden = !selected.childElementCount;
   }
+  function checkNumbers(): boolean {
+    const complete = validateNumbers(rows, numericMessage);
+    form.dataset.numericComplete = String(complete);
+    copy.disabled = !complete;
+    if (copy.disabled) copy.setAttribute("aria-describedby", numericMessage.id);
+    else copy.removeAttribute("aria-describedby");
+    return complete;
+  }
+  let numericPending = false;
+  copy.addEventListener("click", () => {
+    if (!numericPending) return;
+    // A delayed response from another library need not reflect the latest edit.
+    const linked = new URLSearchParams(location.hash.split("?")[1]).getAll("numeric");
+    const draft = stateFromForm(form).catalogFilters?.numeric_conditions ?? [];
+    if (linked.length !== draft.length || draft.some((value, i) => JSON.stringify(value) !== linked[i])) changed();
+    numericPending = false;
+  }, { capture: true });
   function changed(debounce = false): void {
+    restoreVisual = false;
     refreshSelected();
-    form.dataset.numericComplete = String(conditionsFromForm(form) !== null);
+    const complete = checkNumbers();
+    if (debounce || numericPending) copyStatus.textContent = "";
+    numericPending = debounce && complete;
+    debounce ||= !complete;
     form.dispatchEvent(new CustomEvent("filterschange", { detail: { debounce } }));
+  }
+  function showNumericFields(): void {
+    numeric.hidden = !Object.keys(fields).length && !rows.childElementCount;
+    if (guide && numeric.hidden) numeric.remove();
+    else if (!numeric.parentNode) aside.append(numeric);
+    add.disabled = !Object.keys(fields).length;
+  }
+  function removeCondition(row: HTMLElement): void {
+    row.remove();
+    showNumericFields();
+    changed();
   }
   function addRow(condition?: NumericCondition, field = Object.keys(fields)[0] ?? ""): void {
     const row = node("div", "numeric-row");
-    const fieldInput = select("numeric_field", { "": t("选择字段", "Select stat"), ...fields }, condition?.field ?? field, t("数值字段", "Stat field"));
+    const fieldInput = select("numeric_field", { "": t("选择属性", "Select stat"), ...fields }, condition?.field ?? field, t("属性", "Stat"));
     const operator = select("numeric_operator", operatorLabels(), condition?.operator ?? "gt", t("比较方式", "Operator"));
-    const value = node("input"); value.type = "number"; value.name = "numeric_value"; value.step = "any"; value.setAttribute("aria-label", t("数值", "Value")); value.value = condition ? String(condition.value) : "";
-    const upper = node("input"); upper.type = "number"; upper.name = "numeric_upper"; upper.step = "any"; upper.setAttribute("aria-label", t("上限（包含）", "Upper bound")); upper.value = condition?.upper === undefined ? "" : String(condition.upper);
-    upper.hidden = operator.value !== "between"; upper.disabled = upper.hidden;
+    const value = node("input"), upper = node("input");
+    for (const input of [value, upper]) {
+      input.type = "number";
+      input.step = "any";
+      input.inputMode = "decimal";
+      input.setAttribute("aria-errormessage", numericMessage.id);
+    }
+    value.name = "numeric_value";
+    value.value = condition ? String(condition.value) : "";
+    upper.name = "numeric_upper";
+    upper.value = condition?.upper === undefined ? "" : String(condition.upper);
+    upper.placeholder = t("上限", "Max");
+    upper.setAttribute("aria-label", t("上限（包含）", "Upper bound, inclusive"));
+    fieldInput.setAttribute("aria-errormessage", numericMessage.id);
     const remove = node("button", "numeric-remove", "×"); remove.type = "button"; remove.setAttribute("aria-label", t("删除此数值条件", "Remove condition"));
-    remove.onclick = () => { row.remove(); changed(); };
-    operator.addEventListener("change", () => { upper.hidden = operator.value !== "between"; upper.disabled = upper.hidden; });
+    remove.onclick = () => {
+      const next = row.nextElementSibling ?? row.previousElementSibling;
+      removeCondition(row);
+      (next?.querySelector<HTMLInputElement>("[name=numeric_value]") ?? add).focus({ preventScroll: true });
+    };
     row.append(fieldInput, operator, value, upper, remove); rows.append(row);
+    configureNumericRow(row, condition);
     if (!condition) { value.focus(); changed(true); }
   }
-  function refreshCategory(clear = false): void {
+  function refreshCategory(clear = false, metadataOnly = false): void {
     const category = CATEGORIES.find(([id]) => id === form.dataset.category)!;
+    categories.sync(data.category_counts, data.type_counts);
     refreshMode();
     const previous = [...subtypes.querySelectorAll<HTMLInputElement>("input:checked")].map(input => input.value);
+    const focusType = document.activeElement instanceof HTMLInputElement && subtypes.contains(document.activeElement)
+      ? document.activeElement.value : undefined;
     subtypes.replaceChildren();
-    const labels: Record<string, string> = isEn()
-      ? ENTITY_TYPE_LABELS_EN
-      : { sorcery: "魔法", incantation: "祷告", ash_of_war: "战灰", skill: "战技", creature: "生物", boss: "首领" };
-    if (["spells", "arts", "creatures"].includes(category[0])) for (const type of category[2]) {
-      const label = node("label", "check-field"); const input = node("input"); input.type = "checkbox"; input.name = "entity_type"; input.value = type;
-      input.checked = !clear && (initialCategory ? state.entityTypes.length === 1 && state.entityTypes.includes(type) : previous.includes(type));
-      label.append(input, node("span", "", labels[type] ?? type)); subtypes.append(label);
+    const labels = isEn() ? ENTITY_TYPE_LABELS_EN : ENTITY_TYPE_LABELS_ZH;
+    const members = category[2] as readonly string[];
+    const selectedTypes = clear ? [] : restoreSubtype && state.entityTypes.length < members.length
+      ? state.entityTypes : previous;
+    const availableTypes = members.filter(type => !data.type_counts || (data.type_counts[type] ?? 0) > 0 || selectedTypes.includes(type));
+    const supportsSubtypes = data.type_counts || multi || state.category || (mode.value === "name" && selectedTypes.length)
+      || ["spells", "arts", "creatures"].includes(category[0]);
+    if (supportsSubtypes || clear) restoreSubtype = false;
+    if (supportsSubtypes && members.length > 1 && (availableTypes.length > 1 || selectedTypes.length)) {
+      for (const type of availableTypes) {
+        const label = node("label", "check-field");
+        const input = node("input");
+        input.type = "checkbox";
+        input.name = "entity_type";
+        input.value = type;
+        input.checked = selectedTypes.includes(type);
+        label.append(input, node("span", "", labels[type] ?? t("其他类型", "Other type")));
+        subtypes.append(label);
+        if (focusType === type) input.focus({ preventScroll: true });
+      }
     }
-    const activeTypes = [...category[2]] as string[];
-    fields = Object.fromEntries(Object.keys(STAT_LABELS).filter(key => activeTypes.some(type => data.numeric_fields?.[type]?.includes(key))).map(key => [key, statLabel(key)]));
+    const activeTypes = typesFromForm(form);
+    const numericTypes = activeTypes.length ? activeTypes : Object.keys(data.numeric_fields ?? {});
+    fields = Object.fromEntries(Object.keys(STAT_LABELS)
+      .filter(key => numericTypes.some(type => data.numeric_fields?.[type]?.includes(key)))
+      .map(key => [key, statLabel(key)]));
     const dropped: string[] = [];
     for (const row of rows.querySelectorAll<HTMLElement>(".numeric-row")) {
       const input = row.querySelector<HTMLSelectElement>("[name=numeric_field]")!;
       const saved = input.value;
-      if (saved && !fields[saved] && data.numeric_fields) { dropped.push(statLabel(saved)); row.remove(); }
-      else if (fields[saved]) input.replaceWith(select("numeric_field", { "": t("选择字段", "Select stat"), ...fields }, saved, t("数值字段", "Stat field")));
+      if (saved && !fields[saved] && data.numeric_fields && !multi && !metadataOnly && (mode.value !== "name" || clear)) {
+        dropped.push(statLabel(saved)); row.remove();
+      }
+      else if (data.numeric_fields) {
+        input.replaceChildren(new Option(t("选择属性", "Select stat"), ""),
+          ...Object.entries(fields).map(([id, label]) => new Option(label, id)));
+        if (saved && !fields[saved]) input.append(new Option(statLabel(saved), saved));
+        input.value = saved;
+      }
     }
-    numeric.hidden = !Object.keys(fields).length && !rows.childElementCount;
-    add.disabled = !Object.keys(fields).length;
+    showNumericFields();
     shortcuts.replaceChildren();
-    for (const [key, label] of Object.entries(fields).slice(0, 6)) {
+    for (const [key, label] of Object.entries(fields).slice(0, guide ? 7 : 6)) {
       const button = node("button", "filter-chip", label); button.type = "button";
       button.onclick = () => addRow(undefined, key); shortcuts.append(button);
     }
@@ -449,8 +581,7 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring", gu
     }
     renderCatalogFilters(facets, data, draft);
     refreshSelected();
-    form.dataset.numericComplete = String(conditionsFromForm(form) !== null);
-    initialCategory = false;
+    checkNumbers();
   }
   for (const condition of state.catalogFilters?.numeric_conditions ?? []) {
     fields[condition.field] = statLabel(condition.field); addRow(condition);
@@ -462,16 +593,21 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring", gu
   form.addEventListener("change", event => {
     const target = event.target;
     if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
-    if (target.name === "query") return;
-    if (target.name === "mode") refreshMode();
+    if (target.name === "query" || target.classList.contains("facet-search-input") ||
+        target.closest("dialog.icon-dialog")) return;
+    if (target.name === "mode") {
+      if (mode.value === "name" && restoreSubtype) refreshCategory(false, true);
+      else refreshMode();
+    }
     if (target.name === "mod_diff") {
-      writeSuspendedModDiff(datasetId, null);
+      if (!multi) writeSuspendedModDiff(datasetId, null);
       notice.hidden = true;
     }
+    if (target.name === "entity_type") refreshCategory();
     if (target.name === "category") {
       delete form.dataset.customTypes;
       form.dataset.category = target.value;
-      if (modDiffSelect) {
+      if (modDiffSelect && !multi) {
         const nextKey = scopeKeyForForm(form);
         const knownSupport = modDiffSupportMap.get(nextKey);
         const suspended = readSuspendedModDiff(datasetId);
@@ -505,22 +641,31 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring", gu
     if (target instanceof HTMLInputElement && target.name.startsWith("numeric_")) changed(true);
   });
   form.addEventListener("refreshselected", refreshSelected);
+  form.addEventListener("facetmeta", event => {
+    data = (event as CustomEvent<CatalogResponse>).detail;
+    refreshCategory(false, true);
+  });
   form.addEventListener("facetdata", event => {
     data = (event as CustomEvent<CatalogResponse>).detail;
     delete form.dataset.modDiffAutoAdjusted;
+    // A filtered name result or partial multi-library response can omit valid facets.
+    if (multi || mode.value === "name") {
+      refreshCategory();
+      return;
+    }
     const removed: string[] = [];
     for (const input of facets.querySelectorAll<HTMLInputElement>("input:checked")) {
       if (input.name === "effect_match" || input.name === "subcategory_parent") continue;
       const available = data.facets[input.name] ?? [];
       if (!available.some(option => option.value === input.value || option.value.startsWith(input.value + "."))) {
-        input.checked = false; removed.push(input.dataset.label ?? input.value);
+        input.checked = false; removed.push(input.dataset.label || t("其他条件", "Other filter"));
       }
     }
     if (removed.length) {
       notice.hidden = false;
       notice.textContent = isEn()
-        ? `Removed filters unsupported by this dataset: ${removed.join(", ")}`
-        : `当前数据集不支持这些条件，已移除：${removed.join("、")}`;
+        ? `This library does not support these filters. Removed ${removed.join(", ")}.`
+        : `当前资料库不支持这些条件，已移除${removed.join("、")}。`;
     }
     if (modDiffSelect) {
       const currentKey = scopeKeyForForm(form);
@@ -552,11 +697,18 @@ export function createSearchForm(state: SearchState, datasetId = "eldenring", gu
     }
     refreshCategory();
   });
-  form.addEventListener("clearfilters", () => {
-    mode.value = "text";
+  form.addEventListener("submit", () => {
+    restoreVisual = false;
+    if (mode.value === "text") advancedMatch.delete(form);
+  });
+  form.addEventListener("clearfilters", event => {
+    numericPending = false;
+    restoreVisual = false;
+    advancedMatch.delete(form);
+    mode.value = (event as CustomEvent<{ nameOnly?: boolean }>).detail?.nameOnly ? "name" : "text";
     delete form.dataset.customTypes;
     delete form.dataset.modDiffAutoAdjusted;
-    writeSuspendedModDiff(datasetId, null);
+    if (!multi) writeSuspendedModDiff(datasetId, null);
     form.dataset.category = "all"; rows.replaceChildren();
     for (const input of form.querySelectorAll<HTMLInputElement>("input")) {
       if (input.type === "radio") input.checked = input.value === "all";

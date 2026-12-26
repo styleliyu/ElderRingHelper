@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { entryPicture, entryThumbnail } from "./entry-image";
+import { entryPicture, entryThumbnail, hydrateEntryThumbnails } from "./entry-image";
 import type { EntryImage } from "../api/types";
 import { renderCatalogResults } from "../search/catalog";
 import { mountEntryDetailPage } from "../entry-detail/page";
@@ -12,6 +12,67 @@ const image: EntryImage = {
 };
 
 describe("entry images", () => {
+  it("keeps unavailable icons out of the page and rejects externally hosted images", () => {
+    for (const url of ["", "//example.org/thumbnail.png", "https://example.org/cover.webp", "data:image/png,abc"]) {
+      expect(entryThumbnail({ ...image, thumbnail: { ...image.thumbnail, url } }, "缺图")).toBeNull();
+      expect(entryPicture({ ...image, detail: { ...image.detail, url } }, "缺图")).toBeNull();
+    }
+    expect(entryPicture({ ...image, detail: { ...image.detail, width: 0 } }, "缺图")).toBeNull();
+  });
+
+  it("requires native media paths in an independent guide without disrupting verified base mappings", () => {
+    expect(entryThumbnail(image, "同名", "default", "reforged-guide")).toBeNull();
+    expect(entryPicture(image, "同名", "onimusha-guide")).toBeNull();
+    expect(entryThumbnail(image, "映射", "default", "the-hollow-throne")).not.toBeNull();
+    const local = { ...image, thumbnail: { ...image.thumbnail, url: "/datasets/reforged-guide" + image.thumbnail.url } };
+    expect(entryThumbnail(local, "本库", "default", "reforged-guide")).not.toBeNull();
+  });
+
+  it("does not borrow a same-name icon from another explicitly scoped dataset", () => {
+    const other: EntryImage = {
+      thumbnail: { ...image.thumbnail, url: "/datasets/other" + image.thumbnail.url },
+      detail: { ...image.detail, url: "/datasets/other" + image.detail.url },
+    };
+    expect(entryPicture(other, "同名", "current")).toBeNull();
+    expect(entryThumbnail(other, "同名", "compact", "current")).toBeNull();
+    expect(entryThumbnail(other, "同名", "compact", "other")?.querySelector("img")?.getAttribute("src")).toBe(other.thumbnail.url);
+  });
+
+  it("ignores mismatched related-entry summaries even if their names match", async () => {
+    const host = document.createElement("a");
+    document.body.append(host);
+    const lookup = vi.fn().mockResolvedValue(new Map([["one", { entity_id: "two", name_zh: "剑", image }]]));
+    hydrateEntryThumbnails([{ entityId: "one", label: "剑", host }], { entrySummaries: lookup }, undefined, "p5-active");
+    await Promise.resolve();
+    expect(lookup).toHaveBeenCalledWith(["one"], undefined, "p5-active");
+    expect(host.querySelector("img")).toBeNull();
+    host.remove();
+  });
+
+  it("steps through an item's own icon variants with arrow keys and restores focus", () => {
+    const figure = entryPicture({ ...image, alternatives: [
+      { ...image, label: "男式外观" },
+      { ...image, label: "女式外观", detail: { ...image.detail, url: image.detail.url.replace("10000", "10001") } },
+    ] }, "防具")!;
+    document.body.append(figure);
+    const dialog = figure.querySelector("dialog")!;
+    dialog.showModal = () => { dialog.open = true; };
+    const zoom = figure.querySelector<HTMLButtonElement>(".entry-picture__zoom")!;
+    zoom.click();
+    expect(document.activeElement).toBe(dialog.querySelector("button"));
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(dialog.querySelector("img")?.getAttribute("src")).toContain("10001.webp");
+    expect(figure.querySelector(".entry-picture__variants [aria-pressed=true]")?.textContent).toBe("女式外观");
+    dialog.querySelector<HTMLButtonElement>(".entry-image-dialog__switcher button")!.click();
+    expect(dialog.querySelector("img")?.getAttribute("src")).toContain("10000.webp");
+    expect(dialog.querySelector("[role=status]")?.textContent).toBe("男式外观");
+    dialog.open = false;
+    dialog.dispatchEvent(new Event("close"));
+    expect(document.activeElement).toBe(zoom);
+    expect(dialog.querySelector("img")).toBeNull();
+    figure.remove();
+  });
+
   it("loads only the thumbnail in lists and keeps the text link after failure", () => {
     const host = document.createElement("div");
     renderCatalogResults(host, { total: 1, offset: 0, limit: 30, facets: {},

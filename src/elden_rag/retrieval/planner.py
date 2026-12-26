@@ -25,7 +25,7 @@ from elden_rag.retrieval.condition_subjects import condition_subjects, framed_cl
 from elden_rag.retrieval.condition_targets import explicit_class_spans
 from elden_rag.retrieval.condition_vocabulary import plural_class_spans
 from elden_rag.retrieval.condition_language import requested_attack_boost, requested_effects
-from elden_rag.retrieval.guide_text import chinese_question, english_clues, preferred_kind
+from elden_rag.retrieval.guide_text import chinese_question, english_clues, guide_target, preferred_kind
 from elden_rag.retrieval.intent import (
     IntentClassifier,
     IntentDecision,
@@ -491,10 +491,20 @@ class QueryPlanner:
         full_name = any(match.start == 0 and match.end == len(normalized) for match in mentions)
         raw_conditions = _condition_context(original, normalized, mentions, locations)
         spoken = scope_terms(raw_conditions, self.rules.table("content_scope")) if automatic else ScopeTerms(raw_conditions)
+        ignored = request.ignored_conditions if isinstance(request, SearchRequest) else ()
+        guide_hint = None
+        if (self.guide_text and automatic and not full_name and not explicit_filters.values()
+                and not manual_numeric and "type" not in ignored and "question" not in ignored):
+            candidate = guide_target(normalized, original=original)
+            if candidate and (not explicit_types or candidate.kind in explicit_types):
+                guide_hint = candidate
+        # In an inventory question the named equipment describes the seller or
+        # starting class. Words inside the list cannot be equipment filters.
+        inventory = guide_hint is not None and guide_hint.kind in {"class", "npc"}
         conditions = parse_conditions(
             spoken.text,
-            enabled=not full_name and automatic,
-            ignored=request.ignored_conditions if isinstance(request, SearchRequest) else (),
+            enabled=not full_name and automatic and not inventory,
+            ignored=ignored,
             manual_numeric=manual_numeric,
             target_supplied=bool(explicit_types or mentions),
             named_weapon=bool(weapon_names),
@@ -505,7 +515,6 @@ class QueryPlanner:
             and not re.search(r"有哪些|有什么|列出|所有|推荐", context))
         parsed_filters, parsed_context = self._parse_structured(context)
         scope_words = spoken.words
-        ignored = request.ignored_conditions if isinstance(request, SearchRequest) else ()
         if "scope" in ignored:
             spoken = ScopeTerms(spoken.text)
         parsed_scope = spoken.scope
@@ -590,8 +599,11 @@ class QueryPlanner:
         # caller-provided filters and types remain authoritative.
         guide_sentence = self.guide_text and not (full_name or scoped_name)
         clues = english_clues(normalized) if guide_sentence else ()
+        context_target = (guide_hint if guide_sentence and not conditions.has_condition_syntax
+                          and not conditions.entity_types else None)
         descriptive = bool(clues) or (not scoped_name and self._is_description(normalized, decision, resolution))
-        if guide_sentence and not mentions and chinese_question(normalized):
+        guide_question = guide_sentence and not mentions and chinese_question(normalized)
+        if guide_question or context_target:
             descriptive = True
         if not full_name and self.mention_resolver is not None and (
             re.search(r'有关|相关|用来|用于|抵抗|释放|恢复|轻一点|死亡|黑焰', normalized)
@@ -607,7 +619,8 @@ class QueryPlanner:
             if not explicit_types:
                 final_types = ()
             combined_filters = explicit_filters
-            if clues or decision.intent in {
+            guide_prose = guide_question and decision.intent in {QueryIntent.LOCATION, QueryIntent.RELATIONSHIP}
+            if clues or guide_prose or context_target or decision.intent in {
                 QueryIntent.EXACT_ENTITY, QueryIntent.ACQUISITION, QueryIntent.STRUCTURED_FILTER,
                 QueryIntent.MULTI_KEYWORD, QueryIntent.GENERIC,
             }:
@@ -626,6 +639,8 @@ class QueryPlanner:
                 target = re.search(r"的[^的 ]{0,8}(战灰|傀儡)(?: |$)", normalized)
             if target and not explicit_types:
                 final_types = _DESCRIPTION_TARGET_TYPES[target[1]]
+            if context_target:
+                final_types = (context_target.kind,)
         if conditions.entity_types:
             final_types = tuple(sorted(set(explicit_types) & set(conditions.entity_types))) if explicit_types else conditions.entity_types
         condition_issues = list(conditions.issues)
@@ -778,6 +793,8 @@ class QueryPlanner:
             )
             if guide_sentence:
                 diagnostics["guide_description"] = True
+                if context_target:
+                    diagnostics["guide_target"] = context_target._asdict()
                 if kind := preferred_kind(normalized):
                     diagnostics["guide_preferred_kind"] = kind
             if clues:

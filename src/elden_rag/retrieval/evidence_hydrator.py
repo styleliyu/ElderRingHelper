@@ -89,11 +89,16 @@ class HydrationResult:
     # read-only so the response projection cannot accidentally mutate the
     # hydrator's validation input or a repository-owned object.
     evidence_rows_by_id: Mapping[str, Mapping[str, Any]] = field(
-        default_factory=lambda: MappingProxyType({})
+        default_factory=lambda: MappingProxyType({}), repr=False,
     )
+    _entity_rows: Mapping[str, Mapping[str, Any]] = field(
+        default_factory=lambda: MappingProxyType({}), repr=False, compare=False,
+    )
+    _entity_owner: object | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "evidence_rows_by_id", _readonly_evidence_rows(self.evidence_rows_by_id))
+        object.__setattr__(self, "evidence_rows_by_id", _readonly_rows(self.evidence_rows_by_id))
+        object.__setattr__(self, "_entity_rows", _readonly_rows(self._entity_rows))
 
     @property
     def rejected_entity_ids(self) -> tuple[str, ...]:
@@ -245,7 +250,7 @@ def _required_relation_ids(
     return tuple(dict.fromkeys(values))
 
 
-def _readonly_evidence_rows(
+def _readonly_rows(
     rows: Mapping[str, Mapping[str, Any]] | None,
 ) -> Mapping[str, Mapping[str, Any]]:
     """Copy loaded rows into a request-scoped, read-only mapping."""
@@ -254,9 +259,9 @@ def _readonly_evidence_rows(
         return MappingProxyType({})
     copied: dict[str, Mapping[str, Any]] = {}
     for key, value in rows.items():
-        evidence_id = str(key)
-        if evidence_id and isinstance(value, Mapping):
-            copied[evidence_id] = MappingProxyType(dict(value))
+        row_id = str(key)
+        if row_id and isinstance(value, Mapping):
+            copied[row_id] = MappingProxyType(dict(value))
     return MappingProxyType(copied)
 
 
@@ -281,6 +286,13 @@ class EvidenceHydrator:
         self.batch_size = int(batch_size)
         self._cache: OrderedDict[tuple[Any, ...], tuple[str, ...]] = OrderedDict()
         self._cache_lock = Lock()
+        self._entity_owner = object()
+
+    def entity_rows(self, result: HydrationResult | None) -> Mapping[str, Mapping[str, Any]]:
+        """Only the hydrator that validated this response may reuse its entity rows."""
+        if isinstance(result, HydrationResult) and result._entity_owner is self._entity_owner:
+            return result._entity_rows
+        return {}
 
     def hydrate(
         self,
@@ -293,9 +305,13 @@ class EvidenceHydrator:
         selected_contract = contract or evidence_contract_for_plan(plan)
         values = tuple(candidates)
         entity_ids = tuple(dict.fromkeys(candidate.entity_id for candidate in values))
-        cache_keys = [self._cache_key(plan,c.entity_id,selected_contract,
-                      candidate_evidence_ids=c.evidence_ids,
-                      required_relation_ids=_required_relation_ids(c,contract=selected_contract)) for c in values]
+        relations = tuple(_required_relation_ids(c, contract=selected_contract) for c in values)
+        query_terms = _EVIDENCE_TOKENIZER.query_terms(str(getattr(plan, "normalized_query", "")))
+        cache_keys = [
+            self._cache_key(plan, c.entity_id, selected_contract, candidate_evidence_ids=c.evidence_ids,
+                            required_relation_ids=required)
+            for c, required in zip(values, relations)
+        ]
         # Snapshot before inserting misses: a batch larger than the LRU must
         # not evict entries that this same batch has not yet consumed.
         with self._cache_lock:
@@ -312,16 +328,16 @@ class EvidenceHydrator:
             timing_sink=hydration_timings if collect_timings else None,
             evidence_rows=prefetched_rows,
             cached_entity_ids=frozenset(entity_ids)-uncached_entities,
-            query_terms=_EVIDENCE_TOKENIZER.query_terms(str(getattr(plan,'normalized_query',''))),
+            query_terms=query_terms,
             supplied={candidate.entity_id:candidate.evidence_ids for candidate in values},
-            ranked_selection=not any(_required_relation_ids(candidate,contract=selected_contract) for candidate in values),
+            ranked_selection=not any(relations),
         )
         evidence_ids = tuple(
             dict.fromkeys(
                 evidence_id
-                for candidate,cache_key in zip(values,cache_keys)
+                for candidate, cache_key, required in zip(values, cache_keys, relations)
                 for evidence_id in (
-                    *_required_relation_ids(candidate, contract=selected_contract),
+                    *required,
                     *(candidate.evidence_ids if not diagnostics.get('ranked_chunk_selection') else ()),
                     *(cached_values[cache_key] or ()),
                     *supplemental.get(candidate.entity_id, ()),
@@ -369,7 +385,7 @@ class EvidenceHydrator:
         evidence_by_entity: dict[str, tuple[str, ...]] = {}
         rejected: dict[str, str] = {}
         hydrated: list[FusedCandidate] = []
-        for candidate,cache_key in zip(values,cache_keys):
+        for candidate, cache_key, required in zip(values, cache_keys, relations):
             cached = cached_values[cache_key]
             if cached is not None:
                 qualifying = cached
@@ -383,6 +399,8 @@ class EvidenceHydrator:
                     entities.get(candidate.entity_id),
                     evidence_map,
                     supplemental.get(candidate.entity_id, ()),
+                    query_terms=query_terms,
+                    required_relation_ids=required,
                 )
                 self._cache_put(cache_key, qualifying)
                 diagnostics["cache_misses"] = int(diagnostics.get("cache_misses", 0)) + 1
@@ -443,6 +461,10 @@ class EvidenceHydrator:
             contract=selected_contract,
             diagnostics=diagnostics,
             evidence_rows_by_id=evidence_map,
+            _entity_owner=self._entity_owner,
+            _entity_rows={
+                c.entity_id: entities[c.entity_id] for c in hydrated if c.entity_id in entities
+            },
         )
 
     # Read-only aliases make the component convenient for callers that name the
@@ -640,13 +662,15 @@ class EvidenceHydrator:
         entity: Mapping[str, Any] | None,
         evidence_map: Mapping[str, Mapping[str, Any]],
         supplemental: Sequence[str],
+        *,
+        query_terms: Sequence[str],
+        required_relation_ids: Sequence[str],
     ) -> tuple[tuple[str, ...], str | None]:
         entity_id = candidate.entity_id
         if not isinstance(entity, Mapping):
             return (), "unknown_entity"
         if not self._entity_scope_allowed(entity, plan):
             return (), "entity_scope_mismatch"
-        required_relation_ids = _required_relation_ids(candidate, contract=contract)
         evidence_ids = tuple(
             dict.fromkeys(
                 (*required_relation_ids, *candidate.evidence_ids, *supplemental)
@@ -654,8 +678,6 @@ class EvidenceHydrator:
         )
         if not required_relation_ids:
             supplied_order = {value: index for index, value in enumerate(candidate.evidence_ids)}
-            query_terms = _EVIDENCE_TOKENIZER.query_terms(str(getattr(plan, "normalized_query", "")))
-
             priority = EvidencePriority.for_entity(entity)
 
             def relevance(evidence_id: str) -> int:

@@ -29,6 +29,31 @@ def test_closed_routes_release_app_state_and_repositories_without_clearing_frame
     assert [type(ref()).__name__ for ref in refs if ref() is not None] == []
 
 
+def test_retained_endpoints_release_warm_dataset_picker_and_entry_suggestions():
+    def close_and_retain_endpoints():
+        fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+        service = SearchService(ReadOnlyRepository.open_manifest(fixture), owns_repository=True)
+        try:
+            app = create_app(service, mcp_enabled=False, mcp_http_enabled=False)
+            paths = {"/v1/datasets", "/v1/entry-suggestions"}
+            endpoints = {r.path: r.endpoint for r in app.routes if getattr(r, "path", None) in paths}
+            with TestClient(app) as client:
+                for query in ("", "?include_unavailable=true"):
+                    response = client.get("/v1/datasets" + query)
+                    assert response.status_code == 200
+                    assert response.json()["datasets"][0]["id"] == "eldenring"
+                body = {"query": "测试", "datasets": ["eldenring"]}
+                assert client.post("/v1/entry-suggestions", json=body).status_code == 200
+            return endpoints, [weakref.ref(value) for value in (app, app.state, service, service.repository)]
+        finally:
+            service.close()
+
+    endpoints, refs = close_and_retain_endpoints()
+    gc.collect()
+    assert set(endpoints) == {"/v1/datasets", "/v1/entry-suggestions"}
+    assert [type(ref()).__name__ for ref in refs if ref() is not None] == []
+
+
 @pytest.mark.parametrize("caller_owns", [False, True])
 def test_invalid_registry_releases_only_app_owned_search(tmp_path, monkeypatch, caller_owns):
     fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"

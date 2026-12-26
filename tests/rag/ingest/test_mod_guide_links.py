@@ -67,7 +67,7 @@ def test_links_are_bound_to_both_projections_and_the_standard_store(tmp_path):
     package = check_guide(output, source)
     assert report["transfer_sha256"] == guide.digest == sha256((source / "manifest.json").read_bytes()).hexdigest()
     assert report["links_sha256"] == sha256((source / "links.jsonl").read_bytes()).hexdigest()
-    assert report["links"] == 4 and report["link_kinds"] == {kind: 1 for kind in GUIDE_LINK_KINDS}
+    assert report["links"] == 4 and report["link_kinds"] == {link["kind"]: 1 for link in _links()}
     expected = guide_link_rows(guide)
     assert expected[0][:4] == ("er:weapon:tidal-guide-mace", "er:skill:tidal-guide-chime",
                                "default_skill", "er:weapon:tidal-guide-mace")

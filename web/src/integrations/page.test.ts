@@ -89,6 +89,178 @@ function ask(container: HTMLElement): void {
 afterEach(() => setLocale("zh", false));
 
 describe("answer chat page", () => {
+  it.each(["zh", "en"] as const)("renders only measured fields and location clues for structured sources in %s", async locale => {
+    setLocale(locale, false);
+    const result = answer();
+    const base = { evidence_kind: "structured_fact", source_refs: [{ path: "private/source" }] };
+    result.evidence = [
+      { ...base, evidence_id: "stats", evidence_type: "stat", structured_fact: {
+        affinity: "cold", upgrade_level: 0, context: "pvp", fp_cost: 0, weight: 5.5,
+        requirements: { intelligence: 14 }, configuration_id: "internal-configuration",
+      } },
+      { ...base, evidence_id: "route", evidence_type: "acquisition", structured_fact: {
+        acquisition_type: "chest", region: "Limgrave", location: "Limgrave", source_entity: "er:location:hidden",
+      } },
+      { ...base, evidence_id: "unknown", evidence_type: "relationship", structured_fact: {
+        evidence: { url: "https://invalid.example" },
+      } },
+    ];
+    result.claims[0]!.evidence_ids = ["stats", "route", "unknown"];
+    const api = new ApiClient();
+    vi.spyOn(api, "answer").mockResolvedValue(result);
+    const container = document.createElement("section");
+    const dispose = mountIntegrationsPage(container, { api, diagnostics: Promise.resolve(diagnostics()) });
+    await vi.waitFor(() => expect(container.querySelector("textarea")).not.toBeNull());
+    ask(container);
+    await vi.waitFor(() => expect(container.querySelectorAll(".chat-evidence li")).toHaveLength(3));
+    const sources = container.querySelector(".chat-evidence")!;
+    expect(sources.textContent).toContain(locale === "zh" ? "PvP · 寒冷 · +0" : "PvP · Cold · +0");
+    expect(sources.textContent).toContain(locale === "zh" ? "智力需求 14" : "Intelligence Req 14");
+    expect(sources.textContent).toContain(locale === "zh" ? "专注值消耗 0" : "FP Cost 0");
+    expect(sources.textContent).toContain(locale === "zh" ? "宝箱 · Limgrave" : "Chest · Limgrave");
+    expect(sources.textContent).not.toMatch(/internal-configuration|private\/source|invalid\.example|er:location|Limgrave · Limgrave/);
+    dispose();
+  });
+
+  it("keeps the current Q&A owner visible while unconfigured users can search all selected libraries", async () => {
+    const api = new ApiClient({ datasetId: "convergence" });
+    const answerRequest = vi.spyOn(api, "answer").mockResolvedValue(answer());
+    const container = document.createElement("section");
+    const dispose = mountIntegrationsPage(container, {
+      api, diagnostics: Promise.resolve(diagnostics("disabled")),
+      activeChoice: { id: "convergence", label: "法魂测试版", version: "convergence-2.1", available: true },
+      selected: ["eldenring", "convergence", "eldenring", "invalid/path", "the-hollow-throne"],
+    });
+    await vi.waitFor(() => expect(container.querySelector(".chat-scope")).not.toBeNull());
+    const scope = container.querySelector(".chat-scope")!;
+    expect(scope.textContent).toContain("问答仅查");
+    expect(scope.textContent).toContain("法魂测试版");
+    expect(scope.textContent).toContain("2.1");
+    expect(scope.textContent).toContain("已选 3 个资料库");
+    expect(container.querySelector("textarea")!.disabled).toBe(true);
+    expect(container.querySelector("textarea")!.getAttribute("aria-describedby")).toContain(scope.id);
+    ask(container);
+    const input = container.querySelector<HTMLInputElement>(".chat-local__input")!;
+    const link = container.querySelector<HTMLAnchorElement>(".chat-local__link")!;
+    expect(link.hash).toBe("#/search");
+    input.value = " 暗月大剑 & #/entry/dialogue?dataset=other ";
+    input.dispatchEvent(new Event("input"));
+    expect(link.origin).toBe(location.origin);
+    expect(link.target).toBe("_blank");
+    expect(link.rel).toContain("noreferrer");
+    expect(new URL(link.href).searchParams.get("dataset")).toBe("convergence");
+    expect(new URL(link.href).searchParams.get("datasets")).toBe("eldenring,convergence,the-hollow-throne");
+    expect([...new URLSearchParams(link.hash.split("?")[1])]).toEqual([["q", input.value.trim()]]);
+    const click = vi.spyOn(link, "click").mockImplementation(() => {});
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229 }));
+    expect(click).not.toHaveBeenCalled();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(click).toHaveBeenCalledOnce();
+    expect(answerRequest).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it("sends one owner-only question and retries a source lookup without losing locale or multi-selection", async () => {
+    setLocale("en", false);
+    const api = new ApiClient({ datasetId: "convergence" });
+    const answerRequest = vi.spyOn(api, "answer").mockResolvedValue(citedAnswer());
+    const lookup = vi.spyOn(api, "entrySummaries")
+      .mockRejectedValueOnce(new Error("temporary"))
+      .mockResolvedValueOnce(new Map([["er:weapon:42", { entity_id: "er:weapon:42", entity_type: "weapon" }]]));
+    const container = document.createElement("section");
+    const dispose = mountIntegrationsPage(container, {
+      api, diagnostics: Promise.resolve(diagnostics()),
+      selected: ["eldenring", "convergence"],
+      activeChoice: { id: "eldenring", label: "原版", label_en: "Wrong library", available: true },
+    });
+    await vi.waitFor(() => expect(container.querySelector("textarea")).not.toBeNull());
+    expect(container.querySelector(".chat-scope strong")!.textContent).toBe("Convergence Mod");
+    expect(container.textContent).not.toContain("Wrong library");
+    ask(container);
+    await vi.waitFor(() => expect(container.querySelector(".chat-evidence")).not.toBeNull());
+    expect(answerRequest).toHaveBeenCalledExactlyOnceWith({ query: answer().query }, expect.any(AbortSignal));
+    expect(lookup).not.toHaveBeenCalled();
+    const details = container.querySelector<HTMLDetailsElement>(".chat-evidence")!;
+    expect(details.textContent).toContain("How to obtain");
+    details.open = true;
+    await vi.waitFor(() => expect(details.textContent).toContain("Close and reopen"));
+    expect(details.querySelector("a")).toBeNull();
+    details.open = false;
+    details.open = true;
+    await vi.waitFor(() => expect(details.querySelector("a")).not.toBeNull());
+    const entry = new URL(details.querySelector("a")!.href);
+    expect(entry.searchParams.get("dataset")).toBe("convergence");
+    expect(entry.searchParams.get("datasets")).toBe("eldenring,convergence");
+    expect(entry.searchParams.get("lang")).toBe("en");
+    expect(entry.hash).toBe("#/entry/er%3Aweapon%3A42");
+    expect(lookup).toHaveBeenCalledTimes(2);
+    dispose();
+  });
+
+  it("lets the player transfer a draft or last question explicitly and clear it without leaving a URL behind", async () => {
+    const api = new ApiClient();
+    const answerRequest = vi.spyOn(api, "answer").mockResolvedValue({
+      ...answer(), status: "no_evidence", answer: null, claims: [], evidence: [],
+    });
+    const container = document.createElement("section");
+    const dispose = mountIntegrationsPage(container, { api, diagnostics: Promise.resolve(diagnostics()) });
+    await vi.waitFor(() => expect(container.querySelector("textarea")).not.toBeNull());
+    const question = container.querySelector("textarea")!;
+    const input = container.querySelector<HTMLInputElement>(".chat-local__input")!;
+    const transfer = container.querySelector<HTMLButtonElement>(".chat-local__transfer")!;
+    const link = container.querySelector<HTMLAnchorElement>(".chat-local__link")!;
+    expect(transfer.hidden).toBe(true);
+    question.value = "暗月\n大剑";
+    question.dispatchEvent(new Event("input"));
+    expect(transfer.hidden).toBe(false);
+    expect(link.hash).toBe("#/search");
+    transfer.click();
+    expect(input.value).toBe("暗月 大剑");
+    expect(question.value).toBe("暗月\n大剑");
+    expect(answerRequest).not.toHaveBeenCalled();
+    ask(container);
+    await vi.waitFor(() => expect(container.textContent).toContain("没有找到足够证据"));
+    expect(input.value).toBe("暗月 大剑");
+    expect(transfer.textContent).toContain("上次提问");
+    transfer.click();
+    expect(input.value).toBe(answer().query);
+    expect(new URLSearchParams(link.hash.split("?")[1]).get("q")).toBe(answer().query);
+    [...container.querySelectorAll("button")].find(button => button.textContent === "清空对话")!.click();
+    expect(transfer.hidden).toBe(true);
+    expect(input.value).toBe("");
+    expect(link.hash).toBe("#/search");
+    expect(answerRequest).toHaveBeenCalledOnce();
+    dispose();
+  });
+
+  it("keeps catalog navigation available when diagnostics fail without inventing a second owner", async () => {
+    const api = new ApiClient({ datasetId: "convergence" });
+    const container = document.createElement("section");
+    const dispose = mountIntegrationsPage(container, {
+      api, diagnostics: Promise.reject(new Error("offline")), selected: ["eldenring", "other"],
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain("问答服务不可用"));
+    const link = container.querySelector<HTMLAnchorElement>(".chat-local__link")!;
+    expect(link.search).toBe("?dataset=convergence");
+    expect(link.textContent).toContain("法魂 Mod");
+    expect(container.querySelector("textarea")).toBeNull();
+    dispose();
+  });
+
+  it("cannot submit an old draft from one library after the API switches to another", async () => {
+    const api = new ApiClient();
+    const answerRequest = vi.spyOn(api, "answer").mockResolvedValue(answer());
+    const container = document.createElement("section");
+    const dispose = mountIntegrationsPage(container, { api, diagnostics: Promise.resolve(diagnostics()) });
+    await vi.waitFor(() => expect(container.querySelector("textarea")).not.toBeNull());
+    api.setDataset("convergence");
+    ask(container);
+    expect(answerRequest).not.toHaveBeenCalled();
+    expect(container.querySelector("textarea")!.value).toBe(answer().query);
+    dispose();
+  });
+
   it("sends a question through the local answer API and renders cited evidence", async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       const url = String(input);
@@ -106,7 +278,7 @@ describe("answer chat page", () => {
       api: new ApiClient({ fetcher }),
     });
 
-    await vi.waitFor(() => expect(container.textContent).toContain("模型已就绪"));
+    await vi.waitFor(() => expect(container.textContent).toContain("可提问"));
     const textarea = container.querySelector<HTMLTextAreaElement>("textarea");
     const form = container.querySelector<HTMLFormElement>("form");
     expect(textarea?.disabled).toBe(false);
@@ -116,9 +288,55 @@ describe("answer chat page", () => {
     await vi.waitFor(() => expect(container.textContent).toContain("可在菈妮支线后取得。"));
     expect(container.textContent).toContain("查看依据（1）");
     expect(container.textContent).toContain("完成菈妮支线后获得暗月大剑。");
-    expect(container.textContent).toContain("openai-compatible · third-party-model");
+    expect(container.textContent).toContain("有资料支持");
+    expect(container.textContent).toContain("外部问答服务会收到你的问题和相关资料片段");
+    expect(container.textContent).not.toMatch(/openai-compatible|third-party-model|Elden RAG|模型|API/);
     expect(container.querySelector(".chat-evidence a")).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(2);
+    dispose();
+  });
+
+  it.each([
+    ["qualified", "supported", "Some details need checking"],
+    ["supported", "qualified", "Some details need checking"],
+    ["supported", "uncertain", "This answer is uncertain"],
+    ["uncertain", "supported", "This answer is uncertain"],
+  ] as const)("qualifies a %s response with a %s claim without showing provider details", async (overall, claim, hint) => {
+    setLocale("en", false);
+    const result = answer();
+    result.confidence = overall;
+    result.claims[0]!.confidence = claim;
+    const api = new ApiClient();
+    vi.spyOn(api, "answer").mockResolvedValue(result);
+    const host = document.createElement("section");
+    const dispose = mountIntegrationsPage(host, { api, diagnostics: Promise.resolve(diagnostics()) });
+    await vi.waitFor(() => expect(host.querySelector("textarea")).not.toBeNull());
+    ask(host);
+    await vi.waitFor(() => expect(host.querySelector(".chat-message__meta")?.textContent).toContain(hint));
+    expect(host.textContent).toContain("View Sources (1)");
+    expect(host.textContent).toContain("external Q&A service");
+    expect(host.textContent).not.toMatch(/openai-compatible|third-party-model|Elden RAG|API|build-safe-2026/);
+    dispose();
+  });
+
+  it("never presents a supported tag for missing references or exposes refusal and provider error details", async () => {
+    const api = new ApiClient();
+    const secret = "provider_timeout: /private/build/score=0.81";
+    vi.spyOn(api, "answer")
+      .mockResolvedValueOnce({ ...answer(), evidence: [] })
+      .mockResolvedValueOnce({ ...answer(), answer: secret, status: "refused", evidence: [], claims: [] })
+      .mockResolvedValueOnce({ ...answer(), status: "provider_error", answer: null, evidence: [], claims: [],
+        error: { category: "provider_configuration", message: secret, retryable: false } });
+    const host = document.createElement("section");
+    const dispose = mountIntegrationsPage(host, { api, diagnostics: Promise.resolve(diagnostics()) });
+    await vi.waitFor(() => expect(host.querySelector("textarea")).not.toBeNull());
+    for (const hint of ["暂无可核对的引用", "暂时无法回答这个问题", "检查密钥并测试连接"]) {
+      ask(host);
+      await vi.waitFor(() => expect(host.textContent).toContain(hint));
+    }
+    expect(host.textContent).not.toContain(secret);
+    expect(host.textContent).not.toContain("有资料支持");
+    expect(host.querySelector(".chat-evidence")).toBeNull();
     dispose();
   });
 
@@ -286,7 +504,7 @@ describe("answer chat page", () => {
       api: new ApiClient({ fetcher }),
     });
 
-    await vi.waitFor(() => expect(container.textContent).toContain("等待 API 配置"));
+    await vi.waitFor(() => expect(container.textContent).toContain("问答未开启"));
     expect(container.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
     expect(container.textContent).toContain("打开设置");
     expect([...container.querySelectorAll("button")].some((button) => button.textContent === "打开设置")).toBe(true);
@@ -353,7 +571,7 @@ describe("answer chat page", () => {
     [...container.querySelectorAll("button")].find((button) => button.textContent === "问答设置")?.click();
     expect(openSettings).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[role="dialog"]')).toBeNull();
-    expect(container.textContent).toContain("聊天界面已经准备好");
+    expect(container.textContent).toContain("可以直接查本地图鉴");
     dispose();
     container.remove();
   });

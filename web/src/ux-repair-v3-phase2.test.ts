@@ -311,7 +311,7 @@ describe("Catalog UX Repair V3 Phase 2", () => {
     } as unknown as ApiClient;
     const disposeChat = mountIntegrationsPage(chatHost, { api: chatApi, openSettings: vi.fn() });
     await vi.waitFor(() => expect(chatHost.querySelector(".chat-page")).not.toBeNull());
-    expect(chatHost.textContent).toContain("证据优先问答");
+    expect(chatHost.textContent).toContain("图鉴问答");
     expect(chatHost.textContent).toContain("交界地助手");
     expect(chatHost.textContent).not.toContain("EVIDENCE-FIRST CHAT");
     expect(chatHost.textContent).not.toContain("前往设置页");

@@ -1,3 +1,5 @@
+import { GUIDE_TOPICS } from "./guide-topics";
+
 export type Locale = "zh" | "en";
 
 const LOCALE_STORAGE_KEY = "elden-rag:locale:v1";
@@ -284,6 +286,10 @@ export function localizeAffinity(raw: string): string {
 }
 
 export const FACET_LABELS_EN: Record<string, string> = {
+  craftable: "Has a recipe", ingredient: "Used in crafting", needs_book: "Requires a cookbook", recipe_book: "Cookbooks",
+  fixed_art: "Equipment with a fixed skill", default_art: "Equipment with a default skill",
+  custom_art: "Equipment with a compatible Ash", bound_art: "Skills or Ashes with known equipment",
+  ...Object.fromEntries(GUIDE_TOPICS.map(([id, , en]) => [id, en])),
   head: "Head",
   body: "Chest",
   arms: "Arms",

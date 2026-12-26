@@ -1,0 +1,53 @@
+.market-ingredients {
+  container: ingredients / inline-size;
+  min-width: 0;
+  margin-block: .75rem;
+  padding-bottom: .8rem;
+  border-block-end: 1px solid var(--color-line-strong);
+  font: .9rem/1.45 var(--font-body);
+  color: var(--color-ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.market-ingredients__header, .market-ingredients__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .65rem;
+}
+.market-ingredients__header { justify-content: space-between; margin-bottom: .35rem; }
+.market-ingredients__title { font-size: 1rem; color: var(--color-heading); margin: 0; }
+.market-ingredients__subtotal, .market-ingredients__buy { color: var(--color-accent-strong); }
+.market-ingredients__list { list-style: none; padding: 0; margin: 0; }
+.market-ingredients__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  align-items: baseline;
+  gap: .12rem .8rem;
+  padding-block: .45rem;
+  border-block-start: 1px solid var(--color-line);
+}
+.market-ingredients__buy, .market-ingredients__unknown, .market-ingredients__short { text-align: end; }
+.market-ingredients__name, .market-ingredients__buy { font-weight: 600; }
+.market-ingredients__seller, .market-ingredients__unknown, .market-ingredients__note {
+  font-size: .84rem;
+  color: var(--color-muted);
+}
+.market-ingredients__short { font-weight: 600; font-size: .84rem; }
+.market-ingredients__summary {
+  cursor: pointer;
+  padding-block: .65rem;
+  color: var(--color-accent-strong);
+}
+.market-ingredients__note { margin: .45rem 0 .55rem; }
+.market-ingredients__status { flex: 1 1 12rem; margin: 0; }
+.market-ingredients__status:empty, .market-ingredients__actions .button[hidden] { display: none; }
+.market-ingredients__actions .button { font-size: .87rem; max-width: 100%; }
+.market-ingredients :focus-visible { outline: 2px solid var(--color-accent-strong); outline-offset: 2px; }
+@container ingredients (max-width: 28rem) {
+  .market-ingredients__row { grid-template-columns: minmax(0, 1fr); gap: .08rem; }
+  .market-ingredients__buy, .market-ingredients__unknown, .market-ingredients__short { text-align: start; }
+  .market-ingredients__status { flex-basis: 100%; }
+  .market-ingredients__actions .button { min-height: 2.75rem; }
+  .market-ingredients__apply { width: 100%; }
+}

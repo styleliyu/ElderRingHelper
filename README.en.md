@@ -23,30 +23,33 @@ A weapon can keep its name while its stats, skill or location change. Pick the v
 | The Convergence | [Search](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/convergence/entries/?lang=en) | 5,772 |
 | The Hollow Throne, standard mode | [Search](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/?lang=en) | 4,301 |
 
-**v0.7.0 includes 14,272 entries across seven datasets.** The three game databases contain 14,034 entries. Four bilingual guides add 238. See the [dataset registry](https://rag.still-fantasy.com/v1/datasets) for the active versions. The [mod release guide](docs/guides/MOD-VERSIONS.md) tracks upstream versions separately.
+**The ten libraries in v0.8.0 contain 17,608 entries.** The three game databases cover 14,034 entries and seven bilingual mod guides add 3,574. Check the [live registry](https://rag.still-fantasy.com/v1/datasets) for active editions.
 
-### Four searchable mod guides
+### Search across seven mod guides
 
-Choose a dataset under **Gameplay guides**, search for a name, alias or description in English or Chinese, then open an entry for its sources and edition.
+Select one or more libraries in the header and choose **Apply**. Try [looking up the Dark Moon Greatsword in the base game and The Convergence](https://rag.still-fantasy.com/ui/?dataset=eldenring&datasets=eldenring,convergence&lang=en#/search?q=Dark%20Moon%20Greatsword). Each library keeps its own results. You can save or share entries separately, even when their names match. Leave the search box empty to browse.
 
-| Guide | Bilingual entries | Try searching for |
-|---|---:|---|
-| [ELDEN RING Reforged](https://rag.still-fantasy.com/ui/?dataset=reforged-guide&lang=en) | 71 | Perfect Deflect |
-| [GRACEBORNE](https://rag.still-fantasy.com/ui/?dataset=graceborne-guide&lang=en) | 51 | Man Catcher |
-| [Clever’s Moveset Modpack](https://rag.still-fantasy.com/ui/?dataset=clever-guide&lang=en) | 62 | Silverfang |
-| [Elden Ring × Onimusha](https://rag.still-fantasy.com/ui/?dataset=onimusha-guide&lang=en) | 54 | Raizan, Wolf Necklace |
+| Guide | Bilingual entries | Entries with icons |
+|---|---:|---:|
+| [ELDEN RING Reforged](https://rag.still-fantasy.com/ui/?dataset=reforged-guide&lang=en) | 2,233 | 610 |
+| [Graceborne](https://rag.still-fantasy.com/ui/?dataset=graceborne-guide&lang=en) | 253 | 0 |
+| [Clever’s Moveset Modpack](https://rag.still-fantasy.com/ui/?dataset=clever-guide&lang=en) | 115 | 47 |
+| [Onimusha](https://rag.still-fantasy.com/ui/?dataset=onimusha-guide&lang=en) | 345 | 233 |
+| [Golden Age](https://rag.still-fantasy.com/ui/?dataset=golden-age-guide&lang=en) | 324 | 0 |
+| [Elden Ring Tainted Edition](https://rag.still-fantasy.com/ui/?dataset=erte-guide&lang=en) | 126 | 0 |
+| [The Age of Night](https://rag.still-fantasy.com/ui/?dataset=age-of-night-guide&lang=en) | 178 | 32 |
 
-The four [independent guides](docs/guides/MOD-GUIDES.md) include 960 aliases, 476 source citations and 107 links between entries. Of those links, 104 lead to further reading and three document a default or fixed skill. Full equipment stats, Ash of War compatibility, icons and comparisons with the base game still need verification.
+The [mod guides](docs/guides/MOD-GUIDES.md) are selective. They cite mod authors and community wikis. Reviewed icons come from mod menus or individual wiki files. A missing image or field indicates a gap in coverage.
 
 ## What can I look up?
 
 | Goal | Where to start |
 |---|---|
 | Find an item by name | Search in English or Chinese. Check the location, source and prerequisites in the entry. Unconfirmed clues may require other steps |
-| Compare gear | Open the same item in each dataset and match its affinity and upgrade level. Linked comparisons require reviewed mappings |
+| Compare gear | Add one weapon from each library and check its upgrade level and affinity. Automatic comparisons require reviewed links between entries |
 | Trace a recipe or quest | Follow the links to crafting materials, related entries and NPCs. Save a local bookmark or share a link |
 
-### Search in v0.7.0
+### Search and comparisons
 
 - **Find by appearance.** Describe color, shape or material. If you remember a family name such as “Gargoyle”, include it. Narrow results by category when several entries share an icon.
 - **Search by image.** Where enabled, crop a menu icon or open **Similar icons** from an entry. Full gameplay screenshots and character models have not been validated.

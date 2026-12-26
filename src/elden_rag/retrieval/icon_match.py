@@ -3,7 +3,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from elden_rag.retrieval.icon_alignment import appearance_scores, refine_selection, suppress_shading
+from elden_rag.retrieval.icon_alignment import (
+    appearance_scores,
+    foreground_anchor,
+    refine_selection,
+    suppress_shading,
+)
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -140,10 +145,10 @@ class IconMatcher:
             if full.max() >= threshold:
                 return {i: float(s) for i, s in zip(selected, full, strict=True) if s >= threshold}
             extra.extend(selected[:4])
-        return self._aligned(rgb, background, allowed, threshold, extra)
+        return self._aligned(rgb, small, background, allowed, threshold, extra)
 
     def _aligned(
-        self, rgb: ndarray, background: ndarray, allowed: list[int], threshold: float,
+        self, rgb: ndarray, small: ndarray, background: ndarray, allowed: list[int], threshold: float,
         extra: list[int],
     ) -> dict[int, float]:
         import numpy as np
@@ -160,11 +165,17 @@ class IconMatcher:
         integral = rgb.astype(np.float32).cumsum(axis=0).cumsum(axis=1)
         integral = np.pad(integral, ((1, 0), (1, 0), (0, 0)))
         results = {}
-        for offset in np.argsort(-best, kind="stable")[:5]:
+        for rank, offset in enumerate(np.argsort(-best, kind="stable")[:5]):
             if best[offset] < 0.65:
                 continue
             index = selected[offset]
             score = refine_selection(integral, self._gallery[index], anchors[offset], background)
+            # Only retry strong candidates. Keep the same pixel-level verification
+            # and acceptance threshold regardless of which estimate led to a match.
+            if score < threshold and rank < 2 and best[offset] >= 0.85:
+                alternate = foreground_anchor(small, self._gallery[index], background)
+                if alternate is not None:
+                    score = refine_selection(integral, self._gallery[index], alternate, background)
             if score >= threshold:
                 results[index] = score
         return results

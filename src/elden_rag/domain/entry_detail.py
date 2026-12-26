@@ -25,7 +25,8 @@ from pydantic import (
 )
 
 from elden_rag.domain.entry_images import EntryImage
-from elden_rag.domain.guide import GUIDE_LINK_TEXT_LIMIT, GuideLinkKind
+from elden_rag.domain.mod_items import GuideOutfit, GuideSmithing, ModItem, ModReplacement, ModRoute
+from elden_rag.domain.guide import GUIDE_LINK_TEXT_LIMIT, GuideLinkKind, GuideRecipeQuantities
 from elden_rag.domain.p0 import EntityType
 
 
@@ -1114,6 +1115,18 @@ class GuideLinkedEntry(DetailModel):
     evidence_en: str = Field(min_length=1, max_length=GUIDE_LINK_TEXT_LIMIT)
     qualifier_zh: str | None = Field(default=None, min_length=1, max_length=GUIDE_LINK_TEXT_LIMIT)
     qualifier_en: str | None = Field(default=None, min_length=1, max_length=GUIDE_LINK_TEXT_LIMIT)
+    recipe: GuideRecipeQuantities | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def check_recipe(self) -> GuideLinkedEntry:
+        if (self.kind == "crafting_ingredient") != (self.recipe is not None):
+            raise ValueError("only ingredient links carry crafting quantities")
+        if self.recipe is not None:
+            if self.qualifier_zh != f"×{self.recipe.ingredient_quantity}" or self.qualifier_en != self.qualifier_zh:
+                raise ValueError("conflicting ingredient quantities")
+            if (self.direction == "incoming") != (self.evidence_id == self.entity_id):
+                raise ValueError("crafting evidence must identify the product")
+        return self
 
 
 class EntryDetail(DetailModel):
@@ -1128,6 +1141,12 @@ class EntryDetail(DetailModel):
     sections: tuple[EntryDetailSection, ...] = Field(min_length=1, max_length=32)
     links: EntryDetailLinks
     image: EntryImage | None = None
+    mod_item: ModItem | None = None
+    mod_stats: dict[str, float] | None = None
+    mod_routes: tuple[ModRoute, ...] = ()
+    guide_smithing: GuideSmithing | None = None
+    guide_outfit: GuideOutfit | None = None
+    replacements: tuple[ModReplacement, ...] = ()
     reinforcement: ReinforcementData | None = None
     weapon_affinities: WeaponAffinities | None = None
     same_name_configurations: tuple[SameNameConfiguration, ...] = ()
@@ -1139,6 +1158,20 @@ class EntryDetail(DetailModel):
         data = handler(self)
         if not self.guide_links:
             data.pop("guide_links", None)
+        if self.mod_item is None:
+            data.pop("mod_item", None)
+        elif not self.mod_item.acquisition_evidence and isinstance(data.get("mod_item"), dict):
+            data["mod_item"].pop("acquisition_evidence", None)
+        if self.mod_item is None or not self.mod_stats:
+            data.pop("mod_stats", None)
+        if self.mod_item is None or not self.mod_routes:
+            data.pop("mod_routes", None)
+        if self.mod_item is None or self.guide_smithing is None:
+            data.pop("guide_smithing", None)
+        if self.mod_item is None or self.guide_outfit is None:
+            data.pop("guide_outfit", None)
+        if not self.replacements:
+            data.pop("replacements", None)
         return data
 
 

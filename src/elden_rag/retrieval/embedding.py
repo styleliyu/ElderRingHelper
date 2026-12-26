@@ -227,6 +227,14 @@ class SentenceTransformerEmbeddingAdapter:
         }
 
 
+BUILD_CPU_THREADS = (1, 2, 4)
+
+
+def validate_build_cpu_threads(value: int) -> None:
+    if type(value) is not int or value not in BUILD_CPU_THREADS:
+        raise ValueError("offline builds support 1, 2 or 4 CPU threads")
+
+
 class OnnxEmbeddingAdapter:
     """Offline FP32 ONNX adapter with no PyTorch/Transformers import path."""
 
@@ -238,7 +246,9 @@ class OnnxEmbeddingAdapter:
         protocol: EmbeddingProtocol,
         *,
         runtime_manifest_path: Path | str,
+        build_cpu_threads: int = 1,
     ) -> None:
+        validate_build_cpu_threads(build_cpu_threads)
         self.candidate = candidate
         self.protocol = protocol
         self.runtime_manifest_path = Path(runtime_manifest_path).expanduser().resolve()
@@ -295,7 +305,7 @@ class OnnxEmbeddingAdapter:
                 raise ValueError("tokenizer has no [PAD] token")
             tokenizer.enable_padding(pad_id=pad_id, pad_token="[PAD]")
             options = ort.SessionOptions()
-            options.intra_op_num_threads = 1
+            options.intra_op_num_threads = build_cpu_threads
             options.inter_op_num_threads = 1
             session = ort.InferenceSession(
                 str(self.model_path),

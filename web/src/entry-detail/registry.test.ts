@@ -329,6 +329,17 @@ describe("drop relation detail section", () => {
 
 
 describe("equipment numeric projection", () => {
+  it("skips empty and inapplicable stat groups without erasing a verified zero", () => {
+    const root = renderDetailSection(section({ stats: [{
+      projection_version: "p10-equipment-v1", not_applicable_fields: ["status_buildup.bleed", "guard_boost"],
+      requirements: { strength: 0 }, scaling_coefficients: {}, attack_power: { unknown_field: 0 },
+      status_buildup: { bleed: null },
+    }] }, "weapon"), entry);
+    expect(root.querySelectorAll(".mechanic-group")).toHaveLength(1);
+    expect(root.querySelector(".detail-stat--zero dd")?.textContent).toBe("0");
+    expect(root.textContent).not.toMatch(/异常累积|防御强度|unknown_field/);
+  });
+
   it("hides an empty default skill while retaining real replacements and the standalone skill", () => {
     const empty = { entity_id: "er:skill:0", canonical_target: "er:skill:0", name_zh: "无战技", name_en: "No Skill", linked_weapons: [], reference_values: [], source_refs: [] };
     const real = { ...empty, entity_id: "er:skill:100", canonical_target: "er:skill:100", name_zh: "格挡", name_en: "Parry" };

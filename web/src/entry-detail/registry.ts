@@ -38,10 +38,11 @@ import {
 } from "../i18n";
 import { weaponTypeLabel } from "../search/catalog";
 import { evidenceOwner, orderedEvidence, sourceGroup, sourceGroupLabel } from "./evidence-order";
-import { appendGuideSources, publicSourceUrl } from "./source-links";
+import { publicSourceUrl } from "./source-links";
 import { isActionableAcquisitionRecord, renderPublicAcquisitionSection } from "./acquisition-view";
 import { hasPublicDiffContent, renderPublicDatasetDiffSection } from "./diff-view";
 import { questStageAnchor, questTextFragment } from "./quest-text";
+import { markMeasure } from "./weapon-reference";
 
 type SectionRenderer = (
   section: DetailSection,
@@ -122,6 +123,11 @@ function sectionShell(title: string, section: DetailSection): HTMLElement {
   return shell;
 }
 
+const COMPACT_STAT_LABELS = [
+  ["Strength", "STR"], ["Dexterity", "DEX"], ["Intelligence", "INT"], ["Faith", "FAI"], ["Arcane", "ARC"],
+  ["Physical", "Phys."], ["Lightning", "Ltng."],
+] as const;
+
 function addDefinition(grid: HTMLElement, label: string, value: unknown, unit = ""): void {
   const shown = text(value);
   if (shown === null) return;
@@ -129,7 +135,16 @@ function addDefinition(grid: HTMLElement, label: string, value: unknown, unit = 
   const isMissing = shown === "暂无数据" || shown === "N/A";
   const isZero = !isMissing && /^0(?:\.0+)?(?:\s*(?:%|点|FP|HP))?$/.test(display.trim());
   const item = element("div", `detail-stat${isMissing ? " detail-stat--missing" : isZero ? " detail-stat--zero" : ""}`);
-  item.append(element("dt", undefined, label), element("dd", undefined, display));
+  const term = element("dt", undefined, label);
+  const compact = COMPACT_STAT_LABELS.find(([full, short]) => label === full || label === short);
+  if (compact) {
+    const [full, short] = compact;
+    term.dataset.compact = short;
+    term.title = full;
+    term.setAttribute("aria-label", full);
+  }
+  item.append(term, element("dd", undefined, display));
+  markMeasure(item, value, unit);
   grid.append(item);
 }
 
@@ -273,9 +288,13 @@ function equipmentGroup(parent: HTMLElement, title: string, value: Record<string
   for (const [key, amount] of mechanicEntries(value)) {
     const label = mechanicLabel(key);
     if (!label) continue;
-    const shown = amount == null ? t("暂无数据", "N/A") : `${truncate ? Math.floor(amount) : Number(amount.toFixed(3))}${unit}`;
-    addDefinition(grid, label, shown);
+    if (typeof amount !== "number" || !Number.isFinite(amount)) {
+      addDefinition(grid, label, t("暂无数据", "N/A"));
+    } else {
+      addDefinition(grid, label, truncate ? Math.floor(amount) : Number(amount.toFixed(3)), unit);
+    }
   }
+  if (!grid.childElementCount) return 0;
   group.append(element("h4", undefined, title), grid);
   parent.append(group);
   return grid.childElementCount;
@@ -296,6 +315,8 @@ export function renderMechanicBody(section: DetailSection): HTMLElement {
     addDefinition(grid, t("重量", "Weight"), stat.weight);
     if (stat.projection_version === "p10-equipment-v1" && section.kind === "armor") {
       addDefinition(grid, t("强韧度", "Poise"), stat.poise ?? t("暂无数据", "N/A"));
+    } else if (stat.projection_version === "p10-equipment-v1" && !stat.not_applicable_fields?.includes("guard_boost")) {
+      addDefinition(grid, t("防御强度", "Guard Boost"), stat.guard_boost == null ? t("暂无数据", "N/A") : Math.floor(stat.guard_boost));
     }
     if (section.kind === "equipment" && section.data?.equipment_type === "spirit_ash") {
       const cost = typeof stat.fp_cost === "number" && stat.fp_cost >= 0 ? stat.fp_cost : null;
@@ -315,14 +336,10 @@ export function renderMechanicBody(section: DetailSection): HTMLElement {
         mechanicCount += equipmentGroup(card, t("伤害减伤率", "Damage Negation"), stat.damage_negation, "%");
         mechanicCount += equipmentGroup(card, t("异常抗性", "Resistances"), stat.resistances, isEn() ? "" : " 点");
       } else {
-        mechanicCount += equipmentGroup(card, t("基础攻击力（不含属性加成）", "Base Attack Power (Excl. Scaling)"), stat.attack_power, "", true);
         mechanicCount += addMechanicGroup(card, t("能力需求", "Attribute Requirements"), stat.requirements);
         mechanicCount += equipmentGroup(card, t("能力补正系数", "Attribute Scaling"), stat.scaling_coefficients);
+        mechanicCount += equipmentGroup(card, t("基础攻击力（不含属性加成）", "Base Attack Power (Excl. Scaling)"), stat.attack_power, "", true);
         mechanicCount += equipmentGroup(card, t("防御减伤率", "Guarded Damage Negation"), stat.guard_absorption, "%");
-        const guard = element("dl", "detail-stat-grid");
-        addDefinition(guard, t("防御强度", "Guard Boost"), stat.guard_boost == null ? t("暂无数据", "N/A") : Math.floor(stat.guard_boost));
-        card.append(guard);
-        mechanicCount += guard.childElementCount;
         const buildup = { ...stat.status_buildup } as Record<string, number | null>;
         for (const field of stat.not_applicable_fields ?? []) {
           if (field.startsWith("status_buildup.")) delete buildup[field.slice("status_buildup.".length)];
@@ -361,23 +378,13 @@ export function hasItemDescription(
     && Boolean(description?.trim());
 }
 
-export function guideOverview(entry: EntryIdentity, sections: DetailSection[]): HTMLElement {
-  const card = element("section", "detail-section guide-excerpt");
-  card.dataset.sectionKind = "overview";
-  card.append(element("h2", undefined, t("玩法摘录", "Gameplay excerpt")));
+export function guideExcerpt(entry: EntryIdentity, sections: DetailSection[]): HTMLParagraphElement | null {
   const english = isEn() ? englishDescriptionFromSections(sections, entry, true) : null;
   const text = english ?? entry.description?.trim();
-  if (text) {
-    const body = element("p", "detail-description", text);
-    body.lang = english ? "en" : "zh-CN";
-    card.append(body);
-  } else {
-    card.append(element("p", "muted", t("暂无摘录正文。", "Excerpt unavailable.")));
-  }
-  const overview = sections.find(section => section.kind === "overview"
-    && (section.availability === "available" || section.availability === "partial"));
-  appendGuideSources(card, overview?.source_refs ?? []);
-  return card;
+  if (!text) return null;
+  const body = element("p", "detail-description", text);
+  body.lang = english ? "en" : "zh-CN";
+  return body;
 }
 
 function overview(
@@ -536,7 +543,7 @@ function localizeSourceSummary(summary: string | null | undefined): string | nul
 
 function evidence(section: DetailSection): HTMLElement {
   const shell = sectionShell(t("依据与出处", "Sources & Evidence"), section);
-  if (section.availability !== "available") return shell;
+  if (section.availability !== "available" && section.availability !== "partial") return shell;
   const items = orderedEvidence(Array.isArray(section.data?.items) ? section.data.items as EvidenceItem[] : []);
   if (!items.length) {
     shell.append(element("p", "muted", t("暂无可展开的证据摘录。", "No evidence excerpts available.")));
@@ -562,7 +569,7 @@ function evidence(section: DetailSection): HTMLElement {
       const link = element(
         "a",
         "detail-evidence__entity",
-        localizedName(related.name_zh, related.name_en, related.entity_id, related.entity_id),
+        localizedName(related.name_zh, related.name_en, "查看关联词条", "View related entry"),
       );
       link.href = entryHash(related.entity_id);
       link.title = isEn()
@@ -723,7 +730,7 @@ function renderSkillCard(
   const heading = element("div", "skill-card__heading");
   const title = element("h3");
   const names = displayEntryNames(item.name_zh, item.name_en);
-  const link = element("a", undefined, names.primary || item.entity_id);
+  const link = element("a", undefined, names.primary || t("查看战技", "View skill"));
   link.href = canonicalSkillHref(item.canonical_target);
   title.append(link);
   const classLabel = isEn()
@@ -749,7 +756,7 @@ function renderSkillCard(
       const weaponLink = element(
         "a",
         "detail-tag",
-        localizedName(weapon.name_zh, weapon.name_en, weapon.entity_id, weapon.entity_id),
+        localizedName(weapon.name_zh, weapon.name_en, "查看武器", "View weapon"),
       );
       weaponLink.href = entryHash(weapon.entity_id);
       links.append(weaponLink);
@@ -885,12 +892,20 @@ function skill(section: DetailSection, entry: EntryIdentity, allSections?: Detai
         const previewItems = replacements.slice(0, CANDIDATE_PREVIEW_COUNT);
         for (const item of previewItems) {
           const names = displayEntryNames(item.name_zh, item.name_en);
-          const chip = element("button", "detail-tag skill-preview-chip", names.primary || item.entity_id);
+          const chip = element("button", "detail-tag skill-preview-chip", names.primary || t("查看战技", "View skill"));
           chip.type = "button";
           chip.addEventListener("click", () => {
             disclosure.open = true;
-            const targetCard = list.querySelector<HTMLElement>(`#skill-${CSS.escape(item.entity_id.split(":").at(-1) ?? "unknown")}`);
-            targetCard?.scrollIntoView?.({ block: "nearest" });
+            const targetCard = cardEntries[replacements.indexOf(item)]?.card;
+            if (targetCard) {
+              const filter = disclosure.querySelector<HTMLInputElement>(".skill-candidates-filter__input");
+              if (targetCard.hidden && filter) {
+                filter.value = "";
+                filter.dispatchEvent(new Event("input"));
+              }
+              targetCard.querySelector("a")?.focus({ preventScroll: true });
+              targetCard.scrollIntoView?.({ block: "nearest" });
+            }
           });
           preview.append(chip);
         }
@@ -941,7 +956,7 @@ function drops(section: DetailSection): HTMLElement {
   for (const item of data.entities) {
     const row = element("li", "drop-relation-item");
     const names = displayEntryNames(item.name_zh, item.name_en);
-    const link = element("a", undefined, names.primary || item.entity_id);
+    const link = element("a", undefined, names.primary || t("查看详情", "View details"));
     link.href = entryHash(item.entity_id);
     row.append(link);
     if (names.secondary) {
@@ -1270,15 +1285,12 @@ function enemy(section: DetailSection): HTMLElement {
           : isEn() ? `${value.threshold}` : `${value.threshold} 点`;
       addDefinition(thresholds, label, shown);
     }
-    resistance.append(
-      thresholds,
-      element(
-        "p",
-        "muted",
-        t("数值 999 保留为阈值；免疫状态需要单独依据。", "999 is preserved as a threshold value; true immunity requires explicit evidence."),
-      ),
-    );
-    card.append(resistance);
+    resistance.append(thresholds);
+    if (Object.values(stat.resistances).some(value => value.state === "known" && value.threshold === 999)) {
+      resistance.append(element("p", "muted",
+        t("数值 999 保留为阈值。免疫状态需要单独依据。", "999 is a threshold. Immunity requires separate evidence.")));
+    }
+    if (thresholds.childElementCount) card.append(resistance);
     selected.replaceChildren(card);
   };
   if (stats.length > 1) {

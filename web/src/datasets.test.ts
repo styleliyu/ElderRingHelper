@@ -80,7 +80,10 @@ describe("dataset boundaries", () => {
       const root = document.createElement("div"); document.body.append(root);
       const dispose = createApp(root, { api });
       try {
-        await vi.waitFor(() => expect(root.querySelector(".content-panel form")).not.toBeNull());
+        const entry = route.startsWith("entry/");
+        if (entry) await vi.dynamicImportSettled();
+        const selector = entry ? ".content-panel .entry-feedback form" : ".content-panel form";
+        await vi.waitFor(() => expect(root.querySelector(selector)).not.toBeNull());
         expect(diagnostics).toHaveBeenCalledTimes(1);
       } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
     },
@@ -187,7 +190,7 @@ describe("dataset boundaries", () => {
     api.setDataset("convergence");
     await api.health(); await api.answer({ query: "晨星剑" }); await api.datasets();
     expect(fetcher.mock.calls.map(call => call[0])).toEqual([
-      "/datasets/convergence/v1/health", "/datasets/convergence/v1/answer", "/v1/datasets",
+      "/datasets/convergence/v1/health", "/datasets/convergence/v1/answer", "/v1/datasets?include_unavailable=true",
     ]);
     expect(api.healthUrl).toBe("/datasets/convergence/v1/health");
     expect(() => api.setDataset("../eldenring")).toThrow();

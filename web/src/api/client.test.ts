@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiClient, ApiClientError } from "./client";
+import { setLocale } from "../i18n";
 
 function response(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -10,6 +11,18 @@ function response(body: unknown, status = 200): Response {
 }
 
 describe("ApiClient", () => {
+  it.each([[1, 8], [7, 8], [9, 9], [10, 10], [12, 12]])(
+    "requests room for same-name suggestions across %i selected libraries", async (size, limit) => {
+      const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response({ items: [], unavailable: [] }));
+      const datasets = Array.from({ length: size }, (_, i) => "book-" + i);
+      const client = new ApiClient({ fetcher });
+      await client.suggestions("Atlas", datasets, new AbortController().signal);
+      const [url, init] = fetcher.mock.calls[0]!;
+      expect(url).toBe("/v1/entry-suggestions");
+      expect(JSON.parse(String(init?.body))).toEqual({ query: "Atlas", datasets, limit });
+    },
+  );
+
   it("binds the native fetch implementation to window", async () => {
     let receiver: unknown;
     const nativeFetch = vi.fn(function (this: unknown) {
@@ -100,6 +113,28 @@ describe("ApiClient", () => {
       status: 404,
       code: "not_found",
     } satisfies Partial<ApiClientError>);
+  });
+
+  it.each([
+    ["answer_session_expired", 409, "问答授权已过期", "Q&A session expired"],
+    ["index_not_ready", 503, "切换资料库", "switch libraries"],
+    ["invalid_cursor", 422, "重新搜索", "search again"],
+    ["invalid_request", 429, "稍等片刻", "wait a moment"],
+    ["internal_error", 500, "稍后重试", "Try again later"],
+  ] as const)("maps %s to actionable private errors without discarding retry metadata", async (code, status, zh, en) => {
+    const message = "Traceback at D:/private/embeddings score=0.85";
+    const client = new ApiClient({ fetcher: async () => response({ code, message, detail: message }, status) });
+    try {
+      for (const locale of ["zh", "en"] as const) {
+        setLocale(locale, false);
+        const error = await client.answer({ query: "Moonveil" }).catch(cause => cause as ApiClientError);
+        expect(error).toMatchObject({ status, kind: "http", code });
+        expect(String(error)).toContain(locale === "zh" ? zh : en);
+        expect(String(error)).not.toMatch(/Traceback|private|embeddings|HTTP|score/);
+      }
+    } finally {
+      setLocale("zh", false);
+    }
   });
 
   it.each([

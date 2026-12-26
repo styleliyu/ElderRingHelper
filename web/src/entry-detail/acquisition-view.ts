@@ -464,15 +464,15 @@ export function renderPublicAcquisitionSection(
       "p",
       "muted",
       isEn()
-        ? `Grouped ${items.length} enemy drop instances by nearby Site of Grace (${aggregatedCount} grace areas).`
-        : `已将 ${items.length} 条敌人掉落记录按附近赐福聚合去重（共 ${aggregatedCount} 处赐福周边，直线距离供参考）。`,
+        ? `${items.length} enemy drops near ${aggregatedCount} Sites of Grace. Distances are straight-line estimates.`
+        : `${items.length} 条掉落线索，分布在 ${aggregatedCount} 处赐福附近。距离按直线估算。`,
     ));
     if (dropCreatures.length > 0) {
       const creatureRow = el("div", "detail-tag-list");
       creatureRow.append(el("span", "muted", t("已验证掉落敌人：", "Verified droppers: ")));
       for (const creature of dropCreatures.slice(0, 6)) {
         const names = displayEntryNames(creature.name_zh, creature.name_en);
-        const link = el("a", "detail-tag", names.primary || creature.entity_id);
+        const link = el("a", "detail-tag", names.primary || t("查看敌人", "View enemy"));
         link.href = entryHash(creature.entity_id);
         creatureRow.append(link);
       }

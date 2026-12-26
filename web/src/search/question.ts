@@ -1,12 +1,56 @@
 import type { PlayerSearchResponse, SearchQuestion } from "../api/types";
 import type { ViewState } from "../components/state-panel";
-import { t } from "../i18n";
+import { STAT_FILTER_LABELS_EN, t } from "../i18n";
+import { STAT_LABELS } from "./filters";
 import type { SearchState } from "./state";
 
 export interface SearchPresentation {
   conditions: PlayerSearchResponse["query_conditions"];
   prompt?: ViewState;
   notice?: string;
+}
+
+type Conditions = NonNullable<SearchPresentation["conditions"]>;
+const internalField = /\b(?:[a-z][a-z0-9]*_[a-z0-9_]+|er:[a-z]+:|[a-z]+\.[a-z_]+\b|(?:score|rank|bucket|cursor|model|index)\s*[:=])/iu;
+const diagnostic = /向量|索引|算法|模型|候选池|调试|召回率|相关度分数|\b(?:traceback|exception|typeerror|valueerror|sqlite|bm25|onnx|fts5?|embedding|rerank|retrieval score|vector|stack trace)\b|[a-z]:\\|\/(?:v1|datasets|private|home|users|tmp)\//iu;
+
+function publicText(text: string | undefined, en = false): string {
+  if (!text?.trim()) return "";
+  const labels = en ? STAT_FILTER_LABELS_EN : STAT_LABELS;
+  const named = text.trim().replace(/\b(?:requirements\.\w+|status_buildup\.\w+|fp_cost|stamina_cost)\b/gu,
+    key => Object.hasOwn(labels, key) ? labels[key]! : key);
+  if (internalField.test(named) || diagnostic.test(named)) return "";
+  return named.replaceAll("候选词条", "相关词条").replaceAll("候选结果", "可能相关的结果")
+    .replaceAll("明确字段", "明确属性").replaceAll("识别字段", "识别属性");
+}
+
+function presentConditions(source: Conditions, duplicates: Set<string>): Conditions {
+  function messages(zh: string[] | undefined, en: string[] | undefined, fallback: string) {
+    const duplicate = (line: string) => duplicates.has(line.trim());
+    // A bilingual pair refers to one notice. Remove both sides together before localizing.
+    const aligned = zh?.length === en?.length;
+    const keep = (lines: string[] | undefined, other: string[] | undefined, english: boolean) =>
+      lines?.filter((line, i) => !duplicate(line) && !(aligned && other?.[i] && duplicate(other[i])))
+        .map(line => publicText(line, english) || fallback);
+    return [keep(zh, en, false), keep(en, zh, true)] as const;
+  }
+  const [issues, issues_en] = messages(source.issues, source.issues_en,
+    t("有条件无法核对。请调整条件，或按原句搜索。", "Some filters could not be checked. Adjust them or search the original wording."));
+  const [notices, notices_en] = messages(source.notices, source.notices_en,
+    t("部分资料无法核对，请打开词条确认。", "Some details could not be checked. Open an entry to verify them."));
+  return {
+    ...source, issues, issues_en, notices, notices_en,
+    interpretation: publicText(source.interpretation) || undefined,
+    interpretation_en: publicText(source.interpretation_en, true) || undefined,
+    applied: source.applied?.map((row, i) => ({
+      ...row,
+      label: publicText(row.label) || t("条件 ", "Filter ") + (i + 1),
+      label_en: publicText(row.label_en, true) || undefined,
+    })),
+    choices: source.choices?.map(row => ({
+      ...row, label: publicText(row.label), label_en: publicText(row.label_en, true) || undefined,
+    })).filter(row => row.label),
+  };
 }
 
 function describeLookup(question: SearchQuestion): string | undefined {
@@ -16,7 +60,7 @@ function describeLookup(question: SearchQuestion): string | undefined {
   if (question.kind === "innate") {
     return t("只列出有自带战技记录的装备。", "Showing equipment with a recorded default skill.");
   }
-  if (!question.subjects?.length) return;
+  if (!question.subjects?.length || question.subjects.some(value => !publicText(value))) return;
   const names = question.subjects.map(name => t(`「${name}」`, `“${name}”`)).join(t("、", ", "));
   switch (question.kind) {
     case "subject": {
@@ -53,25 +97,23 @@ export function bindingLabel(question: SearchQuestion | undefined, entityId: str
 
 export function prepareSearchPresentation(response: PlayerSearchResponse): SearchPresentation {
   const conditions = response.query_conditions;
-  if (!conditions?.question) return { conditions };
+  if (!conditions) return { conditions };
+  if (!conditions.question) return { conditions: presentConditions(conditions, new Set()) };
   const { question } = conditions;
   const stopped = question.kind === "clarify" || question.kind === "unsupported";
   const usesMessage = stopped || question.kind === "partial";
-  const localized = t(question.message ?? "", question.message_en ?? "").trim();
+  const original = publicText(question.message);
+  const translated = publicText(question.message_en, true);
   const text = usesMessage
-    ? localized || question.message?.trim() || question.message_en?.trim()
+    ? t(original, translated) || original || translated
       || (stopped ? t("可以改用原句查找相关资料。", "Try the original wording to look for related entries.")
         : t("只识别了部分查询内容。", "Only part of the query was understood."))
     : describeLookup(question);
-  if (!text) return { conditions };
+  if (!text) return { conditions: presentConditions(conditions, new Set()) };
 
   // Keep the cached response intact. The same notice may be read in another language.
-  const duplicates = new Set(usesMessage ? [text, question.message?.trim(), question.message_en?.trim()] : [text]);
-  const remaining = {
-    ...conditions,
-    issues: conditions.issues?.filter(issue => !duplicates.has(issue.trim())),
-    notices: conditions.notices?.filter(notice => !duplicates.has(notice.trim())),
-  };
+  const duplicates = new Set(usesMessage ? [text, question.message?.trim() || "", question.message_en?.trim() || ""] : [text]);
+  const remaining = presentConditions(conditions, duplicates);
   if (stopped && !response.groups.some(group => group.results.length)) {
     const title = question.kind === "clarify"
       ? t("请补充查询信息", "More details needed")
@@ -80,8 +122,8 @@ export function prepareSearchPresentation(response: PlayerSearchResponse): Searc
   }
   const count = question.same_name_count;
   const notice = count && count > 1 ? text + t(
-    `当前库有 ${count} 条同名记录，结果按具体绑定核对。可输入完整战灰名缩小范围。`,
-    ` This name refers to ${count} entries with this name. Try a full Ash of War name to narrow the results.`,
+    `当前库有 ${count} 条同名记录。可输入完整战灰名缩小范围。`,
+    ` This library has ${count} entries with this name. Try the full Ash of War name to narrow the results.`,
   ) : text;
   return { conditions: remaining, notice };
 }

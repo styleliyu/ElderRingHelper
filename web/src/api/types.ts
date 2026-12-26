@@ -1,6 +1,25 @@
 export type ServiceProfile = "local-full";
 
 export interface ImageResource { url: string; width: number; height: number }
+export interface ModItemFact {
+  label_zh: string;
+  label_en: string;
+  value_zh: string;
+  value_en: string;
+}
+export interface ModItemPreview {
+  matched_fact?: ModItemFact;
+  source_version?: ModItemFact;
+  summary_zh: string;
+  summary_en: string;
+  facts: ModItemFact[];
+}
+export interface ModItem extends ModItemPreview {
+  acquisition_evidence?: { method: string; evidence_zh: string; evidence_en: string }[];
+  acquisition_types?: string[];
+  sources: { url: string; revision: string; locator: string }[];
+  image_url?: string | null;
+}
 export interface EntryImageVariant { label: string; thumbnail: ImageResource; detail: ImageResource }
 export interface EntryImage {
   thumbnail: ImageResource;
@@ -9,6 +28,7 @@ export interface EntryImage {
 }
 
 export interface EntrySummaryItem {
+  mod_item?: ModItemPreview | null;
   entity_id: string;
   entity_type: string;
   subcategory?: string | null;
@@ -56,13 +76,30 @@ export interface DatasetCapabilities {
   visual_search?: boolean;
   similar_icons?: boolean;
   icon_search?: boolean;
+  indexed_icon_sources?: string[];
   hybrid?: boolean;
   catalog?: boolean;
   detail?: boolean;
   content_scope?: ScopeCapability;
 }
 
+export interface CatalogSummary {
+  total: number;
+  illustrated: number;
+  category_counts: Record<string, number>;
+  type_counts: Record<string, number>;
+  numeric_fields: Record<string, string[]>;
+  mod_diff_applicable: boolean;
+  facets: Record<string, { value: string; count: number; label?: string }[]>;
+  category_labels: Record<string, string>;
+}
+
 export interface DatasetChoice {
+  catalog_summary?: CatalogSummary;
+  mod_collection?: {
+    items: number; illustrated: number; with_facts: number;
+    with_acquisition?: number; with_stats?: number; shop_ingredients?: string[];
+  };
   id: string;
   label: string;
   label_en?: string;
@@ -72,6 +109,20 @@ export interface DatasetChoice {
   api_prefix?: string;
   available: boolean;
   capabilities?: DatasetCapabilities;
+}
+
+export interface EntrySuggestions {
+  items: {
+    dataset: string;
+    id: string;
+    name: string;
+    name_en?: string | null;
+    type: string;
+    hint?: string | null;
+    hint_en?: string | null;
+    image?: EntryImage | null;
+  }[];
+  unavailable: string[];
 }
 
 export interface DatasetComparisonEntry {
@@ -260,6 +311,8 @@ export interface SearchRequest {
   retain_results?: boolean;
   include_facets?: boolean;
   catalog_filters?: {
+    illustrated?: boolean;
+    guide_roles?: string[];
     numeric_conditions?: NumericCondition[];
     subcategories?: string[];
     armor_slots?: string[];
@@ -326,6 +379,7 @@ export interface MatchedConfiguration {
 }
 
 export interface PlayerSearchResult {
+  mod_item?: ModItemPreview;
   same_name_hint?: string | null;
   disambiguation_hint?: string | null;
   disambiguation_hint_en?: string | null;
@@ -739,7 +793,8 @@ export interface GuideLink {
   name_zh: string;
   name_en: string;
   direction: "outgoing" | "incoming";
-  kind: "default_skill" | "fixed_skill" | "compatible_ash" | "related";
+  kind: "default_skill" | "fixed_skill" | "compatible_ash" | "related" | "crafting_ingredient" | "recipe_unlock";
+  recipe?: { output_quantity: number; ingredient_quantity: number } | null;
   evidence_id: string;
   evidence_zh: string;
   evidence_en: string;
@@ -748,7 +803,47 @@ export interface GuideLink {
   source_type: "mod_guide";
 }
 
+export interface GuideOutfit {
+  members: {
+    entity_id: string;
+    slot: "chest" | "arms" | "legs";
+    name_zh: string;
+    name_en: string;
+    unit_runes: number;
+  }[];
+  starting_class_zh: string | null;
+  starting_class_en: string | null;
+}
+
+export interface GuideSmithing {
+  revision: string;
+  source_url: string;
+  guide_id: string;
+  tiers: {
+    track: "regular" | "somber";
+    entity_id: string;
+    first_level: number;
+    last_level: number;
+    per_level: number;
+    unit_runes: number;
+    requires_elden_beast: boolean;
+  }[];
+}
+
 export interface EntryDetailResponse {
+  guide_smithing?: GuideSmithing | null;
+  guide_outfit?: GuideOutfit | null;
+  replacements?: {
+    dataset: string;
+    entity_id: string;
+    name: string;
+    name_en: string;
+    direction: "replaces" | "replaced_by";
+    version: string;
+  }[];
+  mod_stats?: Record<string, number>;
+  mod_routes?: { region: string; method: string }[];
+  mod_item?: ModItem;
   guide_links?: GuideLink[];
   weapon_affinities?: {
     canonical_entity_id: string;

@@ -27,8 +27,8 @@ def _candidate() -> EmbeddingCandidate:
     )
 
 
-@pytest.mark.parametrize("corrupt", [False, True])
-def test_onnx_binding_reuses_checked_file_digests_and_rejects_corruption(tmp_path, monkeypatch, corrupt):
+@pytest.mark.parametrize(("corrupt", "threads"), [(False, None), (True, None), (False, 2), (False, 4)])
+def test_onnx_binding_reuses_checked_file_digests_and_rejects_corruption(tmp_path, monkeypatch, corrupt, threads):
     import elden_rag.retrieval.embedding as embedding
 
     model, tokenizer = tmp_path / "model.onnx", tmp_path / "tokenizer.json"
@@ -53,14 +53,21 @@ def test_onnx_binding_reuses_checked_file_digests_and_rejects_corruption(tmp_pat
     fake_tokenizer = SimpleNamespace(enable_truncation=lambda **kw: None, token_to_id=lambda token: 0,
                                      enable_padding=lambda **kw: None)
     monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=SimpleNamespace(from_file=lambda file: fake_tokenizer)))
+    def session(*args, sess_options, providers):
+        assert providers == ["CPUExecutionProvider"]
+        assert sess_options.inter_op_num_threads == 1
+        assert sess_options.intra_op_num_threads == (threads or 1)
+        return object()
+
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(SessionOptions=SimpleNamespace,
-        InferenceSession=lambda *args, **kwargs: object()))
+        InferenceSession=session))
     if corrupt:
         model.write_bytes(b"changed model")
         with pytest.raises(embedding.EmbeddingModelUnavailable, match="hash mismatch"):
             embedding.OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=path)
     else:
-        adapter = embedding.OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=path)
+        options = {"build_cpu_threads": threads} if threads else {}
+        adapter = embedding.OnnxEmbeddingAdapter(candidate, protocol, runtime_manifest_path=path, **options)
         assert adapter.runtime_binding["model_sha256"] == manifest["model_sha256"]
         assert adapter.runtime_binding["tokenizer_sha256"] == manifest["tokenizer_sha256"]
         assert reads.count(model) == reads.count(tokenizer) == 1

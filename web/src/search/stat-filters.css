@@ -1,0 +1,24 @@
+.search-filters .stat-source {
+  padding-inline-start: 0.6rem;
+  border-inline-start: 2px solid var(--color-line-strong);
+  line-height: 1.55;
+}
+
+.search-filters :is(.numeric-filters, .numeric-rows, .numeric-row, .numeric-row > *) {
+  min-width: 0;
+}
+
+.numeric-filters :is(select, input, button) { scroll-margin-block: 3.5rem 1.5rem; }
+.numeric-row input { font-variant-numeric: tabular-nums; }
+.numeric-row select { text-overflow: ellipsis; }
+.search-filters .numeric-row [aria-invalid=true] { border-color: var(--color-error); }
+.search-filters .numeric-message { line-height: 1.5; overflow-wrap: anywhere; }
+
+@media (max-width: 57.999rem) {
+  .search-filters .numeric-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 2.75rem;
+  }
+  .search-filters .numeric-filters :is(.numeric-remove, .filter-chip, input, select) { min-height: 2.75rem; }
+  .search-filters .numeric-row :is(input, select) { font-size: 1rem; }
+  .search-filters .numeric-row [name=numeric_operator] { padding-inline: 0.25rem; }
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import file_digest
 import json
+import os
 from pathlib import Path
 from typing import Any, Literal
 
@@ -93,14 +94,44 @@ def verified_file(root: Path, filename: str, expected: str) -> Path:
     return VisualFileVerifier().require(root, filename, expected).path
 
 
+def _stamp(stat: os.stat_result) -> tuple[int, int, int, int, int]:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+class MountedIconFiles:
+    """Reuse verified image bytes only while mounting the base and its permitted mappings."""
+
+    def __init__(self) -> None:
+        self._seen: dict[str, tuple[tuple[int, int, int, int, int], str]] = {}
+
+    def digest(self, path: Path, expected: str) -> str:
+        key = str(path)
+        cached = self._seen.get(key)
+        if cached and cached[1] == expected and _stamp(path.stat()) == cached[0]:
+            return cached[1]
+        with path.open("rb") as stream:
+            before = _stamp(os.fstat(stream.fileno()))
+            value = file_digest(stream, "sha256").hexdigest()
+            if _stamp(path.stat()) != before:
+                raise ValueError("icon file changed during verification")
+        if value == expected and before[1]:
+            self._seen[key] = before, value
+        return value
+
+    def clear(self) -> None:
+        self._seen.clear()
+
+
 def _matrix(folder: Path, digest: str, size: int) -> Any:
     import numpy as np
 
     matrix = np.load(verified_file(folder, "vectors.npy", digest), allow_pickle=False, mmap_mode="r")
     if not isinstance(matrix, np.ndarray) or matrix.dtype != np.float16 or matrix.shape != (size, 768):
         raise ValueError("incompatible visual vectors")
-    if not np.allclose(np.linalg.norm(matrix.astype(np.float32), axis=1), 1, atol=0.002):
-        raise ValueError("visual vectors must be normalized")
+    for start in range(0, size, 256):
+        rows = matrix[start:start + 256].astype(np.float32)
+        if not np.allclose(np.linalg.norm(rows, axis=1), 1, atol=0.002):
+            raise ValueError("visual vectors must be normalized")
     return matrix
 
 
@@ -119,7 +150,8 @@ class VisualStore:
         )
 
     @classmethod
-    def open(cls, root: Path, images: EntryImageStore, detail_build_id: str) -> VisualStore:
+    def open(cls, root: Path, images: EntryImageStore, detail_build_id: str, *,
+             icon_files: MountedIconFiles | None = None) -> VisualStore:
         current = VisualBuild(
             dataset_id=images.dataset_id, rag_build_id=images.rag_build_id,
             detail_build_id=detail_build_id, image_manifest_sha256=images.manifest_sha256,
@@ -145,8 +177,11 @@ class VisualStore:
             if path is None:
                 raise ValueError("unbound icon in visual package")
             if path not in verified:
-                with path.open("rb") as stream:
-                    verified[path] = file_digest(stream, "sha256").hexdigest()
+                if icon_files is not None and (images.dataset_id == "eldenring" or row.entity_id in images.mapped_images):
+                    verified[path] = icon_files.digest(path, row.asset_sha256)
+                else:
+                    with path.open("rb") as stream:
+                        verified[path] = file_digest(stream, "sha256").hexdigest()
             if verified[path] != row.asset_sha256:
                 raise ValueError("visual icon does not match active binding")
         return cls(manifest, entries, keys, _matrix(folder, manifest.vectors_sha256, len(keys)))
@@ -167,8 +202,10 @@ class VisualStore:
         folder = (root / self.manifest.build.dataset_id).resolve(strict=True)
         if not folder.is_relative_to(root.resolve()):
             raise ValueError("gallery escapes configured root")
-        file = verified_file(folder, "gallery.npy", manifest.gallery_sha256)
-        gallery = np.load(file, allow_pickle=False, mmap_mode="r")
+        file = VisualFileVerifier().require(folder, "gallery.npy", manifest.gallery_sha256)
+        gallery = np.load(file.path, allow_pickle=False, mmap_mode="r")
+        if file_identity(file.path) != file.identity:
+            raise ValueError("icon gallery changed while opening")
         if not isinstance(gallery, np.ndarray) or gallery.dtype != np.uint8 or gallery.shape != (len(self.keys), 32, 32, 4):
             raise ValueError("incompatible icon gallery")
         return gallery

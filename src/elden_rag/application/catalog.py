@@ -6,7 +6,9 @@ No proprietary source is opened beyond the repository selected by the caller.
 from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import closing, nullcontext
+from itertools import islice, zip_longest
 import hashlib
 import inspect
 import json
@@ -17,23 +19,63 @@ import sqlite3
 import tempfile
 import threading
 from threading import RLock
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+from unicodedata import normalize
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from elden_rag.application.catalog_binding import matches_catalog_binding
 from elden_rag.application.catalog_builder import CatalogBuilder, PROJECTION_FIELDS
 from elden_rag.application.catalog_conditions import NumericCondition, STAT_FIELDS, numeric_sql
+from elden_rag.application.guide_title_search import matches_guide_title
+from elden_rag.application.mod_replacements import verified_replacements
 from elden_rag.domain.item_categories import ITEM_CATEGORY_LABELS
 from elden_rag.retrieval.acquisition_language import canonical_catalog_regions
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.conditions import FIELD_LABELS, NumericPredicate
 
+if TYPE_CHECKING:
+    from elden_rag.application.mod_item_traits import ModItemTraits
+    from elden_rag.domain.mod_items import ModItem
+
 _FACET_CACHE_MAX = 256
+_NAME_LOOKUP_LIMIT = 256
 _PROJECTION_VERSION = 3
+_GUIDE_ROLES = {
+    "crafting_ingredient": ("craftable", "ingredient"),
+    "recipe_unlock": ("needs_book", "recipe_book"),
+    "fixed_skill": ("fixed_art", "bound_art"),
+    "default_skill": ("default_art", "bound_art"),
+    "compatible_ash": ("custom_art", "bound_art"),
+}
+_GUIDE_ROLE_LABELS = {
+    "craftable": "有制作配方", "ingredient": "可作材料", "needs_book": "需解锁笔记", "recipe_book": "制作笔记",
+    "fixed_art": "固定战技装备", "default_art": "自带战技装备", "custom_art": "有已知兼容战灰", "bound_art": "有已知对应装备的战技或战灰",
+    "shop_stock": "商人库存", "smithing_budget": "强化材料预算", "upgrade_attack": "强化攻击力",
+    "controls": "操作与连段", "forms": "形态与切换", "combat_tips": "战斗提示",
+    "encounter_reference": "首领战场", "replacement_slot": "替换关系", "armor_set": "同阶套装",
+}
+
+
+def _display_name(value: str) -> str:
+    return " ".join(normalize("NFKC", value).casefold().split())
 
 _WEAPON_BRANCH_TYPES = ('weapon', 'shield', 'ammo')
 _CHARACTER_BRANCH_TYPES = ('character', 'boss', 'creature', 'other_npc', 'npc')
+_CATALOG_CATEGORIES = {
+    'classes': ('class',),
+    'weapons': _WEAPON_BRANCH_TYPES,
+    'armor': ('armor',),
+    'talismans': ('talisman',),
+    'arts': ('ash_of_war', 'skill'),
+    'spells': ('sorcery', 'incantation'),
+    'spirits': ('spirit_ash',),
+    'characters': ('character', 'other_npc'),
+    'creatures': ('creature', 'boss'),
+    'locations': ('location',),
+    'items': ('material', 'consumable', 'item'),
+    'mechanics': ('mechanic',),
+}
 
 
 def _projection_rules() -> str:
@@ -52,6 +94,12 @@ def _projection_rules() -> str:
 
 class CatalogFilters(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    illustrated: bool = Field(default=False, strict=True)
+    guide_roles: list[Literal[
+        "craftable", "ingredient", "needs_book", "recipe_book", "fixed_art", "default_art", "custom_art", "bound_art",
+        "shop_stock", "smithing_budget", "upgrade_attack", "controls", "forms", "combat_tips",
+        "encounter_reference", "replacement_slot", "armor_set",
+    ]] = Field(default_factory=list, max_length=len(_GUIDE_ROLE_LABELS))
     weapon_types: list[str] = Field(default_factory=list, max_length=50)
     effects: list[str] = Field(default_factory=list, max_length=8)
     effect_match: Literal["any", "all"] = "any"
@@ -67,11 +115,20 @@ class CatalogFilters(BaseModel):
 
 class CatalogQuery(CatalogFilters):
     query: str = Field(default="", max_length=200)
+    name_only: bool = Field(default=False, strict=True)
+    exact_names: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(default_factory=list, max_length=2)
+    sort: Literal["default", "name_asc", "name_desc", "name_en_asc", "name_en_desc"] = "default"
     types: list[str] = Field(default_factory=list, max_length=20)
     scope: Literal["all", "base", "dlc"] = "all"
     offset: int = Field(default=0, ge=0, le=1000000)
     limit: int = Field(default=30, ge=1, le=100)
     require_all_terms: bool = False
+
+    @model_validator(mode="after")
+    def check_name_mode(self) -> CatalogQuery:
+        if self.name_only and (self.require_all_terms or self.exact_names):
+            raise ValueError("name_only cannot be combined with require_all_terms or exact_names")
+        return self
 
     @property
     def selected_types(self) -> tuple[str, ...]:
@@ -91,6 +148,8 @@ class CatalogService:
         self.lock = RLock()
         self._cache_lock = RLock()
         self._conn_lock = RLock()
+        self._name_lock = RLock()
+        self._name_variants: dict[str, tuple[str, ...]] = {}
         self._facet_cache: OrderedDict[str, dict[str, list[dict[str, Any]]]] = OrderedDict()
         self._numeric_cache: OrderedDict[str, frozenset[str]] = OrderedDict()
         self._thread_local = threading.local()
@@ -100,6 +159,11 @@ class CatalogService:
         self._inv_facet: dict[str, dict[str, frozenset[str]]] = {}
         self._inv_acq_region: dict[str, frozenset[str]] = {}
         self._inv_acq_method: dict[str, frozenset[str]] = {}
+        self._guide_acquisitions = False
+        self._guide_numbers: str | None = None
+        self._illustrated: frozenset[str] = frozenset()
+        self._illustrated_json = "[]"
+        self._summary: dict[str, Any] | None = None
         self._inv_acq_by_region: dict[str, dict[str, frozenset[str]]] = {}
         self._inv_acq_by_method: dict[str, dict[str, frozenset[str]]] = {}
         self._scope_base_ids: frozenset[str] = frozenset()
@@ -134,12 +198,82 @@ class CatalogService:
             for kind, buckets in inv_facet.items()
         }
 
+        self._index_acquisitions(self.db.execute('SELECT entity_id, region, method FROM acquisition'))
+
+        base_ids: set[str] = set()
+        dlc_ids: set[str] = set()
+        sorted_rows: list[dict[str, Any]] = []
+        for row in self.db.execute('SELECT id, name, type, dlc, scope_flags FROM entity ORDER BY name, id'):
+            eid = row[0]
+            flags = int(row[4] or 0)
+            if flags & 1:
+                base_ids.add(eid)
+            if flags & 2:
+                dlc_ids.add(eid)
+            sorted_rows.append({'id': eid, 'name': row[1], 'type': row[2], 'dlc': row[3]})
+        self._scope_base_ids = frozenset(base_ids)
+        self._scope_dlc_ids = frozenset(dlc_ids)
+        self._sorted_rows = tuple(sorted_rows)
+        # Explicit name orders stay independent of artwork and stable across page breaks.
+        by_id = sorted(sorted_rows, key=lambda row: row["id"])
+
+        def english_title(row: dict[str, Any]) -> str:
+            return (self.article_names_en.get(row["id"]) or row["name"]).casefold()
+
+        self._orders = {
+            "default": self._sorted_rows,
+            "name_asc": self._sorted_rows,
+            "name_desc": tuple(sorted(by_id, key=lambda row: row["name"], reverse=True)),
+            "name_en_asc": tuple(sorted(by_id, key=english_title)),
+            "name_en_desc": tuple(sorted(by_id, key=english_title, reverse=True)),
+        }
+        self._all_entity_ids = frozenset(r['id'] for r in sorted_rows)
+        names: dict[str, set[str]] = defaultdict(set)
+        for row in sorted_rows:
+            for name in (row["name"], self.article_names_en.get(row["id"])):
+                if name:
+                    names[_display_name(name)].add(row["id"])
+        self._primary_names = {key: frozenset(ids) for key, ids in names.items()}
+
+        type_buckets = self._inv_facet.get('type', {})
+        self._type_counts = {kind: len(ids) for kind, ids in type_buckets.items()}
+
+        def article_ids(types: tuple[str, ...]) -> frozenset[str]:
+            return frozenset().union(*(type_buckets.get(kind, ()) for kind in types))
+
+        # One article may be both creature and boss. Counts describe the whole
+        # dataset even when a search or a filter temporarily excludes a category.
+        categories = {key: article_ids(types) for key, types in _CATALOG_CATEGORIES.items()}
+        self._category_counts = {'all': len(self._all_entity_ids), **{k: len(v) for k, v in categories.items()}}
+        self._weapon_branch_ids = categories['weapons']
+        self._character_branch_ids = article_ids(_CHARACTER_BRANCH_TYPES)
+
+        self._canonical_by_member = {
+            member_id: cid
+            for cid, members in self.member_ids.items()
+            for member_id in members
+        }
+        self._member_dlc = {
+            row[0]: row[1]
+            for row in self.db.execute('SELECT id, dlc FROM member')
+        }
+        if getattr(self.repository, "is_mod_guide", False) and callable(reader := getattr(self.repository, "guide_links", None)):
+            self._index_guide_roles(reader())
+
+    def replacements_for(self, dataset: str, items: Mapping[str, ModItem]) -> dict[str, str]:
+        return verified_replacements(
+            dataset, items, self.article_names,
+            {key: name for key, name in self.article_names_en.items() if name},
+            base_types={key: kinds[0] for key, kinds in self.article_types.items() if len(kinds) == 1},
+            base_dlc=self._member_dlc,
+        )
+
+    def _index_acquisitions(self, rows: Iterable[tuple[str, str | None, str | None]]) -> None:
         acq_reg: dict[str, set[str]] = defaultdict(set)
         acq_met: dict[str, set[str]] = defaultdict(set)
         acq_by_reg: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
         acq_by_met: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-        for row in self.db.execute('SELECT entity_id, region, method FROM acquisition'):
-            eid, region, method = row[0], row[1], row[2]
+        for eid, region, method in rows:
             if region:
                 acq_reg[region].add(eid)
                 if method and method != 'unknown':
@@ -159,42 +293,162 @@ class CatalogService:
             for m, r_map in sorted(acq_by_met.items())
         }
 
-        base_ids: set[str] = set()
-        dlc_ids: set[str] = set()
-        sorted_rows: list[dict[str, Any]] = []
-        for row in self.db.execute('SELECT id, name, type, dlc, scope_flags FROM entity ORDER BY name, id'):
-            eid = row[0]
-            flags = int(row[4] or 0)
-            if flags & 1:
-                base_ids.add(eid)
-            if flags & 2:
-                dlc_ids.add(eid)
-            sorted_rows.append({'id': eid, 'name': row[1], 'type': row[2], 'dlc': row[3]})
-        self._scope_base_ids = frozenset(base_ids)
-        self._scope_dlc_ids = frozenset(dlc_ids)
-        self._sorted_rows = tuple(sorted_rows)
-        self._all_entity_ids = frozenset(r['id'] for r in sorted_rows)
-
-        type_buckets = self._inv_facet.get('type', {})
-        wep_set: set[str] = set()
-        for t in _WEAPON_BRANCH_TYPES:
-            wep_set.update(type_buckets.get(t, ()))
-        self._weapon_branch_ids = frozenset(wep_set)
-
-        char_set: set[str] = set()
-        for t in _CHARACTER_BRANCH_TYPES:
-            char_set.update(type_buckets.get(t, ()))
-        self._character_branch_ids = frozenset(char_set)
-
-        self._canonical_by_member = {
-            member_id: cid
-            for cid, members in self.member_ids.items()
-            for member_id in members
+    def _index_guide_roles(self, links: Collection[Any]) -> None:
+        roles: dict[str, set[str]] = defaultdict(set)
+        for link in links:
+            pair = _GUIDE_ROLES.get(link.kind)
+            if pair and link.source_id in self._all_entity_ids and link.target_id in self._all_entity_ids:
+                roles[pair[0]].add(link.source_id)
+                roles[pair[1]].add(link.target_id)
+        self._inv_facet["guide_role"] = {
+            key: frozenset(roles[key]) for key in _GUIDE_ROLE_LABELS if key in roles
         }
-        self._member_dlc = {
-            row[0]: row[1]
-            for row in self.db.execute('SELECT id, dlc FROM member')
+
+    def bind_guide_topics(self, topics: Mapping[str, Collection[str]]) -> None:
+        """Add facts from the bound cards without replacing roles established by guide links."""
+        if not getattr(self.repository, "is_mod_guide", False) or not topics.keys() <= self._all_entity_ids:
+            raise ValueError("unbound guide topics")
+        linked_roles = {role for pair in _GUIDE_ROLES.values() for role in pair}
+        buckets: dict[str, set[str]] = defaultdict(set)
+        for eid, labels in topics.items():
+            for key in labels:
+                if key in linked_roles or key not in _GUIDE_ROLE_LABELS:
+                    raise ValueError("invalid guide topic")
+                buckets[key].add(eid)
+        current = self._inv_facet.get("guide_role", {})
+        self._inv_facet["guide_role"] = {
+            key: current[key] if key in linked_roles else frozenset(buckets[key])
+            for key in _GUIDE_ROLE_LABELS if (key in linked_roles and key in current) or key in buckets
         }
+        self._facet_cache.clear()
+        self._summary = None
+
+    def bind_illustrations(self, articles: Collection[str]) -> None:
+        """Use only images resolved for this build. Text-only entries remain browsable."""
+        ids = frozenset(articles)
+        if not ids <= self._all_entity_ids:
+            raise ValueError("illustration outside the catalog")
+        self._illustrated = ids
+        self._illustrated_json = json.dumps(sorted(ids))
+        priority = ("weapon", "spirit_ash", "talisman", "incantation", "armor", "sorcery",
+                    "shield", "ash_of_war", "consumable", "material", "item")
+        groups: dict[str, list[dict[str, Any]]] = {kind: [] for kind in priority}
+        text_only = []
+        for row in self._sorted_rows:
+            if row["id"] in ids:
+                groups.setdefault(row["type"], []).append(row)
+            else:
+                text_only.append(row)
+        # Interleave types within the illustrated part of the gallery, once before paging.
+        ordered = [row for batch in zip_longest(*groups.values()) for row in batch if row is not None]
+        self._orders["default"] = tuple(ordered + text_only)
+        self._facet_cache.clear()
+        self._summary = None
+
+    def bind_guide_acquisitions(
+        self, by_article: Mapping[str, Collection[str]], *,
+        regions: Mapping[str, Mapping[str, str]] | None = None,
+    ) -> None:
+        """Mount verified guide tags once, before serving, without inventing game rows."""
+        regions = regions or {}
+        if any(eid not in by_article or not pairs.keys() <= set(by_article[eid])
+               for eid, pairs in regions.items()):
+            raise ValueError("guide region outside the reviewed acquisition path")
+        if not by_article:
+            return
+        if self._guide_acquisitions or self._inv_acq_region or self._inv_acq_method:
+            raise ValueError("guide methods must not override acquisition data")
+        if not by_article.keys() <= self._all_entity_ids:
+            raise ValueError("unbound guide acquisition")
+        self._index_acquisitions(
+            (eid, regions.get(eid, {}).get(method), method)
+            for eid, values in by_article.items() for method in values
+        )
+        self._guide_acquisitions = True
+        self._facet_cache.clear()
+        self._summary = None
+
+    @property
+    def uses_guide_traits(self) -> bool:
+        return self._guide_numbers is not None
+
+    def bind_guide_traits(self, traits: Mapping[str, ModItemTraits]) -> None:
+        """Attach reviewed facts to this edition without modifying its read-only game tables."""
+        if not getattr(self.repository, "is_mod_guide", False) or self.uses_guide_traits:
+            raise ValueError("guide traits require an unbound guide catalog")
+        if not traits.keys() <= self._all_entity_ids:
+            raise ValueError("unbound guide trait")
+        if (self._inv_facet.get("weapon_type") or self._inv_facet.get("armor_slot")
+                or any(self.numeric_fields.values())):
+            raise ValueError("guide traits must not override parameter rows")
+        numbers: dict[str, dict[str, float]] = {}
+        fields: dict[str, set[str]] = defaultdict(set)
+        buckets: dict[str, dict[str, set[str]]] = {
+            "weapon_type": defaultdict(set), "armor_slot": defaultdict(set),
+        }
+        for row in self._sorted_rows:
+            eid, kind = row["id"], row["type"]
+            item = traits.get(eid)
+            if item is None:
+                continue
+            if item.weapon_type is not None:
+                if kind not in {"weapon", "shield", "ammo"}:
+                    raise ValueError("weapon classification on a non-weapon")
+                buckets["weapon_type"][item.weapon_type].add(eid)
+            if item.armor_slot is not None:
+                if kind != "armor":
+                    raise ValueError("armor slot on a non-armor article")
+                buckets["armor_slot"][item.armor_slot].add(eid)
+            if item.numbers:
+                if not item.numbers.keys() <= set(STAT_FIELDS):
+                    raise ValueError("unknown guide numeric field")
+                numbers[eid] = item.numbers
+                fields[kind].update(item.numbers)
+        self._guide_numbers = json.dumps(numbers, allow_nan=False, separators=(",", ":"))
+        self.numeric_fields = dict(fields)
+        for facet, values in buckets.items():
+            self._inv_facet[facet] = {k: frozenset(ids) for k, ids in sorted(values.items())}
+        self._numeric_cache.clear()
+        self._facet_cache.clear()
+        self._summary = None
+
+    def eligible_guide_numbers(
+        self, conditions: Mapping[str, Any], entity_types: tuple[str, ...],
+    ) -> frozenset[str] | None:
+        """Return the union of complete verified branches, or None for an unsupported condition."""
+        branches = conditions.get("branches")
+        if not self.uses_guide_traits or not branches or not all(branches):
+            return None
+        weapon_types = [str(value) for value in conditions.get("weapon_types", ())]
+        slots = conditions.get("armor_slots") or []
+        if ((weapon_types and not self._inv_facet.get("weapon_type"))
+                or (slots and not self._inv_facet.get("armor_slot"))):
+            return None
+        matching: set[str] = set()
+        for branch in branches:
+            fields = {row["field"] for row in branch}
+            if not any(fields <= recorded for kind, recorded in self.numeric_fields.items()
+                       if not entity_types or kind in entity_types):
+                return None
+            # Each SQL predicate in this AND sees the same card. Missing fields
+            # remain NULL, including when the comparison is against zero.
+            try:
+                query = CatalogQuery(types=list(entity_types), weapon_types=weapon_types, armor_slots=slots,
+                                     numeric_conditions=branch)
+            except ValueError:
+                return None
+            matching.update(self.eligible_entity_ids(query))
+        return frozenset(matching)
+
+    def summary(self) -> dict[str, Any]:
+        """The full inventory for registry discovery, independent of any current filter."""
+        if self._summary is None:
+            result = self.browse(CatalogQuery(limit=1))
+            self._summary = {key: result[key] for key in (
+                "total", "category_counts", "type_counts", "numeric_fields", "mod_diff_applicable",
+                "facets", "category_labels",
+            )}
+        return {**self._summary, "illustrated": len(self._illustrated)}
 
     def _conn_context(self):
         """Cache a read-only connection per thread and register it before shutdown."""
@@ -329,11 +583,17 @@ class CatalogService:
                 self._numeric_cache.move_to_end(cache_key)
                 return cached
         checks, args = numeric_sql(request.numeric_conditions)
+        if self.uses_guide_traits:
+            # Use exactly the same predicates as native numeric_row, including SQL NULL for unknowns.
+            source = '(SELECT key AS entity_id, value AS payload FROM json_each(?))'
+            args.insert(0, self._guide_numbers)
+        else:
+            source = 'numeric_row'
         conn, ctx = self._conn_context()
         with ctx:
-            matches = {row[0] for row in conn.execute('SELECT entity_id FROM numeric_row n WHERE ' + checks, args)}
+            matches = {row[0] for row in conn.execute(f'SELECT entity_id FROM {source} n WHERE ' + checks, args)}
         matcher = getattr(self.repository, 'matching_equipment_configurations', None)
-        if callable(matcher):
+        if not self.uses_guide_traits and callable(matcher):
             effects = tuple(NumericPredicate('status_buildup.' + effect, 'gt', 0) for effect in request.effects
                             if 'status_buildup.' + effect in FIELD_LABELS)
             branches = (effects,) if request.effect_match == 'all' else tuple((p,) for p in effects)
@@ -355,6 +615,86 @@ class CatalogService:
                 self._numeric_cache.popitem(last=False)
         return result
 
+    def _named_articles(self, names: list[str]) -> set[str]:
+        return set().union(*(self._primary_names.get(_display_name(name), ()) for name in names))
+
+    def _load_name_variants(self, missing: set[str]) -> None:
+        """Read original spellings once per article, switching to one scan for broad queries."""
+        reader = getattr(self.repository, "iter_alias_records", None)
+        lookup = getattr(self.repository, "aliases_for_entity", None)
+        count = sum(len(self.member_ids[cid]) for cid in missing)
+        scan = callable(reader) and (not callable(lookup) or count > _NAME_LOOKUP_LIMIT)
+        if scan:
+            missing = self.member_ids.keys() - self._name_variants.keys()
+        variants: dict[str, set[str]] = {cid: set() for cid in missing}
+        pending = {mid for cid in missing for mid in self.member_ids[cid] if mid != cid}
+
+        def add(mid: str, row: Mapping[str, Any]) -> None:
+            cid = self._canonical_by_member.get(mid)
+            value = row.get("alias") or row.get("alias_text")
+            kind = row.get("alias_type", "alias")
+            if cid not in variants or not value:
+                return
+            if kind in ("name_zh", "name_en"):
+                if mid == cid:
+                    return
+                pending.discard(mid)
+            elif kind not in ("alias", "form_alias", "shared_alias", "evidence_alias"):
+                return
+            if value != self.article_names[cid] and value != self.article_names_en[cid]:
+                variants[cid].add(value)
+
+        if scan:
+            for row in reader():
+                add(row["entity_id"], row)
+        elif callable(lookup):
+            for cid in missing:
+                for mid in self.member_ids[cid]:
+                    for row in lookup(mid):
+                        add(mid, row)
+        # Some repositories expose aliases separately from their member names.
+        if pending:
+            entities = getattr(self.repository, "iter_catalog_entities", None) or self.repository.iter_entities
+            for member in entities():
+                mid = member["entity_id"]
+                if mid in pending:
+                    for field in ("name_zh", "name_en"):
+                        add(mid, {"alias_type": field, "alias": member.get(field)})
+                    if not pending:
+                        break
+        self._name_variants.update({
+            cid: tuple(sorted(values, key=lambda v: (len(v), v.casefold(), v)))
+            for cid, values in variants.items()
+        })
+
+    def _name_matches(self, query: str) -> dict[str, str | None]:
+        needle = query.strip().casefold()
+        found: dict[str, str | None] = {}
+        aliases = getattr(self.repository, "aliases_for_entity", None)
+        for eid, title in self.article_names.items():
+            name_en = self.article_names_en[eid]
+            if (needle in title.casefold() or needle in (name_en or "").casefold()
+                    or matches_guide_title(eid, title, name_en, needle, aliases)):
+                found[eid] = None
+        # Old projections fold case and append location hints. Use them to narrow
+        # candidates, then require one real name to contain the entire fragment.
+        conn, ctx = self._conn_context()
+        with ctx:
+            candidates = {row[0] for row in conn.execute(
+                "SELECT id FROM entity WHERE instr(names, ?) > 0", (needle,),
+            ) if row[0] not in found}
+        if not candidates:
+            return found
+        with self._name_lock:
+            if missing := candidates.difference(self._name_variants):
+                self._load_name_variants(missing)
+            for eid in candidates:
+                for name in self._name_variants[eid]:
+                    if needle in name.casefold():
+                        found[eid] = name
+                        break
+        return found
+
     def _predicates(
         self,
         request: CatalogQuery,
@@ -368,6 +708,15 @@ class CatalogService:
         def selected(column: str, values: list[str] | tuple[str, ...]) -> str:
             args.extend(values)
             return column + ' IN (' + ','.join('?' for _ in values) + ')'
+
+        def facet_match(kind: str, values: list[str]) -> str:
+            if self.uses_guide_traits and kind in {"weapon_type", "armor_slot"}:
+                buckets = self._inv_facet[kind]
+                ids = set().union(*(buckets.get(value, ()) for value in values))
+                args.append(json.dumps(sorted(ids)))
+                return 'e.id IN (SELECT value FROM json_each(?))'
+            predicate = selected('f.value', values)
+            return f"EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='{kind}' AND {predicate})"
 
         types = () if skip_dim == 'types' else request.selected_types
         if types:
@@ -386,7 +735,21 @@ class CatalogService:
         if request.scope != 'all':
             clauses.append('(e.scope_flags & ?)<>0')
             args.append(2 if request.scope == 'dlc' else 1)
-        if request.query.strip() and not request.require_all_terms:
+        if request.illustrated:
+            clauses.append('e.id IN (SELECT value FROM json_each(?))')
+            args.append(self._illustrated_json)
+        if request.guide_roles and skip_dim != 'guide_roles':
+            buckets = self._inv_facet.get('guide_role', {})
+            ids = set().union(*(buckets.get(role, ()) for role in request.guide_roles))
+            clauses.append('e.id IN (SELECT value FROM json_each(?))')
+            args.append(json.dumps(sorted(ids)))
+        if request.exact_names:
+            clauses.append('e.id IN (SELECT value FROM json_each(?))')
+            args.append(json.dumps(sorted(self._named_articles(request.exact_names))))
+        if request.query.strip() and request.name_only:
+            clauses.append('e.id IN (SELECT value FROM json_each(?))')
+            args.append(json.dumps(sorted(self._name_matches(request.query))))
+        elif request.query.strip() and not request.require_all_terms:
             clauses.append('instr(e.names,?)>0')
             args.append(request.query.strip().casefold())
         if request.query.strip() and request.require_all_terms and not request.numeric_conditions:
@@ -424,8 +787,7 @@ class CatalogService:
             ('place_regions', 'place_region', request.place_regions),
         ]:
             if values and skip_dim != dim:
-                predicate = selected('f.value', values)
-                clauses.append("EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='" + kind + "' AND " + predicate + ')')
+                clauses.append(facet_match(kind, values))
 
         if request.mod_diff != 'all' and skip_dim != 'mod_diff':
             diff_values = ['added', 'modified'] if request.mod_diff == 'changed' else [request.mod_diff]
@@ -439,10 +801,7 @@ class CatalogService:
             groups = [[v] for v in values] if kind == 'effect' and request.effect_match == 'all' else [values]
             for group in groups:
                 if group:
-                    predicate = selected('f.value', group)
-                    clauses.append(
-                        f"({wep_branch_check} OR EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='{kind}' AND {predicate}))"
-                    )
+                    clauses.append(f"({wep_branch_check} OR {facet_match(kind, group)})")
 
         if request.factions and skip_dim != 'factions':
             predicate = selected('f.value', request.factions)
@@ -451,13 +810,20 @@ class CatalogService:
                 f"({char_branch_check} OR EXISTS(SELECT 1 FROM facet f WHERE f.entity_id=e.id AND f.kind='faction' AND {predicate}))"
             )
 
-        acquisition: list[str] = []
-        if request.regions and skip_dim != 'regions':
-            acquisition.append(selected('a.region', request.regions))
-        if request.acquisition_types and skip_dim != 'acquisition_types':
-            acquisition.append(selected('a.method', request.acquisition_types))
-        if acquisition:
-            clauses.append('EXISTS(SELECT 1 FROM acquisition a WHERE a.entity_id=e.id AND ' + ' AND '.join(acquisition) + ')')
+        regions = request.regions if skip_dim != "regions" else []
+        methods = request.acquisition_types if skip_dim != "acquisition_types" else []
+        if regions or methods:
+            if self._guide_acquisitions:
+                matches = self._acquisition_matches(regions, methods)
+                clauses.append('e.id IN (SELECT value FROM json_each(?))')
+                args.append(json.dumps(sorted(matches)))
+            else:
+                acquisition = []
+                if regions:
+                    acquisition.append(selected('a.region', regions))
+                if methods:
+                    acquisition.append(selected('a.method', methods))
+                clauses.append('EXISTS(SELECT 1 FROM acquisition a WHERE a.entity_id=e.id AND ' + ' AND '.join(acquisition) + ')')
 
         where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
         return where, args
@@ -517,6 +883,13 @@ class CatalogService:
         else:
             cur = set(self._all_entity_ids if base_canonical_ids is None else base_canonical_ids)
 
+        if request.illustrated:
+            cur.intersection_update(self._illustrated)
+        if request.guide_roles and skip_dim != 'guide_roles':
+            roles = self._inv_facet.get('guide_role', {})
+            cur.intersection_update(set().union(*(roles.get(role, ()) for role in request.guide_roles)))
+        if request.exact_names:
+            cur.intersection_update(self._named_articles(request.exact_names))
         types = () if skip_dim == 'types' else request.selected_types
         if types:
             type_buckets = self._inv_facet.get('type', {})
@@ -593,30 +966,21 @@ class CatalogService:
 
         regs = () if skip_dim == 'regions' else tuple(request.regions)
         mets = () if skip_dim == 'acquisition_types' else tuple(request.acquisition_types)
-        if regs and mets:
-            allowed = set()
-            for r in regs:
-                m_map = self._inv_acq_by_region.get(r)
-                if m_map:
-                    for m in mets:
-                        allowed.update(m_map.get(m, ()))
-            cur.intersection_update(allowed)
-        elif regs:
-            allowed = set()
-            for r in regs:
-                allowed.update(self._inv_acq_region.get(r, ()))
-            cur.intersection_update(allowed)
-        elif mets:
-            allowed = set()
-            for m in mets:
-                allowed.update(self._inv_acq_method.get(m, ()))
-            cur.intersection_update(allowed)
+        if regs or mets:
+            cur.intersection_update(self._acquisition_matches(regs, mets))
         return cur
+
+    def _acquisition_matches(self, regions: Collection[str], methods: Collection[str]) -> set[str]:
+        if regions and methods:
+            return set().union(*(self._inv_acq_by_region.get(region, {}).get(method, ())
+                                 for region in regions for method in methods))
+        index = self._inv_acq_region if regions else self._inv_acq_method
+        return set().union(*(index.get(key, ()) for key in regions or methods))
 
     def _facet_cache_key(self, request: CatalogQuery, base_canonical_ids: frozenset[str] | None) -> str | None:
         if base_canonical_ids is not None:
             return None
-        payload = request.model_dump(exclude={'offset', 'limit'})
+        payload = request.model_dump(exclude={'offset', 'limit', 'sort'})
         return json.dumps(payload, sort_keys=True, separators=(',', ':'))
 
     def _aggregate_dim_from_ids(
@@ -832,6 +1196,11 @@ class CatalogService:
             'place_regions': place_regions_facet,
             'mod_diff': mod_diff_facet,
         }
+        if self._inv_facet.get("guide_role"):
+            facets["guide_roles"] = self._aggregate_dim_from_ids(
+                ids_without("guide_roles", bool(request.guide_roles)), "guide_role",
+                selected_values=request.guide_roles, label_map=_GUIDE_ROLE_LABELS,
+            )
 
         if cache_key is not None:
             with self._cache_lock:
@@ -854,6 +1223,8 @@ class CatalogService:
             for eid in base_entity_ids
             if self._canonical_by_member.get(eid, eid) in self._all_entity_ids
         )
+        if request.name_only and request.query.strip():
+            canonical_base = canonical_base.intersection(self._name_matches(request.query))
         numeric_ids = self._numeric_ids(request) if request.numeric_conditions else None
         return self._compute_facets(
             request.model_copy(update={'query': ''}),
@@ -865,7 +1236,7 @@ class CatalogService:
         """Resolve the entire selected range, without a page or Top-K budget."""
         numeric_ids = self._numeric_ids(request) if request.numeric_conditions else None
         where, args = self._predicates(
-            request.model_copy(update={"query": request.query if request.require_all_terms else ""}),
+            request if request.require_all_terms or request.name_only else request.model_copy(update={"query": ""}),
             numeric_ids=numeric_ids,
         )
         conn, ctx = self._conn_context()
@@ -891,39 +1262,34 @@ class CatalogService:
 
     def browse(self, request: CatalogQuery) -> dict[str, Any]:
         numeric_ids = self._numeric_ids(request) if request.numeric_conditions else None
-        if not request.query.strip():
+        matches: dict[str, str | None] = {}
+        base_ids = None
+        if request.name_only and request.query.strip():
+            matches = self._name_matches(request.query)
+            base_ids = frozenset(matches)
+            request = request.model_copy(update={"query": ""})
+            all_id_set = self._matching_canonical_ids(request, numeric_ids=numeric_ids, base_canonical_ids=base_ids)
+        elif not request.query.strip():
             eff_base = self._numeric_canonical_ids(request, numeric_ids) if numeric_ids is not None else None
             all_id_set = self._matching_canonical_ids_mem(request, base_canonical_ids=eff_base)
-            total = len(all_id_set)
-            rows: list[dict[str, Any]] = []
-            if total > request.offset:
-                skipped = 0
-                end = request.offset + request.limit
-                for row in self._sorted_rows:
-                    if row['id'] not in all_id_set:
-                        continue
-                    if skipped < request.offset:
-                        skipped += 1
-                        continue
-                    rows.append(row)
-                    if skipped + len(rows) >= end:
-                        break
         else:
             where, args = self._predicates(request, numeric_ids=numeric_ids)
             conn, ctx = self._conn_context()
             with ctx:
-                all_ids = [row[0] for row in conn.execute('SELECT id FROM entity e' + where, args)]
-                total = len(all_ids)
-                db_rows = conn.execute(
-                    'SELECT id,name,type,dlc FROM entity e' + where + ' ORDER BY name,id LIMIT ? OFFSET ?',
-                    [*args, request.limit, request.offset],
-                ).fetchall()
-            all_id_set = set(all_ids)
-            rows = [dict(r) for r in db_rows]
+                all_id_set = {row[0] for row in conn.execute('SELECT id FROM entity e' + where, args)}
+        total = len(all_id_set)
+        order = self._orders[request.sort]
+        end = request.offset + request.limit
+        if total == len(order):
+            rows = order[request.offset:end]
+        else:
+            matched = (row for row in order if row["id"] in all_id_set)
+            rows = list(islice(matched, request.offset, end)) if request.offset < total else []
         facets = self._compute_facets(
             request,
             numeric_ids=numeric_ids,
             current_ids=all_id_set,
+            base_canonical_ids=base_ids,
         )
         type_unfiltered_total: int | None = None
         if request.selected_types:
@@ -945,12 +1311,16 @@ class CatalogService:
             'offset': request.offset,
             'limit': request.limit,
             'type_unfiltered_total': type_unfiltered_total,
+            'category_counts': dict(self._category_counts),
+            'illustrated': len(self._illustrated),
+            'type_counts': dict(self._type_counts),
             'mod_diff_applicable': mod_diff_applicable,
             'items': [
                 {
                     **r,
                     'name_en': self.article_names_en[r['id']],
                     'types': self.article_types[r['id']],
+                    **({"matched_name": variant} if (variant := matches.get(r["id"])) else {}),
                     **(
                         {
                             'disambiguation_hint': self.article_disambiguation[r['id']].get('zh'),

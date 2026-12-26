@@ -1,23 +1,31 @@
 import type { ApiClient } from "../api/client";
 import type { AnswerEvidence, AnswerResponse, DiagnosticsResponse } from "../api/types";
 import { localizedName, t } from "../i18n";
-import { datasetHref, entryHash } from "../router";
+import { entryHash, selectionHref } from "../router";
+import { element, type QuestionScope } from "./workspace";
 
 export interface CitationContext {
   api: ApiClient;
   diagnostics: DiagnosticsResponse;
   signal: AbortSignal;
+  scope: QuestionScope;
 }
 
 export function bindCitationLinks(
   disclosure: HTMLDetailsElement,
   citedRows: { item: AnswerEvidence; entry: HTMLElement }[],
   answer: AnswerResponse,
-  { api, diagnostics, signal }: CitationContext,
+  { api, diagnostics, signal, scope }: CitationContext,
 ): void {
   const { datasetId } = api;
+  const note = element("p", "chat-evidence__notice", t(
+    "仅展示引用片段，没有可以核对的词条链接。",
+    "Excerpts only. No verified entry links are available.",
+  ));
+  note.setAttribute("role", "status");
+  disclosure.append(note);
   const provenance = answer.retrieval_diagnostics;
-  if (answer.status !== "ok" || !diagnostics.capabilities.detail ||
+  if (datasetId !== scope.owner || answer.status !== "ok" || !diagnostics.capabilities.detail ||
       (diagnostics.detail?.status != null && diagnostics.detail.status !== "ready") ||
       provenance?.dataset_id !== datasetId || !provenance.citation_targets ||
       !answer.build_id || (diagnostics.build_id != null && diagnostics.build_id !== answer.build_id)) return;
@@ -43,22 +51,31 @@ export function bindCitationLinks(
   const hydrate = (): void => {
     if (!disclosure.open || signal.aborted || api.datasetId !== datasetId) return;
     disclosure.removeEventListener("toggle", hydrate);
-    void api.entrySummaries(candidates.map(candidate => candidate.id), signal, detailBuild).then(summaries => {
+    note.textContent = t("正在核对词条…", "Checking entries…");
+    const ids = [...new Set(candidates.map(candidate => candidate.id))];
+    void api.entrySummaries(ids, signal, detailBuild).then(summaries => {
       if (signal.aborted || api.datasetId !== datasetId) return;
+      let linked = 0;
       for (const { id, entry } of candidates) {
         const summary = summaries.get(id);
-        if (!summary) continue;
+        if (!summary || summary.entity_id !== id) continue;
         const link = document.createElement("a");
-        link.href = datasetHref(datasetId, entryHash(id));
+        link.href = selectionHref(datasetId, scope.ids, entryHash(id));
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         const label = localizedName(summary.name_zh, summary.name_en, "", "");
         link.textContent = [t("打开词条", "Open entry"), label].filter(Boolean).join(" · ") + " ↗";
         link.title = t("在新标签页打开，保留当前对话", "Open in a new tab to keep this conversation");
         entry.append(link);
+        linked += 1;
       }
+      note.textContent = linked
+        ? t(`${scope.name} · 词条在新标签页打开`, `${scope.name} · Entries open in a new tab`)
+        : t("未找到对应词条，仍可阅读引用片段。", "No matching entries. Excerpts are still available.");
     }, () => {
-      if (!signal.aborted) disclosure.addEventListener("toggle", hydrate);
+      if (signal.aborted || api.datasetId !== datasetId) return;
+      note.textContent = t("词条暂时无法加载，收起后重新展开可重试。", "Could not load entries. Close and reopen sources to retry.");
+      disclosure.addEventListener("toggle", hydrate);
     });
   };
   disclosure.addEventListener("toggle", hydrate);

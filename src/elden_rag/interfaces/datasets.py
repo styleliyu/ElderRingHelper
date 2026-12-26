@@ -4,20 +4,33 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import replace
+from functools import cache
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import sqlite3
+from types import MappingProxyType
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
+from elden_rag.application.guide_outfits import guide_outfits
+from elden_rag.application.guide_smithing import smithing_guide
+from elden_rag.application.guide_topics import guide_topics
+from elden_rag.application.merchant_ingredients import merchant_ingredients
+from elden_rag.application.mod_fact_lookup import ModFactLookup
+from elden_rag.application.mod_item_regions import reviewed_region
+from elden_rag.application.mod_item_traits import mod_item_traits
 from elden_rag.application.search_service import SearchService
+from elden_rag.application.visual_search_service import IconSearchService
 from elden_rag.config import load_config
 from elden_rag.domain.dataset import Publication
+from elden_rag.domain.mod_items import GuideOutfit, GuideSmithing, ModReplacement, ModRoute
 from elden_rag.interfaces.comparison_routes import install_comparisons
 from elden_rag.retrieval.embedding import EmbeddingError
+from elden_rag.storage.mod_items import check_mod_sources, read_mod_items
 from elden_rag.storage.overlay import OverlayBaselineError, OverlayMountContext
 from elden_rag.storage.repository import RepositoryVersionError
 from elden_rag.storage.vector_store import VectorStoreError, VectorStoreIntegrityError
@@ -43,6 +56,23 @@ def _dataset_capabilities(app: FastAPI) -> dict[str, Any]:
     return caps
 
 
+def _picker_choice(choice: dict[str, Any], app: FastAPI) -> dict[str, Any]:
+    catalog = getattr(app.state, "catalog_service", None)
+    if catalog is None:
+        return choice
+    try:
+        summary = catalog.summary()
+    except (ValueError, OSError, sqlite3.Error, RepositoryVersionError) as exc:
+        logging.getLogger(__name__).warning(
+            "Catalog summary unavailable for %s (%s)", choice["id"], type(exc).__name__,
+        )
+        return choice
+    if choice["id"] == "eldenring":
+        facets = {k: v for k, v in summary["facets"].items() if k != "mod_diff"}
+        summary = {**summary, "facets": facets, "mod_diff_applicable": False}
+    return {**choice, "catalog_summary": summary}
+
+
 def _publication(app: FastAPI, key: str, publication: Publication) -> dict[str, Any]:
     search = app.state.search_service
     detail = app.state.detail_projection_service
@@ -56,20 +86,39 @@ def _publication(app: FastAPI, key: str, publication: Publication) -> dict[str, 
                 capabilities={**_dataset_capabilities(app), "detail": True})
 
 
-def _check_roots(app: FastAPI, config: dict[str, Any], parent: Path) -> None:
+def _location(parent: Path, entry: dict[str, Any], field: str) -> Path:
+    if not isinstance(entry.get(field), str) or not entry[field].strip():
+        raise ValueError("missing dataset resource path")
+    return (parent / entry[field]).resolve()
+
+
+def _check_roots(
+    app: FastAPI, config: dict[str, Any], parent: Path, optional: frozenset[str],
+) -> set[str]:
+    missing: set[str] = set()
     indexes = [s.repository.manifest_path.parent for s in
                (app.state.search_service, app.state.detail_projection_service)]
     feedback = [app.state.feedback_directory]
     data = []
     for entry in config["datasets"]:
-        indexes.extend((parent / entry[k]).resolve() for k in ("rag_root", "detail_root"))
-        feedback.append((parent / entry["feedback_root"]).resolve())
-        data.append((parent / entry["data_root"]).resolve())
+        try:
+            rag, detail, store, inputs = (
+                _location(parent, entry, key) for key in ("rag_root", "detail_root", "feedback_root", "data_root")
+            )
+        except (ValueError, OSError):
+            if entry["id"] not in optional:
+                raise
+            missing.add(entry["id"])
+            continue
+        indexes.extend((rag, detail))
+        feedback.append(store)
+        data.append(inputs)
     paths = feedback + indexes
     for i, path in enumerate(paths):
         for other in paths[i + 1:] + (data if i < len(feedback) else []):
             if path.is_relative_to(other) or other.is_relative_to(path):
                 raise ValueError("overlapping dataset storage")
+    return missing
 
 
 def _shared_encoder(service: Any, runtime_path: Path) -> Any | None:
@@ -132,9 +181,15 @@ def _open_child(app: FastAPI, entry: dict[str, Any], config_path: Path,
                 publication: Publication | None, is_overlay_entry: bool, mount_ctx: OverlayMountContext,
                 create_child: Callable[..., FastAPI] | None) -> tuple[FastAPI, dict[str, Any]]:
     key = entry["id"]
+    if not isinstance(entry.get("label"), str) or not entry["label"].strip():
+        raise ValueError("missing dataset label")
+    guide = publication is not None and publication.scope == "excerpt" and key.endswith("-guide")
+    collection = "mod_items_manifest" in entry or "mod_items_sha256" in entry
+    if guide and (entry.get("image_mapping_manifest") or (entry.get("images_root") and not collection)):
+        raise ValueError("guide images require their own reviewed item manifest")
 
     def location(field: str) -> Path:
-        return (config_path.parent / entry[field]).resolve()
+        return _location(config_path.parent, entry, field)
     runtime_path, project = location("config_path"), location("project_root")
     rag, detail, data = location("rag_root"), location("detail_root"), location("data_root")
     if not data.is_dir() or rag == detail:
@@ -166,7 +221,7 @@ def _open_child(app: FastAPI, entry: dict[str, Any], config_path: Path,
             feedback_config=replace(runtime.feedback, directory=str(feedback)),
             entry_images_root=location("images_root") if entry.get("images_root") else None,
             entry_image_mapping_path=location("image_mapping_manifest") if entry.get("image_mapping_manifest") else None,
-            source_image_stores=source_image_stores,
+            source_image_stores=None if guide else source_image_stores,
             visual_encoders=app.state.visual_encoders,
             mount_context=mount_ctx)
         for resource in (child.state.detail_projection_service, child.state.catalog_service):
@@ -196,8 +251,90 @@ def _open_child(app: FastAPI, entry: dict[str, Any], config_path: Path,
                 raise OverlayBaselineError("overlay dataset vector baseline failed verification")
             raise ValueError("registered dataset requires its bound vector runtime")
         metadata = _publication(child, key, publication) if publication else {}
-        if publication and publication.scope == "excerpt" and key.endswith("-guide"):
+        if guide:
             child.state.guide_label = entry["label"]
+        if collection:
+            catalog = child.state.catalog_service
+            if (not guide or publication is None or publication.baseline is not None
+                    or entry.get("version") != publication.identity.release or catalog is None
+                    or not service.repository.is_mod_guide):
+                raise ValueError("mod items require an independent guide catalog")
+            items = read_mod_items(
+                location("mod_items_manifest"), digest=entry["mod_items_sha256"],
+                dataset=key, edition=publication.identity.release, rag_build=entry["rag_build_id"],
+                detail_build=entry["detail_build_id"], article_ids=catalog.article_names,
+                images=child.state.entry_images,
+            )
+            check_mod_sources(items, publication.identity, projection.repository)
+            acquisitions = {eid: item.acquisition_types for eid, item in items.items() if item.acquisition_types}
+            if acquisitions:
+                regions: dict[str, dict[str, str]] = {}
+                for eid in acquisitions:
+                    for route in items[eid].acquisition_evidence:
+                        region = reviewed_region(key, route.method, route.evidence_zh, route.evidence_en)
+                        if region:
+                            regions.setdefault(eid, {})[route.method] = region
+                catalog.bind_guide_acquisitions(acquisitions, regions=regions)
+                child.state.mod_routes = {
+                    eid: tuple(ModRoute(method=method, region=region) for method, region in pairs.items())
+                    for eid, pairs in regions.items()
+                }
+            traits = {eid: mod_item_traits(eid, item) for eid, item in items.items()}
+            catalog.bind_guide_traits(traits)
+            if catalog.uses_guide_traits and any(catalog.numeric_fields.values()):
+                service.guide_numeric_filter = catalog.eligible_guide_numbers
+            child.state.mod_stats = {eid: trait.numbers for eid, trait in traits.items() if trait.numbers}
+            child.state.mod_items = items
+            topics = {eid: guide_topics(key, eid, item) for eid, item in items.items()}
+            guide_prices = None
+            if schedule := smithing_guide(key, items):
+                guide_prices = GuideSmithing.model_validate(schedule)
+                topics[guide_prices.guide_id] |= {"smithing_budget"}
+                linked = {guide_prices.guide_id, "er:npc:reforged-guide-smithing-master-hewg"}
+                linked.update(tier.entity_id for tier in guide_prices.tiers)
+                child.state.guide_smithing = dict.fromkeys(linked.intersection(items), guide_prices)
+            links = catalog.repository.guide_links()
+            outfits = guide_outfits(key, items, catalog.article_names, catalog.article_names_en, links)
+            for eid, data in outfits.items():
+                if eid in child.state.guide_outfits:
+                    continue
+                outfit = GuideOutfit.model_validate(data)
+                for member in outfit.members:
+                    topics[member.entity_id] |= {"armor_set"}
+                    child.state.guide_outfits[member.entity_id] = outfit
+            catalog.bind_guide_topics(topics)
+            shops = [eid for eid, tags in topics.items() if "shop_stock" in tags]
+            ingredient_offers = []
+            if shops and key == "reforged-guide":
+                ingredient_offers = merchant_ingredients(key, items, catalog.article_names, catalog.article_names_en, links)
+                child.state.merchant_stock = {
+                    "dataset_id": key, "build_id": entry["detail_build_id"], "search_build_id": entry["rag_build_id"],
+                    "shops": [{
+                        "status": "found",
+                        "entry": {"entity_type": "npc", "entity_id": eid,
+                                  "name_zh": catalog.article_names[eid], "name_en": catalog.article_names_en.get(eid)},
+                        "mod_item": items[eid].model_dump(mode="json", include={"facts", "sources"}),
+                    } for eid in shops],
+                }
+                if ingredient_offers:
+                    child.state.merchant_stock["ingredient_offers"] = ingredient_offers
+            service.mod_fact_lookup = ModFactLookup(
+                dataset=key, items=items, names=catalog.article_names, english=catalog.article_names_en,
+                links=links, smithing=guide_prices,
+                aliases={
+                    eid: tuple(row["alias"] for row in service.repository.aliases_for_entity(eid))
+                    for eid in items if key == "clever-guide" or eid.startswith(("er:weapon:", "er:shield:"))
+                },
+            )
+            metadata["mod_collection"] = {
+                "items": len(items),
+                "illustrated": sum(bool(item.image_url) for item in items.values()),
+                "with_facts": sum(bool(item.facts) for item in items.values()),
+                "with_acquisition": len(acquisitions),
+                "with_stats": len(child.state.mod_stats),
+            }
+            if ingredient_offers:
+                metadata["mod_collection"]["shop_ingredients"] = [offer["entity_id"] for offer in ingredient_offers]
         child.state.dataset_owns_service = True
         resources.pop_all()
         return child, metadata
@@ -218,6 +355,65 @@ def _close_child(child: FastAPI) -> None:
             resource.close()
 
 
+def _bind_indexed_icons(app: FastAPI, choices: list[dict[str, Any]]) -> None:
+    """Share only verified, visible M2 references within this mounted application."""
+    mounted = {"eldenring": app, **app.state.dataset_apps}
+    indices = {}
+    for choice in choices:
+        key = choice["id"]
+        if not choice["available"] or key not in mounted:
+            continue
+        state = mounted[key].state
+        icons = getattr(state, "icon_search", None)
+        catalog = getattr(state, "catalog_service", None)
+        if not isinstance(icons, IconSearchService) or catalog is None:
+            continue
+        build = icons.manifest.build
+        if (build.dataset_id != key or build.detail_build_id != catalog.build_id
+                or icons.visual.images is not state.entry_images or icons.visual.store.manifest.build != build):
+            continue
+        visible = catalog.article_names.keys()
+        if any(row.entity_id in visible for row in icons.visual.store.entries):
+            indices[key] = (icons, visible)
+    for choice in choices:
+        key = choice["id"]
+        if key not in indices:
+            continue
+        target = indices[key][0]
+        compatible = {name: pair for name, pair in indices.items() if target.compatible_with(pair[0])}
+        mounted[key].state.indexed_icon_sources = MappingProxyType(compatible)
+        choice["capabilities"]["indexed_icon_sources"] = list(compatible)
+
+
+def _bind_replacements(app: FastAPI) -> None:
+    """Join only mounted, versioned catalogs. A replacement never supplies the other item's stats or art."""
+    base = getattr(app.state, "catalog_service", None)
+    if base is None or "eldenring" not in app.state.dataset_publications:
+        return
+    reverse: dict[str, list[ModReplacement]] = {}
+    for key, child in app.state.dataset_apps.items():
+        items = getattr(child.state, "mod_items", None)
+        publication = app.state.dataset_publications.get(key)
+        if not items or not publication:
+            continue
+        edition = publication.identity.release
+        guide = child.state.catalog_service
+        links = {}
+        for eid, original in base.replacements_for(key, items).items():
+            zh, en = guide.article_names.get(eid), guide.article_names_en.get(eid)
+            if not zh or not en:
+                continue
+            links[eid] = (ModReplacement(
+                dataset="eldenring", entity_id=original, name=base.article_names[original],
+                name_en=base.article_names_en[original], direction="replaces", version=edition,
+            ),)
+            reverse.setdefault(original, []).append(ModReplacement(
+                dataset=key, entity_id=eid, name=zh, name_en=en, direction="replaced_by", version=edition,
+            ))
+        child.state.mod_replacements = links
+    app.state.mod_replacements = {key: tuple(links) for key, links in reverse.items()}
+
+
 def install_datasets(app: FastAPI, path: Path | str | None, *,
                      create_child: Callable[..., FastAPI] | None = None,
                      optional: frozenset[str] = frozenset()) -> None:
@@ -231,6 +427,7 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
         "available": app.state.search_service is not None,
         "capabilities": _dataset_capabilities(app),
     }]
+    registered = list(choices)
     if path is not None:
         config_path = Path(path).resolve()
         config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -240,18 +437,22 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
         if optional and (config["schema_version"] != 2 or "eldenring" in optional):
             raise ValueError("optional datasets require a versioned registry and cannot include the base")
         base = None
+        missing_roots: set[str] = set()
         if config["schema_version"] == 2:
             base = Publication.model_validate(config["base"])
             choices[0].update(_publication(app, "eldenring", base))
-            _check_roots(app, config, config_path.parent)
+            missing_roots = _check_roots(app, config, config_path.parent, optional)
             app.state.dataset_publications["eldenring"] = base
         with ExitStack() as mounted, OverlayMountContext() as mount_ctx:
             _register_baseline(app, mount_ctx)
             for entry in config["datasets"]:
                 key = entry["id"]
                 overlay = False
+                publication = None
                 try:
                     publication = Publication.model_validate(entry["publication"]) if base else None
+                    if key in missing_roots:
+                        raise ValueError("missing dataset storage roots")
                     overlay = bool((publication and publication.scope == "overlay") or entry.get("overlay_isolated"))
                     if publication and publication.baseline and publication.baseline != base.identity:
                         if overlay and entry.get("isolate_overlay_failure"):
@@ -266,6 +467,18 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
                         app.state.dataset_mount_errors[key] = f"optional dataset unavailable ({type(exc).__name__})"
                     else:
                         raise
+                    # Keep the default discovery contract mounted-only. The picker
+                    # can request unavailable registrations without operator errors.
+                    label = entry.get("label")
+                    unavailable = {
+                        "id": key, "label": label if isinstance(label, str) and label.strip() else key,
+                        "api_prefix": f"/datasets/{key}",
+                        "available": False, "capabilities": {"hybrid": False, "catalog": False, "detail": False},
+                    }
+                    if publication and publication.identity.dataset == key:
+                        unavailable.update(label_en=publication.label_en, scope=publication.scope,
+                                           release=publication.identity.model_dump(), version=publication.identity.release)
+                    registered.append(unavailable)
                     continue
                 mounted.callback(_close_child, child)
                 app.state.dataset_apps[key] = child
@@ -278,10 +491,27 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
                     "api_prefix": prefix, "available": True, "capabilities": _dataset_capabilities(child),
                     **metadata,
                 })
+                registered.append(choices[-1])
+            _bind_replacements(app)
             install_comparisons(app, choices, os.environ.get("ELDEN_RAG_COMPARISON_ROOT"),
                                 os.environ.get("ELDEN_RAG_COMPARISON_SHA256"))
             mounted.pop_all()
 
+    _bind_indexed_icons(app, choices)
+
+    @cache
+    def dataset_choices(include_unavailable: bool) -> list[dict[str, Any]]:
+        if not include_unavailable:
+            return choices
+        mounted = {"eldenring": app, **app.state.dataset_apps}
+        return [
+            _picker_choice(row, mounted[row["id"]]) if row["available"] else row
+            for row in registered
+        ]
+
+    # FastAPI can retain endpoint functions beyond the app's lifespan.
+    app.state.dataset_choices = dataset_choices
+
     @app.get("/v1/datasets")
-    def datasets() -> dict[str, Any]:
-        return {"default": "eldenring", "datasets": choices}
+    def datasets(request: Request, include_unavailable: bool = False) -> dict[str, Any]:
+        return {"default": "eldenring", "datasets": request.app.state.dataset_choices(include_unavailable)}

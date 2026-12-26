@@ -50,6 +50,10 @@ _EN_PHRASE = re.compile(
     r"(?: (?P<result>(?:deals?|inflicts?) (?:more|increased|extra) damage|stronger|boost|bonus|"
     r"(?:is |are )?(?:increased|boosted|enhanced)))?\b", re.I,
 )
+_ACTION_PATTERNS = (
+    (re.compile(_CN_ACTION), _CN_PHRASE),
+    (re.compile(_EN_ACTION, re.I), _EN_PHRASE),
+)
 _EN_END = re.compile(
     r"$|[.,?!;:()+\d]|\s+(?:[+\d]|and|or|but|while|when|by|for|with|instead|only|talismans?|weapons?|items?)\b",
     re.I,
@@ -154,9 +158,9 @@ def _leading_power(match: re.Match[str]) -> tuple[int, int, str] | None:
 
 def _boosts(text: str) -> Iterator[tuple[int, int, str]]:
     """Expand only verbs shared by a list of explicit offensive actions."""
-    if not _ACTION.search(text):
-        return
-    for pattern in (_CN_PHRASE, _EN_PHRASE):
+    for action_pattern, pattern in _ACTION_PATTERNS:
+        if not action_pattern.search(text):
+            continue
         for match in pattern.finditer(text):
             if not _explicit_boost(match):
                 if first := _leading_power(match):

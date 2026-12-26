@@ -214,6 +214,28 @@ def test_all_words_match_one_identity_names_aliases_and_description_before_pagin
     assert service.eligible_entity_ids(CatalogQuery(query='月 不存在', require_all_terms=True)) == frozenset()
 
 
+def test_exact_names_match_either_primary_language_but_not_aliases_or_substrings():
+    from contextlib import closing
+
+    class Bilingual(Repository):
+        def iter_entities(self):
+            yield {"entity_id": "w1", "entity_type": "weapon", "name_zh": "月剑", "name_en": "Moon Sword"}
+            yield {"entity_id": "w2", "entity_type": "weapon", "name_zh": "明月剑", "name_en": "Full Moon Sword"}
+            yield {"entity_id": "w3", "entity_type": "skill", "name_zh": "月剑", "name_en": "Lunar"}
+            yield {"entity_id": "w4", "entity_type": "weapon", "name_zh": "月刃", "name_en": "MOON SWORD"}
+
+        def aliases_for_entity(self, eid):
+            return [{"alias": "Moon Sword"}] if eid == "w2" else []
+
+    with closing(CatalogService(Bilingual())) as service:
+        request = CatalogQuery(exact_names=[" 月剑 ", "Ｍoon   Sword"], limit=1)
+        assert service.browse(request)["total"] == 3
+        assert service.eligible_entity_ids(request) == {"w1", "w3", "w4"}
+        request = request.model_copy(update={"types": ["weapon"], "query": "剑"})
+        assert [row["id"] for row in service.browse(request)["items"]] == ["w1"]
+        assert service.browse(CatalogQuery(exact_names=["Moon"]))["total"] == 0
+
+
 def test_item_categories_require_the_items_own_usage_evidence():
     from elden_rag.domain.item_categories import item_category
     def category(name, description):
@@ -250,6 +272,161 @@ class Repository:
                                                        {'affinity': 'poison', 'upgrade_level': 0, 'status_buildup': {'poison': 70}}]}}}
 
 
+@pytest.mark.parametrize("query", ["", "剑"])
+def test_catalog_sorts_filtered_articles_before_slicing_with_stable_ties(query):
+    from contextlib import closing
+
+    class Bilingual(Repository):
+        def iter_entities(self):
+            for eid, zh, en in (("c", "乙剑", "AXE"), ("a", "甲剑", "Zebra"),
+                                ("d", "丙剑", None), ("b", "乙剑", "axe")):
+                yield {"entity_id": eid, "entity_type": "weapon", "name_zh": zh, "name_en": en}
+            yield {"entity_id": "x", "entity_type": "skill", "name_zh": "剑", "name_en": "Ash"}
+
+        def iter_detail_records(self):
+            return iter(())
+
+        def iter_acquisitions(self):
+            return iter(())
+
+    with closing(CatalogService(Bilingual())) as service:
+        for order, ids in (("default", "dbca"), ("name_asc", "dbca"), ("name_desc", "abcd"),
+                           ("name_en_asc", "bcad"), ("name_en_desc", "dabc")):
+            pages = [service.browse(CatalogQuery(query=query, types=["weapon"], limit=1, offset=i, sort=order))
+                     for i in range(5)]
+            assert [r["id"] for p in pages for r in p["items"]] == list(ids)
+            assert all(p["total"] == 4 and p["facets"] == pages[0]["facets"] for p in pages)
+            assert pages[0]["type_counts"] == {"weapon": 4, "skill": 1}
+
+
+def test_illustrations_filter_both_sql_and_in_memory_paths_before_paging_and_facet_counts():
+    from contextlib import closing
+
+    with closing(CatalogService(Repository())) as service:
+        assert service.summary()["illustrated"] == 0
+        assert not service.browse(CatalogQuery(illustrated=True))["items"]
+        service.bind_illustrations({"w1", "n1"})
+        assert service.summary()["illustrated"] == 2
+        assert service.summary()["total"] == 3
+        first = service.browse(CatalogQuery(limit=1))
+        second = service.browse(CatalogQuery(limit=1, offset=1))
+        tail = service.browse(CatalogQuery(limit=1, offset=2))
+        assert [page["items"][0]["id"] for page in (first, second, tail)] == ["w1", "n1", "w2"]
+        assert service.browse(CatalogQuery(sort="name_asc"))["items"][0]["id"] == "w2"
+        for query in ("", "甲"):
+            selected = CatalogQuery(illustrated=True, types=["weapon"], query=query)
+            result = service.browse(selected)
+            assert [item["id"] for item in result["items"]] == ["w1"]
+            assert service.eligible_entity_ids(selected) == frozenset({"w1"})
+            assert service.browse(selected.model_copy(update={"scope": "dlc"}))["total"] == 0
+            assert {item["value"]: item["count"] for item in result["facets"]["regions"]} == {
+                "Caelid": 1, "Limgrave": 1,
+            }
+        assert service.browse(CatalogQuery(illustrated=True, query="乙"))["total"] == 0
+        with pytest.raises(ValueError, match="outside"):
+            service.bind_illustrations({"other"})
+
+
+def test_bound_guide_topics_combine_with_link_roles_names_and_ranked_filters():
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    class Guide(Repository):
+        is_mod_guide = True
+
+        def guide_links(self):
+            return [SimpleNamespace(source_id="w1", target_id="w2", kind="default_skill")]
+
+    def counts(result):
+        return {f["value"]: f["count"] for f in result["facets"]["guide_roles"]}
+
+    linked = {"default_art": 1, "bound_art": 1}
+    with closing(CatalogService(Guide())) as service:
+        assert counts(service.summary()) == linked
+        service.bind_guide_topics({"w1": {"forms", "controls"}, "w2": {"controls"}, "n1": {"shop_stock"}})
+        assert counts(service.summary()) == {**linked, "controls": 2, "forms": 1, "shop_stock": 1}
+        for roles, expected in [
+            (["controls", "forms"], {"w1", "w2"}),
+            (["shop_stock", "default_art"], {"w1", "n1"}),
+            (["smithing_budget"], set()),
+            (["armor_set"], set()),
+        ]:
+            query = CatalogQuery(guide_roles=roles)
+            assert {r["id"] for r in service.browse(query)["items"]} == expected
+            assert service.eligible_entity_ids(query) == expected
+        name = CatalogQuery(query="甲", name_only=True, guide_roles=["controls"])
+        assert service.eligible_entity_ids(name) == {"w1"}
+        assert [r["id"] for r in service.browse(name)["items"]] == ["w1"]
+        assert counts(service.browse(name)) == {"default_art": 1, "controls": 1, "forms": 1}
+        for invalid in ({"w1": {"bound_art"}}, {"w1": {"bad"}}, {"other": {"controls"}}):
+            with pytest.raises(ValueError):
+                service.bind_guide_topics(invalid)
+        assert counts(service.summary())["controls"] == 2
+        service.bind_guide_topics({"w2": {"combat_tips"}})
+        assert counts(service.summary()) == {**linked, "combat_tips": 1}
+    with closing(CatalogService(Repository())) as game:
+        with pytest.raises(ValueError, match="unbound"):
+            game.bind_guide_topics({"w1": {"controls"}})
+
+
+def test_guide_method_tags_bind_once_for_browse_and_ranked_search_without_region_inference():
+    from contextlib import closing
+
+    class GuideRepository(Repository):
+        def iter_acquisitions(self):
+            return iter(())
+
+    with closing(CatalogService(GuideRepository())) as service:
+        assert service.browse(CatalogQuery())["facets"]["acquisition_types"] == []
+        with pytest.raises(ValueError, match="unbound"):
+            service.bind_guide_acquisitions({"other": ("merchant",)})
+        service.bind_guide_acquisitions({"w1": ("merchant", "chest"), "w2": ("merchant",)})
+        assert service.browse(CatalogQuery())["facets"]["acquisition_types"] == [
+            {"value": "chest", "count": 1}, {"value": "merchant", "count": 2},
+        ]
+        for query in ("", "甲"):
+            request = CatalogQuery(query=query, acquisition_types=["chest"])
+            assert [i["id"] for i in service.browse(request)["items"]] == ["w1"]
+            assert service.eligible_entity_ids(request) == {"w1"}
+            region = request.model_copy(update={"regions": ["Caelid"]})
+            assert service.browse(region)["total"] == 0
+            assert not service.eligible_entity_ids(region)
+        with pytest.raises(ValueError, match="override"):
+            service.bind_guide_acquisitions({"w2": ("enemy_drop",)})
+    with closing(CatalogService(Repository())) as game:
+        with pytest.raises(ValueError, match="override"):
+            game.bind_guide_acquisitions({"w2": ("merchant",)})
+
+
+def test_guide_route_never_mixes_the_region_of_a_drop_with_its_vendor():
+    from contextlib import closing
+
+    class GuideRepository(Repository):
+        def iter_acquisitions(self):
+            return iter(())
+
+    methods = {"w1": ("merchant", "enemy_drop"), "w2": ("merchant",)}
+    with closing(CatalogService(GuideRepository())) as catalog:
+        with pytest.raises(ValueError, match="reviewed acquisition path"):
+            catalog.bind_guide_acquisitions(methods, regions={"w2": {"chest": "Limgrave"}})
+        catalog.bind_guide_acquisitions(methods, regions={
+            "w1": {"merchant": "Limgrave", "enemy_drop": "Caelid"},
+        })
+        assert catalog.summary()["facets"]["regions"] == [
+            {"value": "Caelid", "count": 1}, {"value": "Limgrave", "count": 1},
+        ]
+        assert catalog.eligible_entity_ids(CatalogQuery(acquisition_types=["merchant"])) == {"w1", "w2"}
+        for query in ("", "甲"):
+            requested = CatalogQuery(query=query, acquisition_types=["merchant"], regions=["Caelid"])
+            assert not catalog.eligible_entity_ids(requested)
+            miss = catalog.browse(requested)
+            assert miss["total"] == 0
+            assert {r["value"]: r["count"] for r in miss["facets"]["regions"]} == {"Caelid": 0, "Limgrave": 1}
+            same_route = requested.model_copy(update={"acquisition_types": ["enemy_drop"]})
+            assert [row["id"] for row in catalog.browse(same_route)["items"]] == ["w1"]
+            assert catalog.eligible_entity_ids(same_route) == {"w1"}
+
+
 def test_acquisition_filters_must_match_one_path_and_deduplicate():
     service = CatalogService(Repository())
     result = service.browse(CatalogQuery(types=['weapon'], regions=['Caelid'], acquisition_types=['chest']))
@@ -272,6 +449,31 @@ def test_complete_browse_pagination_and_cross_category_union():
     assert first['items'][0]['id'] != second['items'][0]['id']
     assert service.browse(CatalogQuery(types=['weapon', 'character'], effects=['frost']))['total'] == 2
     assert service.browse(CatalogQuery(query="' OR 1=1 --"))['total'] == 0
+
+
+def test_category_counts_use_whole_dataset_and_deduplicate_articles():
+    from contextlib import closing
+
+    class SharedRoles(Repository):
+        def iter_entities(self):
+            yield from super().iter_entities()
+            for kind in ('creature', 'boss', 'character'):
+                yield {'entity_id': kind, 'name_zh': '同一人物', 'entity_type': kind, 'identity_id': 'queen'}
+            yield {'entity_id': 'arrow', 'name_zh': '箭', 'entity_type': 'weapon', 'subcategory': 'arrow'}
+
+    with closing(CatalogService(SharedRoles())) as service:
+        empty = service.browse(CatalogQuery(types=['armor'], scope='dlc', query='none', limit=1, offset=2))
+        assert empty['total'] == 0
+        counts = empty['category_counts']
+        assert counts == {
+            'all': 5, 'classes': 0, 'weapons': 3, 'armor': 0, 'talismans': 0,
+            'arts': 0, 'spells': 0, 'spirits': 0, 'characters': 2,
+            'creatures': 1, 'locations': 0, 'items': 0, 'mechanics': 0,
+        }
+        counts['all'] = 0
+        result = service.browse(CatalogQuery(types=['creature', 'boss']))
+        assert result['category_counts']['all'] == 5
+        assert result['category_counts']['creatures'] == result['total'] == 1
 
 
 def test_selected_range_is_complete_and_independent_of_keyword_or_page():

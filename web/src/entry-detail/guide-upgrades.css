@@ -1,0 +1,87 @@
+.guide-upgrades {
+  min-width: 0;
+  margin-block: .5rem .75rem;
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink);
+  container-type: inline-size;
+}
+
+.guide-upgrades__bar,
+.guide-upgrades__levels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem;
+}
+
+.guide-upgrades__bar {
+  justify-content: space-between;
+  margin-block-end: .4rem;
+}
+
+.guide-upgrades__bar strong {
+  font-size: .9rem;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+.guide-upgrades__levels button {
+  min-width: 3.3rem;
+  min-height: 2.35rem;
+  padding: .24rem .65rem;
+  background: none;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.guide-upgrades__levels button:is(:hover, [aria-pressed="true"]) {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+.guide-upgrades__levels button[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  font-weight: 700;
+}
+.guide-upgrades__levels button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.guide-upgrades table {
+  width: 100%;
+  table-layout: fixed;
+  border-spacing: 0;
+  border-collapse: collapse;
+}
+
+.guide-upgrades :is(th, td) {
+  padding: .36rem clamp(.3rem, 1.6cqi, .9rem);
+  border-bottom: 1px solid var(--color-line);
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+.guide-upgrades th { font-weight: 550; }
+.guide-upgrades th:first-child { width: 30%; text-align: start; }
+.guide-upgrades thead th { color: var(--color-muted); font-size: .83rem; }
+.guide-upgrades :is(th, td):nth-child(3) {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font-weight: 650;
+}
+.guide-upgrades .guide-upgrades__gain { color: var(--color-positive); }
+.guide-upgrades .guide-upgrades__loss { color: var(--color-error); }
+.guide-upgrades td.guide-upgrades__missing {
+  font-size: .8rem;
+  font-weight: 400;
+  color: var(--color-muted);
+}
+
+@container (max-width: 23rem) {
+  .guide-upgrades :is(th, td) { padding-inline: .2rem; font-size: .83rem; }
+  .guide-upgrades thead th { font-size: .78rem; }
+  .guide-upgrades__levels button { min-height: 2.75rem; min-width: 2.9rem; }
+}

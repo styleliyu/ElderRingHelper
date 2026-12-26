@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 import re
 from typing import Any
@@ -11,10 +11,13 @@ from elden_rag.application.configuration_search import configuration_issue
 from elden_rag.domain.equipment import FIELD_LABELS
 from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_rows
 from elden_rag.retrieval.base import SearchRequest
-from elden_rag.retrieval.conditions import parse_conditions
+from elden_rag.retrieval.condition_targets import condition_target
+from elden_rag.retrieval.conditions import only_condition_target, parse_conditions
 from elden_rag.retrieval.equipment_language import equipment_terms
 from elden_rag.retrieval.guide_evidence import GuideRequirements
+from elden_rag.retrieval.guide_text import guide_target
 from elden_rag.retrieval.planner import QueryPlan
+from elden_rag.retrieval.query import normalize_user_query
 from elden_rag.retrieval.scope_language import scope_terms
 
 
@@ -39,10 +42,91 @@ _EFFECT = re.compile(
     r"伤害|攻击力|减伤|提升|降低|增加|减少|加成|恢复|专注值|精力|卢恩|冷却|持续|"
     r"\b(?:damage|boost|bonus|increase|reduce|restore|fp|hp|stamina|runes?)\b"
 )
+_STRENGTH = re.compile(
+    r"力气\s*(?=需求|要求|介于|(?:别|不[要能]?)超过|不[高低大小]于|至少|最[多少]|至多|[小大低高等]于|[<>=≤≥]"
+    r"|[\d零〇一二两三四五六七八九十百千]+\s*(?:点\s*)?(?:或|及)?以[内上下])"
+)
+_EXPLICIT_BOUND = re.compile(r"不超过|不高于|不低于|至少|最多|至多|[小大低高等]于|[<>=≤≥]|\b(?:under|over|than|below|above)\b")
+_SAVE = re.compile(r"存档|旧档|老档|原档|\bsave(?:s|game|games| files?)?\b")
+_EDITION = re.compile(r"原版|本体|模组|旧版|\b(?:mods?|vanilla|unmodded|base[ -]game)\b")
+_TRANSFER = re.compile(
+    r"带(?:进|入|到|过来|过去)|转移|迁移|导入|继承|沿用|"
+    r"\b(?:bring(?:ing)?|brought|carry(?:ing)?|carried|import(?:ed|ing)?|transfer(?:red|ring)?|migrat\w*)\b"
+)
+_UPGRADE_CONTEXT = re.compile(
+    r"强化(?:等级)?(?:的)?上限|异常|离谱|失真|不正常|不对劲|出问题|过高|过低|兼容|风险|坏档|"
+    r"\b(?:upgrade(?: level)? (?:cap|limit|ceiling)|abnormal\w*|unusual\w*|absurd\w*|excessive\w*|"
+    r"too (?:much damage|hard|strong|high|low|weak)|broken|glitch\w*|bug(?:ged)?|compatib\w*|safe|risks?)\b"
+)
+_UPGRADE_LOOKUP = re.compile(
+    r"攻击力|物理攻击|实际数据|装备数据|重量|需求|属性|哪些|列出|筛选|[<>≤≥=]|"
+    r"(?:伤害|输出|攻击)(?:值|力)?(?:是|有|为|能到)?(?:多少|多高|几[点百千])|"
+    r"\b(?:attack (?:power|rating)|ar|damage (?:numbers?|values?)|how (?:much|high)|"
+    r"what(?:'s| is) (?:the |its )?damage|requirements?|which weapons?|filter|list)\b"
+)
+
+GuideNumericFilter = Callable[[Mapping[str, Any], tuple[str, ...]], frozenset[str] | None]
+
+
+def guide_numeric_text(text: str) -> str:
+    """The reviewed requirements use 力气 while the shared query grammar uses 力量."""
+    return _STRENGTH.sub("力量", text)
+
+
+def guide_numeric_remainder(description: str, *, has_type: bool) -> str:
+    if only_condition_target(description):
+        return ""
+    if not has_type:
+        return description.strip()
+    target = condition_target(description, filtered=True, disjunction=False)
+    if target.label and description.endswith(target.label):
+        description = description.removesuffix(target.label).rstrip().removesuffix("的")
+    return " ".join(term for term in description.split() if not only_condition_target(term))
+
+
+def guide_literal_terms(request: SearchRequest) -> str:
+    """Apply require-all to the textual remainder, never to a numeric operator."""
+    if not request.automatic_conditions or not request.require_all_terms:
+        return request.query
+    parsed = parse_conditions(guide_numeric_text(request.query), ignored=request.ignored_conditions)
+    if not any(parsed.branches) or parsed.issues:
+        return request.query
+    return guide_numeric_remainder(parsed.description, has_type=bool(parsed.entity_types))
+
+
+def guide_numeric_supported(plan: QueryPlan, conditions: Mapping[str, Any]) -> bool:
+    """No flat card can validate native configurations or mixed effect branches."""
+    mixed = any(atom["kind"] != "numeric" for branch in conditions.get("clauses", ()) for atom in branch)
+    return not (mixed or conditions.get("route") or plan.skill or plan.relationship_enabled
+                or plan.stat_context != "any" or _LEVEL.search(conditions.get("description", "")))
+
+
+def _upgrade_in_save_context(
+    request: SearchRequest, scope_table: Mapping[str, Sequence[str]] | None,
+) -> bool:
+    """A carried weapon's level can describe a save compatibility problem."""
+    if (request.numeric_conditions or request.condition_branches or request.filters.values()
+            or request.manual_weapon_types or request.manual_armor_slots
+            or request.content_scope != "all" or request.stat_context != "any"):
+        return False
+    text = request.query.replace("’", "'")
+    if not (_SAVE.search(text) or (_EDITION.search(text) and _TRANSFER.search(text))):
+        return False
+    if (not _UPGRADE_CONTEXT.search(text) or _UPGRADE_LOOKUP.search(text) or _STAT_OR_COST.search(text)
+            or _ATTRIBUTE.search(text) or len(_LEVEL.findall(text)) != 1):
+        return False
+    if scope_table and "scope" not in request.ignored_conditions:
+        scope = scope_terms(text, scope_table)
+        if scope.exclusive or scope.conflict or scope.scope == "dlc":
+            return False
+    parsed = parse_conditions(guide_numeric_text(text), ignored=request.ignored_conditions)
+    return not (parsed.issues or parsed.branches or parsed.clauses or parsed.route
+                or parsed.weapon_types or parsed.armor_slots or set(parsed.equipment or {}) - {"upgrade_level"})
 
 
 def guide_search_request(
     request: SearchRequest, *, scope_table: Mapping[str, Sequence[str]] | None = None,
+    has_numeric_facts: bool = False,
 ) -> SearchRequest:
     if not request.automatic_conditions:
         return request
@@ -50,16 +134,24 @@ def guide_search_request(
         scope = scope_terms(request.query, scope_table)
         if scope.exclusive or scope.conflict:
             return request
+    if ("type" not in request.ignored_conditions and "question" not in request.ignored_conditions
+            and guide_target(normalize_user_query(request.query), original=request.query)):
+        return request
     equipment = equipment_terms(request.query, request.ignored_conditions)
     if requires_source_rows(equipment.selected):
         return request
     if _NUMBER.search(request.query):
         if _LEVEL.search(request.query) or "upgrade_level" in (equipment.selected or {}):
+            if not equipment.issues and _upgrade_in_save_context(request, scope_table):
+                # Keep the original +N in the text so the guide passage must
+                # still substantiate it. Manual ID and category limits survive.
+                return replace(request, automatic_conditions=False)
             return request
         # A guide can mention dates, patch versions, counts or an effect. Only
         # bind the number when the equipment grammar recognized a predicate.
-        parsed = parse_conditions(request.query, ignored=request.ignored_conditions)
-        if any(parsed.branches):
+        text = guide_numeric_text(request.query) if has_numeric_facts else request.query
+        parsed = parse_conditions(text, ignored=request.ignored_conditions)
+        if any(parsed.branches) or (has_numeric_facts and parsed.issues and _EXPLICIT_BOUND.search(text)):
             return request
     return replace(request, automatic_conditions=False)
 
@@ -79,7 +171,7 @@ def guide_configuration_issue(
     return None
 
 
-def _asks_for_value(text: str) -> bool:
+def asks_for_guide_value(text: str) -> bool:
     requirements = GuideRequirements.parse(text)
     if requirements.measured or any(flag.startswith(("cost_", "free_")) for flag in requirements.flags):
         return True
@@ -104,7 +196,7 @@ def add_guide_value_notice(plan: QueryPlan, conditions: dict[str, Any], matches:
     if not any(eid in matches for mention in plan.mention_matches for eid in mention["entity_ids"]):
         return
     # The planner already removed resolved titles, including their numbers.
-    if not _asks_for_value(conditions.get("description") or ""):
+    if not asks_for_guide_value(conditions.get("description") or ""):
         return
     conditions["notices"] = [*conditions.get("notices", ()), "已找到相关指南。请在原文中核对具体数值或条件。"]
     conditions["notices_en"] = [

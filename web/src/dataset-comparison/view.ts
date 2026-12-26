@@ -1,6 +1,7 @@
 import type {
   DatasetChoice, DatasetComparisonField, DatasetComparisonItem,
 } from "../api/types";
+import { compareSlotsHash } from "../compare-state";
 import { datasetDisplayLabel, displayEntryNames, localizeAffinity, t } from "../i18n";
 import { datasetHref, entryHash } from "../router";
 
@@ -113,5 +114,46 @@ export function renderComparison(item: DatasetComparisonItem, datasets: Map<stri
   } else {
     for (const field of item.fields) body.append(fieldRow(field, configs.size > 1));
   }
-  return table;
+  const section = document.createElement("section");
+  section.className = "version-pair";
+  if (item.status === "matched" && item.target.entity_id) {
+    const tools = document.createElement("div");
+    tools.className = "version-pair__actions";
+    if (item.fields.length) {
+      const changed = item.fields.filter(field => field.comparison === "modified").length;
+      const pending = item.fields.filter(field => field.comparison === "uncompared").length;
+      const summary = document.createElement("span");
+      summary.className = "version-pair__count";
+      summary.textContent = [
+        t("共 " + item.fields.length + " 项", item.fields.length + " fields"),
+        t("改动 " + changed + " 项", changed + " changed"),
+        pending ? t("未比对 " + pending + " 项", pending + " unreviewed") : "",
+      ].filter(Boolean).join(" · ");
+      tools.append(summary);
+      if (changed && changed < item.fields.length) {
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "button button--quiet";
+        toggle.setAttribute("aria-pressed", "false");
+        toggle.textContent = t("只看改动", "Changes only");
+        toggle.onclick = () => {
+          const filter = toggle.getAttribute("aria-pressed") !== "true";
+          toggle.setAttribute("aria-pressed", String(filter));
+          for (const row of body.rows) row.hidden = filter && row.dataset.comparison !== "modified";
+        };
+        tools.append(toggle);
+      }
+    }
+    const pairLink = document.createElement("a");
+    pairLink.className = "text-link version-pair__link";
+    pairLink.textContent = t("在对比页并排查看", "Open side by side");
+    pairLink.href = compareSlotsHash([
+      { dataset: item.original.dataset_id, id: item.original.entity_id },
+      { dataset: item.target.dataset_id, id: item.target.entity_id },
+    ]);
+    tools.append(pairLink);
+    section.append(tools);
+  }
+  section.append(table);
+  return section;
 }

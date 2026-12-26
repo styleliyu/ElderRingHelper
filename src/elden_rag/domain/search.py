@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from elden_rag.domain.entry_images import EntryImage
+from elden_rag.domain.mod_items import ModItemFact, ModItemPreview
 
 
 API_SCHEMA_VERSION = "p1-search-v1"
@@ -52,6 +53,7 @@ class ResultView(_Model):
     source_refs: list[dict[str, Any]] = Field(default_factory=list)
     preview: ResultPreview | None = None
     image: EntryImage | None = None
+    mod_item: ModItemPreview | None = Field(default=None, exclude_if=lambda value: value is None)
     equipment_hint: dict[str, int | float | dict[str, float] | None] | None = None
     article_entity_id: str | None = None
     article_name: str | None = None
@@ -95,6 +97,7 @@ class SearchResponse(_Model):
     scope_adjusted_reason: str | None = None
     scope_capability: dict[str, Any] | None = None
     _strong_entity_ids: frozenset[str] = PrivateAttr(default_factory=frozenset)
+    _reviewed_fact: tuple[str, ModItemFact] | None = PrivateAttr(default=None)
 
 
 class EntityResponse(_Model):

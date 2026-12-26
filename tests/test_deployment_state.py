@@ -708,3 +708,40 @@ def test_restore_rejects_a_healthy_image_if_the_frozen_mounts_were_not_applied(t
     with pytest.raises(ValueError, match="mount"):
         state.restore(snapshot)
     assert not (tmp_path / "current-release.json").exists()
+
+
+def test_illustrated_guide_snapshot_binds_cards_and_both_image_sizes(tmp_path, runtime):
+    guide = _guide("tidal-guide")
+    owner = "er:weapon:tidal-guide-bell"
+    version = "ei-" + "e" * 16
+    folder = tmp_path / "tidal"
+    variants = {}
+    for key, role in (("thumbnail", "thumb"), ("detail", "detail")):
+        resource = folder / version / role / "00001.webp"
+        resource.parent.mkdir(parents=True)
+        resource.write_bytes(b"synthetic")
+        variants[key] = {"url": "/media/entry-images/" + version + "/" + role + "/00001.webp"}
+    images = folder / "manifest.json"
+    images.write_text(json.dumps(dict(
+        schema_version=1, asset_version=version, entries={owner: variants},
+        rag_build_id=guide["rag_build_id"], detail_build_ids=[guide["detail_build_id"]],
+    )))
+    items = folder / "cards.json"
+    items.write_text(json.dumps(dict(
+        format="mod-items-v1", dataset=guide["id"], edition=guide["version"],
+        rag_build_id=guide["rag_build_id"], detail_build_id=guide["detail_build_id"],
+        images_sha256=state.digest(images), items={owner: {}},
+    )))
+    guide.update(images_root="/app/tidal", mod_items_manifest="/app/tidal/cards.json",
+                 mod_items_sha256=state.digest(items))
+    add_bind(runtime, folder, "/app/tidal")
+    _registry(tmp_path, runtime, [guide])
+    saved = freeze(tmp_path, runtime)
+    assets = state.validate_snapshot(saved)["identity"]["release_assets"]
+    assert {str(p) for p in folder.rglob("*") if p.is_file()} <= {a["path"] for a in assets}
+    resource.write_bytes(b"modified")
+    with pytest.raises(ValueError, match="integrity"):
+        state.validate_snapshot(saved)
+    items.write_text("{}")
+    with pytest.raises(ValueError, match="integrity"):
+        state.release_assets(runtime[1])

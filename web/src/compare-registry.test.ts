@@ -44,7 +44,7 @@ it("checks the registry before either side loads and keeps the available slot on
   const foreign = vi.spyOn(api, "forDataset");
   const detail = vi.spyOn(api, "entryDetail");
   start(api);
-  await Promise.resolve();
+  await vi.dynamicImportSettled();
   expect(detail).not.toHaveBeenCalled();
   expect(foreign).not.toHaveBeenCalled();
   ready();

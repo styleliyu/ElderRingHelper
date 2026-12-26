@@ -86,4 +86,4 @@
 - **历史冻结分层验证**：`uv run pytest -m frozen_input -q --tb=no` 精确报告 `61 / 61` 阻塞（60 个 P1 + 1 个 P9），保持非零退出码 `1`。
 - **透明边界说明**：
   - 本次 3 轮 A/B 测量期间，Windows 上 `uv` 的 `.venv\Scripts\python.exe` launcher shim 导致 `summary.json` 中 `memory_by_round` 仅采到父 shim 进程（4.2 MiB）；现已修补 `scripts/benchmark_serving_pair.py` 按进程树求和采集，待下次在 Linux 容器或隔离环境采集真实常驻内存（RSS / Swap）与 24–72 小时观测。
-  - 本轮未修改前端代码、未触碰生产服务器、未覆盖线上或本地原发布目录的 `serving-reads.sqlite3`。待决定发布或进入 **批次 C（清理 33 条 `[ERROR]` 占位与范围能力）** 时，需按 [图鉴维护手册](../guides/CATALOG.md) 在目标环境同步部署代码与配套 `serving-reads.sqlite3` 并执行 `check_serving_tree.py` + `smoke_catalog_release.py`。
+  - 本轮未修改前端代码、未触碰生产服务器、未覆盖线上或本地原发布目录的 `serving-reads.sqlite3`。待决定发布或进入 **批次 C（清理 33 条 `[ERROR]` 占位与范围能力）** 时，需按 [图鉴维护手册](../../../guides/CATALOG.md) 在目标环境同步部署代码与配套 `serving-reads.sqlite3` 并执行 `check_serving_tree.py` + `smoke_catalog_release.py`。

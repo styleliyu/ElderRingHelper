@@ -1,64 +1,114 @@
-import type { ApiClient } from "./api/client";
-import type { EntrySummaryItem } from "./api/types";
-import { isComparableType } from "./compare";
-import { entryThumbnail, hydrateEntryThumbnails } from "./components/entry-image";
-import { entryHash } from "./router";
-import { ENTITY_TYPE_LABELS_EN, isEn, localizedName, t } from "./i18n";
-import { renderSavedContext, type SavedDatasets, type SavedPageOptions } from "./saved-context";
-import { ENTITY_TYPES, parseSearchState, searchHash } from "./search/state";
+import { isEn, t } from "./i18n";
+import { NOTE_LIMIT } from "./saved-progress";
+import { entryLabel } from "./saved-label";
 
-export type SavedItem = { kind: "entry" | "search"; id: string; label: string; entryType?: string };
+export { renderSavedPage } from "./saved-page";
+export type { SavedPageOptions } from "./saved-context";
+export { savedSearch } from "./saved-query";
+
+export type SavedItem = {
+  kind: "entry" | "search"; id: string; label: string; entryType?: string; position?: string;
+  completed?: boolean; note?: string;
+};
+export type SavedRecord = { dataset: string; item: SavedItem };
 
 const PREFIX = "elden-rag:saved:v1:";
+const POSITION_MARKER = "\n#saved-position:";
+const PROGRESS_MARKER = "\u001eprogress:";
+
+function keyFor(dataset: string, item: SavedItem): string {
+  return `${PREFIX}${encodeURIComponent(dataset)}:${item.kind}:${item.id}`;
+}
+
+function encodeItem(item: SavedItem): string {
+  if (item.kind === "entry") {
+    const label = item.entryType ? `${item.entryType}\n${item.label}` : item.label;
+    if (!item.completed && !item.note) return label;
+    return label + PROGRESS_MARKER + JSON.stringify({ completed: item.completed, note: item.note });
+  }
+  if (item.kind === "search" && item.position) return `${item.label}${POSITION_MARKER}${item.position}`;
+  return item.label;
+}
+
+function recordFromKey(key: string, value: SavedItem | string | null): SavedRecord | undefined {
+  if (!key.startsWith(PREFIX) || !value) return;
+  const first = key.indexOf(":", PREFIX.length);
+  const second = key.indexOf(":", first + 1);
+  if (first <= PREFIX.length || second <= first + 1) return;
+  let dataset: string;
+  try { dataset = decodeURIComponent(key.slice(PREFIX.length, first)); } catch { return; }
+  if (typeof value !== "string") return { dataset, item: value };
+  const kind = key.slice(first + 1, second);
+  const id = key.slice(second + 1);
+  if (!id || (kind !== "entry" && kind !== "search")) return;
+  if (kind === "search") {
+    if (id !== "#/search" && !id.startsWith("#/search?")) return;
+    const marker = value.lastIndexOf(POSITION_MARKER);
+    const label = marker < 0 ? value : value.slice(0, marker);
+    const position = marker < 0 ? "" : value.slice(marker + POSITION_MARKER.length);
+    if (label) return { dataset, item: { kind, id, label, ...(position ? { position } : {}) } };
+    return;
+  }
+  const [stored, progress] = value.split(PROGRESS_MARKER, 2);
+  if (!stored) return;
+  const separator = stored.indexOf("\n");
+  const entryType = separator < 0 ? "" : stored.slice(0, separator);
+  const label = stored.slice(separator + 1);
+  if (!label) return;
+  const item: SavedItem = { kind, id, label, ...(entryType ? { entryType } : {}) };
+  if (progress) {
+    try {
+      const metadata = JSON.parse(progress);
+      if (metadata?.completed === true) item.completed = true;
+      if (typeof metadata?.note === "string" && metadata.note && metadata.note.length <= NOTE_LIMIT) item.note = metadata.note;
+    } catch { /* Keep the original bookmark if its optional metadata is damaged. */ }
+  }
+  return { dataset, item };
+}
 
 export class SavedLibrary {
-  private temporary = new Map<string, SavedItem | null>();
+  private readonly temporary = new Map<string, SavedItem | null>();
+  private readonly writers = new Map<string, symbol>();
 
-  private prefix(dataset: string): string {
-    return `${PREFIX}${encodeURIComponent(dataset)}:`;
-  }
-
-  private key(dataset: string, item: SavedItem): string {
-    return `${this.prefix(dataset)}${item.kind}:${item.id}`;
-  }
-
-  list(dataset: string): SavedItem[] {
-    const prefix = this.prefix(dataset);
-    const entries = new Map<string, SavedItem>();
+  records(): SavedRecord[] {
+    const records: SavedRecord[] = [];
     try {
       const storage = window.localStorage;
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
-        if (!key?.startsWith(prefix)) continue;
-        const kind = key.slice(prefix.length, key.indexOf(":", prefix.length));
-        if (kind !== "entry" && kind !== "search") continue;
-        const id = key.slice(prefix.length + kind.length + 1);
-        const stored = storage.getItem(key);
-        const separator = kind === "entry" ? stored?.indexOf("\n") ?? -1 : -1;
-        const entryType = separator >= 0 ? stored?.slice(0, separator) : undefined;
-        const label = separator >= 0 ? stored?.slice(separator + 1) : stored;
-        if (id && label && (kind !== "search" || id === "#/search" || id.startsWith("#/search?"))) {
-          entries.set(key, { kind, id, label, ...(entryType ? { entryType } : {}) });
-        }
+        if (!key?.startsWith(PREFIX) || this.temporary.has(key)) continue;
+        const record = recordFromKey(key, storage.getItem(key));
+        if (record) records.push(record);
       }
     } catch { /* Session-only changes remain available when storage is blocked. */ }
     for (const [key, item] of this.temporary) {
-      if (!key.startsWith(prefix)) continue;
-      if (item) entries.set(key, item); else entries.delete(key);
+      const record = recordFromKey(key, item);
+      if (record) records.push(record);
     }
-    return [...entries.values()];
+    return records;
+  }
+
+  list(dataset: string): SavedItem[] {
+    return this.records().filter(record => record.dataset === dataset).map(record => record.item);
+  }
+
+  countsByDataset(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const { dataset } of this.records()) counts.set(dataset, (counts.get(dataset) ?? 0) + 1);
+    return counts;
   }
 
   has(dataset: string, item: SavedItem): boolean {
-    const key = this.key(dataset, item);
+    const key = keyFor(dataset, item);
     if (this.temporary.has(key)) return this.temporary.get(key) !== null;
     try { return window.localStorage.getItem(key) !== null; } catch { return false; }
   }
 
   set(dataset: string, item: SavedItem, saved: boolean): boolean {
-    const key = this.key(dataset, item);
+    const key = keyFor(dataset, item);
+    this.writers.delete(key);
     try {
-      if (saved) window.localStorage.setItem(key, item.entryType ? `${item.entryType}\n${item.label}` : item.label);
+      if (saved) window.localStorage.setItem(key, encodeItem(item));
       else window.localStorage.removeItem(key);
       this.temporary.delete(key);
       return true;
@@ -68,80 +118,79 @@ export class SavedLibrary {
     }
   }
 
-  countsByDataset(): Map<string, number> {
-    const byDataset = new Map<string, Set<string>>();
-    const register = (datasetId: string, fullKey: string): void => {
-      let bucket = byDataset.get(datasetId);
-      if (!bucket) {
-        bucket = new Set<string>();
-        byDataset.set(datasetId, bucket);
-      }
-      bucket.add(fullKey);
+  private trackedWrites() {
+    const batch = Symbol();
+    const pending = new Map<string, { before: string | null; after: string }>();
+    const write = (key: string, before: string | null, after: string) => {
+      window.localStorage.setItem(key, after);
+      this.writers.set(key, batch);
+      pending.set(key, { before, after });
     };
-    const parseDatasetAndKind = (key: string): { datasetId: string; kind: string; id: string } | null => {
-      if (!key.startsWith(PREFIX)) return null;
-      const rest = key.slice(PREFIX.length);
-      const firstColon = rest.indexOf(":");
-      if (firstColon <= 0) return null;
-      const encodedDs = rest.slice(0, firstColon);
-      const afterDs = rest.slice(firstColon + 1);
-      const secondColon = afterDs.indexOf(":");
-      if (secondColon <= 0) return null;
-      const kind = afterDs.slice(0, secondColon);
-      if (kind !== "entry" && kind !== "search") return null;
-      const id = afterDs.slice(secondColon + 1);
-      if (!id) return null;
-      try {
-        return { datasetId: decodeURIComponent(encodedDs), kind, id };
-      } catch {
-        return { datasetId: encodedDs, kind, id };
+    const undo = () => {
+      let restored = 0;
+      let changed = 0;
+      for (const [key, { before, after }] of pending) {
+        try {
+          if (this.writers.get(key) === batch && window.localStorage.getItem(key) === after) {
+            if (before === null) window.localStorage.removeItem(key);
+            else window.localStorage.setItem(key, before);
+            restored++;
+          } else changed++;
+          if (this.writers.get(key) === batch) this.writers.delete(key);
+          pending.delete(key);
+        } catch { /* Keep failed writes available for another undo attempt. */ }
       }
+      return { restored, changed, remaining: pending.size };
+    };
+    return { write, undo, get count() { return pending.size; } };
+  }
+
+  markProgress(records: readonly SavedRecord[], completed: boolean) {
+    const writes = this.trackedWrites();
+    const seen = new Set<string>();
+    let changed = 0, failed = 0;
+    for (const { dataset, item } of records) {
+      if (item.kind !== "entry" || !!item.completed === completed) continue;
+      const key = keyFor(dataset, item);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (this.temporary.has(key)) { failed++; continue; }
+      try {
+        const before = encodeItem(item);
+        // Never resurrect a deleted bookmark or overwrite a newer note from another tab.
+        if (window.localStorage.getItem(key) !== before) { changed++; continue; }
+        const after = encodeItem({ ...item, completed: completed || undefined });
+        writes.write(key, before, after);
+      } catch { failed++; }
+    }
+    return { updated: writes.count, changed, failed, undo: writes.undo };
+  }
+
+  mergeNew(records: readonly SavedRecord[]) {
+    const writes = this.trackedWrites();
+    const undo = () => {
+      const { restored, changed, remaining } = writes.undo();
+      return { removed: restored, changed, remaining };
     };
     try {
       const storage = window.localStorage;
-      for (let i = 0; i < storage.length; i++) {
-        const key = storage.key(i);
-        if (!key) continue;
-        const parsed = parseDatasetAndKind(key);
-        if (!parsed) continue;
-        const stored = storage.getItem(key);
-        if (!stored) continue;
-        if (parsed.kind === "search" && parsed.id !== "#/search" && !parsed.id.startsWith("#/search?")) continue;
-        register(parsed.datasetId, key);
+      for (const { dataset, item } of records) {
+        const key = keyFor(dataset, item);
+        if (this.temporary.has(key) || storage.getItem(key) !== null) continue;
+        writes.write(key, null, encodeItem(item));
       }
-    } catch { /* ignore blocked storage */ }
-    for (const [key, item] of this.temporary) {
-      const parsed = parseDatasetAndKind(key);
-      if (!parsed) continue;
-      if (item) register(parsed.datasetId, key);
-      else byDataset.get(parsed.datasetId)?.delete(key);
+      return { added: writes.count, failed: false, undo };
+    } catch {
+      undo();
+      return { added: writes.count, failed: true, undo };
     }
-    const result = new Map<string, number>();
-    for (const [ds, keys] of byDataset) {
-      if (keys.size > 0) result.set(ds, keys.size);
-    }
-    return result;
   }
-}
-
-export function savedSearch(query: URLSearchParams): SavedItem {
-  const state = parseSearchState(query);
-  const id = searchHash({ ...state, offset: 0, cursor: undefined });
-  const types = ENTITY_TYPES
-    .filter(([type]) => state.entityTypes.includes(type))
-    .map(([type, label]) => (isEn() ? (ENTITY_TYPE_LABELS_EN[type] ?? label) : label));
-  const scopeLabel = state.contentScope === "base"
-    ? t("仅本体", "Base Game Only")
-    : state.contentScope === "dlc"
-      ? t("仅 DLC", "DLC Only")
-      : "";
-  const label = [state.query, ...types, scopeLabel].filter(Boolean).join(" · ");
-  return { kind: "search", id, label: label || (id === "#/search" ? t("全部词条", "All Entries") : t("筛选浏览", "Filtered Browse")) };
 }
 
 export function savedToggle(library: SavedLibrary, dataset: string, getItem: () => SavedItem): HTMLElement {
   const control = document.createElement("span");
   control.className = "save-control";
+  control.dataset.dataset = dataset;
   const button = document.createElement("button");
   button.type = "button";
   button.className = "button button--quiet save-toggle";
@@ -152,7 +201,8 @@ export function savedToggle(library: SavedLibrary, dataset: string, getItem: () 
     const selected = library.has(dataset, item);
     const label = item.kind === "search" ? t("保存筛选", "Save filter") : t("收藏", "Save");
     button.textContent = selected ? (item.kind === "search" ? t("已保存", "Saved") : t("已收藏", "Saved")) : label;
-    button.setAttribute("aria-label", `${label}${isEn() ? ": " : "："}${item.label}`);
+    const title = item.kind === "entry" ? entryLabel(item.id, item.label) : item.label;
+    button.setAttribute("aria-label", `${label}${isEn() ? ": " : "："}${title}`);
     button.setAttribute("aria-pressed", String(selected));
   };
   button.onclick = () => {
@@ -160,199 +210,11 @@ export function savedToggle(library: SavedLibrary, dataset: string, getItem: () 
     const saved = !library.has(dataset, item);
     const persisted = library.set(dataset, item, saved);
     status.textContent = persisted ? "" : t("更改仅在本次使用中生效", "Saved for this session only");
-    control.dispatchEvent(new CustomEvent("savedchange", { bubbles: true, detail: item }));
+    control.dispatchEvent(new CustomEvent("savedchange", { bubbles: true, detail: { kind: item.kind, id: item.id } }));
     update();
   };
   control.addEventListener("refreshsaved", update);
   control.append(button, status);
   update();
   return control;
-}
-
-const ENTRY_TYPE_LABELS: Record<string, string> = {
-  ...Object.fromEntries(ENTITY_TYPES),
-  ammo: "箭与弩箭", skill: "战技", npc: "人物与生物", spell: "法术",
-};
-
-export type { SavedPageOptions } from "./saved-context";
-
-interface SavedEntryTarget {
-  entityId: string;
-  host: HTMLElement;
-  label: string;
-  row: HTMLLIElement;
-  update: (summary: EntrySummaryItem) => void;
-}
-
-function disableSavedRow(row: HTMLElement): void {
-  const link = row.querySelector(".saved-item__link");
-  link?.removeAttribute("href");
-  link?.setAttribute("aria-disabled", "true");
-  const compare = row.querySelector<HTMLButtonElement>("button.compare-toggle");
-  if (compare) {
-    compare.disabled = true;
-    compare.title = t("暂不可用的词条无法对比", "Unavailable entries cannot be compared");
-  }
-}
-
-async function refreshSavedEntries(
-  targets: SavedEntryTarget[],
-  api: Partial<Pick<ApiClient, "entrySummaries" | "entrySummariesWithMissing">>,
-  signal: AbortSignal,
-): Promise<void> {
-  if (!targets.length) return;
-  if (!api.entrySummariesWithMissing) {
-    if (api.entrySummaries) hydrateEntryThumbnails(targets, api as Pick<ApiClient, "entrySummaries">, signal);
-    return;
-  }
-  const { items, missingIds } = await api.entrySummariesWithMissing(targets.map(target => target.entityId), signal);
-  if (signal.aborted) return;
-  const missing = new Set(missingIds);
-  for (const target of targets) {
-    if (!target.row.parentElement) continue;
-    if (missing.has(target.entityId)) {
-      target.row.classList.add("saved-item--unavailable");
-      disableSavedRow(target.row);
-      const badge = document.createElement("span");
-      badge.className = "detail-tag saved-item__status";
-      badge.textContent = t("当前版本未收录", "Unavailable in this version");
-      const note = document.createElement("p");
-      note.className = "muted saved-item__note";
-      note.textContent = t(
-        "该词条可能在数据整理或版本更新后已移除，你可以保留记录或点击移除。",
-        "This entry may have been removed in a catalog update. You can keep or remove this record.",
-      );
-      target.host.append(badge, note);
-    } else {
-      const summary = items.get(target.entityId);
-      if (summary) target.update(summary);
-    }
-  }
-}
-
-export function renderSavedPage(
-  host: HTMLElement,
-  library: SavedLibrary,
-  dataset: string,
-  compareEntry?: (id: string, label: string, entryType?: string) => HTMLElement,
-  api?: Partial<Pick<ApiClient, "entrySummaries" | "entrySummariesWithMissing">>,
-  options?: SavedPageOptions,
-): () => void {
-  host.replaceChildren();
-  const controller = new AbortController();
-  const targets: SavedEntryTarget[] = [];
-  let datasetAvailable = true;
-  const banner = document.createElement("div");
-  banner.className = "saved-context-banner";
-  host.append(banner);
-  const grid = document.createElement("div");
-  grid.className = "saved-grid";
-  const allCurrentItems = library.list(dataset);
-  for (const [kind, heading, empty] of [
-    ["entry", t("词条", "Entries"), t("还没有收藏的词条", "No saved entries yet")],
-    ["search", t("已保存的筛选", "Saved Filters"), t("还没有保存的筛选", "No saved filters yet")],
-  ] as const) {
-    const section = document.createElement("section");
-    section.className = "saved-section";
-    const title = document.createElement("h2");
-    title.textContent = heading;
-    const list = document.createElement("ul");
-    const status = document.createElement("p");
-    status.className = "muted";
-    status.setAttribute("role", "status");
-    const createEmptyCta = (): HTMLAnchorElement => {
-      const link = document.createElement("a");
-      link.className = "button button--secondary saved-empty-cta";
-      link.href = "#/search";
-      link.textContent = t("去浏览与检索词条", "Browse & Search Entries");
-      return link;
-    };
-
-    for (const item of allCurrentItems.filter(item => item.kind === kind)) {
-      const row = document.createElement("li");
-      const info = document.createElement("div");
-      info.className = "saved-item__info";
-      const link = document.createElement("a");
-      link.className = "saved-item__link";
-      link.href = kind === "entry" ? entryHash(item.id) : savedSearch(new URLSearchParams(item.id.split("?")[1])).id;
-      link.textContent = item.label;
-      info.append(link);
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "button button--quiet";
-      remove.textContent = t("移除", "Remove");
-      remove.setAttribute("aria-label", `${t("移除：", "Remove: ")}${item.label}`);
-      remove.onclick = () => {
-        const next = (row.nextElementSibling ?? row.previousElementSibling)?.querySelector("button");
-        const persisted = library.set(dataset, item, false);
-        row.remove();
-        const isEmptyNow = list.childElementCount === 0;
-        status.textContent = [isEmptyNow ? empty : "", persisted ? "" : t("更改仅在本次使用中生效", "Saved for this session only")].filter(Boolean).join(isEn() ? ". " : "。 ");
-        if (datasetAvailable && isEmptyNow && !section.querySelector(".saved-empty-cta")) {
-          section.append(createEmptyCta());
-        }
-        if (next) next.focus(); else { title.tabIndex = -1; title.focus(); }
-      };
-      const actions = document.createElement("div");
-      actions.className = "record-actions";
-      actions.append(remove);
-      if (kind === "entry") {
-        const renderMetadata = (label: string, type?: string): void => {
-          link.textContent = label;
-          remove.setAttribute("aria-label", `${t("移除：", "Remove: ")}${label}`);
-          if (type) {
-            const badge = document.createElement("span");
-            badge.className = "detail-tag";
-            badge.textContent = (isEn() ? ENTITY_TYPE_LABELS_EN[type] : undefined) ?? ENTRY_TYPE_LABELS[type] ?? type;
-            info.querySelector(".detail-tag")?.remove();
-            info.append(badge);
-          }
-          if (compareEntry && isComparableType(type)) {
-            actions.replaceChildren(compareEntry(item.id, label, type), remove);
-          }
-        };
-        renderMetadata(item.label, item.entryType);
-        targets.push({
-          entityId: item.id, host: info, label: item.label, row,
-          update: summary => {
-            const label = localizedName(summary.name_zh, summary.name_en, item.label, item.label);
-            if (label !== item.label || !item.entryType) {
-              if (label !== item.label) link.title = item.label;
-              renderMetadata(label, item.entryType ?? summary.entity_type);
-            }
-            const thumb = entryThumbnail(summary.image, label, "compact");
-            if (thumb) info.prepend(thumb);
-          },
-        });
-      }
-      row.append(info, actions);
-      list.append(row);
-    }
-    section.append(title, list, status);
-    if (!list.childElementCount) {
-      status.textContent = empty;
-      section.append(createEmptyCta());
-    }
-    grid.append(section);
-  }
-  host.append(grid);
-  const resolveDatasets = (choices?: SavedDatasets): void => {
-    if (controller.signal.aborted) return;
-    datasetAvailable = renderSavedContext(banner, dataset, library.countsByDataset(), choices, options?.onSwitchDataset);
-    if (!datasetAvailable) {
-      for (const row of grid.querySelectorAll("li")) disableSavedRow(row);
-      for (const link of grid.querySelectorAll(".saved-empty-cta")) link.remove();
-    } else if (api) {
-      void refreshSavedEntries(targets, api, controller.signal).catch(() => {
-        // Keep the local labels and links when the summary service is offline.
-      });
-    }
-  };
-  const choices = options?.datasets;
-  if (choices && "then" in choices) {
-    void choices.then(resolveDatasets, () => resolveDatasets(null));
-  } else {
-    resolveDatasets(choices);
-  }
-  return () => controller.abort();
 }

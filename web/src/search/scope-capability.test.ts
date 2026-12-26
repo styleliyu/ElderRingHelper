@@ -155,7 +155,7 @@ describe("Batch C: dataset-driven scope capabilities, 390px visible notice & sta
           expect(banner!.textContent).toContain("本体");
           expect(banner!.textContent).toContain("全部");
         } else {
-          expect(banner!.textContent).toContain("Base/DLC");
+          expect(banner!.textContent).toContain("base game and DLC");
           expect(banner!.textContent).toContain("all content");
         }
       } finally {

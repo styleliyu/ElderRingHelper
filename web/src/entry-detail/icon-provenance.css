@@ -1,0 +1,40 @@
+.entry-picture .icon-provenance {
+  order: 2;
+  min-width: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  font-size: .81rem;
+  color: var(--color-muted);
+}
+.icon-provenance summary {
+  cursor: pointer;
+  padding-block: .4rem;
+  color: var(--color-accent-strong);
+}
+.icon-provenance a {
+  display: block;
+  padding-block: .2rem .45rem;
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.icon-provenance span { display: block; }
+.icon-provenance .icon-menu-note {
+  text-wrap: pretty;
+  max-inline-size: 28ch;
+  margin-inline: auto;
+}
+.icon-menu-note + a {
+  text-wrap: balance;
+  padding-block: .5rem;
+}
+.icon-provenance a span { color: var(--color-accent-strong); }
+.icon-provenance :is(summary, a):focus-visible {
+  outline: 2px solid var(--color-accent-strong);
+  outline-offset: 2px;
+}
+@media (max-width: 40rem) {
+  .icon-provenance summary { padding-block: .75rem; }
+  .icon-provenance .icon-menu-note + a { padding-block: .75rem; }
+}

@@ -17,7 +17,7 @@
 
 | 文件 | 用途 |
 |---|---|
-| [`acquisition_followup.json`](acquisition_followup.json) | 获取资料补全批次的审核输入，由[获取资料构建脚本](../scripts/build_acquisition_followup.py)读取。 |
+| [`acquisition_followup.json`](acquisition_followup.json) | 获取资料补全批次的审核输入，由[获取资料构建脚本](../scripts/legacy/build_acquisition_followup.py)读取。 |
 | [`rag/chunking.toml`](rag/chunking.toml) | 文本分块配置，法魂构建通过它生成检索用的证据块。 |
 | [`p0_sources.json`](p0_sources.json) · [`github_p0_sources.json`](github_p0_sources.json) · [`p0_entity_overrides.json`](p0_entity_overrides.json) · [`p0_character_relationships.json`](p0_character_relationships.json) | 原版早期构建的来源、实体修订和人物关系输入。 |
 | [`quest_sources.json`](quest_sources.json) · [`quest_representatives.json`](quest_representatives.json) · [`quest_full.json`](quest_full.json) | 支线来源、代表流程与全量映射，由[支线构建脚本](../scripts/build_quest_skeletons.py)使用。 |

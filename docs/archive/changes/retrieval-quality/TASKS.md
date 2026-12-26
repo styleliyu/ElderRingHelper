@@ -60,7 +60,7 @@
 - 配置：[hybrid-serving.toml](../../../../config/rag/hybrid-serving.toml)、[ranking.toml](../../../../config/rag/ranking.toml)、[fuzzy.toml](../../../../config/rag/fuzzy.toml)、[lexical.toml](../../../../config/rag/lexical.toml)。
 - 调用与召回：[search_service.py](../../../../src/elden_rag/application/search_service.py)、[planner.py](../../../../src/elden_rag/retrieval/planner.py)、[mention.py](../../../../src/elden_rag/retrieval/mention.py)、[exact.py](../../../../src/elden_rag/retrieval/exact.py)、[fuzzy.py](../../../../src/elden_rag/retrieval/fuzzy.py)、[bm25.py](../../../../src/elden_rag/retrieval/bm25.py)、[vector.py](../../../../src/elden_rag/retrieval/vector.py)。
 - 融合与证据：[hybrid.py](../../../../src/elden_rag/retrieval/hybrid.py)、[evidence_hydrator.py](../../../../src/elden_rag/retrieval/evidence_hydrator.py)、[repository.py](../../../../src/elden_rag/storage/repository.py)。
-- 评测：[evals 说明](../../../../evals/README.md)、[metrics.py](../../../../src/elden_rag/evaluation/metrics.py)、[evaluate_content_retrieval.py](../../../../scripts/evaluate_content_retrieval.py)。旧脚本不自动具备本阶段全部指标或相同排序口径；不足时轻量补充，不重建框架。
+- 评测：[evals 说明](../../../../evals/README.md)、[metrics.py](../../../../src/elden_rag/evaluation/metrics.py)、[evaluate_content_retrieval.py](../../../../scripts/legacy/evaluate_content_retrieval.py)。旧脚本不自动具备本阶段全部指标或相同排序口径；不足时轻量补充，不重建框架。
 
 ## 4. 轻量任务与依赖
 
@@ -174,7 +174,7 @@
 
 配套输入沿用第 2 节的显式 RAG/detail/向量/ONNX 构建，不切默认 current。本轮无远程生成 Provider 调用、无新依赖/模型/后端、无数据迁移。保留编写任务时已有的文档修改，没有改写冻结阶段设计。
 
-新增 [evaluate_retrieval_quality.py](../../../../scripts/evaluate_retrieval_quality.py) 复用现有服务并只读运行：普通结果按 `ordered_result_ids` 计 Hit@5/20 与截断至 20 的 MRR；同时保留分组拼接的 legacy 口径对照旧 60，weak 单列。名称身份等价按固定库内已有 identity 映射展开，原始案例不变。
+新增 [evaluate_retrieval_quality.py](../../../../scripts/legacy/evaluate_retrieval_quality.py) 复用现有服务并只读运行：普通结果按 `ordered_result_ids` 计 Hit@5/20 与截断至 20 的 MRR；同时保留分组拼接的 legacy 口径对照旧 60，weak 单列。名称身份等价按固定库内已有 identity 映射展开，原始案例不变。
 
 新检查在修改检索代码前冻结：10 个名称格式、10 个删除一字的错字、6 个人物简介片段、6 个对白片段、8 个物品描述片段、8 个虚构目录名称，共 48 个请求，其中 40 个正例。新对象的 identity 与旧专项名称/内容样本隔离，文本及期望来自只读来源；旧 107 个范围矩阵不作为实体排除全集。新检查未用于反向修改检索规则；后续问句语气修正来自旧回归，性能优化来自旧请求阶段计时。它们是内部检查，不是外部人工盲验，也不是完整游戏事实或全部正确答案集合。
 

@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import re
 import sqlite3
 
 from elden_rag.domain.guide import (
+    GuideIngredient,
     GuideLinkKind,
+    GuideRecipeQuantities,
     guide_id,
     guide_link_evidence,
     guide_link_text,
     guide_link_types,
+    guide_recipe,
 )
 
 
@@ -33,6 +36,7 @@ class GuideLink:
     target_name_zh: str
     target_name_en: str
     target_type: str
+    recipe: GuideRecipeQuantities | None = None
 
 
 def guide_dataset_id(manifest: object) -> str | None:
@@ -91,6 +95,8 @@ def _verified(row: sqlite3.Row, dataset: str) -> GuideLink | None:
     link = GuideLink(*values)
     if not guide_link_types(link.kind, link.source_type, link.target_type):
         return None
+    if link.kind == "crafting_ingredient" and link.evidence_id != link.source_id:
+        return None
     if not (_guide_entity(link.source_id, link.source_type, dataset)
             and _guide_entity(link.target_id, link.target_type, dataset)):
         return None
@@ -107,9 +113,48 @@ def _verified(row: sqlite3.Row, dataset: str) -> GuideLink | None:
     title = link.source_name_en if link.evidence_id == link.source_id else link.target_name_en
     if not isinstance(text, str) or not text.startswith(title + "\n\n"):
         return None
-    if not guide_link_evidence(link.evidence_zh, link.evidence_en, zh, text[len(title) + 2:]):
+    if not guide_link_evidence(link.evidence_zh, link.evidence_en, zh, text[len(title) + 2:],
+                               recipe=link.kind == "crafting_ingredient"):
         return None
     return link
+
+
+def _complete_recipes(db: sqlite3.Connection, build_id: str, rows: list[GuideLink]) -> tuple[GuideLink, ...]:
+    grouped: dict[str, list[GuideLink]] = defaultdict(list)
+    for row in rows:
+        if row.kind == "crafting_ingredient":
+            grouped[row.source_id].append(row)
+    if not grouped:
+        return tuple(dict.fromkeys(rows))
+    # Count before joins so an orphan, wrong owner, or invalid witness cannot
+    # leave a smaller, apparently valid set of ingredients on either endpoint.
+    counts = dict(db.execute(
+        "SELECT source_id, count(*) FROM main.guide_links "
+        "WHERE build_id = ? AND kind = 'crafting_ingredient' GROUP BY source_id", (build_id,),
+    ))
+    recipes: dict[str, tuple[GuideLink, ...]] = {}
+    for source, links in grouped.items():
+        if counts.get(source) != len(links):
+            continue
+        first = links[0]
+        ingredients = [
+            GuideIngredient(link.target_id, link.target_name_zh, link.target_name_en,
+                            link.evidence_zh, link.evidence_en, link.qualifier_zh, link.qualifier_en)
+            for link in links
+        ]
+        try:
+            quantities = guide_recipe(first.source_name_zh, first.source_name_en, ingredients)
+        except ValueError:
+            continue
+        targets = {link.target_id: link for link in links}
+        recipes[source] = tuple(replace(targets[key], recipe=amounts) for key, amounts in quantities.items())
+    ordered = []
+    for row in rows:
+        if row.kind == "crafting_ingredient":
+            ordered.extend(recipes.pop(row.source_id, ()))
+        else:
+            ordered.append(row)
+    return tuple(dict.fromkeys(ordered))
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,7 +177,7 @@ class GuideLinkIndex:
             if str(error).startswith("no such column:"):
                 return cls((), {})
             raise
-        links = tuple(dict.fromkeys(link for row in rows if (link := _verified(row, dataset))))
+        links = _complete_recipes(db, build_id, [link for row in rows if (link := _verified(row, dataset))])
         groups: dict[str, list[GuideLink]] = defaultdict(list)
         for link in links:
             groups[link.source_id].append(link)

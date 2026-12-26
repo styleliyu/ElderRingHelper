@@ -1,11 +1,15 @@
 """Localized, same-edition HTML for reviewed guide links from the detail envelope."""
 from __future__ import annotations
 
+from collections import defaultdict
 from html import escape
 import re
 from typing import Any
 
-from elden_rag.domain.guide import guide_id, guide_link_text, guide_link_types
+from elden_rag.domain.guide import (
+    GuideIngredient, GuideRecipeQuantities, guide_id, guide_link_text, guide_link_types,
+    guide_recipe, guide_recipe_quote,
+)
 from elden_rag.interfaces.seo_urls import _entry_path
 
 
@@ -46,6 +50,8 @@ def _displayable(link: Any, entry: dict[str, Any], dataset: str) -> bool:
     source, target = (entry, link) if link["direction"] == "outgoing" else (link, entry)
     if not guide_link_types(link.get("kind"), source.get("entity_type"), target.get("entity_type")):
         return False
+    if link["kind"] != "crafting_ingredient" and link.get("recipe") is not None:
+        return False
     text = [link.get(field) for field in ("name_zh", "name_en", "evidence_zh", "evidence_en")]
     qualifiers = (link.get("qualifier_zh"), link.get("qualifier_en"))
     if qualifiers != (None, None):
@@ -62,7 +68,58 @@ def _heading(kind: str, source: str, target: str, en: bool) -> str:
                 if en else f"{source}的固定战技是{target}，无法更换。")
     if kind == "compatible_ash":
         return f"{source} can equip {target}." if en else f"{source}可装配战灰{target}。"
+    if kind == "recipe_unlock":
+        return f"Learn to craft {source} from {target}." if en else f"阅读{target}后可解锁{source}的制作配方。"
     return f"Further reading · {target}" if en else f"延伸阅读 · {target}"
+
+
+def _recipe_row(
+    entry: dict[str, Any], links: list[dict[str, Any]], dataset: str, lang: str, description: str,
+) -> str:
+    incoming = links[0]["direction"] == "incoming"
+    product = links[0] if incoming else entry
+    if not all(guide_link_text(entry.get(k)) and not _PRIVATE.search(entry[k]) for k in ("name_zh", "name_en")):
+        return ""
+    targets = [entry] if incoming else links
+    if len(targets) != len(links) or any(link["evidence_id"] != product["entity_id"] for link in links):
+        return ""
+    quote = links[0]["evidence_" + lang]
+    if not incoming and not guide_recipe_quote(quote, description):
+        return ""
+    edges = [
+        GuideIngredient(target["entity_id"], target["name_zh"], target["name_en"], link["evidence_zh"],
+                        link["evidence_en"], link.get("qualifier_zh"), link.get("qualifier_en"))
+        for target, link in zip(targets, links)
+    ]
+    try:
+        amounts = guide_recipe(product["name_zh"], product["name_en"], edges, incoming=incoming)
+        if any(GuideRecipeQuantities.model_validate(link.get("recipe")) != amounts[target["entity_id"]]
+               for target, link in zip(targets, links)):
+            return ""
+    except ValueError:
+        return ""
+
+    def label(article: dict[str, Any]) -> str:
+        name = escape(article["name_" + lang])
+        if article is entry:
+            return name
+        path = escape(_entry_path(dataset, article["entity_id"], lang))
+        return f'<a href="{path}">{name}</a>'
+
+    output = next(iter(amounts.values())).output_quantity
+    by_id = {target["entity_id"]: target for target in targets}
+    materials = " + ".join(f"{label(by_id[eid])} ×{qty.ingredient_quantity}" for eid, qty in amounts.items())
+    caption = "Requires" if lang == "en" else "所需材料"
+    if incoming:
+        caption = "Used per batch" if lang == "en" else "每批消耗"
+    heading = f"Craft {label(product)} ×{output}" if lang == "en" else f"制作{label(product)} ×{output}"
+    witness = escape(_entry_path(dataset, product["entity_id"], lang) + "#" + EXCERPT_ID)
+    citation = "Recipe source" if lang == "en" else "配方出处"
+    return (
+        f'<li><h3>{heading}</h3><p>{caption} {materials}</p>'
+        f'<blockquote lang="{"en" if lang == "en" else "zh-CN"}" cite="{witness}">{escape(quote)}</blockquote>'
+        f'<a href="{witness}">{citation}</a></li>'
+    )
 
 
 def render_guide_links(
@@ -83,8 +140,13 @@ def render_guide_links(
         return ""
     en = lang == "en"
     rows = []
+    recipes: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for link in links:
         if not _displayable(link, entry, dataset):
+            continue
+        if link["kind"] == "crafting_ingredient":
+            product = link["entity_id"] if link["direction"] == "incoming" else entry["entity_id"]
+            recipes[product].append(link)
             continue
         quote = link["evidence_" + lang]
         local = link["evidence_id"] == entry["entity_id"]
@@ -106,6 +168,7 @@ def render_guide_links(
             f'<blockquote lang="{"en" if en else "zh-CN"}" cite="{witness}">{escape(quote)}</blockquote>'
             f'<a href="{witness}">{caption}</a></li>'
         )
+    rows.extend(row for group in recipes.values() if (row := _recipe_row(entry, group, dataset, lang, description)))
     if not rows:
         return ""
     note = ("Each link cites one guide entry. Check game data and in-game behavior separately."

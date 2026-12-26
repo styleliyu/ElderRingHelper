@@ -1,12 +1,16 @@
 # ElderRingHelper 项目交接
 
-**[线上版本 v0.7.0](https://rag.still-fantasy.com/ui/) 使用 `player-v5` 和四份独立指南。** 七库共 14,272 个目录主条。三份游戏数据库开放文字搜图、图标上传和相似检索。发布提交为 `f209eb4`，范围与实测见[当前状态](project/CURRENT-STATE.md)和[七库发布记录](releases/v0.7.0/EXECUTION.md)。
+**v0.8.0 配套十库和已审核图标。** [线上服务](https://rag.still-fantasy.com/ui/)支持复选、分库检索和分享。详见[逐库范围](project/CURRENT-STATE.md)。完整回退点是 [v0.7.0 七库](releases/v0.7.0/EXECUTION.md)。
 
 ## 接手步骤
 
 1. 按[项目总指导](PROJECT.md)确认用户流程，按[系统架构](architecture/OVERVIEW.md)和[跨层依赖配置](../config/rag/architecture-boundaries.json)核对改动范围。[版本路线](ROADMAP.md)区分功能里程碑与整包发布。
-2. 对照[目录发布清单](../config/rag/catalog-release.json)和[图鉴手册](guides/CATALOG.md)检查三个游戏库及重回巅峰所需的原版基线。按[玩法指南](guides/MOD-GUIDES.md)逐份核对四库，确认注册表、检索与详情构建、图包、映射和模型摘要属于同一候选。运行七库目录检查时显式指定 `--catalog-version player-v5`，并为每份指南传入一次 `--guide-pin`。
-3. 复查七库目录和 16 份读取投影，验证[条件检索](guides/SEARCH-CONDITIONS.md)、[公开页面](guides/PUBLIC-PAGES.md)和[视觉检索与容量](guides/VISUAL-REHEARSAL.md)。切换期间保留上个可运行整包与对应的基线、图片及配置，反馈单独保留。工具入口见[脚本清单](../scripts/README.md)。
+2. 对照[当前状态](project/CURRENT-STATE.md)核对三个游戏库、重回巅峰的原版基线和七份图鉴。确认索引、图片和登记的版本逐库一致。
+3. 验证[条件检索](guides/SEARCH-CONDITIONS.md)、[公开页面](guides/PUBLIC-PAGES.md)和[视觉检索与容量](guides/VISUAL-REHEARSAL.md)。保留上个可运行整包和反馈。工具入口见[脚本清单](../scripts/README.md)。
+
+## 整包验收
+
+本地十库服务可用后，执行 `uv run python scripts/verify_catalog_release.py --port 8768 --deep --extra-guide golden-age-guide --extra-guide erte-guide --extra-guide age-of-night-guide`。核对十库 17,608 条与 11,100 条配图。逐条检查图鉴详情与图标，抽查双语检索。回退原七库时另用 `uv run python scripts/verify_catalog_release.py --port 8769 --player-v5 --deep`，端口按实际调整。该模式锁定原七库版次、数量和配图数。
 
 ## 发布与回退
 
