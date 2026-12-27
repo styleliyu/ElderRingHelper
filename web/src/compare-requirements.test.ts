@@ -103,7 +103,8 @@ describe("curated mod entries", () => {
   function guide(stats: Record<string, number>, kind = "weapon"): EntryDetailResponse {
     return {
       ...detail({ strength: 99 }, kind, { scaling: { dexterity: "B" }, weight: 99 }),
-      mod_item: { summary_zh: "需要 99 点力气", summary_en: "Needs 99 strength", sources: [], facts: [] },
+      mod_item: { summary_zh: "需要 99 点力气", summary_en: "Needs 99 strength", facts: [],
+        sources: [{ url: "https://example.invalid/", revision: "r1", locator: "row" }] },
       mod_stats: stats,
     };
   }
@@ -210,6 +211,16 @@ describe("curated mod entries", () => {
     expect(rows).toEqual([
       ["消耗 FP", "9", "21", "+12"], ["智力需求", "18", "0", "-18"], ["信仰需求仅右侧", "暂无数据", "11", "暂无数据"],
     ]);
+  });
+
+  it("keeps guide facts visible without deriving differences from unsourced numbers", () => {
+    const a = guide({ weight: 13.5 });
+    const b = guide({ weight: 12.5 });
+    a.mod_item!.sources = [];
+    renderComparisonData(host, [a, b], guidePair, ["A", "B"], "weapon", true);
+    expect(host.querySelector(".comparison-notice")?.textContent).toContain("来源");
+    expect(host.querySelector(".comparison-table--facts")).not.toBeNull();
+    expect(host.querySelector(".comparison-baseline")).toBeNull();
   });
 
   it("keeps unsupported guide costs and different guide revisions out of the numeric comparison", () => {

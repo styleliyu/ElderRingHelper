@@ -10,6 +10,8 @@ when available so multi-threaded detail requests do not contend on one cursor.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
+from pathlib import Path
 import sqlite3
 from typing import Any
 
@@ -43,6 +45,51 @@ def _decode_overlay_desc(value: Any) -> Any:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class RemembranceOffers:
+    excluded: frozenset[str]
+    offered: frozenset[tuple[str, str | None]]
+
+
+def _current_original(repository: Any) -> bool:
+    if (getattr(repository, "verified_database_identity", None) is None or repository.public_only
+            or repository.is_mod_guide or getattr(repository, "_overlay_mode", False)):
+        return False
+    try:
+        release = Path(__file__).resolve().parents[3] / "config/rag/catalog-release.json"
+        pins = json.loads(release.read_bytes())["player-v5"]["eldenring"]
+        manifest = repository.manifest
+        identity = [repository.build_id, manifest["database_sha256"]]
+        if identity == pins["rag"]:
+            return True
+        if identity != pins["detail"]:
+            return False
+        baseline = manifest["rag_baseline"]
+        return ([baseline["build_id"], baseline["database_sha256"]] == pins["rag"]
+                and manifest["options"]["detail_game_version"] == "1.17.1")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def remembrance_offers(repository: Any) -> RemembranceOffers | None:
+    """Correct only the pinned original. Other worlds reuse the same shop row IDs."""
+    if not _current_original(repository):
+        return None
+    from elden_rag.storage.topic_remembrances import is_remembrance_exchange
+
+    excluded, offered = set(), set()
+    for row in _conn(repository).execute(
+        "SELECT * FROM acquisitions WHERE build_id=? AND acquisition_type='remembrance_exchange'",
+        (repository.build_id,),
+    ):
+        record = repository._decode_row("acquisitions", row)
+        if is_remembrance_exchange(record):
+            offered.add((record["entity_id"], record.get("region")))
+        else:
+            excluded.add(record["acquisition_id"])
+    return RemembranceOffers(frozenset(excluded), frozenset(offered))
+
+
 def build_remembrance_reward_index(repository: Any) -> dict[str, tuple[dict[str, Any], ...]]:
     """Build a compact reverse map ``material_entity_id -> acquisitions`` once.
 
@@ -57,9 +104,12 @@ def build_remembrance_reward_index(repository: Any) -> dict[str, tuple[dict[str,
         "SELECT * FROM acquisitions WHERE build_id = ? AND acquisition_type = 'remembrance_exchange'",
         (repository.build_id,),
     ).fetchall()
+    excluded = getattr(repository, "excluded_acquisition_ids", ())
     by_material: dict[str, dict[str, dict[str, Any]]] = {}
     for raw_row in rows:
         decoded = repository._decode_row("acquisitions", raw_row)
+        if decoded.get("acquisition_id") in excluded:
+            continue
         reqs = decoded.get("requirements") or []
         if not isinstance(reqs, list):
             continue

@@ -32,19 +32,57 @@ afterEach(() => {
 });
 
 describe("name search controls", () => {
-  it.each(["name", "text"])("does not submit %s filters on local image selection", mode => {
-    const { form, choose } = mount("q=sword&mode=" + mode + "&offset=24");
-    const changed = vi.fn(), upload = vi.fn();
-    const trigger = iconSearchButton(upload, "eldenring", () => ({}));
+  it.each(["name", "text"])("does not submit %s filters on local image selection", async mode => {
+    const { form, choose, input, read } = mount("q=sword&mode=" + mode + "&offset=24&type=weapon");
+    const previous = read();
+    const changed = vi.fn(), upload = vi.fn(), submitted = vi.fn((event: Event) => event.preventDefault());
+    const suggestions = vi.fn().mockResolvedValue({ items: [], unavailable: [] });
+    const page = new AbortController();
+    const trigger = iconSearchButton(upload, "eldenring", () => ({}), false, page.signal, { api: { suggestions } });
     form.querySelector(".search-bar")!.append(trigger);
     form.addEventListener("filterschange", changed);
-    trigger.click();
-    const dialog = form.querySelector<HTMLDialogElement>("dialog.icon-dialog")!;
-    const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(upload).not.toHaveBeenCalled();
-    expect(changed).not.toHaveBeenCalled();
-    dialog.dispatchEvent(new Event("close"));
+    form.addEventListener("submit", submitted);
+    const bitmap = { width: 128, height: 128, close: vi.fn() };
+    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue(bitmap));
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(), fillRect: vi.fn(), strokeRect: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    try {
+      trigger.click();
+      const dialog = document.querySelector<HTMLDialogElement>("dialog.icon-dialog[open]")!;
+      const file = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+      expect(file.form).toBeNull();
+      const header = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+      const image = { type: "image/png", size: 128, slice: () => ({ arrayBuffer: async () => header.buffer }) };
+      Object.defineProperty(file, "files", { value: [image] });
+      file.dispatchEvent(new Event("change", { bubbles: true }));
+      await vi.waitFor(() => expect(dialog.querySelector("canvas")?.hidden).toBe(false));
+
+      const lookup = dialog.querySelector<HTMLInputElement>(".icon-lookup__picker input")!;
+      dialog.querySelector<HTMLDetailsElement>(".icon-lookup__picker")!.open = true;
+      expect(lookup.form).toBeNull();
+      lookup.value = "shield";
+      lookup.dispatchEvent(new Event("input", { bubbles: true }));
+      lookup.dispatchEvent(new Event("change", { bubbles: true }));
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      lookup.dispatchEvent(enter);
+      expect(enter.defaultPrevented).toBe(true);
+      expect(suggestions).toHaveBeenCalledOnce();
+      expect(suggestions.mock.calls[0]?.[0]).toBe("shield");
+      expect(upload).not.toHaveBeenCalled();
+      expect(submitted).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+      expect(input.value).toBe("sword");
+      expect(read()).toEqual(previous);
+      dialog.dispatchEvent(new Event("close"));
+      expect(dialog.isConnected).toBe(false);
+      expect(bitmap.close).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      page.abort();
+      context.mockRestore();
+      vi.unstubAllGlobals();
+    }
     choose(mode === "name" ? "text" : "name");
     expect(changed).toHaveBeenCalledOnce();
   });

@@ -119,11 +119,12 @@ def test_dataset_images_are_scoped_and_do_not_share_root_routes(tmp_path):
         child = create_app(SearchService(repository), dataset_id="convergence", entry_images_root=mod_images,
                            ui_enabled=False, mcp_enabled=False)
         parent.mount("/datasets/convergence", child)
-        with TestClient(parent) as client:
+        with TestClient(parent, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
             mod_image = child.state.entry_images.get("er:weapon:9060000", build_id=repository.build_id)
             assert mod_image.detail.url == "/datasets/convergence" + original["detail"]["url"]
             assert client.get(original["detail"]["url"]).content == b"test transport bytes"
             assert client.get(mod_image.detail.url).content == b"different mod image"
+            assert client.get(mod_image.detail.url, headers={"Via": "edge"}).status_code == 404
             assert client.get(mod_image.detail.url.replace(VERSION, "ei-0000000000000000")).status_code == 404
             assert parent.state.entry_images.get("er:weapon:9060000", build_id=repository.build_id).detail.url == original["detail"]["url"]
     with pytest.raises(ValueError, match="prefix"):
@@ -146,7 +147,7 @@ def test_api_uses_same_binding_across_queries_catalog_and_detail(tmp_path):
             assert detail["image"]["detail"] == expected["detail"]
             asset = client.get(expected["detail"]["url"])
             assert asset.status_code == 200 and asset.headers["content-type"] == "image/webp"
-            assert "immutable" in asset.headers["cache-control"]
+            assert asset.headers["cache-control"] == "public, no-cache, must-revalidate"
             assert client.get(f"/media/entry-images/{VERSION}/detail/manifest.json").status_code == 404
             missing = client.get("/v1/entries/er:weapon:1000000/detail").json()
             assert missing["image"] is None
@@ -154,6 +155,29 @@ def test_api_uses_same_binding_across_queries_catalog_and_detail(tmp_path):
         from elden_rag.retrieval import SearchRequest
         response = active.search(SearchRequest("Moonveil"))
         assert all(r.image is None for g in response.groups for r in g.results)
+
+
+def test_public_image_requires_at_least_one_still_listed_owner(tmp_path, monkeypatch):
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    with ReadOnlyRepository.open_manifest(ROOT / "tests/fixtures/synthetic_release/release-manifest.json") as repo:
+        ids = [row["entity_id"] for row in repo.iter_entities()]
+        image = image_release(tmp_path, repo.build_id, ids[0])
+        path = tmp_path / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["entries"] = dict.fromkeys(ids, image)
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        app = create_app(SearchService(repo), entry_images_root=tmp_path, mcp_enabled=False)
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
+            public = {"X-Forwarded-Host": "wiki.example"}
+            members = app.state.catalog_service.member_ids
+            assert len(members) > 1
+            for eid in tuple(members):
+                assert client.get(image["thumbnail"]["url"], headers=public).status_code == 200
+                monkeypatch.delitem(members, eid)
+            for resource in image.values():
+                assert client.get(resource["url"], headers=public).status_code == 404
+                retained = client.get(resource["url"])
+                assert retained.status_code == 200 and "no-store" in retained.headers["cache-control"]
 
 
 def test_disabled_visual_endpoints_and_invalid_pixels_preserve_search(tmp_path, monkeypatch):

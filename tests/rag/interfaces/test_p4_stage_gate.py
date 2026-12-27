@@ -11,10 +11,6 @@ from fastapi.testclient import TestClient
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
-
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-ARTIFACTS = PROJECT_ROOT / "artifacts" / "rag"
-KNOWN_ENTITY_ID = "er:weapon:9060000"
 from elden_rag.answering import AnswerService, FakeProvider
 from elden_rag.application import AnswerRuntime, KnowledgeFacade, SearchService
 from elden_rag.interfaces.api import create_app
@@ -23,6 +19,11 @@ from elden_rag.interfaces.mcp import create_mcp_server
 from elden_rag.retrieval import SearchRequest
 from elden_rag.retrieval.pagination import encode_cursor, filter_hash
 from elden_rag.storage import ReadOnlyRepository
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+ARTIFACTS = PROJECT_ROOT / "artifacts" / "rag"
+KNOWN_ENTITY_ID = "er:weapon:9060000"
 
 
 def _run(coroutine: Any) -> Any:
@@ -70,7 +71,8 @@ def _without_sensitive_transport_fields(value: Any) -> Any:
 
 
 @pytest.fixture
-def facade() -> Any:
+def facade(monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
     repository = ReadOnlyRepository.open_current(ARTIFACTS)
     active = KnowledgeFacade(SearchService(repository))
     try:
@@ -83,7 +85,7 @@ def test_frozen_success_matrix_matches_rest_mcp_and_cli(
     facade: KnowledgeFacade,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    client = TestClient(create_app(facade=facade))
+    client = TestClient(create_app(facade=facade), base_url="http://127.0.0.1", client=("127.0.0.1", 3210))
 
     rest_search = client.post(
         "/v1/search", json={"query": "Ranni", "limit_per_group": 1}
@@ -168,7 +170,7 @@ def test_frozen_error_matrix_preserves_business_codes_and_legacy_rest_wires(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    client = TestClient(create_app(facade=facade))
+    client = TestClient(create_app(facade=facade), base_url="http://127.0.0.1", client=("127.0.0.1", 3210))
 
     invalid_rest = client.post(
         "/v1/search", json={"query": "Ranni", "cursor": "not-json"}
@@ -326,7 +328,7 @@ def test_injected_synthetic_repository_ignores_local_data_root_bait(
 
     repository = ReadOnlyRepository.open_manifest(PROJECT_ROOT / "tests/fixtures/synthetic_release/release-manifest.json", public_only=True)
     app = create_app(SearchService(repository), mcp_enabled=False)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="https://wiki.example", client=("192.0.2.1", 3210)) as client:
         health = client.get("/v1/health")
         search = client.post("/v1/search", json={"query": "P4_LOCAL_ONLY_BAIT"})
         detail = client.get("/v1/entities/demo%3Aweapon%3Aember-blade")
@@ -335,6 +337,8 @@ def test_injected_synthetic_repository_ignores_local_data_root_bait(
     assert health.json()["profile"] == "local-full"
     assert search.status_code == 200
     assert search.json()["status"] == "no_results"
+    assert detail.status_code == 200
+    assert detail.json()["entity"]["description"] is None
     combined = health.text + search.text + detail.text
     assert str(bait_root) not in combined
     assert "P4_LOCAL_ONLY_BAIT.txt" not in combined

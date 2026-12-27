@@ -1,7 +1,12 @@
 import type { DetailSection, DropRelationData } from "../api/types";
+import {
+  containsHan, displayGameVersion, record as asRecord, records as asRecords, resolveModDatasetFromSection, text as cleanText,
+} from "./section-data";
 import { entryHash } from "../router";
 import { ACQUISITION_LABELS_EN, datasetDisplayLabel, displayEntryNames, isEn, t } from "../i18n";
 import { questStageAnchor } from "./quest-text";
+import { publicSourceUrl } from "./source-links";
+import "./acquisition-view.css";
 
 const ACQUISITION_LABELS: Record<string, string> = {
   author_guide: "作者说明",
@@ -48,28 +53,6 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function asRecords(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.map(asRecord).filter((item): item is Record<string, unknown> => item !== null)
-    : [];
-}
-
-function cleanText(value: unknown): string | null {
-  if (typeof value === "string" && value.trim()) return value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return null;
-}
-
-function containsHan(value: string | null): boolean {
-  return value !== null && /[\u3400-\u9fff]/u.test(value);
-}
-
 function stripAuditText(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || ACQUISITION_INTERNAL_RE.test(trimmed)) return null;
@@ -104,14 +87,19 @@ function formatCurrencySummary(mapping: Record<string, unknown>): string | null 
   return `${qty} ${unit}${yieldSuffix}`;
 }
 
+function isUnconfirmedCondition(value: unknown): boolean {
+  const status = asRecord(value)?.mapping_status;
+  return status === "unmapped" || status === "unknown" || status === "ambiguous";
+}
+
 function extractReadableConditions(value: unknown): { text: string | null; entityId: string | null }[] {
   const items = Array.isArray(value) ? value : value == null ? [] : [value];
   const out: { text: string | null; entityId: string | null }[] = [];
   for (const item of items) {
     const mapping = asRecord(item);
     if (mapping) {
+      if (isUnconfirmedCondition(mapping)) continue;
       const target = cleanText(mapping.entity_id);
-      if (mapping.mapping_status === "unmapped" && !target) continue;
       const currencyText = formatCurrencySummary(mapping);
       const rawSummary =
         currencyText
@@ -141,18 +129,103 @@ function extractReadableConditions(value: unknown): { text: string | null; entit
 const GRACE_DISTANCE_RE = /^距赐福[“"「]([^”"」]+)[”"」]约\s*(\d+(?:\.\d+)?)\s*米(?:（[^）]*）|\([^)]*\))?$/;
 const INITIAL_VISIBLE_ACQUISITIONS = 5;
 
-export function formatRegionAndLocation(region: string | null, location: string | null): string {
-  const reg = region?.trim() || null;
-  let loc = location?.trim() || null;
-  if (reg && loc) {
-    const escaped = reg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const prefixRe = new RegExp(`^${escaped}\\s*(?:::|·|\\||—|–)\\s*`, "i");
-    const stripped = loc.replace(prefixRe, "").trim();
-    if (stripped) loc = stripped;
-    else loc = null;
-    if (loc && loc.toLowerCase() === reg.toLowerCase()) loc = null;
+type RecordData = Record<string, unknown>;
+interface Route {
+  item: RecordData;
+  ids: string[];
+  refs: RecordData[];
+}
+
+function sourceVersions(item: RecordData): string[] {
+  return [...new Set(asRecords(item.source_refs)
+    .map(ref => cleanText(ref.game_version))
+    .filter((version): version is string => Boolean(version)))].sort();
+}
+
+function shopIdentity(item: RecordData): string | null {
+  if (item.acquisition_type !== "merchant" || typeof item.acquisition_id !== "string") return null;
+  // Both importers put the ShopLineupParam row and the exact equipment member after their own prefix.
+  return /^(?:er-ap:\d+|p10-shop):(\d+:er:[a-z_]+:\d+)$/.exec(item.acquisition_id)?.[1] ?? null;
+}
+
+function sameShopOffer(located: RecordData, bare: RecordData): boolean {
+  const places = ["region", "region_zh", "location", "location_zh"];
+  if (!places.some(field => cleanText(located[field])) || places.some(field => cleanText(bare[field]))) return false;
+  const versions = sourceVersions(located);
+  if (!cleanText(located.game_version) && !versions.length) return false;
+  const revisions = new Set([...asRecords(located.source_refs), ...asRecords(bare.source_refs)]
+    .filter(ref => ref.source_id === "local_regulation")
+    .map(ref => cleanText(ref.revision)));
+  if (revisions.size > 1) return false;
+  if (JSON.stringify(versions) !== JSON.stringify(sourceVersions(bare))) return false;
+  const fields = ["source_entity_id", "earliest_stage", "is_repeatable", "game_version", "prerequisites", "requirements"];
+  return fields.every(key => JSON.stringify(located[key]) === JSON.stringify(bare[key]));
+}
+
+function guideIdentity(item: RecordData): string | null {
+  const [condition] = asRecords(item.prerequisites);
+  if (condition?.mapping_status !== "in_game_guide" || !Array.isArray(item.prerequisites)
+    || item.prerequisites.length !== 1 || item.requirements != null || !cleanText(condition.summary_zh)) return null;
+  const content = { ...condition };
+  delete content.document_id;
+  return JSON.stringify([item.acquisition_type, item.region, item.region_zh, item.location, item.location_zh,
+    item.earliest_stage, item.source_entity_id, item.is_repeatable, item.game_version, sourceVersions(item), content]);
+}
+
+function collectRoutes(items: RecordData[], datasetId?: string): Route[] {
+  const guides = new Map<string, Route>();
+  const shops = new Map<string, Route[]>();
+  const routes: Route[] = [];
+  for (const item of items) {
+    const id = cleanText(item.acquisition_id);
+    const refs = asRecords(item.source_refs);
+    const guideKey = guideIdentity(item);
+    const sameGuide = guideKey ? guides.get(guideKey) : undefined;
+    if (sameGuide) {
+      if (id) sameGuide.ids.push(id);
+      sameGuide.refs.push(...refs);
+      continue;
+    }
+    const route = { item, ids: id ? [id] : [], refs };
+    routes.push(route);
+    if (guideKey) guides.set(guideKey, route);
+    const key = datasetId === "eldenring" ? shopIdentity(item) : null;
+    if (key) {
+      const family = shops.get(key) ?? [];
+      family.push(route);
+      shops.set(key, family);
+    }
   }
-  return [...new Set([reg, loc].filter(Boolean))].join(" · ");
+  const hidden = new Set<Route>();
+  for (const family of shops.values()) {
+    if (family.length !== 2) continue;
+    const located = family.find(route => route.ids[0]?.startsWith("er-ap:"));
+    const bare = family.find(route => route.ids[0]?.startsWith("p10-shop:"));
+    if (!located || !bare || !sameShopOffer(located.item, bare.item)) continue;
+    located.ids.push(...bare.ids);
+    located.refs.push(...bare.refs);
+    hidden.add(bare);
+  }
+  return routes.filter(route => !hidden.has(route));
+}
+
+const revealers = new WeakMap<HTMLElement, (id: string) => HTMLElement | null>();
+
+export function revealAcquisition(section: HTMLElement, acquisitionId: string): HTMLElement | null {
+  return revealers.get(section)?.(acquisitionId) ?? null;
+}
+
+function stripRegionPrefix(region: string | null, location: string | null): string | null {
+  const reg = region?.trim();
+  const loc = location?.trim();
+  if (!reg || !loc) return loc || null;
+  const escaped = reg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stripped = loc.replace(new RegExp(`^${escaped}\\s*(?:::|·|\\||—|–)\\s*`, "i"), "").trim();
+  return stripped && stripped.toLowerCase() !== reg.toLowerCase() ? stripped : null;
+}
+
+export function formatRegionAndLocation(region: string | null, location: string | null): string {
+  return [region?.trim(), stripRegionPrefix(region, location)].filter(Boolean).join(" · ");
 }
 
 interface GraceAggregate {
@@ -229,86 +302,62 @@ function cleanPlace(value: unknown): string | null {
   return [...new Set(parts)].join("；");
 }
 
-function isPureGraceDropRecord(item: Record<string, unknown>): boolean {
-  const kind = cleanText(item.acquisition_type) ?? "unknown";
-  if (kind !== "enemy_drop" && kind !== "drop") return false;
-  if (cleanText(item.source_entity_id) || cleanText(item.earliest_stage)) return false;
-  if (extractReadableConditions(item.requirements).length > 0) return false;
-  if (extractReadableConditions(item.prerequisites).length > 0) return false;
-  const rawLoc = cleanText(item.location_zh) ?? cleanText(item.location);
-  if (!rawLoc) return false;
-  const parsed = parseGraceSegments(rawLoc);
-  return Boolean(parsed && parsed.graces.length > 0 && parsed.remainder.length === 0);
+function pureDrop(item: RecordData): GraceAggregate[] | null {
+  if (!["enemy_drop", "drop"].includes(String(item.acquisition_type))) return null;
+  if (cleanText(item.source_entity_id) || cleanText(item.earliest_stage)) return null;
+  if ([item.requirements, item.prerequisites].some(value => value != null && (!Array.isArray(value) || value.length))) return null;
+  const raw = cleanText(item.location_zh) ?? cleanText(item.location);
+  const parsed = raw && parseGraceSegments(raw);
+  return parsed && !parsed.remainder.length ? parsed.graces : null;
 }
 
-interface AggregatedGraceDropCard {
+interface AggregatedGraceDropCard extends Route {
   kind: "aggregated_grace_drop";
   regionLabel: string | null;
   grace: GraceAggregate;
-  sourceRecordCount: number;
 }
 
-type AcquisitionRenderEntry =
-  | { kind: "record"; item: Record<string, unknown>; version: string | null | undefined }
-  | AggregatedGraceDropCard;
+type AcquisitionRenderEntry = (Route & { kind: "record" }) | AggregatedGraceDropCard;
 
-function aggregatePureGraceDrops(
-  items: Record<string, unknown>[],
-  versions: (string | null | undefined)[],
-): AcquisitionRenderEntry[] {
-  const pureIndices: number[] = [];
-  for (let i = 0; i < items.length; i++) {
-    if (isPureGraceDropRecord(items[i]!)) pureIndices.push(i);
-  }
-  // Only aggregate when there are multiple redundant enemy_drop grace-distance records
-  // (or a single record containing many grace spots).
-  if (pureIndices.length < 2) {
-    return items.map((item, idx) => ({ kind: "record", item, version: versions[idx] }));
-  }
-
-  const pureSet = new Set(pureIndices);
-  const nonPure: AcquisitionRenderEntry[] = [];
-  for (let i = 0; i < items.length; i++) {
-    if (!pureSet.has(i)) nonPure.push({ kind: "record", item: items[i]!, version: versions[i] });
-  }
-
-  const byGraceKey = new Map<string, { regionLabel: string | null; grace: GraceAggregate; sourceRecordCount: number }>();
-  for (const idx of pureIndices) {
-    const item = items[idx]!;
-    const regionLabel = isEn()
-      ? (cleanText(item.region) ?? cleanText(item.region_zh))
-      : (cleanText(item.region_zh) ?? cleanText(item.region));
-    const rawLoc = cleanText(item.location_zh) ?? cleanText(item.location) ?? "";
-    const parsed = parseGraceSegments(rawLoc);
-    if (!parsed) continue;
-    for (const g of parsed.graces) {
-      const key = `${regionLabel ?? ""}|${g.grace}`;
-      const existing = byGraceKey.get(key);
-      if (existing) {
-        existing.grace.minDist = Math.min(existing.grace.minDist, g.minDist);
-        existing.grace.maxDist = Math.max(existing.grace.maxDist, g.maxDist);
-        existing.grace.count += g.count;
-        existing.sourceRecordCount += 1;
-      } else {
-        byGraceKey.set(key, {
-          regionLabel,
-          grace: { ...g },
-          sourceRecordCount: 1,
-        });
-      }
+function aggregatePureGraceDrops(routes: Route[]) {
+  const drops = routes.map(route => pureDrop(route.item));
+  const dropCount = drops.filter(Boolean).length;
+  const entries: AcquisitionRenderEntry[] = [];
+  const groups = new Map<string, AggregatedGraceDropCard>();
+  const sites = new Set<string>();
+  for (const [index, route] of routes.entries()) {
+    const graces = drops[index];
+    if (!graces || dropCount < 2) {
+      entries.push({ kind: "record", ...route });
+      continue;
+    }
+    const { item, refs, ids } = route;
+    const region = regionName(item);
+    const siteKey = (grace: GraceAggregate) => JSON.stringify([item.region, item.region_zh, grace.grace]);
+    for (const grace of graces) sites.add(siteKey(grace));
+    // One acquisition ID must still resolve to one card when the source names multiple sites.
+    if (graces.length !== 1) {
+      entries.push({ kind: "record", ...route });
+      continue;
+    }
+    const grace = graces[0]!;
+    const key = JSON.stringify([siteKey(grace), item.acquisition_type, item.is_repeatable, item.game_version, sourceVersions(item)]);
+    const existing = groups.get(key);
+    if (existing) {
+      existing.grace.minDist = Math.min(existing.grace.minDist, grace.minDist);
+      existing.grace.maxDist = Math.max(existing.grace.maxDist, grace.maxDist);
+      existing.grace.count += grace.count;
+      existing.ids.push(...ids);
+      existing.refs.push(...refs);
+    } else {
+      groups.set(key, {
+        kind: "aggregated_grace_drop", item, refs: [...refs], ids: [...ids], regionLabel: region, grace: { ...grace },
+      });
     }
   }
-
-  const aggregated: AggregatedGraceDropCard[] = [...byGraceKey.values()]
-    .sort((a, b) => b.grace.count - a.grace.count || a.grace.minDist - b.grace.minDist || a.grace.grace.localeCompare(b.grace.grace))
-    .map((entry) => ({
-      kind: "aggregated_grace_drop",
-      regionLabel: entry.regionLabel,
-      grace: entry.grace,
-      sourceRecordCount: entry.sourceRecordCount,
-    }));
-
-  return [...nonPure, ...aggregated];
+  const byFrequency = [...groups.values()].sort((a, b) => b.grace.count - a.grace.count
+    || a.grace.minDist - b.grace.minDist || a.grace.grace.localeCompare(b.grace.grace));
+  return { entries: [...entries, ...byFrequency], dropCount, siteCount: sites.size };
 }
 
 export function isActionableAcquisitionRecord(item: Record<string, unknown>): boolean {
@@ -328,37 +377,36 @@ export function isActionableAcquisitionRecord(item: Record<string, unknown>): bo
   return Boolean(hasPlace || cleanText(item.source_entity_id) || cleanText(item.earliest_stage) || hasReadableCondition);
 }
 
-function resolveModDatasetFromSection(section: DetailSection, datasetId?: string): string | null {
-  if (datasetId && datasetId !== "eldenring") return datasetId;
-  for (const source of section.source_refs ?? []) {
-    const id = String(source.source_id ?? "");
-    if (id.startsWith("convergence:")) return "convergence";
-    if (id.startsWith("tht:") || id.startsWith("the-hollow-throne:")) return "the-hollow-throne";
+function sourceLabel(id: unknown): string | null {
+  switch (id) {
+    case "local_regulation": return t("游戏参数", "Game parameters");
+    case "p10_local_original_game": return t("原版游戏记录", "Base game records");
+    case "local_game_zh_text":
+    case "local_game_en_text": return t("游戏内文本", "In-game text");
+    case "er_archipelago_locations": return t("地点资料 · ER Archipelago", "Locations · ER Archipelago");
+    case "p10_archipelago_vanilla_tables": return t("原版数据表 · ER Archipelago", "Base game tables · ER Archipelago");
+    case "detail_recipes":
+    case "detail_recipe_edges": return t("制作配方", "Crafting recipes");
+    case "er_quest_tracker": return "er-quest-tracker · mhogeveen";
+    case "questpath_lang_zh_cn":
+    case "questpath_lang_en": return "QuestPath-Lang · QuestPath contributors";
+    default: return null;
   }
-  return null;
 }
 
-function displayGameVersion(value: string | null | undefined): string | null {
-  const convergence = /^convergence-([0-9.]+)(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
-  if (convergence) return isEn() ? `Convergence ${convergence[1]}` : `法魂 ${convergence[1]}`;
-  const tht = /^tht-([0-9.]+)(?:-[0-9.]+)?(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
-  if (tht) return isEn() ? `The Hollow Throne ${tht[1]}` : `重回巅峰 ${tht[1]}`;
-  return /^\d+(?:\.\d+)+$/.test(value ?? "") ? value! : null;
-}
-
-function appendSourceLinks(parent: HTMLElement, sources: (string | null | undefined)[]): void {
+function appendSourceLinks(parent: HTMLElement, refs: RecordData[]): void {
+  const labels = new Set<string>();
   const urls = new Set<string>();
-  for (const source of sources) {
-    try {
-      const url = new URL(source ?? "");
-      if (url.protocol === "https:" && !url.username && !url.password) urls.add(url.href);
-    } catch {
-      /* Ignore non-web URLs. */
-    }
+  for (const ref of refs) {
+    const label = sourceLabel(ref.source_id);
+    if (label) labels.add(label);
+    const url = publicSourceUrl(cleanText(ref.url));
+    if (url) urls.add(url.href);
   }
-  if (!urls.size) return;
-  const disclosure = el("details", "questline-evidence");
+  if (!urls.size && !labels.size) return;
+  const disclosure = el("details", "questline-evidence acquisition-references");
   disclosure.append(el("summary", undefined, t("参考来源", "References")));
+  for (const label of labels) disclosure.append(el("span", undefined, label));
   for (const url of urls) {
     const link = el("a", "text-link", new URL(url).hostname);
     link.href = url;
@@ -368,10 +416,99 @@ function appendSourceLinks(parent: HTMLElement, sources: (string | null | undefi
   parent.append(disclosure);
 }
 
-function appendConditionGroup(card: HTMLElement, label: string, value: unknown): void {
+export function methodLabel(kind: string): string {
+  const labels = isEn() ? ACQUISITION_LABELS_EN : ACQUISITION_LABELS;
+  return Object.hasOwn(labels, kind) ? labels[kind]! : t("获取线索", "Acquisition Clue");
+}
+
+const MAP_CODE_RE = /\bm\d{2}(?:_\d{2}){1,3}\b/gi;
+const REGION_PENDING_RE = /\s*(?:\(region unconfirmed\)|（区域待确认）)$/i;
+
+function placeName(value: unknown): string | null {
+  const raw = cleanText(value);
+  if (!raw) return null;
+  const cleaned = raw.replace(REGION_PENDING_RE, "").replace(MAP_CODE_RE, "").trim();
+  return /^\(\d+\)$/.test(cleaned) ? null : cleanPlace(cleaned);
+}
+
+function localizedHint(location: string | null): string | null {
+  if (!location) return null;
+  const match = /^(near|around|at|from) (.+)$/i.exec(location);
+  if (!match) return null;
+  const subject = match[2]!;
+  switch (match[1]!.toLowerCase()) {
+    case "near": return `${subject} 附近`;
+    case "around": return `${subject} 周边`;
+    case "at": return `位于 ${subject}`;
+    case "from": return subject === "Nomadic Merchant" ? "流浪商人" : `从 ${subject} 处获得`;
+    default: return null;
+  }
+}
+
+export function regionName(item: RecordData): string | null {
+  const region = isEn() ? placeName(item.region) ?? placeName(item.region_zh)
+    : placeName(item.region_zh) ?? placeName(item.region);
+  const pending = [item.location, item.location_zh, item.region, item.region_zh]
+    .some(value => typeof value === "string" && REGION_PENDING_RE.test(value));
+  if (!region || !pending) return region;
+  return isEn() ? `${region} (region unconfirmed)` : `${region}（区域待确认）`;
+}
+
+function acquisitionPlaceParts(item: RecordData) {
+  const isAp = cleanText(item.acquisition_id)?.startsWith("er-ap:");
+  const region = placeName(item.region);
+  const regionZh = placeName(item.region_zh);
+  const withoutRegion = (value: unknown) => stripRegionPrefix(regionZh, stripRegionPrefix(region, placeName(value)));
+  let raw = cleanText(item.location);
+  if (isAp && raw?.includes(" :: ")) {
+    // Only ER Archipelago encodes "region :: item - clue". Keep hyphens inside both names.
+    const row = raw.slice(raw.indexOf(" :: ") + 4);
+    const action = row.match(/ - ((?:near|around|at|from|reward from|dropped by) .+)$/i);
+    const separator = row.indexOf(" - ");
+    raw = action?.[1] ?? (separator < 0 ? null : row.slice(separator + 3));
+  }
+  const original = withoutRegion(raw);
+  const localized = withoutRegion(item.location_zh) ?? (isAp && !isEn() ? localizedHint(original) : null);
+  const place = isEn() ? original ?? localized : localized ?? original;
+  return { original, localized, place };
+}
+
+export function acquisitionLocationLabel(item: {
+  acquisition_id: string | null;
+  location: string | null;
+  location_zh: string | null;
+  region: string | null;
+  region_zh: string | null;
+}): string {
+  return acquisitionPlaceParts(item).place ?? "";
+}
+
+function appendPlace(card: HTMLElement, item: RecordData): void {
+  const { original, localized, place } = acquisitionPlaceParts(item);
+  const region = regionName(item);
+  const text = formatRegionAndLocation(region, place);
+  if (text) card.append(el("p", undefined, text));
+  if (!isEn() && localized && original && original !== localized) {
+    const disclosure = el("details", "acquisition-original");
+    disclosure.append(
+      el("summary", undefined, "英文地点"),
+      el("p", "muted", formatRegionAndLocation(placeName(item.region), original)),
+    );
+    card.append(disclosure);
+  }
+  if (!place && (item.location || item.location_zh || region)) {
+    card.append(el("p", "acquisition-caveat", t("具体位置待确认。", "Exact location unconfirmed.")));
+  } else if (!place && !item.source_entity_id && item.acquisition_type === "merchant") {
+    card.append(el("p", "acquisition-caveat", t("商人与出售地点待确认。", "Merchant and location unconfirmed.")));
+  } else if ([item.location, item.location_zh].some(value => typeof value === "string" && parseGraceSegments(value))) {
+    card.append(el("p", "acquisition-caveat", t("与赐福的距离按直线估算。", "Distances from Sites of Grace are straight-line estimates.")));
+  }
+}
+
+function appendConditionGroup(card: HTMLElement, label: string, value: unknown, ordered = false): void {
   const items = extractReadableConditions(value);
   if (!items.length) return;
-  const list = el("ul", "acquisition-conditions");
+  const list = el(items.length > 1 && ordered ? "ol" : "ul", "acquisition-conditions");
   for (const item of items) {
     const line = el("li", undefined, item.text ?? "");
     if (item.entityId) {
@@ -409,63 +546,28 @@ export function renderPublicAcquisitionSection(
     return shell;
   }
 
-  const guides = new Set<string>();
-  const items = asRecords(section.data?.records).filter((item) => {
-    if (!isActionableAcquisitionRecord(item)) return false;
-    const [condition] = asRecords(item.prerequisites);
-    if (
-      condition?.mapping_status !== "in_game_guide"
-      || !Array.isArray(item.prerequisites)
-      || item.prerequisites.length !== 1
-      || item.requirements != null
-    ) {
-      return true;
-    }
-    const sourceVersions = [
-      ...new Set(asRecords(item.source_refs).map((source) => cleanText(source.game_version)).filter(Boolean)),
-    ].sort();
-    const key = JSON.stringify([
-      item.acquisition_type,
-      item.region_zh ?? item.region,
-      item.location_zh ?? item.location,
-      item.earliest_stage,
-      item.source_entity_id,
-      item.is_repeatable,
-      item.game_version ?? sourceVersions,
-      condition.summary_zh,
-    ]);
-    if (guides.has(key)) return false;
-    guides.add(key);
-    return true;
-  });
-
+  const items = collectRoutes(asRecords(section.data?.records).filter(isActionableAcquisitionRecord), datasetId);
   if (!items.length) {
     shell.append(el("p", "muted acquisition-unconfirmed", unconfirmedCopy));
     return shell;
   }
 
-  const versions = items.map(
-    (item) =>
-      displayGameVersion(cleanText(item.game_version))
-      ?? asRecords(item.source_refs).map((source) => displayGameVersion(cleanText(source.game_version))).find(Boolean),
-  );
-  const showVersion = new Set(versions.filter(Boolean)).size > 1;
-  const entries = aggregatePureGraceDrops(items, versions);
-  const aggregatedCount = entries.filter((entry) => entry.kind === "aggregated_grace_drop").length;
-
-  // Surface verified drop creatures from the sibling drops section when enemy_drop records were aggregated.
-  const dropsSection = allSections?.find((sec) => sec.kind === "drops");
+  const { entries, dropCount, siteCount } = aggregatePureGraceDrops(items);
+  const versionOf = (entry: AcquisitionRenderEntry) => displayGameVersion(cleanText(entry.item.game_version))
+    ?? entry.refs.map(ref => displayGameVersion(cleanText(ref.game_version))).find(Boolean);
+  const showVersion = new Set(entries.map(versionOf).filter(Boolean)).size > 1;
+  const dropsSection = allSections?.find(sec => sec.kind === "drops" && ["available", "partial"].includes(sec.availability));
   const dropData = dropsSection?.data as unknown as DropRelationData | null | undefined;
   const dropCreatures = dropData?.direction === "item_to_creatures" ? (dropData.entities ?? []) : [];
 
-  if (aggregatedCount > 0) {
-    const summaryBar = el("div", "acquisition-aggregate-summary");
+  const summaryBar = siteCount ? el("div", "acquisition-aggregate-summary") : null;
+  if (summaryBar) {
     summaryBar.append(el(
       "p",
       "muted",
       isEn()
-        ? `${items.length} enemy drops near ${aggregatedCount} Sites of Grace. Distances are straight-line estimates.`
-        : `${items.length} 条掉落线索，分布在 ${aggregatedCount} 处赐福附近。距离按直线估算。`,
+        ? `${dropCount} drop records near ${siteCount} Sites of Grace. Distances are straight-line estimates.`
+        : `${dropCount} 条掉落线索，分布在 ${siteCount} 处赐福附近。距离按直线估算。`,
     ));
     if (dropCreatures.length > 0) {
       const creatureRow = el("div", "detail-tag-list");
@@ -481,9 +583,9 @@ export function renderPublicAcquisitionSection(
     shell.append(summaryBar);
   }
 
-  const list = el("ol", entries.length === 1 ? "acquisition-list acquisition-list--single" : "acquisition-list");
+  const list = el("ol", "acquisition-list");
 
-  const renderEntryCard = (entry: AcquisitionRenderEntry): HTMLLIElement => {
+  const renderBody = (entry: AcquisitionRenderEntry): HTMLLIElement => {
     if (entry.kind === "aggregated_grace_drop") {
       const card = el("li", "acquisition-card acquisition-card--aggregated");
       const heading = el("strong", undefined, t("敌人掉落", "Enemy Drop"));
@@ -492,52 +594,14 @@ export function renderPublicAcquisitionSection(
         ? `${entry.regionLabel} · ${formatGraceAggregateText(entry.grace)}`
         : formatGraceAggregateText(entry.grace);
       card.append(el("p", undefined, placeLine));
-      if (entry.grace.count > 1) {
-        card.append(el(
-          "span",
-          "detail-tag",
-          isEn() ? `${entry.grace.count} drop spots` : `周边 ${entry.grace.count} 个敌人点位`,
-        ));
-      }
       return card;
     }
 
-    const { item, version } = entry;
+    const { item } = entry;
     const card = el("li", "acquisition-card");
     const kind = cleanText(item.acquisition_type) ?? "unknown";
-    if (kind === "author_guide") {
-      for (const cond of extractReadableConditions(item.requirements)) {
-        if (cond.text) card.append(el("p", undefined, cond.text));
-      }
-      return card;
-    }
-    const kindLabel = isEn()
-      ? (ACQUISITION_LABELS_EN[kind] ?? ACQUISITION_LABELS[kind] ?? "Acquisition")
-      : (ACQUISITION_LABELS[kind] ?? "获取方式");
-    card.append(el("strong", undefined, kindLabel));
-
-    const originalRegion = cleanPlace(item.region);
-    const originalLocation = cleanPlace(item.location);
-    if (isEn()) {
-      const region = originalRegion ?? cleanPlace(item.region_zh);
-      const loc = originalLocation ?? cleanPlace(item.location_zh);
-      const locationText = formatRegionAndLocation(region, loc);
-      if (locationText) card.append(el("p", undefined, locationText));
-    } else {
-      const region = cleanPlace(item.region_zh) ?? originalRegion;
-      const localizedLocation =
-        cleanPlace(item.location_zh) ?? (containsHan(originalLocation) ? originalLocation : null);
-      const locationText = formatRegionAndLocation(region, localizedLocation ?? originalLocation);
-      if (locationText) card.append(el("p", undefined, locationText));
-      if (localizedLocation && originalLocation && originalLocation !== localizedLocation) {
-        const original = el("details", "acquisition-original");
-        original.append(
-          el("summary", undefined, "英文地点"),
-          el("p", "muted", formatRegionAndLocation(originalRegion, originalLocation)),
-        );
-        card.append(original);
-      }
-    }
+    card.append(el("strong", undefined, methodLabel(kind)));
+    appendPlace(card, item);
 
     const stage = cleanText(item.earliest_stage);
     const stageNumber = stage?.match(/^er:quest:[^:]+:stage:s(\d+)$/)?.[1];
@@ -546,19 +610,37 @@ export function renderPublicAcquisitionSection(
       const link = el("a", "text-link", isEn() ? `View Quest Stage ${stageNumber}` : `查看支线第 ${stageNumber} 阶段`);
       link.href = `${entryHash(actor)}?anchor=${encodeURIComponent(questStageAnchor(stage))}`;
       card.append(link);
-    } else if (stage && !stage.startsWith("er:")) {
-      card.append(el("p", "muted", isEn() ? `Earliest stage: ${stage}` : `最早阶段：${stage}`));
-    } else if (actor) {
-      const actorLink = el("a", "text-link", t("查看关联来源", "View Source Entry"));
-      actorLink.href = entryHash(actor);
-      card.append(actorLink);
+    } else {
+      if (stage && !stage.startsWith("er:")) {
+        card.append(el("p", "muted", isEn() ? `Earliest stage: ${stage}` : `最早阶段：${stage}`));
+      }
+      if (actor) {
+        const actorLink = el("a", "text-link", t("查看关联来源", "View Source Entry"));
+        actorLink.href = entryHash(actor);
+        card.append(actorLink);
+      }
     }
 
-    appendConditionGroup(card, t("前置条件", "Prerequisites"), item.prerequisites);
-    appendConditionGroup(card, t("其他要求", "Requirements"), item.requirements);
-
-    if (showVersion && version) {
-      card.append(el("p", "muted", isEn() ? `Version ${version}` : `版本 ${version}`));
+    const steps = Array.isArray(item.prerequisites) && item.prerequisites.length > 1;
+    appendConditionGroup(card, steps ? t("前置条件与步骤", "Prerequisites and steps") : t("前置条件", "Prerequisites"), item.prerequisites, steps);
+    const cost = Array.isArray(item.requirements) && item.requirements.length === 1
+      ? asRecord(item.requirements[0]) : asRecord(item.requirements);
+    const price = kind === "merchant" && cost && !cost.entity_id && !isUnconfirmedCondition(cost)
+      ? formatCurrencySummary(cost) : null;
+    if (price) {
+      const line = el("p", "acquisition-price");
+      line.append(el("span", undefined, t("标价", "Price")), price);
+      card.append(line);
+    } else if (kind === "author_guide") {
+      appendConditionGroup(card, t("取得说明", "Instructions"), item.requirements, true);
+    } else if (kind === "crafting") {
+      appendConditionGroup(card, t("制作材料", "Ingredients"), item.requirements);
+    } else {
+      appendConditionGroup(card, t("其他要求", "Requirements"), item.requirements);
+    }
+    if ([item.prerequisites, item.requirements].some(value =>
+      (Array.isArray(value) ? value : [value]).some(isUnconfirmedCondition))) {
+      card.append(el("p", "acquisition-caveat", t("部分条件仍待确认。", "Some conditions remain unconfirmed.")));
     }
     if (asRecords(item.prerequisites).some((row) => row.mapping_status === "in_game_guide")) {
       const guideDataset = resolveModDatasetFromSection(section, datasetId);
@@ -572,43 +654,94 @@ export function renderPublicAcquisitionSection(
             : t("来源：游戏内职业指南", "Source: In-Game Class Guide");
       card.append(el("p", "muted", guideSource));
     }
-    appendSourceLinks(card, asRecords(item.source_refs).map((source) => cleanText(source.url)));
-    if (item.is_repeatable === true) card.append(el("span", "detail-tag", t("可重复获得", "Repeatable")));
-    if (item.is_repeatable === false) card.append(el("span", "detail-tag", t("不可重复获得", "One-time only")));
     return card;
   };
 
-  const initialEntries = entries.slice(0, INITIAL_VISIBLE_ACQUISITIONS);
-  const extraEntries = entries.slice(INITIAL_VISIBLE_ACQUISITIONS);
-  for (const entry of initialEntries) list.append(renderEntryCard(entry));
-  shell.append(list);
+  const cards = new Map<AcquisitionRenderEntry, HTMLLIElement>();
+  const cardFor = (entry: AcquisitionRenderEntry): HTMLLIElement => {
+    const cached = cards.get(entry);
+    if (cached) return cached;
+    const { item, ids } = entry;
+    const card = renderBody(entry);
+    if (ids[0]) {
+      card.dataset.acquisitionId = ids[0];
+      card.dataset.acquisitionIds = JSON.stringify([...new Set(ids)]);
+    }
+    const version = versionOf(entry);
+    if (showVersion && version) {
+      card.append(el("p", "muted", isEn() ? `Version ${version}` : `版本 ${version}`));
+    }
+    appendSourceLinks(card, entry.refs);
+    if (item.is_repeatable === true) card.append(el("span", "detail-tag", t("可重复获得", "Repeatable")));
+    if (item.is_repeatable === false) card.append(el("span", "detail-tag", t("不可重复获得", "One-time only")));
+    cards.set(entry, card);
+    return card;
+  };
 
-  if (extraEntries.length > 0) {
-    let expanded = false;
-    const toggleLabel = (open: boolean): string =>
-      open
-        ? t("收起更多获取记录", "Show fewer acquisition records")
-        : isEn()
-          ? (extraEntries.length === 1 ? "Show 1 more acquisition record" : `Show ${extraEntries.length} more acquisition records`)
-          : `展开其余 ${extraEntries.length} 条获取记录`;
-    const toggle = el("button", "button button--quiet acquisition-more-toggle", toggleLabel(false));
-    toggle.type = "button";
-    toggle.setAttribute("aria-expanded", "false");
-    const extraNodes: HTMLLIElement[] = [];
+  const methodFor = (entry: AcquisitionRenderEntry) => cleanText(entry.item.acquisition_type) ?? "unknown";
+  const methods = new Map<string, number>();
+  for (const entry of entries) {
+    const method = methodFor(entry);
+    methods.set(method, (methods.get(method) ?? 0) + 1);
+  }
+  let expanded = false;
+  const filter = el("select");
+  const toggle = el("button", "button button--quiet acquisition-more-toggle");
+  toggle.type = "button";
+
+  const filtered = () => filter.value ? entries.filter(entry => methodFor(entry) === filter.value) : entries;
+  const renderList = () => {
+    const selected = filtered();
+    const extra = selected.length - INITIAL_VISIBLE_ACQUISITIONS;
+    const visible = expanded ? selected : selected.slice(0, INITIAL_VISIBLE_ACQUISITIONS);
+    list.replaceChildren(...visible.map(cardFor));
+    list.classList.toggle("acquisition-list--single", selected.length === 1);
+    if (summaryBar) summaryBar.hidden = !selected.some(entry => ["enemy_drop", "drop"].includes(methodFor(entry)));
+    toggle.hidden = extra <= 0;
+    toggle.setAttribute("aria-expanded", String(expanded));
+    if (toggle.hidden) {
+      toggle.textContent = "";
+      return;
+    }
+    toggle.textContent = expanded ? t("收起更多获取记录", "Show fewer acquisition records")
+      : t(`展开其余 ${extra} 条获取记录`, `Show ${extra} more acquisition record${extra === 1 ? "" : "s"}`);
+  };
+  if (methods.size > 1 && entries.length > INITIAL_VISIBLE_ACQUISITIONS) {
+    const toolbar = el("label", "acquisition-filter", t("获取方式", "Acquisition method"));
+    const all = el("option", undefined, t(`全部（${entries.length}）`, `All (${entries.length})`));
+    all.value = "";
+    filter.append(all);
+    for (const [method, count] of methods) {
+      const option = el("option", undefined, t(`${methodLabel(method)}（${count}）`, `${methodLabel(method)} (${count})`));
+      option.value = method;
+      filter.append(option);
+    }
+    filter.onchange = () => {
+      expanded = false;
+      renderList();
+    };
+    toolbar.append(filter);
+    shell.append(toolbar);
+  }
+  shell.append(list);
+  if (entries.length > INITIAL_VISIBLE_ACQUISITIONS) {
     toggle.onclick = () => {
       expanded = !expanded;
-      toggle.setAttribute("aria-expanded", String(expanded));
-      if (expanded) {
-        if (!extraNodes.length) {
-          for (const entry of extraEntries) extraNodes.push(renderEntryCard(entry));
-        }
-        for (const li of extraNodes) list.append(li);
-      } else {
-        for (const li of extraNodes) li.remove();
-      }
-      toggle.textContent = toggleLabel(expanded);
+      renderList();
     };
     shell.append(toggle);
   }
+  renderList();
+  revealers.set(shell, id => {
+    const matches = entries.filter(entry => entry.ids.includes(id));
+    const target = matches[0];
+    if (!target || matches.length !== 1) return null;
+    const cached = cards.get(target);
+    if (cached && list.contains(cached)) return cached;
+    if (filter.value && filter.value !== methodFor(target)) filter.value = "";
+    expanded = filtered().indexOf(target) >= INITIAL_VISIBLE_ACQUISITIONS;
+    renderList();
+    return cardFor(target);
+  });
   return shell;
 }

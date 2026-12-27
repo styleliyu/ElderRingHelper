@@ -224,7 +224,7 @@ export function comparisonPlanPanel(options: PlanOptions) {
         slot.upgrade != null ? "+" + slot.upgrade : "",
         slot.affinity ? affinityName(slot.affinity) : "",
         !guide && group === "enemy" ? t("形态 ", "Variant ") + ((slot.phase ?? 0) + 1) : "",
-        !guide && group === "weapon" ? (slot.context === "pvp" ? "PvP" : "PvE") : "",
+        !guide && group === "weapon" ? (slot.context === "shared" ? t("通用", "Shared") : slot.context === "pvp" ? "PvP" : "PvE") : "",
         guide ? t("图鉴", "Curated") : "",
       ].filter(Boolean).join(" · ");
     });

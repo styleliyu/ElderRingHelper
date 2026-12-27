@@ -650,7 +650,9 @@ def test_synthetic_random_entry_filters_readonly_and_public_boundary(
 
 def test_synthetic_rest_and_mcp_detail_equivalence_errors_and_build_isolation(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
     rag_root = _create_synthetic_store(
         tmp_path / "rag", build_id="p1-syn0001", schema_version=1
     )
@@ -707,7 +709,10 @@ default_entry = false
             assert rnd["build_id"] == "p5-syn0001"
 
         facade = KnowledgeFacade(SearchService(detail_repo))
-        with TestClient(create_app(facade=facade, mcp_enabled=False)) as client:
+        with TestClient(
+            create_app(facade=facade, mcp_enabled=False),
+            base_url="http://127.0.0.1", client=("127.0.0.1", 3210),
+        ) as client:
             rest_detail = client.get(
                 "/v1/entries/er:weapon:9060000/detail",
                 params=[

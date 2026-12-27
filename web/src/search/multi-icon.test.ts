@@ -148,6 +148,63 @@ describe("multi-dataset image search", () => {
     expect(dialog().textContent).not.toContain(crop.token);
   });
 
+  it("refines only confirmed libraries and retains filters, with independent retries and cancellation", async () => {
+    setLocale("en", false);
+    const { dialog, checkbox, section, vanilla, other, ready, send } = open("q=sword&mode=name&illustrated=1");
+    await ready();
+    const input = dialog().querySelector<HTMLInputElement>(".icon-query input")!;
+    const clear = dialog().querySelector<HTMLButtonElement>(".icon-query .button--quiet")!;
+    expect(input.placeholder).toContain("alias");
+    checkbox(mod.id).click();
+    send();
+    await tick();
+    expect(input.value).toBe("");
+    expect(vanilla.iconSearch.mock.calls[0]?.[0]).toMatchObject({ query: "", illustrated: true });
+    checkbox(mod.id).click();
+    const one = response(base.id);
+    one.cards[0]!.entries.shift();
+    vanilla.iconSearch.mockResolvedValueOnce(one);
+    input.value = "  刺击  ";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await tick();
+    expect(vanilla.iconSearch.mock.calls[1]?.[0]).toEqual({ ...vanilla.iconSearch.mock.calls[0]?.[0], query: "刺击" });
+    expect(other.iconSearch).not.toHaveBeenCalled();
+    expect(section(base.id).querySelectorAll(".visual-entry")).toHaveLength(1);
+    expect(section(base.id).textContent).not.toContain("青剑");
+    expect(section(base.id).querySelector(".save")?.getAttribute("data-item")).toBe("er:weapon:other-0");
+    other.iconSearch.mockRejectedValueOnce(new Error()).mockResolvedValueOnce(response(mod.id, 0));
+    send();
+    await tick();
+    expect(other.iconSearch.mock.calls[0]?.[0]).toMatchObject({ query: "刺击", rgb: crop.token, illustrated: true });
+    section(mod.id).querySelector<HTMLButtonElement>(".multi-icon-cards button")!.click();
+    await tick();
+    expect(other.iconSearch.mock.calls[1]?.[0]).toEqual(other.iconSearch.mock.calls[0]?.[0]);
+    expect(section(mod.id).textContent).toContain("No entries match both");
+    let late!: (response: VisualResponse) => void;
+    vanilla.iconSearch.mockImplementationOnce(() => new Promise(done => { late = done; }));
+    input.value = "blue sword";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    clear.click();
+    late(one);
+    await tick();
+    expect(vanilla.iconSearch.mock.calls[2]?.[1].aborted).toBe(true);
+    expect(vanilla.iconSearch).toHaveBeenCalledTimes(3);
+    expect(input.value).toBe("");
+    expect(section(base.id).querySelectorAll(".visual-entry")).toHaveLength(2);
+    // This library joined after filtering, so only it needs a fresh unfiltered response.
+    expect(other.iconSearch.mock.calls[3]?.[0]).toMatchObject({ query: "", rgb: crop.token });
+    expect(section(mod.id).querySelectorAll(".visual-entry")).toHaveLength(2);
+    input.value = "frost";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    dialog().querySelector<HTMLInputElement>(".multi-icon-apply input")!.click();
+    expect(vanilla.iconSearch.mock.calls[3]?.[1].aborted).toBe(true);
+    expect(input.value).toBe("");
+    expect(dialog().querySelector<HTMLElement>(".icon-query")!.hidden).toBe(true);
+    send();
+    expect(vanilla.iconSearch.mock.calls[4]?.[0]).not.toHaveProperty("illustrated");
+    expect(vanilla.iconSearch.mock.calls[4]?.[0].query).toBe("");
+  });
+
   it("renders each response independently and keeps entry links, shared icons and actions with their dataset", async () => {
     const { vanilla, other, section, send, ready } = open();
     let resolve!: (data: VisualResponse) => void;

@@ -19,6 +19,7 @@ function weapon(name: string, weight: number, upgrade = 0, affinity = "standard"
     sections: [{ kind: "weapon", data: {
       available_upgrade_levels: [0, 1], available_affinities: ["standard", "heavy"],
       stats: [{ weight, context: "shared", upgrade_level: upgrade, affinity,
+        game_version: "1.17.1", projection_version: "p10-equipment-v1", source_refs: [{ source_id: "fixture", revision: "r1" }],
         attack_power: { physical: 100 }, requirements: { strength: null, faith: 8 } }],
     } }],
   } as unknown as EntryDetailResponse;
@@ -55,11 +56,128 @@ describe("comparison identity and configuration", () => {
     const parse = (hash: string) => parseCompareSlots(new URLSearchParams(hash.split("?")[1]), "convergence");
     expect(parse(compareSlotsHash(pair))).toEqual(pair);
     expect(parse(compareHash(pair))).toEqual(pair);
+    for (const context of ["pve", "shared", undefined] as const) {
+      const mixed: [CompareSlot, CompareSlot] = [pair[0], { ...pair[1], context }];
+      expect(parse(compareHash(mixed))).toEqual(mixed);
+    }
     expect(parse(compareSlotsHash([null, { dataset: "convergence", id: "boss", phase: 1 }]))).toEqual(
       [null, { dataset: "convergence", id: "boss", phase: 1 }]);
+    expect(parse(compareHash([null, pair[1]]))).toEqual([null, pair[1]]);
     expect(parse("#/compare?id=a&id=b")).toEqual([{ dataset: mod.id, id: "a" }, { dataset: mod.id, id: "b" }]);
     expect(parse("#/compare?l=a&r=b&r_ds=base")).toEqual([{ dataset: mod.id, id: "a" }, { dataset: base.id, id: "b" }]);
     expect(parse("#/compare?l=a&l_ds=bad%2Fsource&r=b&r_upgrade=100&r_phase=-1")).toEqual([null, { dataset: mod.id, id: "b" }]);
+  });
+
+  it("preserves the selected member and each context across original links, swapping, sharing and realignment", async () => {
+    const detail = vi.fn(async (source: string, _id: string, query: URLSearchParams) => {
+      const result = weapon("剑", source === base.id ? 0 : 3, Number(query.get("upgrade_level")),
+        query.get("affinity") ?? "standard");
+      if (source === mod.id) {
+        result.weapon_affinities = { canonical_entity_id: "same", variants: [{ entity_id: "member", label: "厚重" }], source_refs: [] };
+        result.sections[0]!.data!.available_affinities = ["standard", "厚重"];
+      }
+      return result;
+    });
+    const initial: [CompareSlot, CompareSlot] = [
+      { ...slots[0], context: "pvp", upgrade: 0, affinity: "standard" },
+      { ...slots[1], id: "member", context: "shared", upgrade: 1, affinity: "厚重" },
+    ];
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const changed = vi.fn();
+    dispose = mountComparison(host, clients(detail), {
+      defaultDataset: base.id, slots: initial, datasets: [base, mod], onSlotsChange: changed,
+    });
+    const control = (key: string) => host.querySelector<HTMLSelectElement>('[data-compare-control="' + key + '"]')!;
+    const change = (key: string, value: string) => {
+      const field = control(key);
+      field.value = value;
+      field.dispatchEvent(new Event("change"));
+    };
+    await vi.waitFor(() => expect(control("context")).not.toBeNull());
+    expect(control("context").value).toBe("");
+    expect(host.querySelector(".comparison-baseline")).toBeNull();
+    expect(detail.mock.calls.map(call => call[2].get("context"))).toEqual(["pvp", "shared"]);
+    const links = [...host.querySelectorAll<HTMLAnchorElement>(".compare-slot-card__title")];
+    expect(links[0]!.hash).toBe("#/entry/same?context=pvp&upgrade=0&affinity=standard");
+    expect(links[1]!.hash).toBe("#/entry/member?context=shared&upgrade=1&affinity=" + encodeURIComponent("厚重"));
+    host.querySelector<HTMLButtonElement>(".compare-swap")!.click();
+    host.querySelector<HTMLButtonElement>('[data-action="copy-comparison"]')!.click();
+    const copied = new URL(writeText.mock.calls[0]![0]).hash;
+    const reopened = parseCompareSlots(new URLSearchParams(copied.split("?")[1]), base.id);
+    expect(reopened).toEqual([initial[1], initial[0]]);
+    dispose();
+    dispose = mountComparison(host, clients(detail), { defaultDataset: base.id, slots: reopened, datasets: [base, mod], onSlotsChange: changed });
+    await vi.waitFor(() => expect(control("align-upgrade")).not.toBeNull());
+    change("align-upgrade", "1");
+    await vi.waitFor(() => expect(control("align-affinity")).not.toBeNull());
+    change("align-affinity", "heavy");
+    await vi.waitFor(() => expect(control("context")).not.toBeNull());
+    expect(host.querySelector(".comparison-baseline")).toBeNull();
+    change("context", "shared");
+    await vi.waitFor(() => expect(host.querySelector(".comparison-baseline")).not.toBeNull());
+    expect(changed.mock.calls.at(-1)?.[0]).toMatchObject([
+      { id: "member", context: "shared", upgrade: 1, affinity: "厚重" },
+      { id: "same", context: "shared", upgrade: 1, affinity: "heavy" },
+    ]);
+    expect(host.querySelector("tbody tr td:last-child")?.textContent).toBe("-3");
+  });
+
+  it("refuses a response for another identity, then resets only the affected side", async () => {
+    const detail = vi.fn(async (_source: string, _id: string, query: URLSearchParams) => {
+      const result = weapon("剑", 5, Number(query.get("upgrade_level")));
+      if (query.has("affinity")) result.entry.entity_id = "wrong";
+      return result;
+    });
+    const changed = vi.fn();
+    dispose = mountComparison(host, clients(detail), {
+      defaultDataset: base.id, datasets: [base, mod], onSlotsChange: changed,
+      slots: [{ ...slots[0], upgrade: 1, context: "shared" }, { ...slots[1], affinity: "invalid" }],
+    });
+    await vi.waitFor(() => expect(host.querySelector(".compare-slot-problem")).not.toBeNull());
+    expect(host.querySelector("table")).toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-compare-control="reset-right"]')!.click();
+    await vi.waitFor(() => expect(host.querySelector("table")).not.toBeNull());
+    expect(detail).toHaveBeenCalledTimes(3);
+    expect(changed.mock.calls[0]?.[1]).toBe(compareSlotsHash([{ ...slots[0], upgrade: 1, context: "shared" }, slots[1]]));
+  });
+
+  it("uses the existing numbers for raw parameters and offers independent controls without refetching", async () => {
+    const detail = vi.fn(async (source: string, _id: string, query: URLSearchParams) => {
+      const result = weapon("剑", 3, Number(query.get("upgrade_level")));
+      const stat = (result.sections[0]!.data!.stats as object[])[0]!;
+      Object.assign(stat, { attack_power: { physical: source === base.id ? 12.23456 : 12.98765 } });
+      return result;
+    });
+    const changed = vi.fn();
+    dispose = mountComparison(host, clients(detail), { defaultDataset: base.id, slots, datasets: [base, mod], onSlotsChange: changed });
+    const control = (key: string) => host.querySelector<HTMLButtonElement>('[data-compare-control="' + key + '"]')!;
+    const value = () => [...host.querySelectorAll("tbody tr")].find(row => row.textContent?.includes("物理基础攻击"))?.lastChild?.textContent;
+    await vi.waitFor(() => expect(value()).toBe("0"));
+    control("raw").click();
+    expect(value()).toBe("+0.75309");
+    host.querySelector<HTMLButtonElement>('[data-compare-baseline="right"]')!.click();
+    expect(value()).toBe("-0.75309");
+    control("independent").click();
+    expect(control("left-upgrade")).not.toBeNull();
+    expect(control("right-upgrade")).not.toBeNull();
+    expect(control("left-context").value).toBe("shared");
+    expect(control("right-context").value).toBe("shared");
+    expect(control("raw").getAttribute("aria-pressed")).toBe("true");
+    expect(changed).not.toHaveBeenCalled();
+    expect(detail).toHaveBeenCalledTimes(2);
+    const right = control("right-upgrade");
+    right.value = "1";
+    right.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(host.querySelector("table")?.dataset.delta).toBe("false"));
+    expect(detail).toHaveBeenCalledTimes(3);
+    expect(changed.mock.calls[0]?.[1]).toBe(compareSlotsHash([slots[0], { ...slots[1], upgrade: 1 }]));
+    const leftContext = control("left-context");
+    leftContext.value = "pvp";
+    leftContext.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(host.querySelector("table")?.dataset.delta).toBe("false"));
+    expect(changed.mock.calls.at(-1)?.[1]).toBe(compareSlotsHash([{ ...slots[0], context: "pvp" }, { ...slots[1], upgrade: 1 }]));
+    expect(detail).toHaveBeenCalledTimes(4);
   });
 
   it("keeps the ready side usable throughout a slow or failed foreign request, retry and swap", async () => {
@@ -235,6 +353,12 @@ describe("comparison identity and configuration", () => {
     await vi.waitFor(() => expect(host.textContent).toContain("左侧缺少当前配置的数值"));
     control("reset")!.click();
     await vi.waitFor(() => expect(control("common")?.textContent).toContain("+10"));
+    expect(host.querySelector("table")?.dataset.delta).toBe("false");
+    expect(host.textContent).toContain("强化上限不同");
+    expect(control("base")?.getAttribute("aria-pressed")).toBe("false");
+    control("base")!.click();
+    await vi.waitFor(() => expect(host.querySelector("table")?.dataset.delta).toBe("true"));
+    expect(changed.mock.calls.at(-1)?.[0].map((slot: CompareSlot) => slot.upgrade)).toEqual([0, 0]);
     control("highest")!.click();
     await vi.waitFor(() => expect(host.textContent).toContain("已隐藏差值"));
     expect(changed.mock.calls.at(-1)?.[0].map((slot: CompareSlot) => slot.upgrade)).toEqual([25, 10]);
@@ -280,7 +404,8 @@ it("offers basic settings for a native and guide pair, leaving the guide source 
     const result = weapon("剑", 6, Number(query.get("upgrade_level") ?? 0));
     if (source === guide.id) {
       result.entry.detail_kind = "generic";
-      result.mod_item = { summary_zh: "说明", summary_en: "Summary", facts: [], sources: [] };
+      result.mod_item = { summary_zh: "说明", summary_en: "Summary", facts: [],
+        sources: [{ url: "https://example.invalid/", revision: "r1", locator: "row" }] };
       result.mod_stats = { weight: 4.5 };
     }
     return result;

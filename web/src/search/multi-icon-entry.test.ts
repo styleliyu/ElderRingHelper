@@ -5,6 +5,7 @@ import type { DatasetChoice, EntryImage, EntrySummaryResponse } from "../api/typ
 import { entryPicture } from "../components/entry-image";
 import { setLocale } from "../i18n";
 import { entryHash, selectionHref } from "../router";
+import { iconSearchButton } from "./icon-dialog";
 import { multiSimilarIconButton, type MultiIconOptions } from "./multi-icon";
 import type { VisualResponse } from "./visual";
 
@@ -94,6 +95,36 @@ afterEach(() => {
 });
 
 describe("finding similar icons from an open entry", () => {
+  it.each([true, false])("uses only the versioned single-library alternate if supported (supported=%s)", async supported => {
+    const f = fixture(base);
+    f.detail.image!.alternatives = [{ label: "另一款", ...image(base, "10003", 2048) }];
+    const { trigger, figure } = f.mount();
+    vi.spyOn(f.api, "datasets").mockResolvedValue({ default: base, datasets: [{
+      id: base, label: "原版", available: true, capabilities: { indexed_icon_sources: supported ? [base] : [] },
+    }] });
+    const data = f.cards(base);
+    data.build_id = f.detail.build_id;
+    data.cards[0]!.entries.unshift({ id: identity(base), type: "weapon", name: "当前物品" });
+    const search = vi.spyOn(f.api, "iconSearch").mockResolvedValue(data);
+    const single = iconSearchButton(f.api.iconSearch.bind(f.api), base, () => ({ entity_id: identity(base) }),
+      true, f.page.signal, { api: f.api, source: f.detail });
+    trigger.replaceWith(single);
+    figure.querySelector<HTMLButtonElement>(".entry-picture__variants button")!.click();
+    single.click();
+    if (supported) {
+      await vi.waitFor(() => expect(figure.querySelector("dialog .visual-card")).not.toBeNull());
+      expect(figure.querySelector("dialog .visual-card")?.textContent).toContain("测试物品");
+      expect(figure.querySelector("dialog .visual-card")?.textContent).not.toContain("当前物品");
+      expect(search.mock.calls[0]?.[0]).toEqual({ reference: {
+        dataset_id: base, build_id: f.detail.build_id, entity_id: identity(base), detail_url: image(base, "10003").detail.url,
+      } });
+    } else {
+      await vi.waitFor(() => expect(figure.textContent).toContain("暂时无法核对此款式"));
+      expect(search).not.toHaveBeenCalled();
+    }
+    expect(f.drawImage).not.toHaveBeenCalled();
+  });
+
   it("verifies only on click and sends the entity ID exclusively to its owner", async () => {
     const f = fixture();
     const { trigger, img } = f.mount();
@@ -285,6 +316,18 @@ describe("finding similar icons from an open entry", () => {
     expect(f.dialog().querySelector(".multi-icon-skipped")?.textContent).toContain("暂时无法在本库查找这张图标");
     expect(f.dialog().textContent).not.toMatch(/向量|索引|词条 ID|图标路径/);
     expect(f.group(overlay).hidden).toBe(true);
+    const query = f.dialog().querySelector<HTMLInputElement>(".icon-query input")!;
+    query.value = "  crystal blade  ";
+    query.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await vi.waitFor(() => expect(f.group(base).dataset.status).toBe("ready"));
+    expect(f.calls).toHaveLength(5);
+    for (const index of [3, 4]) {
+      expect(f.calls[index]!.body).toEqual({ ...f.calls[index - 2]!.body, query: "crystal blade" });
+    }
+    expect(HTMLCanvasElement.prototype.getContext).not.toHaveBeenCalled();
+    f.dialog().querySelector<HTMLButtonElement>(".icon-query .button--quiet")!.click();
+    expect(f.calls).toHaveLength(5);
+    expect(query.value).toBe("");
   });
 
   it("uses the active alternate appearance for every reference, but still recognizes pixels on a legacy peer", async () => {

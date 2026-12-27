@@ -20,6 +20,7 @@ from elden_rag.evaluation.build.mod_guide import build_guide
 from elden_rag.interfaces.api import create_app
 from elden_rag.interfaces.datasets import _bind_replacements, install_datasets
 from elden_rag.interfaces.search_routes import _decorate
+from elden_rag.interfaces.seo_urls import mounted_catalogs
 from elden_rag.retrieval import SearchRequest
 from elden_rag.storage import DetailReadOnlyRepository
 from elden_rag.storage.mod_items import check_mod_sources, read_mod_items
@@ -149,7 +150,7 @@ def mounted(tmp_path_factory: pytest.TempPathFactory):
         for child in app.state.dataset_apps.values():
             for name in ("search_service", "detail_projection_service", "catalog_service"):
                 cleanup.callback(getattr(child.state, name).close)
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
             yield app, client
 
 
@@ -180,6 +181,56 @@ def test_optional_failure_visible_only_on_request_and_never_leaks_paths(mounted)
             assert summary[field] == actual[field]
 
 
+def test_external_reads_keep_sourced_bilingual_articles_without_the_unapproved_atlas(mounted, monkeypatch):
+    app, client = mounted
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    child = app.state.dataset_apps["east-guide"]
+    monkeypatch.setattr(child.state, "public_catalogs", mounted_catalogs(app), raising=False)
+    prefix, eid = "/datasets/east-guide", "er:weapon:east-guide-mace"
+    detail = f"{prefix}/v1/entries/{eid}/detail"
+    local = client.get(detail).json()
+    assert local["mod_item"]["facts"]
+    thumbnail = local["image"]["thumbnail"]["url"]
+    assert client.get(thumbnail).status_code == 200
+    headers = {"X-Forwarded-For": "127.0.0.1"}
+    assert client.get(thumbnail, headers=headers).status_code == 404
+    assert client.get(local["image"]["detail"]["url"], headers=headers).status_code == 404
+    external = client.get(detail, headers=headers)
+    assert external.status_code == 200 and "no-store" in external.headers["cache-control"]
+    payload = external.json()
+    assert payload["entry"]["description"] == "在东岛钟楼的宝箱中获取。"
+    evidence, = (section for section in payload["sections"] if section["kind"] == "evidence")
+    english, = evidence["data"]["items"]
+    assert english["text"] == "Open a chest in the east-guide bell tower."
+    assert english["owner_entity_id"] == eid and english["language"] == "en"
+    assert evidence["source_refs"][0]["url"] == "https://docs.example.org/east-guide"
+    assert not payload["image"] and "mod_item" not in payload
+    assert "Mace / Chest" not in external.text and "File:Mace" not in external.text
+    assert client.get(f"{prefix}/v1/entities/{eid}", headers=headers).status_code == 404
+    for path, body in (
+        ("entries/summary", {"entity_ids": [eid]}),
+        ("catalog", {"query": "Trial Mace"}),
+        ("entry-suggestions", {"query": "Trial Mace", "datasets": ["east-guide"]}),
+        ("search", {"query": "Trial Mace"}),
+        ("search?view=full", {"query": "Trial Mace"}),
+        ("search?view=player", {"query": "Trial Mace"}),
+    ):
+        url = f"{prefix}/v1/{path}"
+        response = client.post(url, json=body, headers=headers)
+        assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+        data = response.json()
+        if path.startswith("search"):
+            assert "request" not in data and "query_plan" not in data
+            rows = [hit for group in data["groups"] for hit in group["results"]]
+            assert all(not ({"source_refs", "evidence", "preview"} & hit.keys()) for hit in rows)
+        else:
+            rows = data["items"]
+        assert rows and all("mod_item" not in row and not row.get("image") for row in rows)
+        assert "File:Mace" not in response.text and "/media/" not in response.text
+    assert client.get(detail).json() == local
+    assert client.get(thumbnail).content == b"test-thumb"
+
+
 @pytest.fixture
 def typed_guides(tmp_path, monkeypatch):
     monkeypatch.delenv("ELDEN_RAG_COMPARISON_ROOT", raising=False)
@@ -188,7 +239,7 @@ def typed_guides(tmp_path, monkeypatch):
         for child in app.state.dataset_apps.values():
             for name in ("search_service", "detail_projection_service", "catalog_service"):
                 cleanup.callback(getattr(child.state, name).close)
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
             yield client
 
 

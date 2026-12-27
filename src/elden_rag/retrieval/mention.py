@@ -16,7 +16,8 @@ from functools import cached_property
 from typing import Any
 
 from elden_rag.domain.alias_keys import CJK_CHAR, alias_text, compact_alias_key
-from elden_rag.retrieval.base import normalize_query
+from elden_rag.retrieval.base import SearchRequest, normalize_query
+from elden_rag.retrieval.name_terms import RegionalTitle, regional_title
 
 
 _FORM_CONTEXT = frozenset({"形态", "形式", "状态", "身份", "本体", "名字是", "名称是"})
@@ -288,6 +289,12 @@ class MentionResolver:
         if self._repository is not None:
             return self._repository.get_entities_many(entity_ids)
         return {key: self.entities[key] for key in entity_ids if key in self.entities}
+
+    def regional_title(self, request: SearchRequest) -> RegionalTitle | None:
+        finder = getattr(self._repository, "find_name_contains", None)
+        if not callable(finder) or getattr(self._repository, "public_only", False):
+            return None
+        return regional_title(request, finder)
 
     @staticmethod
     def _optional_text(value: Any) -> str | None:

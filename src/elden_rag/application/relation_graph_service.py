@@ -28,6 +28,64 @@ class RelationGraphDataError(RuntimeError):
     """Raised when a stored reviewed relation cannot be safely projected."""
 
 
+def _reviewed_actor(
+    entity: Mapping[str, Any], reviews: Mapping[str, Mapping[str, Any]], build: str,
+) -> bool:
+    eid = entity.get("entity_id")
+    if not isinstance(eid, str) or not re.fullmatch(r"er:(?:npc|identity):[A-Za-z0-9_.-]{1,125}", eid):
+        return False
+    if entity.get("entity_type") == "boss":
+        if entity.get("subcategory") != "boss" or not eid.startswith("er:npc:"):
+            return False
+    elif entity.get("entity_type") != "character" or entity.get("subcategory") not in ("character", "lore_identity"):
+        return False
+    review = reviews.get(eid) or {}
+    return bool(
+        entity.get("build_id") == build and review.get("build_id") == build
+        and review.get("entity_id") == eid and review.get("classification") == "story_actor"
+        and review.get("relation_review") == "reviewed" and review.get("relation_review_result") == "evidenced_subset"
+        and any(isinstance(ref, str) and ref.strip() for ref in review.get("evidence_ids") or ())
+        and any(str(entity.get(key) or "").strip() for key in ("name_zh", "name_en"))
+    )
+
+
+def boss_character_relations(
+    entity: Mapping[str, Any],
+    records: Iterable[dict[str, Any]],
+    endpoints: Mapping[str, Mapping[str, Any]],
+    reviews: Mapping[str, Mapping[str, Any]],
+) -> tuple[dict[str, Any], ...]:
+    """A boss chapter needs a direct fact between two reviewed story actors in this build."""
+    build = entity.get("build_id")
+    if not build or entity.get("entity_type") != "boss" or not _reviewed_actor(entity, reviews, build):
+        return ()
+    center = entity["entity_id"]
+    selected: dict[str, dict[str, Any]] = {}
+    for row in records:
+        source, target = row.get("source_entity_id"), row.get("target_entity_id")
+        if center not in (source, target) or source == target:
+            continue
+        other = target if source == center else source
+        person = endpoints.get(other) or {}
+        if person.get("entity_id") != other or not _reviewed_actor(person, reviews, build):
+            continue
+        if (row.get("build_id") != build or not str(row.get("relationship_id") or "").strip()
+                or row.get("visibility") not in (None, "local_only", "public", "public_only")
+                or row.get("relationship_type") not in RelationGraphService.RELATION_TYPES
+                or row.get("directionality") not in ("directed", "symmetric")
+                or row.get("assertion_type") != "direct_fact" or row.get("certainty") != "confirmed"
+                or row.get("inference_note") is not None):
+            continue
+        if not any(isinstance(ref, Mapping) and str(ref.get("document_id") or "").strip()
+                   for ref in row.get("evidence") or ()):
+            continue
+        if not any(isinstance(ref, Mapping) and str(ref.get("source_id") or "").strip() and ref.get("kind") == "fact"
+                   for ref in row.get("source_refs") or ()):
+            continue
+        selected[row["relationship_id"]] = row
+    return tuple(selected.values())
+
+
 class RelationGraphService:
     """Build a one- or two-hop graph from the repository's reviewed edges.
 
@@ -522,6 +580,7 @@ GraphService = RelationGraphService
 
 
 __all__ = [
+    "boss_character_relations",
     "GraphService",
     "RelationGraphDataError",
     "RelationGraphNotFound",

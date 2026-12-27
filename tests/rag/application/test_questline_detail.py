@@ -254,7 +254,8 @@ def test_rest_and_mcp_share_the_quest_gate(enabled):
     service.quest_enabled = enabled
     facade = KnowledgeFacade(service)
     request = {"entity_id": "er:npc:1", "include": ["questline"]}
-    with TestClient(create_app(facade=facade, detail_enabled=True, mcp_enabled=False)) as client:
+    with TestClient(create_app(facade=facade, detail_enabled=True, mcp_enabled=False),
+                    base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
         response = client.get("/v1/entries/er:npc:1/detail", params={"include": "questline"})
         assert response.status_code == 200
         assert any(s["kind"] == "questline" for s in response.json()["sections"]) is enabled
@@ -284,7 +285,8 @@ def test_mentions_keep_original_text_and_unicode_offsets_in_rest():
     from fastapi.testclient import TestClient
     from elden_rag.interfaces.api import create_app
     service, stage, _ = _with_mentions()
-    with TestClient(create_app(service, detail_enabled=True, mcp_enabled=False)) as client:
+    with TestClient(create_app(service, detail_enabled=True, mcp_enabled=False),
+                    base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
         response = client.get("/v1/entries/er:npc:1/detail?include=questline")
     assert response.status_code == 200
     output = response.json()["sections"][0]["data"]["stages"][0]
@@ -321,3 +323,45 @@ def test_runtime_does_not_pick_first_conflicting_span_target():
     service.repository.quest_mentions_for_stage = lambda stage_id: (record, {**record, "entity_id": "er:goods:1"})
     output = next(section for section in EntryDetailService(service).get_detail("er:npc:1").sections if section.kind == "questline")
     assert output.data.stages[0].mentions == ()
+
+
+@pytest.mark.parametrize("public_only", [True, False])
+def test_only_same_quest_visible_steps_contribute_edges_or_sources(public_only: bool) -> None:
+    service = _quest_repository()
+    repo = service.repository
+    repo.public_only = public_only
+    start, = repo.quest_stages_for_quest("")
+    terminal, = repo.quest_transitions_for_quest("")
+    middle = {**start, "stage_id": "er:quest:fixture:stage:private", "display_order": 2, "visibility": "local_only"}
+    end = {**start, "stage_id": "er:quest:fixture:stage:last", "display_order": 3}
+    unassigned = {**middle, "stage_id": "er:quest:fixture:stage:orphan", "visibility": "public_only"}
+    del unassigned["quest_id"]
+    repo.quest_stages_for_quest = lambda _: (start, middle, end, unassigned)
+    hidden = {**terminal, "transition_type": "normal", "to_stage_id": middle["stage_id"],
+              "source_refs": [{**SOURCE, "source_id": "private-hop"}], "label_zh": "hidden branch"}
+    foreign = {**hidden, "quest_id": "er:quest:other", "to_stage_id": end["stage_id"], "label_zh": "foreign"}
+    repo.quest_transitions_for_quest = lambda _: (
+        hidden, {**hidden, "from_stage_id": middle["stage_id"], "to_stage_id": end["stage_id"]},
+        {**terminal, "from_stage_id": middle["stage_id"]}, {**terminal, "from_stage_id": end["stage_id"]},
+        foreign, {**hidden, "to_stage_id": None}, {**hidden, "to_stage_id": "missing"},
+        {**hidden, "to_stage_id": unassigned["stage_id"]},
+        {**hidden, "to_stage_id": end["stage_id"], "visibility": "local_only"},
+    )
+    repo.quest_dialogue_links_for_quest = lambda _: ({
+        "stage_id": middle["stage_id"], "dialogue_link_id": "fixture-private", "document_id": "private-dialogue",
+        "source_refs": [{**SOURCE, "source_id": "private-voice"}],
+    },)
+    response = EntryDetailService(service).get_detail("er:npc:1")
+    section = next(section for section in response.sections if section.kind == "questline")
+    assert section.data is not None
+    stages = section.data.stages
+    assert len(stages) == (2 if public_only else 3)
+    assert [t.transition_type for t in stages[-1].transitions] == ["terminal"]
+    assert "foreign" not in section.model_dump_json()
+    assert "orphan" not in section.model_dump_json()
+    if public_only:
+        assert not stages[0].transitions
+        assert "private" not in section.model_dump_json() and "hidden branch" not in section.model_dump_json()
+    else:
+        assert [t.to_stage_id for t in stages[0].transitions] == [middle["stage_id"], end["stage_id"]]
+        assert "private-dialogue" in section.model_dump_json()

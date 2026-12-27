@@ -1,7 +1,9 @@
 """Canonical URLs and localized names shared by public pages and discovery routes."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from functools import partial
 import os
 import re
 from urllib.parse import quote
@@ -82,6 +84,7 @@ class PublicCatalog:
     baseline: str | None = None
     label_zh: str | None = None
     label_en: str | None = None
+    entry_visible: Callable[[str], bool] | None = field(default=None, compare=False, repr=False)
 
     @property
     def is_guide(self) -> bool:
@@ -90,6 +93,32 @@ class PublicCatalog:
     def label(self, lang: str) -> str:
         localized = self.label_en if lang == "en" else self.label_zh
         return localized or _dataset_label(self.dataset_id, lang)
+
+    def can_link(self, entity_id: str) -> bool:
+        return self.entry_visible is None or self.entry_visible(entity_id)
+
+
+def listed_article(catalog: object, entity_id: str) -> str | None:
+    """Use the live catalogue's canonical membership without loading entry details."""
+    if not catalog or not isinstance(entity_id, str) or not entity_id:
+        return None
+    resolve = getattr(catalog, "article_for_member", None)
+    article = resolve(entity_id) if callable(resolve) else entity_id
+    if not article:
+        return None
+    members = getattr(catalog, "member_ids", None)
+    if isinstance(members, Mapping) and (
+        article not in members or (entity_id != article and entity_id not in members[article])
+    ):
+        return None
+    return article
+
+
+def _entry_visible(root: FastAPI, dataset_id: str, entity_id: str) -> bool:
+    site = root if dataset_id == "eldenring" else getattr(root.state, "dataset_apps", {}).get(dataset_id)
+    if site is None or getattr(site.state, "knowledge_facade", None) is None:
+        return False
+    return listed_article(getattr(site.state, "catalog_service", None), entity_id) is not None
 
 
 def _public_guide_label(label: str | None) -> str | None:
@@ -115,9 +144,10 @@ def mounted_catalogs(app: FastAPI) -> tuple[PublicCatalog, ...]:
     for key, child in mounts.items():
         if getattr(child.state, "catalog_service", None) is None:
             continue
+        available = partial(_entry_visible, app, key)
         publication = publications.get(key)
         if publication is None or publication.identity.dataset != key:
-            visible.append(PublicCatalog(key))
+            visible.append(PublicCatalog(key, entry_visible=available))
             continue
         baseline = publication.baseline
         guide = publication.scope == "excerpt" and key.endswith("-guide")
@@ -126,5 +156,6 @@ def mounted_catalogs(app: FastAPI) -> tuple[PublicCatalog, ...]:
             _public_release(baseline.release) if baseline else None,
             _public_guide_label(getattr(child.state, "guide_label", None)) if guide else None,
             _public_guide_label(publication.label_en) if guide else None,
+            entry_visible=available,
         ))
     return tuple(visible)

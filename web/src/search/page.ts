@@ -3,10 +3,12 @@ import { renderVisualResults, type VisualResponse } from "./visual";
 import { iconSearchButton } from "./icon-dialog";
 import { ApiClientError, type ApiClient } from "../api/client";
 import { MARKET_OWNER, merchantButton } from "../components/merchant-button";
-import type { DiagnosticsResponse, ScopeCapability, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
+import type { DatasetCapabilities, DiagnosticsResponse, ScopeCapability, PlayerSearchResponse, PlayerSearchResult } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { isEn, t } from "../i18n";
-import { matchingConfigurations } from "./configurations";
+import { showTopicShortcut } from "./topic-shortcut";
+import { configurationHash, matchingConfigurations } from "./configurations";
+import { intentLink } from "./intent-links";
 import { playerName, playerText } from "./player-display";
 import { SearchCache, type SearchPosition } from "./cache";
 import { bindingLabel, originalQueryButton, prepareSearchPresentation, renderQuestionNotice, type SearchPresentation } from "./question";
@@ -30,7 +32,13 @@ type SearchCatalogSummary = Pick<CatalogResponse,
 >;
 
 interface SearchPageOptions {
-  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient, "diagnostics" | "catalog" | "datasetId" | "visualSearch" | "iconSearch" | "merchantStock">>;
+  api: Pick<ApiClient, "search"> & Partial<Pick<ApiClient,
+    "diagnostics" | "catalog" | "datasetId" | "visualSearch" | "iconSearch" | "merchantStock"
+    | "entryDetail" | "entryLinks" | "datasets" | "suggestions" | "entrySummaries" | "wikiTopics" | "readTopic" | "mapPage"
+    | "enchantableWeapons" | "questPlaces" | "questRewards">>;
+  topicsAvailable?: Promise<boolean>;
+  mapAvailable?: Promise<boolean>;
+  linksAvailable?: Promise<Pick<DatasetCapabilities, "weapon_matrix" | "quest_rewards" | "quest_places">>;
   visualAvailable?: Promise<boolean>;
   guide?: boolean;
   iconAvailable?: Promise<boolean>;
@@ -65,8 +73,11 @@ function usesCatalog(state: SearchState): boolean {
 
 export function renderSearchResult(
   result: PlayerSearchResult, actions?: ResultActions, datasetId?: string, binding?: string,
+  strong = false,
 ): HTMLLIElement {
   const context = element("div");
+  const section = strong && intentLink(result);
+  if (section) context.append(element("p", "muted result-intent-section", section.label));
   if (binding) context.append(element("p", "muted result-skill-binding", binding));
   const sameName = playerText(result.same_name_hint);
   const article = playerName(result.article_name);
@@ -77,7 +88,7 @@ export function renderSearchResult(
     context.append(element("p", "muted result-matched-configuration", t("匹配名称 · ", "Matched name · ") + display));
   }
   if (result.matching_configurations?.length) {
-    context.append(matchingConfigurations(result.matching_configurations, result.display_name));
+    context.append(matchingConfigurations(result));
   }
   const row = renderCatalogItem({
     id: articleId(result),
@@ -92,6 +103,9 @@ export function renderSearchResult(
     disambiguation_hint_en: result.disambiguation_hint_en,
     mod_diff: result.mod_diff,
   }, context.childElementCount ? context : undefined, actions, datasetId);
+  const first = result.matching_configurations?.[0];
+  const primary = first ? configurationHash(result, first) : section && section.hash;
+  if (primary) row.querySelector<HTMLAnchorElement>(".result-link")!.href = primary;
   row.dataset.groupId = result.group_id;
   row.dataset.articleId = articleId(result);
   return row;
@@ -176,7 +190,7 @@ function renderResponse(
     const list = element("ul", "catalog-results");
     for (const result of main) {
       const binding = bindingLabel(presentation.conditions?.question, result.entity_id);
-      list.append(renderSearchResult(result, actions, datasetId, binding));
+      list.append(renderSearchResult(result, actions, datasetId, binding, response.status === "ok"));
     }
     groups.append(list);
     target.append(groups);
@@ -281,7 +295,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   void options.iconAvailable?.then(available => {
     if (!available || disposed || !options.api.iconSearch) return;
     const button = iconSearchButton(options.api.iconSearch.bind(options.api), dataset,
-      () => toCatalogRequest({ ...stateFromForm(form), nameOnly: false, offset: 0 }), false, lifetime.signal);
+      () => toCatalogRequest({ ...stateFromForm(form), nameOnly: false, offset: 0 }), false, lifetime.signal, { api: options.api });
     form.querySelector(".search-bar")?.append(button);
   });
   const visualReady = options.visualAvailable?.then(available => {
@@ -603,6 +617,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     const controller = new AbortController();
     requestController = controller;
     const sequence = ++requestSequence;
+    if (!append) showTopicShortcut(
+      form, nextState, options.api, options.topicsAvailable, controller.signal, options.mapAvailable, options.linksAvailable,
+    );
     results.setAttribute("aria-busy", "true");
     results.querySelector<HTMLButtonElement>(".pagination button")?.setAttribute("disabled", "");
     if (!results.childElementCount) results.replaceChildren(createStatePanel({ kind: "loading", title: t("正在检索", "Loading"), message: t("正在查询词条资料。", "Fetching entries…") }));

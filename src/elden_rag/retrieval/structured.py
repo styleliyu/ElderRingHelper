@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 import hashlib
 import inspect
 import json
 import logging
 import os
 import tempfile
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from pathlib import Path
@@ -284,6 +285,23 @@ _COMPATIBLE_STRUCTURED_V1_RULES = (
     # Player-v4 has the same stored rows and postings. Route constraints operate at query time.
     '49394e83963b98d01a065151bb2b47fff1090f283464503241fc0f30fe1ca034',
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _AcquisitionRows:
+    """Request-local changes at the original projection offsets, preserving row order."""
+
+    original: tuple[Mapping[str, Any], ...]
+    hidden: set[int]
+    replacements: dict[int, Mapping[str, Any]]
+
+    def __getitem__(self, offset: int) -> Mapping[str, Any]:
+        return self.replacements.get(offset, self.original[offset])
+
+    def update_postings(self, offsets: set[int], matches: Callable[[Mapping[str, Any]], bool]) -> None:
+        # Both the old owner's postings and any changed field tokens must disappear.
+        offsets.difference_update(self.hidden, self.replacements)
+        offsets.update(index for index, row in self.replacements.items() if matches(row))
 
 
 class StructuredRetriever:
@@ -746,12 +764,51 @@ class StructuredRetriever:
     def eligible_entity_ids(self, request: SearchRequest) -> frozenset[str]:
         return frozenset(eid for eid in self._entities if self._eligible(request, eid) is not None)
 
+    @cached_property
+    def _acquisition_offsets(self) -> dict[str, int]:
+        # Cache only immutable source positions. Visibility may change between requests.
+        return {row["acquisition_id"]: i for i, row in enumerate(self._acquisitions)}
+
+    def _acquisition_rows(self) -> _AcquisitionRows:
+        visibility = getattr(self.repository, "acquisition_visibility", None)
+        if visibility is None:
+            visibility = (None, getattr(self.repository, "excluded_acquisition_ids", ()))
+        repairs, excluded = visibility
+        hidden: set[int] = set()
+        replacements: dict[int, Mapping[str, Any]] = {}
+        if repairs is not None:
+            for old_id in repairs.replacements:
+                offset = self._acquisition_offsets.get(old_id)
+                if offset is None:
+                    continue
+                row = repairs.project(self._acquisitions[offset])
+                if row["acquisition_id"] not in excluded:
+                    replacements[offset] = row
+        if excluded:
+            offsets = self._acquisition_offsets
+            hidden.update(offsets[key] for key in excluded if key in offsets)
+            hidden.difference_update(replacements)
+        return _AcquisitionRows(self._acquisitions, hidden, replacements)
+
     def matching_acquisition_ids(
         self, request: SearchRequest, predicate: Callable[[Mapping[str, Any]], bool],
     ) -> dict[str, set[str]]:
         """Keep route identities for a later check against complete source rows."""
         matches: dict[str, set[str]] = {}
-        for row in self._acquisitions:
+        rows = self._acquisition_rows()
+        allowed = request.allowed_entity_ids
+        if rows.replacements and allowed is not None:
+            # Retained pages recheck only their owners. A moved row has no posting under its new owner.
+            by_entity = self._row_indexes["acquisitions"]["by_entity"]
+            selected = {index for eid in allowed for index in by_entity.get(eid, ())}
+            rows.update_postings(selected, lambda row: row["entity_id"] in allowed)
+            indices = sorted(selected)
+        else:
+            indices = range(len(self._acquisitions))
+        for index in indices:
+            if index in rows.hidden:
+                continue
+            row = rows[index]
             eid = row["entity_id"]
             if predicate(row) and self._eligible(request, eid) is not None:
                 matches.setdefault(eid, set()).add(row["acquisition_id"])
@@ -777,8 +834,10 @@ class StructuredRetriever:
             return term in text
 
         matches: dict[str, Candidate] = {}
+        rows = self._acquisition_rows()
+        rows.update_postings(indices, lambda row: _norm(row.get("region")) in region_names)
         for index in sorted(indices):
-            row = self._acquisitions[index]
+            row = rows[index]
             eid = str(row["entity_id"])
             if _norm(row.get("region")) not in region_names or self._eligible(request, eid) is None:
                 continue
@@ -995,6 +1054,7 @@ class StructuredRetriever:
     def _candidate_acquisition_rows(
         self,
         request: SearchRequest,
+        rows: _AcquisitionRows,
     ) -> tuple[tuple[Mapping[str, Any], ...], bool]:
         """Return a narrow acquisition row set for P2.5 association lookup.
 
@@ -1012,16 +1072,14 @@ class StructuredRetriever:
             )
             for field in ("region", "location")
         }
-        selected: set[int] = set()
-        narrowed = False
-        for field, terms in field_terms.items():
-            if not terms:
-                continue
-            narrowed = True
-            index = self._acquisition_field_indexes[field]
-            for term in terms:
-                for token in _index_tokens(term):
-                    selected.update(index.get(token, ()))
+        field_tokens = {
+            field: {token for term in terms for token in _index_tokens(term)}
+            for field, terms in field_terms.items() if terms
+        }
+        selected = {
+            offset for field, tokens in field_tokens.items() for token in tokens
+            for offset in self._acquisition_field_indexes[field].get(token, ())
+        }
 
         # Preserve entity-owned acquisition rows when a query names the item
         # in addition to a region/location.  This matters for multilingual
@@ -1038,16 +1096,17 @@ class StructuredRetriever:
             for entity_id in self._entity_anchor_index.get(token, ())
         }
         if anchor_ids:
-            narrowed = True
             selected.update(
                 row_index
                 for entity_id in anchor_ids
                 for row_index in self._row_indexes["acquisitions"]["by_entity"].get(entity_id, ())
             )
 
-        if not narrowed:
+        if not field_tokens and not anchor_ids:
             return (), False
-        rows = self._acquisitions
+        rows.update_postings(selected, lambda row: row["entity_id"] in anchor_ids or any(
+            not tokens.isdisjoint(_index_tokens(row.get(field))) for field, tokens in field_tokens.items()
+        ))
         return tuple(rows[index] for index in sorted(selected)), True
 
     def _candidate_rows(
@@ -1060,8 +1119,9 @@ class StructuredRetriever:
         tuple[Mapping[str, Any], ...],
         tuple[Mapping[str, Any], ...],
     ]:
+        acquisitions = self._acquisition_rows()
         if association_only:
-            acquisition_rows, narrowed = self._candidate_acquisition_rows(request)
+            acquisition_rows, narrowed = self._candidate_acquisition_rows(request, acquisitions)
             if narrowed:
                 # P2.5's association route is only a narrow supplement.  Do
                 # not let unrelated theme/stat rows consume its fixed
@@ -1078,7 +1138,7 @@ class StructuredRetriever:
         row_sets: dict[str, set[int]] = {}
         rows_by_name = {
             "facts": self._facts,
-            "acquisitions": self._acquisitions,
+            "acquisitions": acquisitions,
             "stats": self._stats,
         }
         for name, rows in rows_by_name.items():
@@ -1087,6 +1147,10 @@ class StructuredRetriever:
             by_token = index["by_token"]
             for token in query_tokens:
                 selected.update(by_token.get(token, ()))
+            if name == "acquisitions":
+                acquisitions.update_postings(selected, lambda row: any(
+                    not query_tokens.isdisjoint(_index_tokens(value)) for value in _index_row_values(row)
+                ))
             for row_index in selected:
                 entity_id = str(rows[row_index].get("entity_id") or "")
                 if entity_id:
@@ -1143,6 +1207,9 @@ class StructuredRetriever:
                     for entity_id in entity_ids
                     for index in self._row_indexes[name]["by_entity"].get(entity_id, ())
                 )
+            acquisitions.update_postings(
+                row_sets["acquisitions"], lambda row: row["entity_id"] in entity_ids,
+            )
         return tuple(
             tuple(rows[index] for index in sorted(row_sets[name]))
             for name, rows in rows_by_name.items()

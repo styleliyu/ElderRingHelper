@@ -169,6 +169,28 @@ def atlas(tmp_path_factory):
             yield client
 
 
+def test_release_drops_mapped_icon_files_even_when_a_reference_callback_survives(tmp_path, monkeypatch):
+    from weakref import ref
+
+    from elden_rag.interfaces.visual_setup import release_visual_services
+
+    monkeypatch.setenv("ELDEN_RAG_VISUAL_ROOT", str(tmp_path / "visual"))
+    monkeypatch.setenv("ELDEN_RAG_ICON_ROOT", str(tmp_path / "icons"))
+    for key in ("ICON_GALLERY_ROOT", "VISUAL_ENCODER_ROOT"):
+        monkeypatch.delenv(f"ELDEN_RAG_{key}", raising=False)
+    app = _mount(tmp_path, "eldenring", _SOURCE)
+    app.state.visual_search = app.state.icon_search.visual
+    app.state.indexed_icon_sources = {"eldenring": (app.state.icon_search, {})}
+    visible = app.state.icon_search.reference_visible
+    vectors = [ref(app.state.icon_search.vectors), ref(app.state.visual_search.store.vectors)]
+    assert visible("shared")
+    release_visual_services(app)
+    assert not visible("shared")
+    assert all(array() is None for array in vectors)
+    for path in tmp_path.rglob("vectors.npy"):
+        path.rename(path.with_suffix(".released"))
+
+
 def _ids(cards):
     return [[entry["id"] for entry in card["entries"]] for card in cards]
 
@@ -249,9 +271,9 @@ def test_reference_is_an_exact_local_detail_resource_and_never_a_user_path(atlas
 @pytest.mark.parametrize("body", [
     {}, {"reference": {}}, {"reference": {**_ref(), "extra": "x"}},
     {"entity_id": "shared", "reference": _ref()}, {"rgb": _RGB, "reference": _ref()},
-    {"rgb": _RGB, "entity_id": "shared"}, {"reference": _ref(), "query": "text"},
+    {"rgb": _RGB, "entity_id": "shared"}, {"reference": _ref(), "query": ["text"]},
     {"reference": _ref(), "offset": 1}, {"reference": _ref(), "require_all_terms": True},
-], ids=["none", "incomplete", "unknown", "id-ref", "upload-ref", "upload-id", "text", "page", "strict-terms"])
+], ids=["none", "incomplete", "unknown", "id-ref", "upload-ref", "upload-id", "bad-text", "page", "strict-terms"])
 def test_icon_search_requires_exactly_one_source(atlas, body):
     assert atlas.post(_TARGET, json=body).status_code == 422
 

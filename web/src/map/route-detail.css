@@ -1,0 +1,50 @@
+.map-clue .map-route-detail {
+  min-width: 0;
+  margin-top: -.6rem;
+  font-size: .88rem;
+  overflow-wrap: anywhere;
+}
+
+.map-route-detail > summary {
+  width: fit-content;
+  max-width: 100%;
+  padding-block: .36rem;
+  cursor: pointer;
+  color: var(--color-accent-strong);
+  font-weight: 500;
+}
+.map-route-detail > summary::marker { color: var(--color-accent); }
+.map-route-detail > summary:hover { text-decoration: underline; text-underline-offset: .2em; }
+.map-route-detail__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: .45rem;
+  margin: .25rem 0 .45rem;
+  padding: .5rem .8rem;
+  border-inline-start: 2px solid var(--color-accent);
+  color: var(--color-muted);
+  background: var(--color-accent-soft);
+}
+.map-route-detail__item { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .5rem; }
+.map-route-detail__item a { font-weight: 600; }
+.map-route-detail .acquisition-list { width: 100%; }
+.map-route-detail .acquisition-card {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--color-ink);
+  gap: .32rem;
+}
+.map-route-detail .acquisition-card > strong { font-size: .9rem; }
+.map-route-detail .acquisition-conditions { padding-inline-start: 1.25rem; list-style: revert; }
+.map-route-detail .acquisition-references[open] { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+.map-route-detail .acquisition-references > summary { flex-basis: 100%; }
+.map-route-detail .acquisition-card .detail-tag { justify-self: start; }
+
+@media (max-width: 38rem) {
+  .map-clue .map-route-detail { margin-top: 0; }
+  .map-route-detail > summary { min-height: 2.75rem; padding-block: .65rem; }
+  .map-route-detail__body { padding-inline: .65rem; }
+  .map-route-detail__body a { display: inline-block; padding-block: .25rem; }
+}

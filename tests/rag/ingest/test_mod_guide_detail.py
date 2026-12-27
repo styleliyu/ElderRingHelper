@@ -64,7 +64,7 @@ def test_detail_wire_preserves_guide_text_and_direction_without_claiming_paramet
     with DetailReadOnlyRepository.open_current(reviewed) as repo, SearchService(repo, defer_retrieval=True) as service:
         app = create_app(facade=KnowledgeFacade(service), dataset_id="tidal-guide",
                          project_root=tmp_path, mcp_enabled=False, ui_enabled=False)
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
             response = client.get(f"/v1/entries/{MACE}/detail")
             assert response.status_code == 200
             data = response.json()

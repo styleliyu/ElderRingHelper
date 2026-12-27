@@ -94,6 +94,99 @@ def test_explicit_configuration_without_numbers_and_cancellation():
         assert wrong_level.total == 0
 
 
+@pytest.mark.parametrize("query", [
+    "厚重 焰星短刃 +12，重量小于5", "Heavy Emberstar Blade +12 with weight under 5",
+])
+def test_shorthand_matches_one_named_row_before_limiting_or_folding(query):
+    rows = [_row("standard", level) for level in range(20)]
+    rows.extend((_row("heavy", 11), _row("heavy", 12, weight=8), _row("keen", 12)))
+    with ReadOnlyRepository.open_manifest(FIXTURE) as repo:
+        service = SearchService(repo)
+        service.quest_projection_repository = _detail(rows, [_row("heavy", 12)])
+        missing = service.search(SearchRequest(query))
+        assert missing.total == missing.weak_total == 0
+        assert "equipment_subjects" in missing.query_conditions
+        service.quest_projection_repository = _detail([*rows, _row("heavy", 12)])
+        result = service.search(SearchRequest(query, limit=1))
+        assert result.ordered_result_ids == [WEAPON]
+        config, = result.groups[0].results[0].matching_configurations
+        assert (config["affinity"], config["upgrade_level"], config["context"]) == ("heavy", 12, "shared")
+        assert config["entity_id"] == WEAPON and config["values"]["weight"] == 4
+
+
+def test_detail_adapter_cannot_add_out_of_selection_affinities_or_upgrade_levels():
+    from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery
+
+    request = SearchRequest("厚重 大剑 +12")
+    query = ConfigurationQuery.from_request(request, parse_conditions(request.query).as_dict())
+    rows = [
+        dict(row, context="shared", branches=[]) for row in (
+            _row("heavy", 11), _row("cold", 12), _row("heavy", 12), _row("heavy", "12"),
+        )
+    ]
+    rows.append(dict(_row("heavy", 12), context="pvp", branches=[]))
+    structured = SimpleNamespace(
+        eligible_entity_ids=lambda _: frozenset({"main", "variant"}),
+        entity_metadata=lambda _: {},
+        matching_configurations=lambda *_: {},
+    )
+    detail = SimpleNamespace(matching_equipment_configurations=lambda **_: (
+        {"main": rows[:2], "variant": rows, "foreign": rows}, frozenset({"main", "variant", "foreign"}),
+    ))
+    matches = ConfigurationMatches(query, detail)
+    matches.find(request, structured)
+    assert set(matches.rows) == {"variant"}
+    row, = matches.rows["variant"]
+    assert row["affinity"] == "heavy" and row["upgrade_level"] == 12
+
+
+@pytest.mark.parametrize("paired", [True, False])
+def test_mod_form_proves_only_its_own_null_axis_and_preserves_the_evidence_lookup_key(paired):
+    from elden_rag.application.configuration_search import ConfigurationMatches, ConfigurationQuery
+
+    request = SearchRequest("厚重 大剑 +12")
+    query = ConfigurationQuery.from_request(request, parse_conditions(request.query).as_dict())
+    members = {
+        "main": {"form_id": "affinity:standard", "identity_primary": True},
+        "variant": {"form_id": "affinity:厚重"},
+        "other": {"form_id": "affinity:keen"},
+        "unknown": {"form_id": None, "name_zh": "厚重大剑"},
+    }
+    records = {
+        "main": [_row("heavy", 12)],  # An aggregate copy, owned by the variant.
+        "variant": [_row(None, 11), _row(None, 12), _row("keen", 12)],
+        "other": [_row(None, 12)],
+        "unknown": [_row(None, 12)],
+    }
+    structured = SimpleNamespace(
+        repository=SimpleNamespace(public_only=False, build_id="v1", manifest={"database_sha256": "same"}),
+        eligible_entity_ids=lambda _: frozenset(members),
+        entity_metadata=lambda eid: dict(members[eid], identity_id="family", entity_type="weapon"),
+        matching_configurations=lambda *_: {},
+    )
+
+    def equipment(*, entity_ids, selected, **kwargs):
+        return {
+            eid: tuple(dict(row, context="shared", branches=[]) for row in records[eid]
+                       if all(row[k] == v for k, v in selected.items()))
+            for eid in entity_ids
+        }, entity_ids
+
+    detail = SimpleNamespace(
+        public_only=False, matching_equipment_configurations=equipment,
+        manifest={"rag_baseline": {"build_id": "v1", "database_sha256": "same" if paired else "different"}},
+    )
+    matches = ConfigurationMatches(query, detail)
+    matches.find(request, structured)
+    if paired:
+        assert set(matches.rows) == {"variant"}
+        row, = matches.rows["variant"]
+        assert row["affinity"] is None and row["form_affinity"] == "heavy" and row["upgrade_level"] == 12
+        assert "form_affinity" not in records["variant"][1]
+    else:
+        assert "variant" not in matches.rows
+
+
 def test_status_build_has_a_measurable_meaning_and_innate_does_not_use_infused_rows():
     parsed = parse_conditions("出血流武器")
     assert parsed.branches == ((NumericPredicate("status_buildup.bleed", "gt", 0),),)

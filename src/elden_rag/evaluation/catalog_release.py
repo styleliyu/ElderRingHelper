@@ -11,6 +11,8 @@ import subprocess
 import sys
 from typing import Any
 
+from elden_rag.evaluation import atlas_release as atlas
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MANIFEST = REPO_ROOT / "config/rag/catalog-release.json"
 
@@ -118,24 +120,53 @@ def check_registry(
     *,
     catalog_version: str = "player-v3",
     guide_pins: tuple[Path, ...] = (),
+    atlas_review: Path | None = None,
     raise_on_error: bool = True,
 ) -> dict[str, Any]:
-    """Validate each registered release and the image aliases of the two visual mods."""
+    """Check the registry against independent release pins, never its own claimed inventory."""
     spec = expectations(catalog_version, guide_pins=guide_pins)
-    registry = json.loads(path.read_bytes())
+    if atlas_review is None:
+        return _check_registry(path, spec, None, raise_on_error=raise_on_error)
+    if guide_pins or catalog_version != "player-v5":
+        raise ValueError("atlas review requires player-v5 without text-only pins")
+    try:
+        review = atlas.load_review(atlas_review)
+        review.extend(spec)
+        return _check_registry(path, spec, review, raise_on_error=raise_on_error)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        if raise_on_error:
+            raise
+        return {"ok": False, "errors": [f"atlas review or registry invalid ({type(exc).__name__})"],
+                "collections": {}, "bindings": {}, "image_mapping": {}}
+
+
+def _check_registry(
+    path: Path, spec: dict[str, Any], review: atlas.AtlasReview | None, *, raise_on_error: bool,
+) -> dict[str, Any]:
+    registry = atlas.read_object(atlas.regular(path.absolute()) if review else path)
     errors: list[str] = []
     image_mapping: dict[str, dict[str, Any]] = {}
     bindings: dict[str, dict[str, Any]] = {}
 
-    mods = registry.get("datasets") or []
+    collections = {}
+    mods = registry.get("datasets")
+    if not isinstance(mods, list) or not all(isinstance(row, dict) for row in mods):
+        errors.append("dataset_set: malformed datasets")
+        mods = []
     expected_mods = set(spec) - {"eldenring", "baseline"}
-    if guide_pins and registry.get("schema_version") != 2:
+    if any("publication" in release for release in spec.values()) and registry.get("schema_version") != 2:
         errors.append("guides require a v2 registry")
     actual_mod_ids = [row.get("id") if isinstance(row.get("id"), str) else None for row in mods]
     if len(mods) != len(expected_mods) or set(actual_mod_ids) != expected_mods:
         errors.append("dataset_set: missing or duplicate dataset")
 
-    base = registry.get("base") or {}
+    base = registry.get("base") if isinstance(registry.get("base"), dict) else {}
+    if review:
+        try:
+            serving_order(review.tree, spec)
+            atlas.check_game_identity("eldenring", base)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+            errors.append(f"atlas input mismatch ({type(exc).__name__})")
     for layer in ("rag", "detail"):
         exp_sha = spec["eldenring"][layer][1]
         act_sha = base.get(layer + "_sha256")
@@ -166,6 +197,14 @@ def check_registry(
             }
             if not loaded:
                 errors.append(f"{name}/{layer}: binding mismatch")
+        if review:
+            try:
+                atlas.check_paths(path.absolute().parent, row, spec[name], review)
+                if "collection" not in spec[name]:
+                    atlas.check_game_identity(name, pub, row.get("version"))
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+                errors.append(f"{name}: atlas path or identity mismatch ({type(exc).__name__})")
+                continue
         if "publication" in spec[name]:
             publication = spec[name]["publication"]
             if (row.get("label") != spec[name]["label"]
@@ -173,7 +212,9 @@ def check_registry(
                 errors.append(f"{name}: guide label or version mismatch")
             if pub != publication:
                 errors.append(f"{name}: guide publication mismatch")
-            if any(row.get(key) is not None for key in ("images_root", "image_mapping_manifest")):
+            if not review and any(row.get(key) is not None for key in (
+                "images_root", "image_mapping_manifest", "mod_items_manifest", "mod_items_sha256",
+            )):
                 errors.append(f"{name}: guide images forbidden")
             if ("overlay_base" in row or row.get("overlay") or row.get("overlay_isolated")
                     or row.get("isolate_overlay_failure") or row.get("baseline") is not None):
@@ -184,6 +225,8 @@ def check_registry(
         exp_alias_sha = spec[name].get("aliases_sha256")
         raw_alias = row.get("image_mapping_manifest")
         alias_path = Path(raw_alias) if isinstance(raw_alias, str) and raw_alias else None
+        if review and alias_path is not None:
+            alias_path = path.parent / alias_path
         if alias_path is None or not alias_path.is_file():
             image_mapping[name] = {
                 "expected": exp_alias_sha,
@@ -204,15 +247,36 @@ def check_registry(
             if not ok:
                 errors.append(f"{name}: image aliases mismatch")
 
+    if review and not errors:
+        try:
+            actual = atlas.check_game_images(review.game_images, spec)
+            if actual != {name: approval.rendered_sha256 for name, approval in review.game_approvals.items()}:
+                errors.append("game images differ from approved release")
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as exc:
+            errors.append(f"game image binding failed ({type(exc).__name__})")
+        for pin in review.guides:
+            name = pin.publication.identity.dataset
+            try:
+                collections[name] = atlas.check_collection(pin)
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, sqlite3.Error) as exc:
+                errors.append(f"{name}: item, source or image verification failed ({type(exc).__name__})")
+
     result = {
         "ok": not errors,
         "errors": errors,
         "bindings": bindings,
         "image_mapping": image_mapping,
     }
+    if review:
+        result["collections"] = collections
     if raise_on_error and errors:
         raise ValueError("; ".join(errors))
     return result
+
+
+def _package(root: Path, name: str, release: dict[str, Any]) -> Path:
+    pin = release.get("collection")
+    return pin.directory / "package" if pin else root / name
 
 
 def serving_order(root: Path, spec: dict[str, Any]) -> tuple[str, ...]:
@@ -221,11 +285,21 @@ def serving_order(root: Path, spec: dict[str, Any]) -> tuple[str, ...]:
     for path in root.iterdir():
         if path.name not in spec and any((path / layer).is_dir() for layer in ("rag", "detail")):
             raise ValueError(f"{path.name}: unexpected serving dataset")
+    assembled = any("collection" in release for release in spec.values())
     for name, release in spec.items():
+        package = _package(root, name, release)
+        if assembled:
+            atlas.regular(package, directory=True)
+            for layer in ("rag", "detail"):
+                atlas.regular(package / layer / "current-manifest.json")
+                if "collection" not in release:
+                    baseline = None
+                    if name == "the-hollow-throne":
+                        baseline = root / "baseline" / layer / spec["baseline"][layer][0] / "knowledge.sqlite3"
+                    atlas.check_game_layer(package / layer, release[layer], baseline)
         if "publication" not in release:
             continue
-        package = root / name
-        if package.resolve() != package or (package / "images").exists():
+        if package.resolve() != package or (package / "images").exists() or (package / "images").is_symlink():
             raise ValueError(f"{name}: guide requires an independent text-only directory")
         for layer in ("rag", "detail"):
             directory = package / layer
@@ -233,11 +307,11 @@ def serving_order(root: Path, spec: dict[str, Any]) -> tuple[str, ...]:
             pointer = directory / "current-manifest.json"
             if not pointer.is_file():
                 raise ValueError(f"{name}/{layer}: missing guide manifest")
-            if directory.resolve() != directory or any(p.is_symlink() for p in directory.rglob("*")):
+            if directory.resolve() != directory or any(
+                p.is_symlink() or p.resolve() != p for p in directory.rglob("*")
+            ):
                 raise ValueError(f"{name}/{layer}: guide layer must be self-contained")
-            manifest = json.loads(pointer.read_bytes())
-            if not isinstance(manifest, dict):
-                raise ValueError(f"{name}/{layer}: invalid guide manifest")
+            manifest = atlas.read_object(pointer)
             if "images_root" in manifest or "image_mapping_manifest" in manifest:
                 raise ValueError(f"{name}/{layer}: guide images forbidden")
             if ("overlay_base" in manifest
@@ -302,6 +376,7 @@ def inspect_serving_tree(
     runtime_manifest_path: Path | None = None,
     catalog_version: str = "player-v3",
     guide_pins: tuple[Path, ...] = (),
+    atlas_review: Path | None = None,
     execute_probes: bool = True,
 ) -> dict[str, Any]:
     """Verify source DB hashes and projection loading for all pinned datasets.
@@ -322,9 +397,22 @@ def inspect_serving_tree(
     files: list[dict[str, Any]] = []
     datasets_report: dict[str, dict[str, Any]] = {}
     baseline_targets: dict[str, tuple[Path, str]] = {}
+    reg_check = None
     try:
-        names = serving_order(root, spec)
-    except ValueError as exc:
+        if atlas_review is not None:
+            if catalog_version != "player-v5" or guide_pins or not registry_path or not execute_probes:
+                raise ValueError("atlas requires player-v5, full probes and an assembled registry")
+            review = atlas.load_review(atlas_review)
+            if root != review.tree or (runtime_manifest_path and runtime_manifest_path.resolve() != review.runtime_manifest):
+                raise ValueError("wrong atlas tree or runtime")
+            runtime_manifest_path = review.runtime_manifest
+            review.extend(spec)
+            reg_check = _check_registry(registry_path, spec, review, raise_on_error=False)
+        names = serving_order(root, spec) if not reg_check or reg_check["ok"] else ()
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        if atlas_review is not None:
+            return {"schema_version": 2, "catalog_version": catalog_version, "ok": False, "files": [],
+                    "errors": [f"atlas review or registry invalid ({type(exc).__name__})"], "datasets": {}}
         errors.append(str(exc))
         names = ()
 
@@ -333,7 +421,7 @@ def inspect_serving_tree(
         ("detail", DetailReadOnlyRepository),
     ):
         for name in names:
-            directory = root / name / layer
+            directory = _package(root, name, spec[name]) / layer
             expected_id, expected_sha = spec[name][layer]
             guide = "publication" in spec[name]
             probe_id = spec[name]["entity_id"] if guide else "er:weapon:9060000"
@@ -545,14 +633,14 @@ def inspect_serving_tree(
 
     image_mapping: dict[str, Any] | None = None
     if registry_path is not None:
-        reg_check = check_registry(
+        reg_check = reg_check or check_registry(
             registry_path, catalog_version=catalog_version, guide_pins=guide_pins, raise_on_error=False
         )
         image_mapping = reg_check["image_mapping"]
         if not reg_check["ok"]:
             errors.extend(f"registry/{err}" for err in reg_check["errors"])
 
-    return {
+    report = {
         "schema_version": 2,
         "catalog_version": catalog_version,
         "rules": _RULES,
@@ -562,6 +650,10 @@ def inspect_serving_tree(
         "datasets": datasets_report,
         "image_mapping": image_mapping,
     }
+    if atlas_review is not None and reg_check:
+        report["scope"] = "current-atlas"
+        report["collections"] = reg_check["collections"]
+    return report
 
 
 def inspect_serving_tree_subprocess(
@@ -571,6 +663,7 @@ def inspect_serving_tree_subprocess(
     runtime_manifest_path: Path | None = None,
     catalog_version: str = "player-v3",
     guide_pins: tuple[Path, ...] = (),
+    atlas_review: Path | None = None,
     execute_probes: bool = True,
 ) -> dict[str, Any]:
     """Run inspect_serving_tree inside a fresh Python process to prevent cached false positives."""
@@ -584,15 +677,17 @@ def inspect_serving_tree_subprocess(
         "runtime_manifest_path=Path(p['runtime']) if p['runtime'] else None, "
         "catalog_version=p['version'], "
         "guide_pins=tuple(Path(pin) for pin in p['guide_pins']), "
+        "atlas_review=Path(p['atlas_review']) if p['atlas_review'] else None, "
         "execute_probes=p['probes']); "
         "print(json.dumps(res, ensure_ascii=False))"
     )
     payload = {
         "root": str(root.resolve()),
-        "registry": str(registry_path.resolve()) if registry_path else None,
+        "registry": str(registry_path.absolute() if atlas_review else registry_path.resolve()) if registry_path else None,
         "runtime": str(runtime_manifest_path.resolve()) if runtime_manifest_path else None,
         "version": catalog_version,
         "guide_pins": [str(pin.resolve()) for pin in guide_pins],
+        "atlas_review": str(atlas_review.absolute()) if atlas_review else None,
         "probes": execute_probes,
     }
     proc = subprocess.run(
@@ -603,6 +698,8 @@ def inspect_serving_tree_subprocess(
         check=False,
     )
     if proc.returncode != 0:
+        if atlas_review:
+            raise RuntimeError(f"atlas audit subprocess failed (rc={proc.returncode})")
         raise RuntimeError(
             f"serving tree subprocess failed (rc={proc.returncode}): {proc.stderr.strip()}"
         )

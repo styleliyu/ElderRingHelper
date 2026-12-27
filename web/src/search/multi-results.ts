@@ -184,7 +184,7 @@ function renderMatches(
       if (seen.has(id)) continue;
       seen.add(id);
       const binding = bindingLabel(conditions?.question, item.entity_id);
-      list.append(renderSearchResult(item, controls.actions, choice.id, binding));
+      list.append(renderSearchResult(item, controls.actions, choice.id, binding, !weak && data.status === "ok"));
     }
     if (!list.childElementCount) return;
     if (weak) {
@@ -252,10 +252,11 @@ export function renderGroupPage(group: GroupElements, page: GroupPage, controls:
     list.dataset.items = String(list.childElementCount);
   }
   const used = new Set<string>();
-  for (const link of fragment.querySelectorAll<HTMLAnchorElement>(".result-link")) {
+  for (const link of fragment.querySelectorAll<HTMLAnchorElement>(".result-link, .result-configuration-link")) {
     const route = resolveRoute(link.hash).route;
     if (route.kind !== "entry") continue;
     const id = route.entityId;
+    if (route.query.size) link.dataset.configuration = route.query.toString();
     const base = `search-result-${choice.id}:${encodeURIComponent(id)}`;
     let unique = base;
     for (let suffix = 2; used.has(unique); suffix++) unique = `${base}:${suffix}`;

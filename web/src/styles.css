@@ -124,9 +124,8 @@
    ========================================================================== */
 
 *, *::before, *::after { box-sizing: border-box; }
-html { min-width: 320px; background: var(--color-canvas); scroll-behavior: smooth; }
+html { background: var(--color-canvas); scroll-behavior: smooth; }
 body {
-  min-width: 320px;
   min-height: 100vh;
   margin: 0;
   isolation: isolate;
@@ -1008,6 +1007,8 @@ button:disabled { cursor: not-allowed; opacity: 0.52; }
 .catalog-result-context--illustrated { margin-left: calc(60px + 1rem); }
 .result-same-name-hint { margin: 0 0 0.25rem; color: var(--color-accent-strong); }
 .result-matched-configuration { margin: 0; }
+.result-configuration-link { color: var(--color-accent-strong); font-weight: 600; text-underline-offset: .2em; }
+.result-configuration-link:hover, .result-configuration-link:focus-visible { text-decoration: underline; }
 .result-matched-configuration summary { cursor: pointer; color: var(--color-accent-strong); font-weight: 600; }
 
 .record-actions {

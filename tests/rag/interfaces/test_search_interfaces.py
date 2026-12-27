@@ -31,8 +31,9 @@ def service() -> SearchService:
 
 
 @pytest.fixture
-def client(service: SearchService) -> TestClient:
-    return TestClient(create_app(service))
+def client(service: SearchService, monkeypatch) -> TestClient:
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    return TestClient(create_app(service), base_url="http://127.0.0.1", client=("127.0.0.1", 3210))
 
 
 def _entity_order(payload: dict) -> list[str]:
@@ -165,7 +166,8 @@ def test_business_statuses_and_entity_lookup_are_http_200(client: TestClient) ->
 def test_detail_rollback_switch_removes_only_additive_routes(
     service: SearchService,
 ) -> None:
-    client = TestClient(create_app(service, detail_enabled=False, mcp_enabled=False))
+    client = TestClient(create_app(service, detail_enabled=False, mcp_enabled=False),
+                        base_url="http://127.0.0.1", client=("127.0.0.1", 3210))
 
     assert client.get("/v1/entities/er:weapon:9060000").status_code == 200
     for path in (

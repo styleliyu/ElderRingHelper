@@ -186,13 +186,16 @@ def test_guide_localizes_navigation_and_cites_only_public_overview_sources(lang)
     def detail(request):
         entry = dict(entity_id=request.entity_id, entity_type="mechanic", subcategory="mod_guide",
                      name_zh=_ZH, name_en=_EN, description="敲钟改变潮位。")
-        refs = [{"url": link, "revision": "v2.1"} for link in [safe, *blocked, safe]]
+        refs = [{"source_id": f"review-{i}", "url": link, "revision": "v2.1"}
+                for i, link in enumerate([safe, *blocked, safe])]
         sections = [
-            {"kind": "overview", "source_refs": refs},
-            {"kind": "evidence", "data": {"items": [
-                {"language": "en", "text": "Unbound article."},
-                {"language": "en", "text": "Foreign article.", "owner_entity_id": "other"},
-                {"language": "en", "text": "Ring to change the tide.", "owner_entity_id": request.entity_id},
+            {"kind": "overview", "availability": "available", "source_refs": refs,
+             "data": {"description": entry["description"]}},
+            {"kind": "evidence", "availability": "available", "source_refs": refs[:1], "data": {"items": [
+                {"language": "en", "text": "Unbound article.", "source_refs": refs[:1]},
+                {"language": "en", "text": "Foreign article.", "owner_entity_id": "other", "source_refs": refs[:1]},
+                {"language": "en", "text": "Ring to change the tide.", "owner_entity_id": request.entity_id,
+                 "source_refs": refs[:1]},
             ]}},
         ]
         return SimpleNamespace(model_dump=lambda **kwargs: {"entry": entry, "sections": sections})

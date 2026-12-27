@@ -1,0 +1,56 @@
+.weapon-effects {
+  min-width: 0;
+  margin-block: 1rem .4rem;
+  padding-block: .8rem;
+  border-block: 1px solid var(--color-line);
+  font-size: .91rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+[data-section-kind="weapon"][aria-busy="true"] .weapon-effects { visibility: hidden; }
+
+.weapon-effects__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .85rem;
+}
+
+.weapon-effects .weapon-effects__head h3 {
+  margin: 0;
+  color: var(--color-accent-strong);
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.weapon-effects__head span {
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.weapon-effects dl {
+  display: grid;
+  gap: .45rem;
+  margin: .65rem 0 0;
+}
+
+.weapon-effects dl > div {
+  display: grid;
+  grid-template-columns: minmax(6rem, 15%) minmax(0, 1fr);
+  gap: .25rem .8rem;
+}
+
+.weapon-effects dt, .weapon-effects p { color: var(--color-muted); }
+.weapon-effects dd { margin: 0; }
+.weapon-effects[data-enchant="allowed"] strong { color: var(--color-positive); }
+.weapon-effects[data-enchant="blocked"] strong { color: var(--color-restricted); }
+.weapon-effects p { font-size: .83rem; margin: .7rem 0 0; }
+.weapon-effects a.text-link { white-space: normal; text-underline-offset: .2em; }
+
+@media (max-width: 640px) {
+  .weapon-effects dl { gap: .8rem; }
+  .weapon-effects dl > div { grid-template-columns: minmax(0, 1fr); gap: .05rem; }
+  .weapon-effects dt { font-size: .82rem; }
+  .weapon-effects a.text-link { padding-block: .15rem; }
+}

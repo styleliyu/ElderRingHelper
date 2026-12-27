@@ -1,11 +1,11 @@
 import type { DetailStat, EnemyStat, EntryDetailResponse, SkillData } from "./api/types";
-import { comparisonBlocker, profileAmount } from "./compare-basis";
+import { comparisonBlocker, isGuideDetail, profileAmount } from "./compare-basis";
 import {
-  enemyStats, entryType, firstStat, isTextGroup, node, sectionByKind, typeDisplayLabel, weaponData,
+  enemyStats, entryType, firstStat, isTextGroup, node, sectionByKind, typeDisplayLabel, weaponStat,
   type CompareGroup,
 } from "./compare-fields";
 import type { CompareSlot } from "./compare-state";
-import { comparisonThresholds, isGuideDetail } from "./compare-requirements";
+import { comparisonThresholds } from "./compare-requirements";
 import { datasetVersion } from "./dataset-selection";
 import { guideExcerpt, MECHANIC_LABELS } from "./entry-detail/registry";
 import { isEn, MECHANIC_LABELS_EN, SKILL_CLASSIFICATION_LABELS_EN, t } from "./i18n";
@@ -13,6 +13,7 @@ import { entryLabel, readableEntryText } from "./saved-label";
 
 type MetricPolarity = "higher" | "lower" | "neutral";
 type Pair = [EntryDetailResponse, EntryDetailResponse];
+const NOT_APPLICABLE = Symbol("not-applicable");
 
 function statValue(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -25,6 +26,12 @@ function applicable(stat?: DetailStat): DetailStat {
     if (Object.hasOwn(fields, key)) delete fields[key as keyof DetailStat];
   }
   return fields;
+}
+
+function amount(stat: DetailStat, field: keyof DetailStat, key?: string): unknown {
+  const excluded = stat.not_applicable_fields;
+  if (excluded?.includes(field) || (key && excluded?.includes(field + "." + key))) return NOT_APPLICABLE;
+  return key ? (stat[field] as Record<string, unknown> | null)?.[key] : stat[field];
 }
 
 function sameProjection(
@@ -75,9 +82,11 @@ interface TextRowSpec extends FieldLabel {
 
 const numbers = new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 });
 
-function formatNum(value: number | null, unit = "", signed = false): string {
+function formatNum(value: number | null, unit = "", signed = false, raw = false): string {
   if (value === null) return t("暂无数据", "N/A");
-  return (signed && value > 0 ? "+" : "") + numbers.format(value === 0 ? 0 : value) + unit;
+  const shown = raw ? String(Number(value.toFixed(5)) || (value === 0 ? 0 : value.toPrecision(3)))
+    : numbers.format(value === 0 ? 0 : value);
+  return (signed && value > 0 ? "+" : "") + shown + unit;
 }
 
 function diffCssClass(diff: number | null, polarity: MetricPolarity): string {
@@ -88,6 +97,7 @@ function diffCssClass(diff: number | null, polarity: MetricPolarity): string {
 }
 
 export interface ComparisonFilterState {
+  raw?: boolean;
   mode?: string;
   query?: string;
   factsQuery?: string;
@@ -99,6 +109,7 @@ interface Delta {
   value: number;
   unit: string;
   polarity: MetricPolarity;
+  raw: boolean;
 }
 
 function baselineControls(
@@ -127,10 +138,11 @@ function baselineControls(
       button.textContent = base === side ? t("基准", "Baseline") : t("设为基准", "Set baseline");
     });
     heading.textContent = base ? t("左 − 右", "Left − Right") : t("右 − 左", "Right − Left");
-    for (const { cell, value, unit, polarity } of values) {
+    for (const { cell, value, unit, polarity, raw } of values) {
       const signed = base ? -value : value;
       cell.className = diffCssClass(signed, polarity);
-      cell.textContent = formatNum(signed, unit, true);
+      cell.textContent = formatNum(signed, unit, true, raw);
+      if (raw) cell.title = String(signed);
     }
   }
   refresh();
@@ -142,6 +154,7 @@ function createComparisonTable(
   rows: NumericRowSpec[],
   comparison: ComparisonFilterState | false,
   textRows: TextRowSpec[] = [],
+  raw = false,
 ): HTMLTableElement {
   const showDiff = Boolean(comparison);
   const deltas: Delta[] = [];
@@ -175,6 +188,7 @@ function createComparisonTable(
     const numeric = (val: unknown): number | null => {
       const amount = statValue(val);
       if (amount === null) return null;
+      if (raw) return amount;
       return spec.floor ? Math.floor(amount) : Number(amount.toFixed(3));
     };
     const a = numeric(spec.left);
@@ -182,19 +196,20 @@ function createComparisonTable(
     const unit = spec.unit ?? "";
     const tr = addRow(spec, a !== null, b !== null, a === b ? "same" : "different");
 
-    for (const val of [a, b]) {
-      const td = node("td", undefined, formatNum(val, unit));
+    for (const [val, input] of [[a, spec.left], [b, spec.right]] as const) {
+      const td = node("td", undefined, input === NOT_APPLICABLE
+        ? t("不适用", "Not applicable") : formatNum(val, unit, false, raw));
+      if (raw && val !== null) td.title = String(val);
       if (val === null) td.className = "cell-missing";
       else if (val === 0) td.className = "cell-zero";
       tr.append(td);
     }
 
     if (showDiff) {
-      // Compare the displayed values, including floored attack power and guard boost.
-      const diff = a === null || b === null ? null : Number((b - a).toFixed(3));
+      const diff = a === null || b === null ? null : raw ? b - a : Number((b - a).toFixed(3));
       const deltaUnit = unit === "%" ? t(" 个百分点", " pp") : unit;
       const td = node("td", "cell-missing", formatNum(null));
-      if (diff !== null) deltas.push({ cell: td, value: diff, unit: deltaUnit, polarity: spec.polarity });
+      if (diff !== null) deltas.push({ cell: td, value: diff, unit: deltaUnit, polarity: spec.polarity, raw });
       tr.append(td);
     }
   }
@@ -240,8 +255,8 @@ function collectMapRows(
   for (const key of keys) {
     const normalized = key.toLowerCase();
     if (!Object.hasOwn(MECHANIC_LABELS, normalized)) continue;
-    const a = stats[0].not_applicable_fields?.includes(`${String(field)}.${key}`) ? undefined : left?.[key];
-    const b = stats[1].not_applicable_fields?.includes(`${String(field)}.${key}`) ? undefined : right?.[key];
+    const a = amount(stats[0], field, key);
+    const b = amount(stats[1], field, key);
     const av = statValue(a);
     const bv = statValue(b);
     if (av === null && bv === null) continue;
@@ -299,6 +314,7 @@ function renderWeaponComparison(
   names: [string, string],
   stats: [DetailStat | undefined, DetailStat | undefined],
   basis: ComparisonFilterState | false,
+  raw: boolean,
 ): void {
   const a = applicable(stats[0]);
   const b = applicable(stats[1]);
@@ -316,13 +332,14 @@ function renderWeaponComparison(
     }
   }
   const rows: NumericRowSpec[] = [
-    { ...field("重量", "Weight", "负重"), left: a.weight, right: b.weight, polarity: "lower" },
+    { ...field("重量", "Weight", "负重"), left: amount(a, "weight"), right: amount(b, "weight"), polarity: "lower" },
     ...collectMapRows([a, b], "requirements", ["需求", " Req"], "lower"),
     ...collectMapRows([a, b], "attack_power", ["基础攻击", " Attack"], "higher", { floor: true }),
     ...collectMapRows([a, b], "scaling_coefficients", ["补正系数", " Scaling"], "higher"),
     ...collectMapRows([a, b], "guard_absorption", ["防御减伤", " Guard"], "higher", { unit: "%" }),
     ...(statValue(a.guard_boost) !== null || statValue(b.guard_boost) !== null
-      ? [{ ...field("防御强度", "Guard Boost"), left: a.guard_boost, right: b.guard_boost, polarity: "higher" as const, floor: true }]
+      ? [{ ...field("防御强度", "Guard Boost"), left: amount(a, "guard_boost"), right: amount(b, "guard_boost"),
+        polarity: "higher" as const, floor: !responses.some(response => response.entry.entity_type === "shield") }]
       : []),
     ...collectMapRows([a, b], "status_buildup", ["异常累积", " Buildup"], "higher"),
   ];
@@ -332,7 +349,8 @@ function renderWeaponComparison(
   if (skL || skR) {
     textRows.push({ ...field("默认战技", "Default Skill"), left: skL, right: skR });
   }
-  host.append(createComparisonTable(t("武器与盾牌数值对比", "Weapon & Shield Stats"), names, rows, showDiff, textRows));
+  const heading = raw ? t("武器与盾牌原始参数", "Weapon & Shield Parameters") : t("武器与盾牌数值对比", "Weapon & Shield Stats");
+  host.append(createComparisonTable(heading, names, rows, showDiff, textRows, raw));
 }
 
 function renderArmorComparison(
@@ -345,8 +363,8 @@ function renderArmorComparison(
   const b = applicable(stats[1]);
   const showDiff = sameProjection(host, basis, ...stats);
   const rows: NumericRowSpec[] = [
-    { ...field("重量", "Weight", "负重"), left: a.weight, right: b.weight, polarity: "lower" },
-    { ...field("强韧度", "Poise"), left: a.poise, right: b.poise, polarity: "higher" },
+    { ...field("重量", "Weight", "负重"), left: amount(a, "weight"), right: amount(b, "weight"), polarity: "lower" },
+    { ...field("强韧度", "Poise"), left: amount(a, "poise"), right: amount(b, "poise"), polarity: "higher" },
     ...collectMapRows([a, b], "damage_negation", ["减伤率", " Negation"], "higher", { unit: "%" }),
     ...collectMapRows([a, b], "resistances", ["抗性", " Resistance"], "higher"),
     ...collectMapRows([a, b], "defense", ["防御力", " Defense"], "higher", { skipAllZero: true }),
@@ -363,7 +381,7 @@ function renderTalismanComparison(
   const a = applicable(firstStat(responses[0], "equipment"));
   const b = applicable(firstStat(responses[1], "equipment"));
   const rows: NumericRowSpec[] = [
-    { ...field("重量", "Weight", "负重"), left: a.weight, right: b.weight, polarity: "lower" },
+    { ...field("重量", "Weight", "负重"), left: amount(a, "weight"), right: amount(b, "weight"), polarity: "lower" },
   ];
   const showDiff = statValue(a.weight) !== null && statValue(b.weight) !== null && sameProjection(host, basis, a, b);
   host.append(createComparisonTable(t("护符基础属性", "Talisman Stats"), names, rows, showDiff));
@@ -383,9 +401,10 @@ function renderSpellComparison(
   const b = applicable(firstStat(responses[1], "spell"));
   const showDiff = sameProjection(host, basis, firstStat(responses[0], "spell"), firstStat(responses[1], "spell"));
   const rows: NumericRowSpec[] = [
-    { ...field("专注消耗", "FP Cost", "消耗 FP"), left: a.fp_cost, right: b.fp_cost, polarity: "lower" },
+    { ...field("专注消耗", "FP Cost", "消耗 FP"), left: amount(a, "fp_cost"), right: amount(b, "fp_cost"), polarity: "lower" },
     ...(statValue(a.stamina_cost) !== null || statValue(b.stamina_cost) !== null
-      ? [{ ...field("精力消耗", "Stamina Cost"), left: a.stamina_cost, right: b.stamina_cost, polarity: "lower" as const }]
+      ? [{ ...field("精力消耗", "Stamina Cost"), left: amount(a, "stamina_cost"), right: amount(b, "stamina_cost"),
+        polarity: "lower" as const }]
       : []),
     ...collectMapRows([a, b], "requirements", ["需求", " Req"], "lower"),
   ];
@@ -684,6 +703,7 @@ function differencesToolbar(table: HTMLTableElement, state: ComparisonFilterStat
     }
     status.textContent = !visible ? t("没有匹配项。清空搜索或切换筛选。", "No matches. Clear the search or change the filter.")
       : state.query || state.mode !== "all" ? t(`显示 ${visible} / ${rows.length} 项`, `Showing ${visible} of ${rows.length}`)
+      : state.raw ? t("差值按原始参数计算，显示至小数点后五位。", "Differences use raw parameters, displayed to five decimal places.")
       : t("差值按显示值计算，正负只代表增减。", "Differences use displayed values. Signs indicate direction only.");
   }
   let selected = "all";
@@ -749,9 +769,7 @@ export function renderComparisonData(
   }
   const [left, right] = responses;
   if (group === "weapon") {
-    const a = weaponData(left)?.stats[0];
-    const b = weaponData(right)?.stats[0];
-    renderWeaponComparison(host, responses, names, [a, b], basis);
+    renderWeaponComparison(host, responses, names, [weaponStat(left), weaponStat(right)], basis, Boolean(filter.raw));
   } else if (group === "armor") {
     renderArmorComparison(host, names, [firstStat(left, "armor"), firstStat(right, "armor")], basis);
   } else if (group === "talisman") {

@@ -155,6 +155,11 @@ export function weaponData(response: EntryDetailResponse): WeaponDetailData | nu
   return value && Array.isArray(value.stats) ? value : null;
 }
 
+export function weaponStat(response: EntryDetailResponse): DetailStat | undefined {
+  const rows = weaponData(response)?.stats;
+  return rows?.length === 1 ? rows[0] : undefined;
+}
+
 export function firstStat(response: EntryDetailResponse, kind: string): DetailStat | undefined {
   const stats = sectionByKind(response, kind)?.data?.stats;
   return Array.isArray(stats) && stats.length > 0 ? (stats[0] as DetailStat) : undefined;

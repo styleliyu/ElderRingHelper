@@ -59,6 +59,7 @@ from elden_rag.interfaces.mcp import (
 )
 from elden_rag.retrieval.pagination import CursorError, CursorMismatch
 from elden_rag.storage import DetailReadOnlyRepository, ReadOnlyRepository, RepositoryVersionError
+from elden_rag.storage.local_repairs import use_repairs
 from elden_rag.storage.visual_store import MountedIconFiles
 from elden_rag.application.random_entry_service import RandomEntryRequest, RandomEntryResponse
 from elden_rag.application.catalog import CatalogService
@@ -76,11 +77,28 @@ from elden_rag.domain.scope import (
 from elden_rag.domain.entry_feedback import EntryFeedback
 from elden_rag.storage.feedback_repository import FeedbackRepository, FeedbackError
 from elden_rag.storage.entry_images import EntryImageStore
+from .boss_encounters import local_enemy_detail
 from .catalog_routes import install_catalog_routes
+from .entry_access import _approved_game, install_entry_access
 from .entry_suggestions import install_entry_suggestions
+from .entry_links import install_entry_links
+from .reading_mentions import install_reading_mentions
 from .comparison_routes import install_comparison_route
 from .feedback import create_feedback_router
+from .map_points import install_map_points
+from .wiki_basemap import install_wiki_basemap
+from .world_landmarks import install_world_landmarks
+from .map_routes import install_map_routes
+from .wiki_topics import install_wiki_topics
+from .provided_items import install_provided_items
+from .public_detail import public_detail
+from .public_read import is_public_release, listed_identity, public_read, show_media
+from .quest_places import install_quest_places
+from .quest_rewards import install_quest_rewards
 from .search_routes import FilterBody, SearchBody, install_search_route
+from .visual_setup import release_visual_services
+from .weapon_effects import install_weapon_effects
+from .weapon_matrix import install_weapon_matrix
 
 from .answer_sessions import (
     AnswerSessionConfig,
@@ -645,6 +663,7 @@ def create_app(
                     await resources.enter_async_context(app.state.mcp_server.session_manager.run())
                 yield
         finally:
+            release_visual_services(app)
             if visual_encoders is None:
                 app.state.visual_encoders.clear()
             if app.state.comparison_store is not None:
@@ -676,11 +695,27 @@ def create_app(
     app.state.dataset_apps = {}
     app.state.catalog_service = catalog_service
     app.state.scope_capability = scope_capability
+
     @app.middleware("http")
     async def dataset_identity(request: Request, call_next):
-        response = await call_next(request)
+        pair = getattr(app.state, "repair_pair", None)
+        path = request.url.path
+        reads_items = (
+            path in {"/v1/search", "/v1/catalog", "/v1/answer", "/v1/icon-search", "/v1/visual-search"}
+            or path.startswith(("/v1/entries/", "/v1/entities/", "/v1/map/", "/v1/topics/collections/"))
+        )
+        if (pair is not None and reads_items and not public_read(request)
+                and _approved_game(app, request, dataset_id="eldenring")
+                and app.state.search_service.repository is pair.search
+                and app.state.detail_projection_service.repository is pair.detail and pair.still_mounted()):
+            with use_repairs((pair.search, pair), (pair.detail, pair)):
+                response = await call_next(request)
+            response.headers.setdefault("Cache-Control", "private, no-store")
+        else:
+            response = await call_next(request)
         response.headers.setdefault("X-Elden-Dataset", dataset_id)
         return response
+
     app.state.answer_runtime = answer_runtime
     app.state.startup_answer_runtime = answer_runtime
     app.state.answer_sessions = answer_session_store or AnswerSessionStore()
@@ -948,6 +983,12 @@ def create_app(
     ) -> JSONResponse:
         if request.url.path.endswith("/v1/icon-search"):
             message = "invalid icon search request"
+        elif request.url.path.endswith((
+            "/v1/map/routes", "/v1/map/places", "/v1/map/graces", "/v1/map/landmarks", "/v1/map/grace-pins",
+        )):
+            message = "无效的地点查询条件"
+        elif request.url.path.endswith(("/weapon-effects", "/enchantable-weapons")):
+            message = "无效的武器配置"
         elif request.url.path == "/v1/settings/answering":
             message = "answering settings request is invalid"
         else:
@@ -1066,6 +1107,11 @@ def create_app(
         response = await call_next(request)
         if request.url.path in {"/v1/entities/random", "/v1/entry-feedback", "/v1/site-feedback"}:
             response.headers["Cache-Control"] = "no-store"
+        if request.url.path.endswith((
+            "/v1/map/routes", "/v1/map/places", "/v1/map/graces", "/v1/map/landmarks", "/v1/map/grace-pins",
+            "/weapon-effects", "/enchantable-weapons",
+        )):
+            response.headers["Cache-Control"] = "private, no-store"
         return response
 
     @app.get("/v1/entities/random", response_model=RandomEntryResponse,
@@ -1099,11 +1145,13 @@ def create_app(
         response_model=EntrySummaryResponse,
         responses={422: error_responses[422], 503: error_responses[503]},
     )
-    def entries_summary(body: EntrySummaryRequest) -> EntrySummaryResponse:
+    def entries_summary(request: Request, body: EntrySummaryRequest, response: Response) -> EntrySummaryResponse:
+        response.headers["Cache-Control"] = "private, no-store"
+        public = public_read(request)
         service = app_state.search_service
         detail_projection_service = app_state.detail_projection_service
         catalog_service = app_state.catalog_service
-        image_store = app_state.entry_images
+        image_store = app_state.entry_images if show_media(dataset_id, public=public) else None
         repo = None
         if detail_projection_service is not None and callable(getattr(getattr(detail_projection_service, "repository", None), "get_entities_many", None)):
             repo = detail_projection_service.repository
@@ -1122,9 +1170,15 @@ def create_app(
             if row is None:
                 missing.append(eid)
                 continue
-            article_id = catalog_service.article_links.get(eid) if catalog_service is not None else None
+            if public:
+                article_id = listed_identity(catalog_service, eid, row)
+                if not article_id:
+                    missing.append(eid)
+                    continue
+            else:
+                article_id = catalog_service.article_links.get(eid) if catalog_service is not None else None
             lookup_id = article_id or eid
-            card = app_state.mod_items.get(lookup_id)
+            card = None if public else app_state.mod_items.get(lookup_id)
             img = None
             if image_store is not None:
                 img_model = image_store.get(lookup_id, build_id=active_bid) or image_store.get(lookup_id, build_id=rag_bid)
@@ -1135,8 +1189,8 @@ def create_app(
                     entity_id=str(row["entity_id"]),
                     entity_type=str(row["entity_type"]),
                     subcategory=row.get("subcategory"),
-                    name_zh=row.get("name_zh"),
-                    name_en=row.get("name_en"),
+                    name_zh=catalog_service.article_names.get(lookup_id) if public else row.get("name_zh"),
+                    name_en=catalog_service.article_names_en.get(lookup_id) if public else row.get("name_en"),
                     image=img,
                     mod_item=card.preview(source_version=mod_source_version(dataset_id, card)) if card else None,
                 )
@@ -1153,10 +1207,26 @@ def create_app(
         response_model=EntityResponse,
         responses={503: error_responses[503]},
     )
-    def entity(entity_id: str) -> EntityResponse:
+    def entity(entity_id: str, request: Request, response: Response) -> EntityResponse:
+        response.headers["Cache-Control"] = "private, no-store"
+        if public_read(request) and not is_public_release(request, entity_id=entity_id):
+            raise KnowledgeFacadeError(FacadeErrorCode.NOT_FOUND)
         return require_facade().get_legacy_entity(entity_id)
 
     if effective_detail_enabled:
+        install_entry_access(app, Path(project_root))
+        install_entry_links(app)
+        install_reading_mentions(app)
+        install_map_routes(app)
+        install_wiki_topics(app)
+        install_map_points(app)
+        install_world_landmarks(app)
+        install_wiki_basemap(app)
+        install_provided_items(app)
+        install_quest_rewards(app)
+        install_quest_places(app)
+        install_weapon_matrix(app)
+        install_weapon_effects(app, Path(project_root))
 
         @app.get(
             "/v1/entries/{entity_id}/detail",
@@ -1169,6 +1239,8 @@ def create_app(
         )
         def entry_detail(
             entity_id: str,
+            http_request: Request,
+            http_response: Response,
             game_version: str | None = None,
             context: Literal["shared", "pve", "pvp"] | None = None,
             upgrade_level: int | None = Query(default=None, ge=0),
@@ -1186,10 +1258,19 @@ def create_app(
                 )
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+            http_response.headers["Cache-Control"] = "private, no-store"
             response = require_facade().get_entry_detail(request)
+            public = public_read(http_request)
+            if public:
+                visible = public_detail(app_state, request.entity_id, response)
+                if visible is None:
+                    raise KnowledgeFacadeError(FacadeErrorCode.NOT_FOUND)
+                response = visible
+            elif dataset_id == "eldenring":
+                response = local_enemy_detail(http_request, response)
             eid = response.entry.entity_id
-            item = app_state.mod_items.get(eid)
-            replacements = app_state.mod_replacements.get(eid, ())
+            item = None if public else app_state.mod_items.get(eid)
+            replacements = () if public else app_state.mod_replacements.get(eid, ())
             if (item or replacements) and response.build_id == app_state.detail_diagnostics.get("build_id"):
                 response = response.model_copy(update={
                     "mod_item": item,
@@ -1199,7 +1280,7 @@ def create_app(
                     "guide_outfit": app_state.guide_outfits.get(eid),
                     "replacements": replacements,
                 })
-            image_store = app_state.entry_images
+            image_store = app_state.entry_images if show_media(dataset_id, public=public) else None
             if image_store is not None:
                 response = response.model_copy(update={"image": image_store.get(response.entry.entity_id, build_id=response.build_id)})
             return response
@@ -1413,6 +1494,7 @@ def create_app(
             raw_optional = os.environ.get("ELDEN_RAG_OPTIONAL_DATASETS", "")
             optional_datasets = frozenset(item.strip() for item in raw_optional.split(",") if item.strip())
         with ExitStack() as mounting:
+            mounting.callback(release_visual_services, app)
             for resource in (service if owns_service else None, detail_projection_service, catalog_service):
                 if resource is not None:
                     mounting.callback(resource.close)

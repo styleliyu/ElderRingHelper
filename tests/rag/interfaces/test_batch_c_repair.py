@@ -359,7 +359,7 @@ def test_entries_summary_endpoint_batch_dedup_limit_and_images(tmp_path: Path) -
         mcp_enabled=False,
         entry_images_root=tmp_path / "van_imgs",
     )
-    van_client = TestClient(van_app)
+    van_client = TestClient(van_app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210))
     res = van_client.post(
         "/v1/entries/summary",
         json={"entity_ids": ["er:weapon:1000000", "er:weapon:2000000", "er:weapon:1000000", "er:missing:999"]},
@@ -392,7 +392,7 @@ def test_entries_summary_endpoint_batch_dedup_limit_and_images(tmp_path: Path) -
         entry_image_mapping_path=mapping_path,
         source_image_stores={"eldenring": van_app.state.entry_images},
     )
-    tht_client = TestClient(tht_app)
+    tht_client = TestClient(tht_app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210))
     tht_res = tht_client.post(
         "/v1/entries/summary",
         json={"entity_ids": ["er:goods:232000", "er:weapon:1000000"]},
@@ -422,7 +422,7 @@ def test_entries_summary_endpoint_batch_dedup_limit_and_images(tmp_path: Path) -
         entry_image_mapping_path=bad_mapping,
         source_image_stores={"eldenring": van_app.state.entry_images},
     )
-    bad_res = TestClient(tht_bad_app).post(
+    bad_res = TestClient(tht_bad_app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)).post(
         "/v1/entries/summary",
         json={"entity_ids": ["er:goods:232000", "er:weapon:1000000"]},
     ).json()

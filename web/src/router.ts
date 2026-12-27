@@ -1,7 +1,12 @@
 import { isEn } from "./i18n";
 import { datasetIds, selectedDatasets } from "./dataset-selection";
 
+export type TopicKey = import("./api/wiki-topics").TopicId | "collections";
+
 export type Route =
+  | { kind: "home"; query: URLSearchParams }
+  | { kind: "topic"; topic: TopicKey; query: URLSearchParams }
+  | { kind: "map"; query: URLSearchParams }
   | { kind: "search"; query: URLSearchParams }
   | { kind: "entry"; entityId: string; query: URLSearchParams }
   | { kind: "integrations"; query: URLSearchParams }
@@ -16,7 +21,7 @@ export interface RouteResolution {
   redirectTo?: string;
 }
 
-const DEFAULT_ROUTE = "#/search";
+const DEFAULT_ROUTE = "#/home";
 
 function decodeSegment(value: string): string | null {
   try {
@@ -35,6 +40,24 @@ function splitHash(hash: string): { path: string; query: URLSearchParams } {
 
 export function entryHash(entityId: string): string {
   return `#/entry/${encodeURIComponent(entityId)}`;
+}
+
+export function acquisitionRecord(query: URLSearchParams) {
+  const id = query.get("record");
+  const build = query.get("edition");
+  if (query.get("anchor") !== "section-acquisition" || query.getAll("record").length !== 1
+    || query.getAll("edition").length !== 1 || !id || !build
+    || !/^[A-Za-z0-9._:-]{1,192}$/.test(id) || !/^[A-Za-z0-9._-]{1,96}$/.test(build)) return;
+  return { id, build };
+}
+
+export function acquisitionHash(memberId: string, record: string, edition: string): string {
+  const query = new URLSearchParams({ anchor: "section-acquisition", record, edition });
+  return entryHash(memberId) + "?" + (acquisitionRecord(query) ? query : "anchor=section-acquisition");
+}
+
+export function topicHash(topic: TopicKey, query?: URLSearchParams): string {
+  return `#/topic/${topic}${query?.size ? `?${query}` : ""}`;
 }
 
 export function datasetComparisonHash(entityId: string, query?: URLSearchParams): string {
@@ -63,7 +86,7 @@ export function datasetHref(datasetId: string, hash: string): string {
 
 export function resolveRoute(hash: string): RouteResolution {
   if (!hash || hash === "#" || hash === "#/") {
-    return { route: { kind: "search", query: new URLSearchParams() }, redirectTo: DEFAULT_ROUTE };
+    return { route: { kind: "home", query: new URLSearchParams() }, redirectTo: DEFAULT_ROUTE };
   }
 
   const { path, query } = splitHash(hash);
@@ -79,6 +102,11 @@ export function resolveRoute(hash: string): RouteResolution {
     }
   }
 
+  if (path === "/home") return { route: { kind: "home", query } };
+  if (path === "/topic/remembrances") return { route: { kind: "topic", topic: "remembrances", query } };
+  if (path === "/topic/quest-choices") return { route: { kind: "topic", topic: "quest-choices", query } };
+  if (path === "/topic/collections") return { route: { kind: "topic", topic: "collections", query } };
+  if (path === "/map") return { route: { kind: "map", query } };
   if (path === "/search") return { route: { kind: "search", query } };
   if (path === "/integrations") return { route: { kind: "integrations", query } };
   if (path === "/feedback") return { route: { kind: "feedback", query } };

@@ -9,11 +9,15 @@ from threading import Lock
 from typing import Annotated, Any
 from unicodedata import normalize
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from elden_rag.application.catalog import CatalogService
+from elden_rag.application.entry_chapters import displayable_record
 from elden_rag.domain.entry_images import EntryImage
+
+from .public_read import public_read, show_media
+from .seo_urls import listed_article
 
 _MOUNT_LOCK = Lock()
 _DATA_ERRORS = (AttributeError, LookupError, TypeError, ValueError, RuntimeError, OSError)
@@ -51,6 +55,7 @@ class _Entry:
     name: str
     name_en: str | None
     type: str
+    displayable: bool
 
 
 class _Index:
@@ -63,7 +68,7 @@ class _Index:
         for index, row in enumerate(catalog._sorted_rows):
             eid = row["id"]
             name_en = catalog.article_names_en.get(eid)
-            entries.append(_Entry(eid, row["name"], name_en, row["type"]))
+            entries.append(_Entry(eid, row["name"], name_en, row["type"], displayable_record(row)))
             primary = {_key(row["name"]), _key(name_en or "")}
             names = primary.copy()
             if anchors:
@@ -115,7 +120,7 @@ def _index(app: FastAPI, catalog: CatalogService) -> _Index:
     return cache.get(app, catalog)
 
 
-def _item(app: FastAPI, catalog: CatalogService, entry: _Entry) -> dict[str, Any]:
+def _item(app: FastAPI, catalog: CatalogService, entry: _Entry, *, public: bool) -> dict[str, Any]:
     item = {
         "dataset": app.state.dataset_id, "id": entry.id, "name": entry.name,
         "name_en": entry.name_en, "type": entry.type,
@@ -125,7 +130,7 @@ def _item(app: FastAPI, catalog: CatalogService, entry: _Entry) -> dict[str, Any
         item["hint"] = hints["zh"]
     if hints.get("en"):
         item["hint_en"] = hints["en"]
-    images = getattr(app.state, "entry_images", None)
+    images = getattr(app.state, "entry_images", None) if show_media(app.state.dataset_id, public=public) else None
     if images is not None:
         try:
             image = images.get(entry.id, build_id=catalog.build_id)
@@ -145,7 +150,9 @@ def prepare_entry_suggestions(app: FastAPI) -> None:
 
 def install_entry_suggestions(app: FastAPI) -> None:
     @app.post("/v1/entry-suggestions")
-    def entry_suggestions(request: Request, body: SuggestionBody) -> dict[str, Any]:
+    def entry_suggestions(request: Request, body: SuggestionBody, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
+        public = public_read(request)
         query = _key(body.query)
         if not query.strip("+"):
             raise HTTPException(status_code=422, detail="请输入要查找的词条名称")
@@ -170,9 +177,11 @@ def install_entry_suggestions(app: FastAPI) -> None:
                 continue
             offsets = [0, 0, 0, 0]
             for tier, entry in matches:
+                if public and (not entry.displayable or listed_article(catalog, entry.id) != entry.id):
+                    continue
                 candidates.append((tier, offsets[tier], order, target, catalog, entry))
                 offsets[tier] += 1
         # Relevance comes first. Round-robin across datasets only within the same tier.
-        items = [_item(target, catalog, entry) for _, _, _, target, catalog, entry
+        items = [_item(target, catalog, entry, public=public) for _, _, _, target, catalog, entry
                  in sorted(candidates, key=lambda value: value[:3])[:body.limit]]
         return {"items": items, "unavailable": unavailable}

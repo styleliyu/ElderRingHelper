@@ -31,7 +31,10 @@ for (const [name, expectedVersion] of Object.entries(declared)) {
   directDependencies.push({ name, version: installed.version, license: installed.license });
 }
 
-await import("cytoscape");
+if (declared.cytoscape || lock.packages?.["node_modules/cytoscape"]) {
+  throw new Error("The native relationship graph must not ship the Cytoscape runtime");
+}
+for (const name of Object.keys(packageJson.dependencies ?? {})) await import(name);
 
 async function filesUnder(directory) {
   const entries = await readdir(directory, { withFileTypes: true });

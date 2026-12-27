@@ -67,8 +67,9 @@ interface RunOptions {
 }
 
 function updateLinks(host: HTMLElement, href: MultiSearchOptions["entryHref"]): void {
-  for (const link of host.querySelectorAll<HTMLAnchorElement>(".result-link[data-dataset-id][data-entity-id]")) {
-    link.href = href(link.dataset.datasetId!, link.dataset.entityId!);
+  for (const link of host.querySelectorAll<HTMLAnchorElement>(":is(.result-link, .result-configuration-link)[data-dataset-id][data-entity-id]")) {
+    const query = link.dataset.configuration;
+    link.href = href(link.dataset.datasetId!, link.dataset.entityId!) + (query ? "?" + query : "");
   }
 }
 

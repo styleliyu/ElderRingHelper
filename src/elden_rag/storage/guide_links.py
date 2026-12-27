@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from hashlib import sha256
 import json
 import re
 import sqlite3
+from typing import Any
 
 from elden_rag.domain.guide import (
     GuideIngredient,
@@ -69,6 +72,65 @@ def _owned(entity_id: str, refs_json: str, dataset: str) -> bool:
         and ref.get("record_ids") == [entity_id]
         for ref in refs
     )
+
+
+def guide_evidence_languages(
+    db: sqlite3.Connection, build_id: str, dataset: str, entity_id: str,
+    evidence: Sequence[Mapping[str, Any]],
+) -> tuple[str, ...]:
+    """Bind projected guide evidence to its original language in one article-scoped read."""
+    rows = db.execute("""
+        SELECT c.chunk_id, c.evidence_id, c.language, c.title, c.text, c.content_hash,
+               c.document_ids_json, c.entity_ids_json, c.sources_json, e.source_refs_json,
+               e.entity_type, e.name_zh, e.name_en
+        FROM main.chunk_entities AS ce
+        JOIN main.chunks AS c ON c.build_id = ce.build_id AND c.chunk_id = ce.chunk_id
+        JOIN main.entities AS e ON e.build_id = ce.build_id AND e.entity_id = ce.entity_id
+        WHERE ce.build_id = ? AND ce.entity_id = ? AND ce.method = 'direct'
+          AND ce.matched_value = c.title AND e.subcategory = 'mod_guide'
+          AND c.rule_version = 'mod-guide-v1' AND c.language IN ('zh-CN', 'en')
+          AND c.content_type = 'item_description' AND c.evidence_strength = 'direct'
+          AND NOT EXISTS (
+              SELECT 1 FROM main.chunk_entities other
+              WHERE other.build_id = ce.build_id AND other.chunk_id = ce.chunk_id AND other.entity_id <> ce.entity_id
+          )
+    """, (build_id, entity_id)).fetchall()
+    counts = Counter(row["language"] for row in rows)
+    result = ["unknown"] * len(evidence)
+    for row in rows:
+        lang = row["language"]
+        if counts[lang] != 1:
+            continue
+        title = row["name_en" if lang == "en" else "name_zh"]
+        text = row["text"]
+        if (not _guide_entity(entity_id, row["entity_type"], dataset)
+                or not _owned(entity_id, row["sources_json"], dataset)
+                or not _owned(entity_id, row["source_refs_json"], dataset)
+                or not title or title != row["title"] or not text.startswith(title + "\n\n")):
+            continue
+        # The guide writer includes the language-specific document ID in the
+        # content hash, so changing a language column alone cannot rebind text.
+        document = f"{dataset}:entry:{entity_id}:{lang}"
+        digest = sha256(f"{document}|{text}".encode("utf-8")).hexdigest()
+        try:
+            if (json.loads(row["document_ids_json"]) != [document]
+                    or json.loads(row["entity_ids_json"]) != [entity_id]
+                    or row["content_hash"] != "sha256:" + digest
+                    or row["chunk_id"] != "chunk:" + digest[:32]
+                    or row["evidence_id"] != "evidence:" + digest[:32]):
+                continue
+        except (ValueError, TypeError):
+            continue
+        sources = json.loads(row["sources_json"])
+        fields = ("dataset", "file", "license", "record_ids", "repository_url", "revision", "table", "url")
+        if sources != [{key: ref.get(key) for key in fields} for ref in json.loads(row["source_refs_json"])]:
+            continue
+        for index, item in enumerate(evidence):
+            if (item.get("evidence_type") == "chunk" and item.get("entity_id") == entity_id
+                    and item.get("chunk_id") == row["chunk_id"] and item.get("evidence_id") == row["evidence_id"]
+                    and item.get("text") == text and item.get("source_refs") == sources):
+                result[index] = "en" if lang == "en" else "zh"
+    return tuple(result)
 
 
 _QUERY = """

@@ -1,4 +1,5 @@
 import type { DetailStat, EntryDetailResponse } from "./api/types";
+import { isGuideDetail } from "./compare-basis";
 import { canonicalAffinity, node, sectionByKind, type CompareGroup } from "./compare-fields";
 import type { CompareSlot } from "./compare-state";
 import { MECHANIC_LABELS } from "./entry-detail/registry";
@@ -23,10 +24,6 @@ function label(attribute: Attribute): string {
 
 function points(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-export function isGuideDetail(response: EntryDetailResponse, slot: CompareSlot): boolean {
-  return Boolean(response.mod_item || slot.dataset.endsWith("-guide"));
 }
 
 function readThreshold(stat: DetailStat, attribute: Attribute): number | undefined {

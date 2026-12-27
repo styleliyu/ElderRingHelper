@@ -2,6 +2,7 @@ import type { DatasetChoice, EntryDetailResponse, EntryImage, ImageResource } fr
 import { displayEntryNames } from "../i18n";
 import { resolveRoute } from "../router";
 import type { MultiIconOptions } from "./multi-icon";
+import type { LookupApi } from "./icon-lookup";
 
 const SHARED = new Set(["eldenring", "convergence", "the-hollow-throne"]);
 const RESOURCE = /^\/(?:datasets\/([a-z][a-z0-9-]{0,47})\/)?media\/entry-images\/(ei-[0-9a-f]{16})\/(detail|thumb)\/[0-9]{5}\.webp$/;
@@ -45,13 +46,18 @@ export function iconMethod(choice: DatasetChoice, source?: { owner: string; prim
 }
 
 export function entryIconSource({ api, choices }: MultiIconOptions, response: EntryDetailResponse) {
-  const owner = api.datasetId, { image, entry, build_id: build } = response;
+  const owner = api.datasetId;
   const ids = new Set(choices.map(choice => choice.id));
   if (ids.size < 2 || ids.size > 12 || ids.size !== choices.length
     || choices.some(choice => !/^[a-z][a-z0-9-]{0,47}$/.test(choice.id))
     || !choices.some(choice => choice.id === owner && choice.available)
-    || !choices.some(choice => iconMethod(choice, { owner, primary: true }))
-    || response.schema_version !== "entry-detail-v1" || response.status !== "found"
+    || !choices.some(choice => iconMethod(choice, { owner, primary: true }))) return null;
+  return verifiedSource(owner, response);
+}
+
+export function verifiedSource(owner: string, response: EntryDetailResponse) {
+  const { image, entry, build_id: build } = response;
+  if (response.schema_version !== "entry-detail-v1" || response.status !== "found"
     || typeof build !== "string" || !build.trim() || !entry || !ownsEntry(owner, entry.entity_id, entry.entity_type)
     || !image || !validPair(owner, image)) return null;
   return {
@@ -69,7 +75,7 @@ function match(source: EntrySource, image: EntryImage | null | undefined, path: 
   return [image, ...variants].find(pair => pair?.detail?.url === path && validPair(source.owner, pair, version))?.detail;
 }
 
-export function displayedIcon(trigger: HTMLButtonElement, options: MultiIconOptions, source: EntrySource) {
+export function displayedIcon(trigger: HTMLButtonElement, options: { api: LookupApi }, source: EntrySource) {
   const img = trigger.closest(".entry-picture")?.querySelector<HTMLImageElement>(".entry-picture__zoom > img");
   const path = img?.getAttribute("src") ?? "";
   const media = match(source, source.image, path);
@@ -87,7 +93,7 @@ export function displayedIcon(trigger: HTMLButtonElement, options: MultiIconOpti
   if (!current()) throw new Error();
 
   const verify = async (signal: AbortSignal): Promise<HTMLImageElement> => {
-    if (!current() || signal.aborted) throw new Error();
+    if (!current() || signal.aborted || !options.api.entrySummaries) throw new Error();
     // The summary client rejects responses for another dataset, entity or detail build.
     const summary = (await options.api.entrySummaries([id], signal, build)).get(id);
     const confirmed = match(source, summary?.image, path);
@@ -99,7 +105,7 @@ export function displayedIcon(trigger: HTMLButtonElement, options: MultiIconOpti
     return img;
   };
   const reference = { dataset_id: owner, build_id: build, entity_id: id, detail_url: path } as const;
-  return { owner, id, primary, name, current, verify, reference };
+  return { owner, id, type, primary, name, current, verify, reference };
 }
 
 export type DisplayedIcon = ReturnType<typeof displayedIcon>;

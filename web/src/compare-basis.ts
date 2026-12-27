@@ -1,10 +1,13 @@
 import type { DetailStat, EntryDetailResponse, ModItem, ModItemFact } from "./api/types";
 import {
-  canonicalAffinity, enemyStats, entryType, firstStat, matchedContext, sectionByKind, type CompareGroup,
+  canonicalAffinity, enemyStats, entryType, firstStat, matchedContext, sectionByKind, weaponData, weaponStat, type CompareGroup,
 } from "./compare-fields";
-import { isGuideDetail } from "./compare-requirements";
 import type { CompareSlot } from "./compare-state";
 import { t } from "./i18n";
+
+export function isGuideDetail(response: EntryDetailResponse, slot: CompareSlot): boolean {
+  return Boolean(response.mod_item || slot.dataset.endsWith("-guide"));
+}
 
 function sourceVersion(item?: ModItem & { source_version?: ModItemFact }): string {
   const source = item?.source_version ?? item?.facts.find(f => ["版本", "适用版本", "资料版本"].includes(f.label_zh));
@@ -17,10 +20,38 @@ function basicSettings(slot: CompareSlot, stat?: DetailStat): boolean {
     && (!stat?.context || stat.context === "shared" || stat.context === "pve") && slot.context !== "pvp";
 }
 
-function matchesSettings(slot: CompareSlot, stat: DetailStat): boolean {
+export function matchesSettings(slot: CompareSlot, stat: DetailStat): boolean {
   if (stat.context && stat.context !== "shared" && stat.context !== (slot.context ?? "pve")) return false;
   if (slot.upgrade !== undefined && slot.upgrade !== stat.upgrade_level) return false;
   return !slot.affinity || Boolean(stat.affinity && canonicalAffinity(stat.affinity) === canonicalAffinity(slot.affinity));
+}
+
+export function distinctUpgradeCaps(levels: readonly [number[], number[]]): boolean {
+  return Boolean(levels[0].length && levels[1].length && Math.max(...levels[0]) !== Math.max(...levels[1]));
+}
+
+export function commonWeaponContext(
+  slots: [CompareSlot, CompareSlot], details: [EntryDetailResponse, EntryDetailResponse],
+): CompareSlot["context"] {
+  const [left, right] = slots;
+  if ((!left.context || left.context === "shared") && (!right.context || right.context === "shared")
+      && details.every(detail => weaponStat(detail)?.context === "shared")) return "shared";
+  return (left.context ?? "pve") === (right.context ?? "pve") ? left.context ?? "pve" : undefined;
+}
+
+function hasWeaponEvidence(detail: EntryDetailResponse, guide: boolean): boolean {
+  if (guide) return !detail.mod_stats || Boolean(detail.mod_item?.sources.some(ref =>
+    ref.revision?.trim() && ref.locator?.trim() && ref.url?.trim()));
+  const data = weaponData(detail);
+  const stat = weaponStat(detail);
+  if (!data || !stat?.projection_version?.trim() || !stat.game_version?.trim()
+      || !stat.context || !stat.affinity?.trim() || stat.upgrade_level == null
+      || !Number.isInteger(stat.upgrade_level) || stat.upgrade_level < 0
+      || (data.available_upgrade_levels?.length && !data.available_upgrade_levels.includes(stat.upgrade_level))
+      || (data.available_affinities?.length
+        && !data.available_affinities.some(item => canonicalAffinity(item) === canonicalAffinity(stat.affinity)))) return false;
+  return Boolean(stat.source_refs?.some(ref => ref.kind !== "opinion" && ref.source_id?.trim() && ref.revision?.trim()
+    && (!ref.game_version || ref.game_version === stat.game_version)));
 }
 
 interface ComparisonIssue {
@@ -71,6 +102,20 @@ export function comparisonBlocker(
       };
     }
   }
+  if (group === "weapon" && (!hasWeaponEvidence(left, leftGuide) || !hasWeaponEvidence(right, rightGuide))) {
+    return { message: t("未能核实两侧的配置、来源或版本，仅并排展示。",
+      "The settings, sources or versions could not be verified. Values are shown side by side only.") };
+  }
+  if (group === "weapon" && !leftGuide && !rightGuide) {
+    const levels = [weaponData(left)?.available_upgrade_levels ?? [], weaponData(right)?.available_upgrade_levels ?? []] as const;
+    if (distinctUpgradeCaps(levels) && (a.upgrade == null || b.upgrade == null)) {
+      return { message: t("强化上限不同。请选择双方都收录的同一等级，再查看差值。",
+        "Upgrade limits differ. Choose a level recorded on both sides to see differences.") };
+    }
+    if (!commonWeaponContext(slots, details)) return incompatible;
+  } else if (leftGuide === rightGuide && (a.context ?? "pve") !== (b.context ?? "pve")) {
+    return incompatible;
+  }
   for (const side of [0, 1] as const) {
     const stat = side ? r : l;
     if (!stat) continue;
@@ -78,7 +123,6 @@ export function comparisonBlocker(
     if (availability && !["available", "partial"].includes(availability)) return incompatible;
     if (!matchesSettings(slots[side], stat)) return incompatible;
   }
-  if ((a.context ?? "pve") !== (b.context ?? "pve")) return incompatible;
   if (l && r && ((l.upgrade_level ?? null) !== (r.upgrade_level ?? null)
       || !matchedContext(l, r, a.context ?? "pve"))) return incompatible;
 }

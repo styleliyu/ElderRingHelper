@@ -17,6 +17,7 @@ import deployment_state as state
 
 
 BASE = "http://127.0.0.1:18081"
+_MEDIA_FEATURES = ("visual_search", "similar_icons", "icon_search")
 
 
 def request(path, body=None):
@@ -26,9 +27,52 @@ def request(path, body=None):
         return json.loads(response.read().decode("utf-8"))
 
 
+def _guide_policies(rows):
+    """A text-only release must identify every mounted guide and no other dataset."""
+    if not any("media_policy" in row for row in rows):
+        return {}
+    policies, seen = {}, set()
+    for row in rows:
+        dataset = row["id"]
+        if not isinstance(dataset, str) or dataset in seen or type(row.get("available")) is not bool:
+            raise ValueError("Invalid dataset in public guide listing")
+        seen.add(dataset)
+        guide = dataset.endswith("-guide")
+        capabilities = row.get("capabilities") or {}
+        sources = capabilities.get("indexed_icon_sources", [])
+        if (not isinstance(sources, list) or (guide and "indexed_icon_sources" in capabilities)
+                or any(not isinstance(key, str) or key.endswith("-guide") for key in sources)):
+            raise ValueError("Public index advertises guide images")
+        if not guide:
+            if "media_policy" in row:
+                raise ValueError("Unexpected guide media policy: " + dataset)
+            continue
+        if any(key in capabilities for key in _MEDIA_FEATURES):
+            raise ValueError("Public guide advertises media: " + dataset)
+        for field in ("catalog_summary", "mod_collection"):
+            if field in row:
+                count = row[field].get("illustrated", 0)
+                if type(count) is not int or count != 0:
+                    raise ValueError("Public guide advertises illustrations: " + dataset)
+        if row["available"] is False and "media_policy" not in row:
+            continue
+        policy = row.get("media_policy")
+        mounted = policy.get("mounted") if isinstance(policy, dict) else None
+        if (not row["available"] or not isinstance(mounted, dict)
+                or set(policy) != {"mode", "mounted"} or policy["mode"] != "guide_text_only_v1"
+                or set(mounted) != set(_MEDIA_FEATURES) or any(type(v) is not bool for v in mounted.values())
+                or (mounted["icon_search"] and not mounted["similar_icons"])):
+            raise ValueError("Invalid public guide media policy: " + dataset)
+        policies[dataset] = policy
+    return policies
+
+
 def runtime_contract():
     """Read only runtime identity, selected features and data bindings."""
     datasets = request("/v1/datasets")
+    policies = _guide_policies(datasets["datasets"])
+    if policies and _guide_policies(request("/v1/datasets?include_unavailable=true")["datasets"]) != policies:
+        raise ValueError("Guide media policies disagree between dataset listings")
     available = [item for item in datasets["datasets"] if item["available"]]
     if not any(item["id"] == "eldenring" for item in available):
         raise ValueError("The default dataset is unavailable")
@@ -46,9 +90,10 @@ def runtime_contract():
         if detail.get("status", "ready") != "ready" or not detail.get("build_id") or not health.get("build_id"):
             raise ValueError("Dataset has no ready RAG and detail binding")
         capabilities = item.get("capabilities") or {}
-        features = {key: capabilities.get(key, False) for key in (
-            "visual_search", "similar_icons", "icon_search", "dataset_comparison",
-        )}
+        features = {key: capabilities.get(key, False) for key in _MEDIA_FEATURES + ("dataset_comparison",)}
+        if dataset in policies:
+            # The snapshot and asset verifier need the actual mounts, including hidden indexes.
+            features.update(policies[dataset]["mounted"])
         answering_ui = (diagnostics.get("answering") or {}).get("ui_enabled", False)
         if any(type(value) is not bool for value in [answering_ui, *features.values()]):
             raise ValueError("Invalid dataset feature status")
@@ -67,7 +112,19 @@ def runtime_contract():
             "answering_ui": answering_ui, "features": features,
             "publication": publication,
         }
+        if dataset in policies:
+            result[dataset]["media_policy"] = policies[dataset]
     return result
+
+
+def _check_transition(before, after):
+    # Accept the initial public projection only. No later loss of policy or mount is allowed.
+    comparable = {key: dict(binding) for key, binding in after.items()}
+    for key, binding in comparable.items():
+        if key.endswith("-guide") and "media_policy" not in before.get(key, {}):
+            binding.pop("media_policy", None)
+    if comparable != before:
+        raise ValueError("Source deployment changed the selected datasets or runtime capabilities")
 
 
 def current_container(prefix):
@@ -267,6 +324,18 @@ def _guide_image(dataset, image):
     return image
 
 
+def _check_text_only(value):
+    # Check the whole page, including secondary hits, weak results and filtered siblings.
+    if isinstance(value, dict):
+        if value.get("image") is not None or value.get("image_url") is not None:
+            raise ValueError("Public guide returned an image")
+        for child in value.values():
+            _check_text_only(child)
+    elif isinstance(value, list):
+        for child in value:
+            _check_text_only(child)
+
+
 def _guide_sample(dataset, binding, catalog, expected=None):
     """Bind a probe to one actual guide entry without recording its content."""
     items, total = catalog.get("items"), catalog.get("total")
@@ -274,6 +343,10 @@ def _guide_sample(dataset, binding, catalog, expected=None):
             or type(total) is not int or total < 1 or catalog.get("mod_diff_applicable")
             or not isinstance(items, list) or not all(isinstance(item, dict) for item in items)):
         raise ValueError("Invalid guide catalog: " + dataset)
+    if "media_policy" in binding:
+        _check_text_only(catalog)
+        if type(catalog.get("illustrated", 0)) is not int or catalog.get("illustrated", 0) != 0:
+            raise ValueError("Public guide catalog claims illustrations: " + dataset)
     if expected is not None:
         items = [item for item in items if item.get("id") == expected]
     if len(items) != 1:
@@ -297,19 +370,47 @@ def _guide_requests(dataset, binding, previous, probe):
         # A source-only upgrade may change the default sort. Recheck the reference row by name.
         filtered = probe("catalog-name", "/v1/catalog", {"query": previous[3], "limit": 5})
         sample = _guide_sample(dataset, binding, filtered, expected=previous[1])
-    if sample[1:] != previous[1:]:
+    if sample[1:5] != previous[1:5] or ("media_policy" not in binding and sample[5] != previous[5]):
         raise ValueError("Source deployment changed the guide catalog: " + dataset)
     _, entity, kind, zh, en, image = sample
     search = probe("name", "/v1/search", {"query": zh, "limit_per_group": 5})
+    if "media_policy" in binding:
+        _check_text_only(search)
     ordered = search.get("ordered_result_ids")
     if (search.get("dataset_id", dataset) != dataset or search.get("build_id") != binding["rag"]
             or search.get("degraded_reason") or search.get("status") not in ("ok", "ambiguous")
             or not isinstance(ordered, list) or entity not in ordered[:3]
             or not any(hit.get("entity_id") == entity and hit.get("entity_type") == kind
                        and hit.get("image") == image
+                       and ("media_policy" not in binding or (hit.get("display_name") == zh and hit.get("name_en") == en))
                        for group in search.get("groups", []) for hit in group.get("results", []))):
         raise ValueError("First guide search failed or degraded: " + dataset)
     detail = probe("detail", "/v1/entries/" + entity + "/detail", None)
+    return _guide_content(dataset, binding, sample, detail)
+
+
+def _guide_sources(section, public):
+    sources = {}
+    for ref in section.get("source_refs") or []:
+        if not isinstance(ref, dict):
+            raise ValueError("Invalid guide source")
+        url, revision = ref.get("url"), ref.get("revision")
+        valid_revision = isinstance(revision, str) and revision.strip()
+        if (not isinstance(url, str) or not re.fullmatch(r"https://[^/\s?#]+(?:[/?#]\S*)?", url)
+                or "revision" not in ref or not (valid_revision or public and revision is None)):
+            raise ValueError("Invalid guide source or revision")
+        sources.setdefault(url, set()).add(revision)
+    if not sources or (public and any(len(values) != 1 for values in sources.values())):
+        raise ValueError("Missing or ambiguous guide sources")
+    return sources
+
+
+def _guide_content(dataset, binding, sample, detail):
+    """Compare the same article in memory only. Do not put text or URLs in release reports."""
+    _, entity, kind, zh, en, image = sample
+    public = "media_policy" in binding
+    if public:
+        _check_text_only(detail)
     entry = detail.get("entry") or {}
     sections = {row["kind"]: row for row in detail.get("sections") or []}
     if (detail.get("dataset_id", dataset) != dataset or detail.get("build_id") != binding["detail"]
@@ -319,16 +420,39 @@ def _guide_requests(dataset, binding, previous, probe):
             or not isinstance(entry.get("description"), str) or not entry["description"].strip()
             or "dataset_diff" in sections):
         raise ValueError("Invalid guide detail: " + dataset)
-    # Match the guide evidence checks in smoke_catalog_release on the standalone host.
-    refs = (sections.get("overview") or {}).get("source_refs") or []
-    evidence = ((sections.get("evidence") or {}).get("data") or {}).get("items") or []
-    if (not refs or not all((ref.get("url") or "").startswith("https://") and ref.get("revision") for ref in refs)
-            or not any(item.get("language") == "en" and item.get("text")
-                       and item.get("owner_entity_id") == entity for item in evidence)):
+    overview = sections.get("overview") or {}
+    sources = _guide_sources(overview, public)
+    evidence = sections.get("evidence") or {}
+    items = (evidence.get("data") or {}).get("items") or []
+    english = [item for item in items if item.get("language") == "en" and item.get("owner_entity_id") == entity]
+    if len(english) != 1 or not isinstance(english[0].get("text"), str) or not english[0]["text"].strip():
         raise ValueError("Missing guide source or translation: " + dataset)
+    description = entry["description"].strip()
+    translation = english[0]["text"].strip()
+    for section in (evidence, english[0]):
+        if (public or "source_refs" in section) and sources != _guide_sources(section, public):
+            raise ValueError("Inconsistent bilingual guide sources: " + dataset)
+    if public and (len(items) != 1 or len(sections) != len(detail["sections"])
+                   or (overview.get("data") or {}).get("description") != description):
+        raise ValueError("Inconsistent public guide text: " + dataset)
+    if not public:
+        # Legacy chunks may include the entry title before the translated overview.
+        head, _, body = translation.partition("\n\n")
+        if body.strip() and head.strip().casefold() == en.strip().casefold():
+            translation = body.strip()
+    return description, translation, sources
 
 
-def first_requests(datasets, guide_samples=None):
+def _check_guide_content(previous, current, public):
+    description, translation, sources = previous
+    if public:
+        # The reader cites a URL only once and omits the revision for a multi-revision page.
+        sources = {url: refs if len(refs) == 1 else {None} for url, refs in sources.items()}
+    if (description, translation, sources) != current:
+        raise ValueError("Source deployment changed guide content or citations")
+
+
+def first_requests(datasets, guide_samples=None, guide_content=None):
     guide_samples = guide_samples or {}
     if {key for key in datasets if key.endswith("-guide")} != set(guide_samples):
         raise ValueError("Missing or unexpected guide samples")
@@ -343,7 +467,9 @@ def first_requests(datasets, guide_samples=None):
             return value
 
         if dataset in guide_samples:
-            _guide_requests(dataset, datasets[dataset], guide_samples[dataset], probe)
+            current = _guide_requests(dataset, datasets[dataset], guide_samples[dataset], probe)
+            if guide_content is not None:
+                _check_guide_content(guide_content[dataset], current, "media_policy" in datasets[dataset])
             continue
         for name, path, body in (
             ("catalog", "/v1/catalog", {"limit": 5}),
@@ -379,6 +505,11 @@ def activate(root, workdir, image, revision, source_artifact=None, runtime_base=
         name: _guide_sample(name, binding, request("/datasets/" + name + "/v1/catalog", {"limit": 1}))
         for name, binding in before.items() if name.endswith("-guide")
     }
+    guide_content = {
+        name: _guide_content(name, before[name], sample,
+                             request("/datasets/" + name + "/v1/entries/" + sample[1] + "/detail"))
+        for name, sample in guide_samples.items()
+    }
     previous = state.capture(root, "elden-rag", {key: entry.get("features", {}) for key, entry in before.items()})
     state.validate_snapshot(previous)
     candidate = Path(tempfile.mkdtemp(prefix="source-" + revision[:12] + "-", dir=str(root)))
@@ -399,9 +530,8 @@ def activate(root, workdir, image, revision, source_artifact=None, runtime_base=
         state.command(*(prefix + ["up", "-d", "--no-build", "--remove-orphans"]))
         startup = wait_for_ui(prefix, started)
         after = runtime_contract()
-        if after != before:
-            raise ValueError("Source deployment changed the selected datasets or runtime capabilities")
-        timings = first_requests(after, guide_samples)
+        _check_transition(before, after)
+        timings = first_requests(after, guide_samples, guide_content)
         deadline = time.monotonic() + 100
         while time.monotonic() < deadline:
             container = current_container(prefix)

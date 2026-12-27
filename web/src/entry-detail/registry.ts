@@ -19,13 +19,13 @@ import type {
   WeaponSkillSlot,
   SameNameConfiguration,
 } from "../api/types";
+import { containsHan, displayGameVersion, record, records, resolveModDatasetFromSection, text } from "./section-data";
 import { entryHash } from "../router";
 import {
   CLASS_GEAR_SLOT_LABELS_EN,
   CLASS_STAT_LABELS_EN,
   datasetDisplayLabel,
   displayEntryNames,
-  ENEMY_PHASE_LABELS_EN,
   GEOGRAPHY_GROUP_LABELS_EN,
   GEOGRAPHY_NOTES_EN,
   isEn,
@@ -40,8 +40,18 @@ import { weaponTypeLabel } from "../search/catalog";
 import { evidenceOwner, orderedEvidence, sourceGroup, sourceGroupLabel } from "./evidence-order";
 import { publicSourceUrl } from "./source-links";
 import { isActionableAcquisitionRecord, renderPublicAcquisitionSection } from "./acquisition-view";
+import { appendLocationReferences } from "./location-reference";
 import { hasPublicDiffContent, renderPublicDatasetDiffSection } from "./diff-view";
 import { questStageAnchor, questTextFragment } from "./quest-text";
+import { activateQuestStage } from "./quest-navigation";
+import { mountQuestFlow } from "./quest-flow";
+import "./quest-steps.css";
+import "./encounter.css";
+// Both reading views render through this registry.
+import "./name-lookup.css";
+import "./reader.css";
+import { enemyPin } from "./enemy-pin";
+import { enemyCycle, enemyMode, enemyPhase, enemyValues } from "./enemy-values";
 import { markMeasure } from "./weapon-reference";
 
 type SectionRenderer = (
@@ -60,26 +70,6 @@ function element<K extends keyof HTMLElementTagNameMap>(
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function records(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value) ? value.map(record).filter((item): item is Record<string, unknown> => item !== null) : [];
-}
-
-function containsHan(value: string | null): boolean {
-  return value !== null && /[\u3400-\u9fff]/u.test(value);
-}
-
-function text(value: unknown): string | null {
-  if (typeof value === "string" && value.trim()) return value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return null;
 }
 
 const AVAILABILITY_COPY: Record<string, readonly [string, string]> = {
@@ -262,14 +252,6 @@ function addMechanicGroup(parent: HTMLElement, title: string, value: unknown): n
   return count;
 }
 
-function displayGameVersion(value: string | null | undefined): string | null {
-  const convergence = /^convergence-([0-9.]+)(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
-  if (convergence) return isEn() ? `Convergence ${convergence[1]}` : `法魂 ${convergence[1]}`;
-  const tht = /^tht-([0-9.]+)(?:-[0-9.]+)?(?:\/regulation-[0-9]+)?$/.exec(value ?? "");
-  if (tht) return isEn() ? `The Hollow Throne ${tht[1]}` : `重回巅峰 ${tht[1]}`;
-  return /^\d+(?:\.\d+)+$/.test(value ?? "") ? value! : null;
-}
-
 export function statContext(stat: DetailStat, showVersion = false): string {
   const parts: string[] = [];
   const version = showVersion ? displayGameVersion(stat.game_version) : null;
@@ -300,7 +282,7 @@ function equipmentGroup(parent: HTMLElement, title: string, value: Record<string
   return grid.childElementCount;
 }
 
-export function renderMechanicBody(section: DetailSection): HTMLElement {
+export function renderMechanicBody(section: DetailSection, shield = false): HTMLElement {
   const stats = Array.isArray(section.data?.stats) ? section.data.stats as DetailStat[] : [];
   if (!stats.length) {
     return element("p", "muted", t("暂无数值。", "No stat records available."));
@@ -316,7 +298,9 @@ export function renderMechanicBody(section: DetailSection): HTMLElement {
     if (stat.projection_version === "p10-equipment-v1" && section.kind === "armor") {
       addDefinition(grid, t("强韧度", "Poise"), stat.poise ?? t("暂无数据", "N/A"));
     } else if (stat.projection_version === "p10-equipment-v1" && !stat.not_applicable_fields?.includes("guard_boost")) {
-      addDefinition(grid, t("防御强度", "Guard Boost"), stat.guard_boost == null ? t("暂无数据", "N/A") : Math.floor(stat.guard_boost));
+      const boost = stat.guard_boost;
+      addDefinition(grid, t("防御强度", "Guard Boost"), boost == null ? t("暂无数据", "N/A")
+        : shield ? Number(boost.toFixed(5)) : Math.floor(boost));
     }
     if (section.kind === "equipment" && section.data?.equipment_type === "spirit_ash") {
       const cost = typeof stat.fp_cost === "number" && stat.fp_cost >= 0 ? stat.fp_cost : null;
@@ -358,10 +342,10 @@ export function renderMechanicBody(section: DetailSection): HTMLElement {
   return list;
 }
 
-function renderMechanics(section: DetailSection, title: string): HTMLElement {
+function renderMechanics(section: DetailSection, title: string, shield = false): HTMLElement {
   const shell = sectionShell(title, section);
   if (section.availability !== "available" && section.availability !== "partial") return shell;
-  shell.append(renderMechanicBody(section));
+  shell.append(renderMechanicBody(section, shield));
   return shell;
 }
 
@@ -952,6 +936,12 @@ function drops(section: DetailSection): HTMLElement {
     : t("可能由以下生物掉落", "Dropped By");
   const shell = sectionShell(title, section);
   if (section.availability !== "available" || !data?.entities.length) return shell;
+  if (data.direction === "creature_to_items") {
+    shell.append(element("p", "muted", t(
+      "掉落按敌人记录，具体遭遇与阶段尚未核实。",
+      "Drops are listed for this enemy. The exact encounter and phase are unverified.",
+    )));
+  }
   const list = element("ul", "drop-relation-list");
   for (const item of data.entities) {
     const row = element("li", "drop-relation-item");
@@ -1067,11 +1057,12 @@ function questStateItem(change: QuestStateChangeData, path = "", mentions: Quest
 
 function questRewardItem(reward: QuestRewardData): HTMLElement {
   const item = element("span", "questline-list__text");
-  const name = reward.entity
+  const name = reward.mapping_status === "mapped" && reward.entity?.role === "reward"
     ? questLink(reward.entity)
     : element("span", undefined, questLocalized(reward.name_zh, reward.name_en) ?? t("暂无奖励名称", "Unnamed Reward"));
   item.append(name);
   if (reward.amount !== null && reward.amount !== undefined) item.append(element("span", "muted", ` × ${reward.amount}`));
+  if (reward.mapping_status === "ambiguous") item.append(element("small", "muted", t(" · 同名物品待确认", " · Item match uncertain")));
   return item;
 }
 
@@ -1098,6 +1089,9 @@ function questDialogueItem(dialogue: QuestDialogueLinkData): HTMLElement {
       if (choice.condition) branch.append(element("p", "muted", isEn() ? `Condition: ${choice.condition}` : `出现条件：${choice.condition}`));
       for (const line of choice.response) branch.append(element("p", undefined, line.text));
       branch.append(element("p", "muted", isEn() ? `Outcome: ${choice.effect}` : `后续影响：${choice.effect}`));
+      if (choice.evidence_status !== "game_script") {
+        branch.append(element("small", "muted", t("对话影响尚未核实脚本", "Dialogue effects are not script-verified")));
+      }
       body.append(branch);
     }
     item.append(body);
@@ -1105,39 +1099,94 @@ function questDialogueItem(dialogue: QuestDialogueLinkData): HTMLElement {
   return item;
 }
 
-function questTransitionItem(transition: QuestTransitionData, entry: EntryIdentity, stages: Map<string, QuestStageData>): HTMLElement | null {
+function visibleBranches(stage: QuestStageData, stages: Map<string, QuestStageData>): QuestTransitionData[] {
+  return stage.transitions.filter(edge => edge.from_stage_id === stage.stage_id && (
+    edge.to_stage_id ? stages.has(edge.to_stage_id) : edge.transition_type === "terminal" && edge.to_stage_id == null
+  ));
+}
+
+function branchRisk(transition: QuestTransitionData): boolean {
+  return transition.transition_type === "exclusive" || transition.transition_type === "failure";
+}
+
+function questStageLink(entry: EntryIdentity, stage: QuestStageData, label: string): HTMLAnchorElement {
+  const link = element("a", "questline-stage-link", label);
+  link.dataset.questAnchor = questStageAnchor(stage.stage_id);
+  link.href = `${entryHash(entry.entity_id)}?anchor=${encodeURIComponent(link.dataset.questAnchor)}`;
+  return link;
+}
+
+function questTransitionItem(transition: QuestTransitionData, entry: EntryIdentity, stages: Map<string, QuestStageData>): HTMLElement {
   const target = transition.to_stage_id ? stages.get(transition.to_stage_id) : undefined;
   const label = questLocalized(transition.label_zh, transition.label_en);
-  if (!target && !label && !transition.condition_ids.length) return null;
-  const item = element("span", "questline-list__text");
+  const item = element("div", "quest-branch");
+  item.dataset.kind = transition.transition_type;
   const transitionLabel = isEn()
     ? (QUEST_TRANSITION_LABELS_EN[transition.transition_type] ?? "Branch")
     : (QUEST_TRANSITION_LABELS[transition.transition_type] ?? "分支");
-  item.append(element("span", "detail-tag", transitionLabel));
-  if (label) item.append(element("span", undefined, ` ${label}`));
-  if (target) {
-    const link = element("a", "questline-stage-link", ` → ${questLocalized(target.title_zh, target.title_en) ?? t("下一阶段", "Next Stage")}`);
-    link.dataset.questAnchor = questStageAnchor(target.stage_id);
-    link.href = `${entryHash(entry.entity_id)}?anchor=${encodeURIComponent(link.dataset.questAnchor)}`;
-    item.append(link);
-  }
+  item.append(element("span", "quest-branch__kind", transitionLabel));
+  if (label) item.append(element("span", "quest-branch__action", label));
+  else if (branchRisk(transition)) item.append(element("span", "muted", t("具体选择尚无记录", "The choice is not documented")));
   if (transition.condition_ids.length) {
     const from = stages.get(transition.from_stage_id);
     const summaries = transition.condition_ids.map(id => from?.conditions.find(value => value.condition_id === id))
       .map(condition => questLocalized(condition?.summary_zh, condition?.summary_en));
     for (const summary of new Set(summaries)) item.append(element("p", "muted", summary ?? t("暂无分支条件说明", "No branch condition details")));
   }
+  if (target && target.stage_id !== transition.from_stage_id) {
+    const title = questLocalized(target.title_zh, target.title_en) ?? t("下一阶段", "Next Stage");
+    item.append(questStageLink(entry, target, `→ ${target.display_order}. ${title}`));
+  } else if (target) {
+    item.append(element("span", "muted", t("仍在当前步骤", "Stay on this step")));
+  }
   return item;
 }
 
-export function renderQuestStage(stage: QuestStageData, entry: EntryIdentity, stages: Map<string, QuestStageData>): HTMLElement {
-  const card = element("li", "questline-stage");
-  card.id = questStageAnchor(stage.stage_id);
-  card.tabIndex = -1;
-  const heading = element("div", "questline-stage__heading");
+export function renderQuestStage(
+  stage: QuestStageData,
+  entry: EntryIdentity,
+  stages: Map<string, QuestStageData>,
+  choices?: Set<QuestStageData>,
+): HTMLElement {
+  const step = element("li", "questline-stage");
+  step.id = questStageAnchor(stage.stage_id);
+  step.tabIndex = -1;
+  const panel = element("details", "quest-step");
+  const heading = element("summary", "questline-stage__heading");
+  heading.id = `${step.id}-heading`;
   const title = questLocalized(stage.title_zh, stage.title_en) ?? t("未命名阶段", "Untitled Stage");
-  heading.append(element("h3", undefined, `${stage.display_order}. ${title}`));
-  card.append(heading);
+  const transitions = visibleBranches(stage, stages);
+  const risk = transitions.some(branchRisk);
+  heading.append(
+    element("span", "quest-step__index", String(stage.display_order)),
+    element("span", "quest-step__title", title),
+  );
+  if (risk) heading.append(element("span", "quest-step__risk", t("留意选择", "Decision")));
+  const body = element("div", "quest-step__body");
+  const card = element("div", "quest-step__content");
+  body.append(card);
+  panel.append(heading, body);
+  panel.open = stages.values().next().value === stage;
+  heading.addEventListener("click", event => {
+    if (panel.open || !step.closest(".quest-reading")) return;
+    event.preventDefault();
+    activateQuestStage(step);
+    step.scrollIntoView?.({ block: "start", behavior: "instant" });
+  });
+  panel.addEventListener("toggle", () => {
+    if (panel.open) activateQuestStage(step);
+  });
+  step.append(panel);
+  if (choices?.size) {
+    const links = element("nav", "quest-step__choices");
+    links.setAttribute("aria-label", t("关联选择", "Related choices"));
+    for (const source of choices) {
+      const sourceTitle = questLocalized(source.title_zh, source.title_en);
+      const label = t(`← 查看第 ${source.display_order} 步的选择`, `← Choices at step ${source.display_order}`);
+      links.append(questStageLink(entry, source, sourceTitle ? `${label} · ${sourceTitle}` : label));
+    }
+    card.append(links);
+  }
   const shown = new Set<string>();
   const localized = (zh?: string | null, en?: string | null): [string | null, string] =>
     isEn()
@@ -1152,8 +1201,6 @@ export function renderQuestStage(stage: QuestStageData, entry: EntryIdentity, st
     }
   };
   textBlock("next", t("步骤", "Step"));
-  textBlock("recap", t("阶段回顾", "Stage Recap"));
-  textBlock("hint", t("补充", "Notes"));
   textBlock("warning", t("注意", "Warning"));
   questSimpleList(card, t("触发条件", "Trigger Conditions"), stage.conditions, (condition) => {
     const index = stage.conditions.indexOf(condition);
@@ -1162,7 +1209,10 @@ export function renderQuestStage(stage: QuestStageData, entry: EntryIdentity, st
     if (condition.condition_type === "guide_instruction" && condText && shown.has(condText.trim())) return null;
     return questConditionItem(condition, `conditions.${index}.summary_${language}`, stage.mentions);
   });
-  questSimpleList(card, t("地点", "Locations"), stage.locations, questLink);
+  questSimpleList(card, t("本步地点", "Locations at this step"), stage.locations, questLink);
+  questSimpleList(card, t("奖励", "Rewards"), stage.rewards, questRewardItem);
+  textBlock("hint", t("补充", "Notes"));
+  textBlock("recap", t("阶段回顾", "Stage Recap"));
   questSimpleList(card, t("相关对话", "Related Dialogue"), stage.dialogue_links, questDialogueItem);
   questSimpleList(card, t("状态变化", "State Changes"), stage.state_changes, (change) => {
     const index = stage.state_changes.indexOf(change);
@@ -1170,23 +1220,63 @@ export function renderQuestStage(stage: QuestStageData, entry: EntryIdentity, st
     if (change.state_type === "guide_outcome" && changeText && shown.has(changeText.trim())) return null;
     return questStateItem(change, `state_changes.${index}.summary_${language}`, stage.mentions);
   });
-  questSimpleList(card, t("奖励", "Rewards"), stage.rewards, questRewardItem);
-  questSimpleList(card, t("后续分支", "Next Branches"), stage.transitions, (transition) => questTransitionItem(transition, entry, stages));
   const stageEvidence = [
     ...stage.field_evidence,
     ...stage.conditions.flatMap((item) => item.field_evidence),
     ...stage.state_changes.flatMap((item) => item.field_evidence),
     ...stage.rewards.flatMap((item) => item.field_evidence),
     ...stage.dialogue_links.flatMap((item) => item.field_evidence),
-    ...stage.transitions.flatMap((item) => item.field_evidence),
+    ...transitions.flatMap((item) => item.field_evidence),
   ];
+  const script = stage.script_verification_status;
+  const hasScript = stageEvidence.some(item => item.level === "game_script"
+    && item.source_refs?.some(ref => ref.kind !== "opinion" && ref.source_id));
+  const hasGuide = stageEvidence.some(item => item.level === "guide" && item.source_refs?.length);
+  const basis = script === "conflicted"
+    ? t("资料存在分歧，触发条件待确认。", "Sources disagree about this step. Its triggers remain uncertain.")
+    : hasScript && (script === "verified" || script === "partial")
+      ? t("本步有脚本依据，未核实的条件仍需确认。", "Script evidence is available for this step. Some conditions may still need confirmation.")
+      : hasGuide
+        ? t("按攻略整理，尚未核实脚本触发条件。", "Guide-based instructions. Script triggers are unverified.")
+        : t("资料来源不完整，触发条件待确认。", "Sources are incomplete. Triggers are unverified.");
+  card.prepend(element("span", "quest-step__basis", basis));
+  if (transitions.length) {
+    const block = element("div", "questline-block quest-branches");
+    block.append(element("h4", undefined, t("后续分支", "Next Branches")));
+    if (risk) {
+      const notes = [];
+      const inferred = transitions.filter(branchRisk).some(edge => edge.field_evidence.some(item =>
+        item.field_path === "transition_type" && item.level === "reviewed_derivation",
+      ));
+      if (inferred) notes.push(t("分支关系含推断。", "Some branches are inferred."));
+      if (transitions.some(item => item.transition_type === "exclusive")) {
+        notes.push(t("互斥选项可能使其他路线无法继续。", "Exclusive choices may close other paths."));
+      }
+      if (transitions.some(item => item.transition_type === "failure")) {
+        notes.push(t("失败分支可能错过后续步骤或奖励。", "Failure may prevent later steps or rewards."));
+      }
+      notes.push(t("补救方式未单独核实。", "Recovery options have not been independently verified."));
+      block.append(element("div", "quest-branches__notice", notes.join(isEn() ? " " : "")));
+    }
+    const list = element("ul", "questline-list");
+    for (const transition of transitions) {
+      const item = element("li");
+      item.append(questTransitionItem(transition, entry, stages));
+      list.append(item);
+    }
+    block.append(list);
+    body.append(block);
+  } else {
+    card.append(element("span", "quest-step__basis", t("后续走向尚无记录。", "No follow-up step is documented.")));
+  }
   sourceLinks(card, stageEvidence.flatMap((item: QuestEvidence) => (item.source_refs ?? []).map(source => source.url)));
-  card.querySelectorAll<HTMLAnchorElement>("a.questline-link").forEach((link, index) => { link.id = `${card.id}-link-${index}`; });
-  return card;
+  card.querySelectorAll<HTMLAnchorElement>("a.questline-link").forEach((link, index) => { link.id = `${step.id}-link-${index}`; });
+  return step;
 }
 
 function questline(section: DetailSection, entry: EntryIdentity): HTMLElement {
   const shell = sectionShell(t("角色支线", "Character Questline"), section);
+  shell.classList.add("quest-reading");
   if (section.availability !== "available" && section.availability !== "partial") return shell;
   const data = section.data as unknown as QuestlineData | null | undefined;
   if (!data) {
@@ -1208,23 +1298,35 @@ function questline(section: DetailSection, entry: EntryIdentity): HTMLElement {
   if (stages.length) {
     const directory = element("nav", "questline-directory");
     directory.setAttribute("aria-label", t("支线阶段目录", "Quest stage directory"));
-    directory.append(element("h4", undefined, t("阶段目录", "Stages")));
+    const menu = element("details");
+    menu.append(element("summary", undefined, t(`查看全部 ${stages.length} 步`, `Browse all steps (${stages.length})`)));
     const links = element("ol");
     for (const stage of stages) {
-      const link = element("a", "questline-stage-link", `${stage.display_order}. ${questLocalized(stage.title_zh, stage.title_en) ?? t("未命名阶段", "Untitled Stage")}`);
-      link.dataset.questAnchor = questStageAnchor(stage.stage_id);
-      link.href = `${entryHash(entry.entity_id)}?anchor=${encodeURIComponent(link.dataset.questAnchor)}`;
+      const title = questLocalized(stage.title_zh, stage.title_en) ?? t("未命名阶段", "Untitled Stage");
+      const link = questStageLink(entry, stage, `${stage.display_order}. ${title}`);
+      if (stage === stages[0]) link.setAttribute("aria-current", "step");
       const item = element("li");
       item.append(link);
       links.append(item);
     }
-    directory.append(links);
+    menu.append(links);
+    directory.append(menu);
     shell.append(directory);
     const list = element("ol", "questline-stages");
     list.setAttribute("aria-label", t("支线阶段顺序", "Quest stage order"));
     const stagesById = new Map(stages.map((stage) => [stage.stage_id, stage]));
-    for (const stage of stages) list.append(renderQuestStage(stage, entry, stagesById));
+    const choices = new Map<string, Set<QuestStageData>>();
+    for (const stage of stages) {
+      for (const edge of visibleBranches(stage, stagesById)) {
+        const target = edge.to_stage_id;
+        if (!target || target === stage.stage_id || (!branchRisk(edge) && edge.transition_type !== "optional")) continue;
+        if (!choices.has(target)) choices.set(target, new Set());
+        choices.get(target)!.add(stage);
+      }
+    }
+    for (const stage of stages) list.append(renderQuestStage(stage, entry, stagesById, choices.get(stage.stage_id)));
     shell.append(list);
+    mountQuestFlow(shell, entry, data);
   } else {
     shell.append(element("p", "muted", t("当前只有流程名称，阶段内容尚未接入。", "Only the questline title is recorded; stage details are not yet available.")));
   }
@@ -1232,88 +1334,257 @@ function questline(section: DetailSection, entry: EntryIdentity): HTMLElement {
   return shell;
 }
 
-function enemy(section: DetailSection): HTMLElement {
-  const shell = sectionShell(t("Boss 与敌人数值", "Boss & Enemy Stats"), section);
-  if (section.availability !== "available" && section.availability !== "partial") return shell;
+function checkedEnemyRow(stat: EnemyStat, section: DetailSection): EnemyStat {
+  const proof = stat.encounter;
+  if (!proof) return stat;
+  const version = section.context.game_version;
+  const local = (sourceId: string) => stat.source_refs.some(ref => ref.source_id === sourceId
+    && ref.kind !== "opinion" && ref.game_version === version);
+  if (section.context.context === "pve" && version && proof.game_version === version
+    && /^er:npc:[0-9]+$/.test(proof.member_id) && ["creature", "boss"].includes(proof.member_type)
+    && local("local_original_game") && local("local_regulation")
+    && ((proof.basis === "healthbar" && Number.isSafeInteger(proof.instance_count) && Number(proof.instance_count) > 0)
+      || (proof.basis === "phase_record" && proof.member_type === "boss" && stat.phase
+        && stat.variant_id === "phase:" + proof.member_id))) return stat;
+  const clean = { ...stat };
+  delete clean.encounter;
+  return clean;
+}
+
+function enemyMemberName(stat: EnemyStat): string | undefined {
+  const name = isEn() ? stat.encounter?.name_en : stat.encounter?.name_zh;
+  if (typeof name !== "string" || /[<>\\/]|(?:^|\s)(?:er:|npc:|m\d+_)/i.test(name)) return;
+  return name.trim() || undefined;
+}
+
+function enemySources(stat: EnemyStat, section: DetailSection): { node: HTMLElement; hasEvidence: boolean } {
+  const node = element("details", "enemy-sources");
+  node.append(element("summary", undefined, t("数值依据与适用范围", "Sources and scope")));
+  const refs = new Set<string>();
+  let hasEvidence = false;
+  for (const source of stat.source_refs) {
+    if (source.kind === "opinion" || (source.game_version && section.context.game_version
+      && source.game_version !== section.context.game_version)) continue;
+    const local = source.source_id === "local_regulation" ? t("游戏基础参数", "Base parameters")
+      : source.source_id === "local_original_game" ? t("游戏内遭遇记录", "In-game encounter records") : null;
+    const url = publicSourceUrl(source.url);
+    if (!local && url && source.kind === "fact" && source.game_version
+      && source.game_version === section.context.game_version) {
+      hasEvidence = true;
+    }
+    const name = local ?? (source.kind === "fact" ? url?.href : null);
+    if (!name) continue;
+    const version = source.game_version && /^\d+(?:\.\d+){1,3}$/.test(source.game_version)
+      ? ` · v${source.game_version}` : "";
+    const key = name + version;
+    if (refs.has(key)) continue;
+    refs.add(key);
+    if (local) node.append(element("p", undefined, local + version));
+    else if (url) {
+      const link = element("a", "text-link", url.hostname + version);
+      link.href = url.href;
+      link.rel = "noopener noreferrer";
+      node.append(link);
+    }
+  }
+  if (!refs.size) node.append(element("p", undefined, t("当前形态暂无可核实的出处。", "No verified source for this form.")));
+  const proof = stat.encounter;
+  if (proof?.basis === "phase_record") {
+    node.append(element("p", undefined, t(
+      "按已有阶段记录核对血条和角色参数。转阶段时的效果尚未核实。",
+      "The phase record links the health bar and base stats. Transition effects are unverified.",
+    )));
+  } else if (proof?.basis === "healthbar") {
+    node.append(element("p", undefined, t(
+      "已核对血条事件、敌人实例与基础参数。具体地点及触发条件尚未核实。",
+      "The health bar event, enemy instance and base stats are linked. The exact location and trigger are unverified.",
+    )));
+  } else if (!stat.regions.length) {
+    node.append(element("p", undefined, t("遭遇地点尚未核实。", "Encounter location unverified.")));
+  } else if (stat.regions.length > 1) {
+    node.append(element("p", undefined, t("此记录关联多个区域，未细分地点。", "This record spans multiple areas without a location breakdown.")));
+  } else {
+    node.append(element("p", undefined, t("区域记录仅用于分组，具体场次待核实。", "Area records group the stats. Specific encounters are unverified.")));
+  }
+  if (stat.limitations.includes("region_effects_unverified") || stat.limitations.includes("dynamic_effects_unverified")) {
+    node.append(element("p", undefined, t(
+      "仅列基础值，区域和战斗中的动态修正尚未核实。",
+      "Base values only. Area and in-combat modifiers are unverified.",
+    )));
+  }
+  return { node, hasEvidence };
+}
+
+function enemyRecord(stat: EnemyStat, section: DetailSection, title: string) {
+  const sources = enemySources(stat, section);
+  const context = section.context.context === "pve" ? "PvE" : section.context.context === "pvp" ? "PvP" : null;
+  const conditions = [context, enemyCycle(stat), enemyMode(stat)].filter(Boolean).join(" · ");
+  const proof = stat.encounter;
+  const name = enemyMemberName(stat);
+  const edition = proof?.is_dlc == null ? null : proof.is_dlc ? "DLC" : t("本体", "Base game");
+  const basis = proof?.basis === "phase_record" ? t("阶段记录", "Phase record") : t("血条记录", "Health bar record");
+  const badge = proof ? [edition, basis].filter(Boolean).join(" · ") : null;
+  const notes = [];
+  if (proof?.instance_count && proof.instance_count > 1) notes.push(t(
+    "多个实例共用这组参数，尚不能区分具体场次。",
+    "Multiple instances share these stats. Separate encounters are unconfirmed.",
+  ));
+  const scope = [name && !title.includes(name) ? name : null, badge, conditions].filter(Boolean).join(" · ");
+  return {
+    ...enemyValues(stat, { title, scope, notes, sources: sources.node }, sources.hasEvidence, mechanicLabel),
+    name, badge, conditions,
+  };
+}
+
+function enemyCard(record: ReturnType<typeof enemyRecord>, boss: boolean): HTMLElement {
+  const card = element("article", "mechanic-card enemy-card");
+  const { stat, column, badge, name, conditions } = record;
+  const phase = enemyPhase(stat);
+  if (badge) {
+    const binding = element("div", "enemy-binding");
+    if (name && name !== phase) binding.append(element("strong", undefined, name));
+    binding.append(element("span", undefined, badge));
+    card.append(binding);
+  }
+  const label = phase ?? (boss ? t("阶段未标注", "Phase unspecified") : null);
+  card.append(element("p", "enemy-scope", [label, conditions].filter(Boolean).join(" · ")));
+  const base = element("dl", "detail-stat-grid enemy-base");
+  for (const row of record.base.rows) {
+    const title = row.key === "hp" && stat.hp_shared ? t("共用血量基础值", "Shared Base HP") : row.label;
+    addDefinition(base, title, row.shown);
+  }
+  card.append(base);
+  for (const note of column.notes) card.append(element("p", "muted", note));
+  if (stat.hp_shared) card.append(element("p", "muted", t(
+    "两个阶段共用血条，此值不是进入该阶段时的剩余血量。",
+    "Both phases share a health bar. This is the base HP, independent of HP remaining at the transition.",
+  )));
+  for (const [kind, group] of [["negation", record.damage], ["resistance", record.resistance]] as const) {
+    const block = element("section", "enemy-metrics enemy-" + kind);
+    const heading = element("h4", undefined, group.title);
+    if (phase && kind === "resistance") heading.append(element("small", "enemy-current-phase", phase));
+    const values = element("dl", "enemy-values");
+    for (const row of group.rows) addDefinition(values, row.label, row.shown);
+    block.append(heading, values);
+    for (const note of group.notes) block.append(element("p", "muted", note));
+    card.append(block);
+  }
+  card.append(column.sources);
+  return card;
+}
+
+function enemy(section: DetailSection, entry: EntryIdentity): HTMLElement {
+  const readable = section.availability === "available" || section.availability === "partial";
+  const stats = readable && section.data?.projection_version === "p10-enemy-v1" && Array.isArray(section.data.stats)
+    ? (section.data.stats as EnemyStat[]).filter(row => row?.value_scope === "npc_base")
+      .map(row => checkedEnemyRow({ ...row }, section)) : [];
+  const boss = entry.entity_type === "boss" || (entry.entity_type === "character"
+    && stats.some(stat => stat.encounter?.member_type === "boss"));
+  const shell = sectionShell(boss ? t("Boss 数值与抗性", "Boss Stats") : t("敌人数值与抗性", "Enemy Stats"), section);
+  if (!readable) return shell;
   if (section.data?.projection_version !== "p10-enemy-v1") {
     shell.append(element("p", "muted", t("当前敌人数值版本暂不能展示。", "This enemy stat format cannot be displayed.")));
     return shell;
   }
-  const stats = Array.isArray(section.data.stats) ? section.data.stats as EnemyStat[] : [];
   if (!stats.length) return shell;
-  const phaseLabels: Record<string, string> = {
-    boss_phase_1: "第一阶段", boss_phase_2: "第二阶段", beast_clergyman: "野兽祭司",
-    black_blade: "黑剑", blade_of_miquella: "第一阶段 · 米凯拉的锋刃", goddess_of_rot: "第二阶段 · 腐败女神",
-    first_elden_lord_phase_1: "第一阶段 · 葛孚雷", hoarah_loux: "第二阶段 · 荷莱·露",
-    first_elden_lord_phase_2: "黄金幻影 · 葛孚雷",
-  };
-  const selected = element("div", "mechanic-list");
-  const show = (stat: EnemyStat): void => {
-    const card = element("article", "mechanic-card");
-    const grid = element("dl", "detail-stat-grid");
-    addDefinition(
-      grid,
-      stat.hp_shared ? t("共用血量基础值", "Shared Base HP") : t("基础血量", "Base HP"),
-      stat.hp ?? t("暂无数据", "N/A"),
-      stat.hp === null ? "" : " HP",
-    );
-    addDefinition(
-      grid,
-      t("基础架势", "Base Poise"),
-      stat.stance ?? t("暂无数据", "N/A"),
-      stat.stance === null ? "" : (isEn() ? "" : " 点"),
-    );
-    card.append(grid);
-    if (stat.hp_shared) {
-      card.append(element(
-        "p",
-        "muted",
-        t("两个阶段共用血条，此值不是进入该阶段时的剩余血量。", "Both phases share one health bar; this is not remaining HP on phase transition."),
-      ));
-    }
-    equipmentGroup(card, t("伤害减伤", "Damage Negation"), stat.damage_negation, "%");
-    const resistance = element("section", "mechanic-group");
-    resistance.append(element("h4", undefined, t("基础异常抗性阈值", "Status Resistance Thresholds")));
-    const thresholds = element("dl", "detail-stat-grid");
-    for (const [key, value] of Object.entries(stat.resistances)) {
-      const label = mechanicLabel(key);
-      if (!label) continue;
-      const shown = value.state === "immune"
-        ? t("免疫", "Immune")
-        : value.state === "unknown" || value.threshold === null
-          ? t("暂无数据", "N/A")
-          : isEn() ? `${value.threshold}` : `${value.threshold} 点`;
-      addDefinition(thresholds, label, shown);
-    }
-    resistance.append(thresholds);
-    if (Object.values(stat.resistances).some(value => value.state === "known" && value.threshold === 999)) {
-      resistance.append(element("p", "muted",
-        t("数值 999 保留为阈值。免疫状态需要单独依据。", "999 is a threshold. Immunity requires separate evidence.")));
-    }
-    if (thresholds.childElementCount) card.append(resistance);
-    selected.replaceChildren(card);
-  };
-  if (stats.length > 1) {
-    const label = element("label", "detail-condition");
-    label.append(element("span", undefined, t("阶段与形态", "Phase / Form")));
-    const select = element("select");
-    stats.forEach((stat, index) => {
-      const phaseName = stat.phase
-        ? (isEn() ? (ENEMY_PHASE_LABELS_EN[stat.phase] ?? phaseLabels[stat.phase]) : phaseLabels[stat.phase])
-        : undefined;
-      const option = element("option", undefined, phaseName ?? (isEn() ? `Form ${index + 1}` : `形态 ${index + 1}`));
-      option.value = String(index);
-      select.append(option);
-    });
-    select.addEventListener("change", () => {
-      const stat = stats[Number(select.value)];
-      if (stat) show(stat);
-    });
-    label.append(select);
-    shell.append(label);
+  const bound = stats.some(row => row.encounter);
+  if (bound) stats.sort((a, b) => Number(!!b.encounter) - Number(!!a.encounter));
+
+  const controls = element("div", "enemy-controls");
+  const selected = element("div", "mechanic-list enemy-selection");
+  if (stats.length === 1) {
+    selected.append(enemyCard(enemyRecord(stats[0]!, section, ""), boss));
+    shell.append(selected);
+    return shell;
   }
-  shell.append(selected);
-  show(stats[0]!);
+  const form = (index: number): string => t(`形态 ${index + 1}`, `Form ${index + 1}`);
+  const dimensions: {
+    label: string;
+    key: (stat: EnemyStat, index: number) => string;
+    caption: (rows: EnemyStat[], index: number) => string;
+  }[] = [
+    {
+      label: t("记录依据", "Evidence"),
+      key: stat => stat.encounter ? "bound" : "base",
+      caption: rows => rows[0]!.encounter ? t("有血条记录", "Health bar linked") : t("仅基础参数", "Base stats only"),
+    },
+    {
+      label: stats.some(row => row.phase) ? t("阶段与形态", "Phase / Form") : t("敌人记录", "Enemy record"),
+      key: stat => stat.encounter?.member_id ?? "",
+      caption: (rows, index) => {
+        const row = rows[0]!;
+        const name = enemyMemberName(row);
+        const phase = enemyPhase(row);
+        const title = phase || name || form(index);
+        const repeated = stats.some(other => other.encounter && other.encounter.member_id !== row.encounter?.member_id
+          && (enemyPhase(other) || enemyMemberName(other)) === title);
+        return repeated ? [title, t("记录", "Record") + " " + (index + 1)].join(" · ") : title;
+      },
+    },
+    {
+      label: t("参数记录", "Stat record"),
+      key: stat => JSON.stringify([...new Set(stat.regions)].sort()),
+      caption: (rows, index) => {
+        if (bound) return t("记录", "Record") + " " + (index + 1);
+        const n = new Set(rows.map(row => row.phase)).size;
+        const name = n > 1 ? t(`${n} 种形态`, `${n} forms`) : enemyPhase(rows[0]!);
+        const encounter = rows[0]!.regions.length ? t(`记录 ${index + 1}`, `Record ${index + 1}`)
+          : t("地点未核实", "Location unverified");
+        return [encounter, name].filter(Boolean).join(" · ");
+      },
+    },
+    {
+      label: t("阶段与形态", "Phase / Form"),
+      key: stat => stat.phase ?? "",
+      caption: (rows, index) => enemyPhase(rows[0]!) ?? form(index),
+    },
+    { label: t("周目", "Cycle"), key: enemyCycle, caption: rows => enemyCycle(rows[0]!) },
+    { label: t("参与条件", "Play mode"), key: enemyMode, caption: rows => enemyMode(rows[0]!) },
+    { label: t("阶段与形态", "Phase / Form"), key: (_, index) => String(index), caption: (_, index) => form(index) },
+  ];
+  const titles = stats.map((stat, index) => enemyPhase(stat) || enemyMemberName(stat) || form(index));
+  const records = new Map(stats.map((stat, index) => {
+    const title = titles[index]!;
+    const suffix = titles.indexOf(title) === titles.lastIndexOf(title) ? "" : t(" · 记录 ", " · Record ") + (index + 1);
+    return [stat, enemyRecord(stat, section, title + suffix)];
+  }));
+  const pin = enemyPin(records.get(stats[0]!)!, selected, record => enemyCard(record, boss));
+  // Rebuild only dependent selectors so an unavailable combination can never be selected.
+  function choose(rows: EnemyStat[], depth: number): void {
+    const dimension = dimensions[depth];
+    if (rows.length === 1 || !dimension) {
+      pin.show(records.get(rows[0]!)!);
+      return;
+    }
+    const groups = new Map<string, EnemyStat[]>();
+    rows.forEach((stat, index) => {
+      const key = dimension.key(stat, index);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(stat);
+    });
+    const choices = [...groups.values()];
+    if (choices.length > 1) {
+      const label = element("label", "enemy-control");
+      const select = element("select");
+      choices.forEach((group, index) => {
+        const option = element("option", undefined, dimension.caption(group, index));
+        option.value = String(index);
+        select.append(option);
+      });
+      label.append(element("span", undefined, dimension.label), select);
+      controls.append(label);
+      select.addEventListener("change", () => {
+        const group = choices[select.selectedIndex];
+        if (!group) return;
+        while (label.nextElementSibling) label.nextElementSibling.remove();
+        choose(group, depth + 1);
+      });
+    }
+    choose(choices[0]!, depth + 1);
+  }
+  choose(stats, 0);
+  if (controls.childElementCount) shell.append(controls);
+  shell.append(pin.bar, selected);
   return shell;
 }
 
@@ -1436,8 +1707,9 @@ function biography(
   return shell;
 }
 
-function geography(section: DetailSection, _entry: EntryIdentity, _allSections?: DetailSection[], datasetId?: string): HTMLElement {
+function geography(section: DetailSection, entry: EntryIdentity, _allSections?: DetailSection[], datasetId?: string): HTMLElement {
   const shell = sectionShell(t("地点与获取位置", "Locations & Map"), section);
+  if (section.availability !== "available" && section.availability !== "partial") return shell;
   const coverage = text(section.data?.coverage_note);
   if (coverage && section.source_refs.some(source => /^(?:convergence|tht|the-hollow-throne):/.test(source.source_id))) {
     const modId = resolveModDatasetFromSection(section, datasetId);
@@ -1450,25 +1722,7 @@ function geography(section: DetailSection, _entry: EntryIdentity, _allSections?:
   const mapImages = records(section.data?.map_images);
   const legacyImage = record(section.data?.map_image);
   if (legacyImage) mapImages.push(legacyImage);
-  for (const mapImage of mapImages) {
-    const imageUri = text(mapImage.data_uri);
-    if (!imageUri || imageUri.length > 2_000_000 || !/^data:image\/(?:png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageUri)) continue;
-    const figure = element("figure", "location-map");
-    const frame = element("div", "location-map__frame");
-    const image = element("img");
-    image.src = imageUri;
-    image.alt = isEn() ? "Base game map location reference" : (text(mapImage?.alt) ?? "原版游戏地图位置参考");
-    image.loading = "lazy";
-    const pin = element("span", "location-map__pin");
-    pin.setAttribute("aria-hidden", "true");
-    frame.append(image, pin);
-    const captionPrefix = text(mapImage?.caption)?.split(" · ")[0];
-    const caption = isEn()
-      ? `${captionPrefix && !containsHan(captionPrefix) ? captionPrefix : "Map Location"} · Red circle marks spot`
-      : `${captionPrefix ?? "地点位置"} · 红圈标记位置`;
-    figure.append(frame, element("figcaption", "muted", caption));
-    shell.append(figure);
-  }
+  appendLocationReferences(shell, mapImages, entry);
   const labels: Record<string, string> = isEn()
     ? GEOGRAPHY_GROUP_LABELS_EN
     : { region: "所属地区", contains: "区域内地点", item: "这里的物品", location: "相关地点", quest: "相关人物支线", enemy: "这里的敌人" };
@@ -1749,16 +2003,6 @@ function startingClass(section: DetailSection, _entry: EntryIdentity, _allSectio
   return shell;
 }
 
-function resolveModDatasetFromSection(section: DetailSection, datasetId?: string): string | null {
-  if (datasetId && datasetId !== "eldenring") return datasetId;
-  for (const source of section.source_refs ?? []) {
-    const id = String(source.source_id ?? "");
-    if (id.startsWith("convergence:")) return "convergence";
-    if (id.startsWith("tht:") || id.startsWith("the-hollow-throne:")) return "the-hollow-throne";
-  }
-  return null;
-}
-
 function datasetDiff(section: DetailSection): HTMLElement {
   return renderPublicDatasetDiffSection(section);
 }
@@ -1916,7 +2160,9 @@ const SECTION_REGISTRY: Record<string, SectionRenderer> = {
   dataset_diff: datasetDiff,
   overview,
   acquisition,
-  weapon: (section) => renderMechanics(section, t("武器数值", "Weapon Stats")),
+  weapon: (section, entry) => entry.entity_type === "shield"
+    ? renderMechanics(section, t("盾牌数值", "Shield Stats"), true)
+    : renderMechanics(section, t("武器数值", "Weapon Stats")),
   armor: (section) => renderMechanics(section, t("防具数值", "Armor Stats")),
   spell: (section) => renderMechanics(section, t("法术消耗与需求", "Spell Stats & Requirements")),
   equipment: (section) => renderMechanics(section, t("装备效果", "Equipment Stats")),

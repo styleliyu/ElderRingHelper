@@ -211,6 +211,38 @@ it("shares the selected libraries and owner without unrelated page state", () =>
   expect(base.searchParams.get("datasets")).toBe("autumn-guide,eldenring");
 });
 
+it("shares an individual acquisition only with its edition on the original article", () => {
+  const id = "er:weapon:9000000";
+  const record = "er-ap:original-7";
+  const param = new URLSearchParams({ anchor: "section-acquisition", record, edition: "p5-sample", term: "private" });
+  const copy = (query: URLSearchParams, owner = "eldenring", target = id) => {
+    const url = shareUrl(owner, target, "/ui/?dataset=" + owner + entryHash(id) + "?" + query);
+    return new URLSearchParams(new URL(url).hash.split("?")[1]);
+  };
+  const exact = copy(param);
+  expect(exact.get("record")).toBe(record);
+  expect(exact.get("edition")).toBe("p5-sample");
+  expect(exact.has("term")).toBe(false);
+  expect(copy(param, "convergence").has("record")).toBe(false);
+  expect(copy(param, "eldenring", "er:weapon:1").has("edition")).toBe(false);
+  for (const field of ["record", "edition"]) {
+    const duplicate = new URLSearchParams(param);
+    duplicate.append(field, "invalid");
+    expect(copy(duplicate).has("record")).toBe(false);
+    duplicate.delete(field);
+    expect(copy(duplicate).has("edition")).toBe(false);
+  }
+  param.set("anchor", "section-overview");
+  param.set("mention", "er:place:11100");
+  expect(copy(param).get("mention")).toBe("er:place:11100");
+  expect(copy(param).has("record")).toBe(false);
+  param.append("mention", "er:place:22200");
+  expect(copy(param).has("mention")).toBe(false);
+  param.set("mention", "er:place:11100");
+  param.set("anchor", "section-weapon");
+  expect(copy(param).has("mention")).toBe(false);
+});
+
 it("hydrates only the verified related entry icon for the active detail build", async () => {
   const detail = entry();
   const target = detail.guide_links![0]!;

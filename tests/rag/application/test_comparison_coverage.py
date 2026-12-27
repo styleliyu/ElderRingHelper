@@ -69,7 +69,8 @@ def test_ssr_explains_text_checks_without_creating_an_empty_table():
 
     detail = {
         "entry": {"entity_id": "npc", "name_zh": "示例", "entity_type": "npc"},
-        "sections": [{"kind": "dataset_diff", "availability": "partial", "data": _data("partial", ["text"], [])}],
+        "sections": [{"kind": "dataset_diff", "availability": "partial", "source_refs": [{"source_id": "comparison"}],
+                      "data": _data("partial", ["text"], [])}],
     }
     for lang, notice in (("zh", "目前只对照了文本"), ("en", "Only the text has been compared")):
         rendered = _render_entry_html(detail_dict=detail, dataset_id="convergence", base_url="https://site.test", lang=lang)

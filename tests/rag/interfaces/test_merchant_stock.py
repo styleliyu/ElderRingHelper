@@ -20,7 +20,7 @@ def _server(dataset: str):
 @pytest.mark.parametrize("dataset", ["eldenring", "reforged-guide", "onimusha-guide"])
 def test_stock_endpoint_is_available_only_for_a_bound_reforged_catalog(dataset):
     app = _server(dataset)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
         assert client.get(PATH).status_code == 404
         response = {
             "dataset_id": "reforged-guide", "build_id": "details-123", "search_build_id": "ranked-456",
@@ -31,6 +31,7 @@ def test_stock_endpoint_is_available_only_for_a_bound_reforged_catalog(dataset):
         if dataset == "reforged-guide":
             assert found.status_code == 200
             assert found.json() == response
+            assert client.get(PATH, headers={"Via": "edge"}).status_code == 404
             app.state.merchant_stock = {**response, "dataset_id": "other-guide"}
             assert client.get(PATH).status_code == 404
         else:

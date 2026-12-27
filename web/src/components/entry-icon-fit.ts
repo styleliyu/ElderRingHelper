@@ -1,5 +1,4 @@
 import { resolveRoute } from "../router";
-import "./entry-icon-fit.css";
 
 const PROBE_SIDE = 96;
 const CACHE_LIMIT = 384;

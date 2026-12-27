@@ -332,7 +332,7 @@ def test_search_dynamic_facets_exclude_weak_support_relaxed_refilter_cursor_skip
         detail_enabled=False,
         mcp_enabled=False,
     )
-    client = TestClient(app2)
+    client = TestClient(app2, base_url="http://127.0.0.1", client=("127.0.0.1", 3210))
 
     # 1. First page without filter: w1 & w2 counted; weak suggestion w3 (weapon_type=3) MUST be excluded!
     r1 = client.post("/v1/search", json={"query": "血"})

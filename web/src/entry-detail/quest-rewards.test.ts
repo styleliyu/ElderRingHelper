@@ -1,0 +1,218 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiClient } from "../api/client";
+import { fixtureEntryDetail } from "../api/fixtures";
+import type { QuestRewards, RewardStep } from "../api/types";
+import { setLocale } from "../i18n";
+import { resolveRoute } from "../router";
+import { mountEntryDetailPage } from "./page";
+import { questStageAnchor } from "./quest-text";
+import { mountQuestRewards } from "./quest-rewards";
+
+const id = "er:weapon:1";
+const quest = "er:quest:test";
+const actor = "er:npc:2";
+const award: RewardStep = {
+  character_id: actor, character_name: "人物", character_name_en: "Character",
+  quest_id: quest, quest_name: "支线名", quest_name_en: "Quest title",
+  stage_id: quest + ":stage:s2", display_order: 2, title_zh: "收取奖励", title_en: "Collect the reward",
+  script_verification_status: "conflicted", evidence_level: "reviewed_derivation",
+  reward_id: id, amount: 5, has_warning: true,
+  branches: [{
+    stage_id: quest + ":stage:s1", kind: "exclusive", label_zh: "伸出援手", label_en: "Help",
+    evidence_level: "guide",
+  }],
+};
+const response: QuestRewards = {
+  mentions: [],
+  dataset_id: "eldenring", build_id: "test", entity_id: id, availability: "available",
+  total: 1, items: [award],
+};
+
+function start(data: QuestRewards = response) {
+  const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
+  detail.entry.entity_id = id;
+  detail.entry.entity_type = "weapon";
+  detail.build_id = response.build_id;
+  const abort = new AbortController();
+  const attach = vi.fn((section: HTMLElement) => document.body.append(section));
+  const api = { datasetId: "eldenring", questRewards: vi.fn(async () => data) };
+  const mount = () => mountQuestRewards({ api, detail, attach, attachMentions: attach, signal: abort.signal });
+  return { detail, api, abort, mount, attach };
+}
+
+afterEach(() => {
+  setLocale("zh", false);
+  document.body.replaceChildren();
+});
+
+describe("quest rewards from an item", () => {
+  it("links a mention-only item to the actual member and never labels it a reward", async () => {
+    const { mount } = start({
+      ...response, total: 0, availability: "empty", items: [], mentions: [{
+        item_id: id, quest_id: quest, quest_name: "相逢", quest_name_en: null, scope: "base_game",
+        stage_id: quest + ":stage:s99", display_order: 7, title_zh: "最后的约定", title_en: null, has_warning: true,
+        evidence_level: "guide", relation: "text_mention", mention_languages: ["zh"], mention_fields: ["next", "warning"],
+        script_verification_status: "unverified",
+        characters: [{ entity_id: actor, member_id: "er:npc:3", name: "旅人", name_en: null }],
+      }],
+    });
+    mount();
+    await vi.waitFor(() => expect(document.querySelector(".quest-item-mentions")).not.toBeNull());
+    expect(document.querySelector(".quest-rewards")).toBeNull();
+    expect(document.body.textContent).toContain("第 7 步");
+    expect(document.body.textContent).toContain("下一步 / 注意事项 · 中文");
+    const link = document.querySelector<HTMLAnchorElement>(".quest-places__step")!;
+    expect(decodeURIComponent(link.hash)).toBe("#/entry/er:npc:3?anchor=" + questStageAnchor(quest + ":stage:s99"));
+  });
+
+  it("registers the item section only when enabled and opens the exact granting step in the character page", async () => {
+    const { api, detail } = start();
+    const character = structuredClone(fixtureEntryDetail("er:character:ranni"));
+    character.entry.entity_id = actor;
+    character.build_id = response.build_id;
+    character.sections = [{
+      kind: "questline", availability: "partial", context: {}, source_refs: [{ source_id: "guide" }],
+      data: {
+        quest_id: quest, name_zh: award.quest_name, scope: "base_game", characters: [], field_evidence: [],
+        stages: [award.branches[0]!.stage_id, award.stage_id].map((stage_id, index) => ({
+          stage_id, display_order: index + 1, title_zh: index ? award.title_zh : "选择",
+          script_verification_status: "conflicted", conditions: [], state_changes: [], locations: [],
+          dialogue_links: [], rewards: [], transitions: [], field_evidence: [],
+        })),
+      },
+    }];
+    const container = document.createElement("main");
+    document.body.append(container);
+    const options = {
+      api: { ...api, entryDetail: vi.fn(async (entry: string) => entry === actor ? character : detail) } as unknown as ApiClient,
+      navigate: vi.fn(), currentUrl: () => "http://localhost/", query: new URLSearchParams(), entityId: id,
+    };
+    const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+    let dispose = mountEntryDetailPage(container, { ...options, questRewardsAvailable: Promise.resolve(false) });
+    try {
+      await vi.waitFor(() => expect(container.querySelector(".entry-heading h1")).not.toBeNull());
+      expect(api.questRewards).not.toHaveBeenCalled();
+      dispose();
+      dispose = mountEntryDetailPage(container, { ...options, questRewardsAvailable: Promise.resolve(true) });
+      await vi.waitFor(() => expect(container.querySelector(".quest-rewards__step")).not.toBeNull());
+      expect(container.querySelector(".quest-rewards")?.id).toBeTruthy();
+      const { route } = resolveRoute(container.querySelector<HTMLAnchorElement>(".quest-rewards__step")!.hash);
+      if (route.kind !== "entry") throw new Error("Expected a character entry");
+      expect(route.entityId).toBe(actor);
+      dispose();
+      dispose = mountEntryDetailPage(container, { ...options, entityId: route.entityId, query: route.query });
+      await vi.waitFor(() => expect(container.querySelector(".quest-step[open] .quest-step__title")?.textContent)
+        .toBe(award.title_zh));
+      expect(api.questRewards).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+      if (scroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", scroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
+
+  it("links directly to the granting stage and to the supporting choice with distinct evidence", async () => {
+    const { mount, api, attach, abort } = start();
+    mount();
+    await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+    expect(api.questRewards).toHaveBeenCalledWith(id, response.build_id, abort.signal);
+    const section = document.querySelector('[data-section-kind="quest_rewards"]')!;
+    expect(section.textContent).toContain("支线名 × 5");
+    expect(section.textContent).toContain("人物 · 审核推断 · 资料有分歧");
+    expect(section.textContent).toContain("互斥选择 · 攻略记录");
+    expect(section.textContent).toContain("这一步有注意事项");
+    expect(section.textContent).toContain("第 2 步 · 收取奖励");
+    const prefix = "#/entry/" + encodeURIComponent(actor) + "?anchor=";
+    expect(section.querySelector(".quest-rewards__step")?.getAttribute("href")).toBe(
+      prefix + encodeURIComponent(questStageAnchor(award.stage_id)),
+    );
+    expect(section.querySelector(".quest-rewards__branch a")?.getAttribute("href")).toBe(
+      prefix + encodeURIComponent(questStageAnchor(award.branches[0]!.stage_id)),
+    );
+    expect(section.querySelector("[data-quest-anchor]")).toBeNull();
+  });
+
+  it("uses English labels and preserves an unspecified amount, variant and unverified guide status", async () => {
+    setLocale("en", false);
+    const { mount, attach } = start({ ...response, items: [{
+      ...award, script_verification_status: "unverified", amount: null, reward_id: "er:weapon:4",
+      evidence_level: "guide", branches: [], has_warning: false,
+    }] });
+    mount();
+    await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+    expect(document.body.textContent).toContain("Character · Guide record · Script triggers unverified");
+    expect(document.body.textContent).toContain("Step 2 · Collect the reward");
+    expect(document.body.textContent).not.toMatch(/×|[\u4e00-\u9fff]/);
+    expect(document.querySelector("a")?.getAttribute("href")).toBe("#/entry/er%3Aweapon%3A4");
+    expect(document.querySelector(".quest-rewards__warning")).toBeNull();
+  });
+
+  it("never mounts unavailable, stale or interrupted data and does not query non-item or other libraries", async () => {
+    for (const change of [
+      { availability: "empty" as const, total: 0, items: [] },
+      { availability: "no_data" as const, total: 0, items: [] },
+      { availability: "not_applicable" as const, total: 0, items: [] },
+      { dataset_id: "convergence" }, { entity_id: actor }, { build_id: "old" },
+    ]) {
+      const { mount, attach } = start({ ...response, ...change });
+      mount();
+      await Promise.resolve();
+      expect(attach).not.toHaveBeenCalled();
+    }
+    const before = start();
+    before.detail.entry.entity_type = "character";
+    before.mount();
+    before.detail.entry.entity_type = "item";
+    before.api.datasetId = "another";
+    before.mount();
+    expect(before.api.questRewards).not.toHaveBeenCalled();
+    const aborted = start();
+    aborted.mount();
+    aborted.abort.abort();
+    const switched = start();
+    switched.mount();
+    switched.api.datasetId = "another";
+    await Promise.resolve();
+    expect(aborted.attach).not.toHaveBeenCalled();
+    expect(switched.attach).not.toHaveBeenCalled();
+  });
+
+  it("keeps the registered header across retry and never turns hostile labels into markup", async () => {
+    const view = start({ ...response, items: [{ ...award, title_zh: "<img src=x onerror=alert(1)>" }] });
+    view.api.questRewards.mockRejectedValueOnce(new Error("private source detail"));
+    view.mount();
+    await vi.waitFor(() => expect(view.attach).toHaveBeenCalledOnce());
+    expect(document.body.textContent).not.toContain("private source detail");
+    const heading = document.querySelector("h2")!;
+    const header = document.createElement("header");
+    heading.before(header);
+    header.append(heading);
+    document.querySelector("button")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".quest-rewards__step")).not.toBeNull());
+    expect(view.attach).toHaveBeenCalledOnce();
+    expect(document.querySelector("header h2")).toBe(heading);
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("rejects branch targets from a different quest", async () => {
+    const view = start({ ...response, items: [{ ...award,
+      branches: [{ ...award.branches[0]!, stage_id: "er:quest:other:stage:s3" }],
+    }] });
+    view.mount();
+    await vi.waitFor(() => expect(view.attach).toHaveBeenCalledOnce());
+    expect(document.querySelector("a")).toBeNull();
+    expect(document.querySelector("[role=status]")).not.toBeNull();
+  });
+
+  it("requests the one-hop path through the real client and rejects a different build", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify(response), { status: 200 }));
+    const api = new ApiClient({ fetcher });
+    const { detail, attach, abort } = start();
+    mountQuestRewards({ api, detail, attach, signal: abort.signal });
+    await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+    expect(fetcher.mock.calls[0]?.[0]).toBe("/v1/entries/er%3Aweapon%3A1/quest-rewards");
+    await expect(api.questRewards(id, "other-build")).rejects.toMatchObject({ kind: "invalid-response" });
+  });
+});

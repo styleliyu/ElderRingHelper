@@ -1,6 +1,7 @@
 """Optional text-to-icon service. All three catalogues share the CPU text tower."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -145,6 +146,7 @@ class IconSearchService:
         self.visual = visual
         self.manifest, self.vectors = visual.store.open_icons(root)
         self.matcher: _UploadMatcher | None = None
+        self.reference_visible: Callable[[str], bool] | None = None
         self._primary = {
             r.entity_id: r.asset_sha256 for r in visual.store.entries if r.variant is None
         }
@@ -180,14 +182,15 @@ class IconSearchService:
 
     def search_reference(
         self, *, source: IconSearchService, dataset_id: str, build_id: str, entity_id: str, detail_url: str,
-        allowed: frozenset[str], limit: int,
+        allowed: frozenset[str], limit: int, require_similarity: bool = False,
     ) -> list[dict[str, Any]]:
         build = source.manifest.build
         if (dataset_id != build.dataset_id or build_id != build.detail_build_id
+                or (source.reference_visible is not None and not source.reference_visible(entity_id))
                 or not self.compatible_with(source)):
             raise InvalidIconReference
         key = source._reference_asset(entity_id, detail_url)
-        cards = self._neighbours(source, entity_id, key, allowed, limit)
+        cards = self._neighbours(source, entity_id, key, allowed, limit, require_similarity)
         # One asset can represent both a weapon and a skill on that weapon.
         # Keep the image order and put the matching entry type on the card.
         kind = source.visual.entries[entity_id].entity_type
@@ -197,6 +200,7 @@ class IconSearchService:
 
     def _neighbours(
         self, source: IconSearchService, entity_id: str, asset: str, allowed: frozenset[str], limit: int,
+        require_similarity: bool,
     ) -> list[dict[str, Any]]:
         eligible = {r.asset_sha256 for r in self.visual.store.entries if r.entity_id in allowed}
         local = source.manifest.build.dataset_id == self.manifest.build.dataset_id
@@ -218,19 +222,21 @@ class IconSearchService:
             values = np.einsum("nd,d->n", self.vectors, vector).tolist()
         pairs = [
             (key == asset, score, key)
-            for key, score in zip(self.visual.store.keys, values, strict=True) if key in eligible
+            for key, score in zip(self.visual.store.keys, values, strict=True)
+            if key in eligible and (not require_similarity or key == asset or score > 0)
         ]
         ranked = [(key, None, same) for same, _, key in sorted(pairs, reverse=True)[:limit]]
         return self.visual.cards(ranked, allowed, limit)
 
     def search(
         self, *, entity_id: str | None, pixels: bytes | None, allowed: frozenset[str], limit: int,
+        require_similarity: bool = False,
     ) -> list[dict[str, Any]]:
         if entity_id is not None:
             source = self._primary.get(entity_id)
             if source is None:
                 return []
-            return self._neighbours(self, entity_id, source, allowed, limit)
+            return self._neighbours(self, entity_id, source, allowed, limit, require_similarity)
         if pixels is None or self.matcher is None:
             raise ValueError("missing icon query")
         keys = self.visual.store.keys
@@ -241,6 +247,7 @@ class IconSearchService:
         # Bound temporary window buffers across all datasets.
         with _MATCH_LOCK:
             scores = self.matcher.match(pixels, indices, threshold=self.manifest.threshold)
-        pairs = [(s, keys[i]) for i, s in scores.items()]
+        pairs = [(score, keys[i]) for i, score in scores.items()
+                 if score >= self.manifest.threshold and keys[i] in eligible]
         ranked = [(key, None, True) for _, key in sorted(pairs, reverse=True)[:limit]]
         return self.visual.cards(ranked, allowed, limit)

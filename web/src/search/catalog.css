@@ -17,6 +17,13 @@
   box-shadow: none;
 }
 
+.search-workspace .search-topic {
+  width: fit-content;
+  min-height: 2.35rem;
+  font-size: .93rem;
+  padding-inline: .5rem;
+}
+
 .search-bar {
   display: flex;
   align-items: center;

@@ -22,7 +22,7 @@ from elden_rag.application.intent_routing import configured_classifier
 from elden_rag.application.search_channels import PrimaryChannels
 from elden_rag.application.guide_conditions import GuideNumericFilter, add_guide_value_notice, guide_search_request
 from elden_rag.application.mod_fact_lookup import ModFactLookup
-from elden_rag.application.search_planning import PreparedQuery, prepare_query
+from elden_rag.application.search_planning import PreparedQuery, add_notice, prepare_query
 from elden_rag.application.mechanic_presentation import player_mechanic_text
 from elden_rag.application.related_candidates import formal_relation_candidates, quest_projection_candidates
 from elden_rag.application.search_projection import (
@@ -382,11 +382,15 @@ class SearchService:
         matching_configurations = matched.rows if matched else {}
         retained_limit = prepared.retained_limit
         form_boundary_ids = prepared.form_boundary_ids
+        # Enlarge only the preverified identity list. Ranking keeps the original channel budgets.
+        channel_query = prepared
+        if request.retain_results and self.player_results_enabled and evidence_contract is None:
+            channel_query = prepared.for_configuration_pages(self.search_results.max_bytes)
         primary = PrimaryChannels(
             self.repository, self.retrievers, self.hybrid_engine,
             quests=self._quest_projection_candidates, relations=self._timed_formal_relation_candidates,
             annotate=self._annotate_admission,
-        ).collect(request, prepared, timing)
+        ).collect(request, channel_query, timing)
         plan = primary.plan
         ranked = rank_candidates(
             primary, prepared, repository=self.repository, engine=self.hybrid_engine,
@@ -452,8 +456,8 @@ class SearchService:
                 instruction_ids = {c.entity_id for c in instructions}
                 main_candidates = tuple(c for c in main_candidates if c.entity_id not in instruction_ids)
                 weak_candidates = tuple({c.entity_id: c for c in (*weak_candidates, *instructions)}.values())
-                conditions['notices'] = [*conditions.get('notices', ()),
-                    '相关使用说明列在较弱相关结果中，不作为具备该用途的道具。']
+                add_notice(conditions, "相关使用说明列在较弱相关结果中，不作为具备该用途的道具。",
+                           "Related instructions appear under weaker matches. They do not confirm that an item has this use.")
         name_suggestions_only = (
             plan.intent.value in {"exact_entity", "ambiguous", "entity_detail"}
             or literal_location_lookup
@@ -505,7 +509,8 @@ class SearchService:
             if 'weight_asc' in conditions.get('preferences', ()):
                 weights = self.repository.entity_weights(frozenset(entity_ids), allowed_stat_contexts(plan.stat_context))
                 weights.update(self.quest_projection_repository.entity_weights(frozenset(entity_ids), allowed_stat_contexts(plan.stat_context)))
-                conditions['notices'] = [*conditions.get('notices', ()), '仅将本次相关候选按已知重量优先排列；没有设定重量上限，未知重量靠后。']
+                add_notice(conditions, "仅将本次相关候选按已知重量优先排列；没有设定重量上限，未知重量靠后。",
+                           "Matches are sorted by weight, with unknown weights last. No maximum weight was set.")
 
             def player_rank(candidate: Any) -> Any:
                 entity = entities.get(candidate.entity_id) or {}
@@ -714,8 +719,10 @@ class SearchService:
                 fingerprint=fingerprint, limit=request.limit_per_group,
             )
             if response.next_cursor is None:
-                response.query_conditions = {**response.query_conditions, 'retention_unavailable': True,
-                    'notices': [*response.query_conditions.get('notices', []), '本次排序结果超过临时保留容量，后续批次未保留；请缩小范围重新搜索。']}
+                response.query_conditions = {**response.query_conditions, 'retention_unavailable': True}
+                add_notice(response.query_conditions, "本次排序结果超过临时保留容量，后续批次未保留；请缩小范围重新搜索。",
+                           "These results exceed the temporary storage limit. Narrow your search to see more matches.")
+                response.query_plan["diagnostics"]["query_conditions"] = response.query_conditions
         # Delay timing finalization until the response object exists so the
         # measured projection stage includes model validation/construction.
         timing.end("response_projection", projection_started)
@@ -762,8 +769,10 @@ class SearchService:
         return response
 
     def _results_version(self) -> str:
-        return '|'.join((self.build_id, self.quest_projection_repository.build_id,
-                         str(getattr(self, 'serving_dataset_id', ''))))
+        version = '|'.join((self.build_id, self.quest_projection_repository.build_id,
+                            str(getattr(self, 'serving_dataset_id', ''))))
+        revision = getattr(self.repository, "acquisition_revision", "")
+        return f"{version}|{revision}" if revision else version
 
     def _resume_search(self, request: SearchRequest) -> SearchResponse:
         entry, main, weak, cursor = self.search_results.page(request.cursor, version=self._results_version(),
@@ -801,6 +810,13 @@ class SearchService:
     def _quest_projection_candidates(self, plan: Any) -> tuple[Candidate, ...]:
         if not self.quest_search_enabled:
             return ()
+        if "quest_step_order" in plan.diagnostics:
+            detail = self.quest_projection_repository
+            baseline = getattr(detail, "manifest", {}).get("rag_baseline") or {}
+            if (getattr(self.repository, "public_only", None) is not False
+                    or baseline.get("build_id") != self.build_id or not baseline.get("database_sha256")
+                    or baseline["database_sha256"] != self.repository.manifest.get("database_sha256")):
+                return ()
         return quest_projection_candidates(
             plan, repository=self.quest_projection_repository, build_id=self.build_id,
             limit=self.quest_search_candidate_cap,

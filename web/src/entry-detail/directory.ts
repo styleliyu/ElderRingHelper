@@ -44,8 +44,9 @@ export function entryDirectory(onJump: (anchor: string) => void) {
   prompt.selected = true;
   picker.append(prompt);
   let current = "";
+  const ordered = () => [...picker.options].slice(1).map(option => option.value);
   const syncPicker = (): void => {
-    const anchors = [...targets.keys()];
+    const anchors = ordered();
     const selected = targets.get(current);
     prompt.textContent = selected
       ? `${anchors.indexOf(current) + 1} / ${targets.size} · ${selected.button.textContent}`
@@ -63,7 +64,7 @@ export function entryDirectory(onJump: (anchor: string) => void) {
     button.type = "button";
     button.setAttribute("aria-label", direction < 0 ? t("上一节", "Previous section") : t("下一节", "Next section"));
     button.addEventListener("click", () => {
-      const anchors = [...targets.keys()];
+      const anchors = ordered();
       const index = anchors.indexOf(current);
       const next = index < 0 ? (direction < 0 ? anchors.length - 1 : 0)
         : (index + direction + anchors.length) % anchors.length;
@@ -97,9 +98,18 @@ export function entryDirectory(onJump: (anchor: string) => void) {
     button.textContent = label;
     button.setAttribute("aria-controls", section.id);
     button.addEventListener("click", () => select(anchor));
+    // Sections loaded asynchronously can precede an existing source or evidence section.
+    const before = ordered().find(id => {
+      const other = targets.get(id)!.section;
+      return section.parentElement && section.parentElement === other.parentElement
+        && (section.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
+    });
     targets.set(anchor, { section, button });
-    links.append(button);
-    picker.append(new Option(`${targets.size} · ${label}`, anchor));
+    links.insertBefore(button, before ? targets.get(before)!.button : null);
+    picker.insertBefore(new Option(label, anchor), before ? [...picker.options].find(option => option.value === before)! : null);
+    for (const option of [...picker.options].slice(1)) {
+      option.textContent = `${option.index} · ${targets.get(option.value)!.button.textContent}`;
+    }
     syncPicker();
     // The page mounts this directory once at least two sections are available.
     if (targets.size === 1) nav.append(links);

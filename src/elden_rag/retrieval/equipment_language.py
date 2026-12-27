@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
+from elden_rag.retrieval.condition_language import CHINESE_UPGRADE
 from elden_rag.retrieval.condition_vocabulary import (
     ENGLISH_STATUSES,
     adjacent_english_equipment,
+    condition_residue,
     has_english_target,
+    starts_class_name,
     starts_english_comparison,
 )
 from elden_rag.retrieval.scaling_language import scaling_spans, scaling_terms
@@ -25,6 +28,7 @@ _AFFINITY = re.compile(
     rf"(?P<cn>{_CN})\s*质变|质变\s*(?:为|是|成|[:：])\s*(?P<after>{_CN})|"
     rf"\b(?P<en>{_EN})[ -](?:affinity|infusion|infused)\b|\binfused with (?P<infused>{_EN})\b", re.I,
 )
+_BARE_AFFINITY = re.compile(rf"(?P<cn>{_CN})|\b(?P<en>{_EN})\b(?! (?:loss|build[ -]?up)\b)", re.I)
 _LEVEL = re.compile(
     r"(?:强化\s*(?:等级)?\s*(?:到|为|至|[:：])?\s*\+?"
     r"|\b(?:upgrade level|upgraded? to(?: level)?)\s*:?\s*\+?)\s*"
@@ -84,10 +88,19 @@ class EquipmentTerms:
     applied: tuple[dict[str, str], ...]
     issues: tuple[str, ...]
     notices: tuple[str, ...]
+    notices_en: tuple[str, ...]
+
+
+def form_affinity(form_id: str | None) -> str | None:
+    """Only canonical keys or documented aliases from an actual affinity form."""
+    if not isinstance(form_id, str) or not form_id.startswith("affinity:"):
+        return None
+    key = form_id.removeprefix("affinity:")
+    return key if key in _AFFINITIES.values() else _AFFINITIES.get(key)
 
 
 def equipment_spans(text: str) -> tuple[tuple[int, int], ...]:
-    patterns = (_EN_BUILD, _EN_INNATE, _EN_EXCLUDE, _BUILD, _INNATE, _AFFINITY, _MAX_LEVEL)
+    patterns = (_EN_BUILD, _EN_INNATE, _EN_EXCLUDE, _BUILD, _INNATE, _AFFINITY, _MAX_LEVEL, CHINESE_UPGRADE)
     return scaling_spans(text) + tuple(match.span() for pattern in patterns for match in pattern.finditer(text))
 
 
@@ -129,6 +142,102 @@ def _bonus(after: str) -> bool:
     return not (_THRESHOLD.match(tail) or starts_english_comparison(tail))
 
 
+def has_upgrade_request(text: str) -> bool:
+    return bool(_LEVEL.search(text) or _MAX_LEVEL.search(text) or CHINESE_UPGRADE.search(text) or any(
+        not _bonus(text[m.end():].lstrip()) for m in _PLUS.finditer(text)
+    ))
+
+
+def _affinity_slots(text: str) -> tuple[re.Match[str], ...]:
+    explicit = tuple(_AFFINITY.finditer(text))
+    bare = tuple(m for m in _BARE_AFFINITY.finditer(text)
+                 if not (m["en"] and starts_class_name(text, m.start()))
+                 and not (m["cn"] == "血" and text[:m.start()].endswith(("出", "流", "回", "吸")))
+                 and not (m["cn"] == "毒" and text[:m.start()].endswith("中"))
+                 and not any(e.start() <= m.start() < e.end() for e in explicit))
+    return tuple(sorted((*explicit, *bare), key=lambda m: m.start()))
+
+
+def _masked_affinities(text: str, slots: tuple[re.Match[str], ...]) -> str:
+    frame = list(text)
+    for i, slot in enumerate(slots):
+        start, end = slot.span()
+        if i and re.fullmatch(r"\s*(?:或者?|和|与|及|and|or|[/、,，])\s*", text[slots[i - 1].end():start], re.I):
+            start = slots[i - 1].end()
+        if text.startswith("的", end):
+            end += 1
+        frame[start:end] = " " * (end - start)
+    return "".join(frame)
+
+
+def weapon_title_frame(text: str, starts: Collection[int]) -> str | None:
+    """Preserve title offsets while isolating the short-name slot next to an upgrade."""
+    slots = _affinity_slots(text)
+    if any(q.re is _BARE_AFFINITY and q.end() in starts for q in slots):
+        # A modifier glued to an embedded long name may be part of a different title.
+        return None
+    frame = _masked_affinities(text, slots)
+    frame = CHINESE_UPGRADE.sub(lambda m: m[1] + "0".ljust(len(m[2])), frame)
+    for pattern in (_MAX_LEVEL, _LEVEL):
+        frame = pattern.sub(lambda m: "+0".ljust(len(m[0])), frame)
+    return frame
+
+
+def guide_upgrade_shorthand(text: str) -> str:
+    """Keep an explicit upgrade request when a guide has no index of the named weapons."""
+    if "+" not in text or _LEVEL.search(text):
+        return text
+    levels = tuple(_PLUS.finditer(text))
+    slots = _affinity_slots(text)
+    if len(levels) != 1 or len(slots) != 1:
+        return text
+    level, slot = levels[0], slots[0]
+    if _bonus(text[level.end():].lstrip()):
+        return text
+    if slot.re is _BARE_AFFINITY and (
+        slot.start() and not text[slot.start() - 1].isspace()
+        or slot.end() < len(text) and not text[slot.end()].isspace()
+    ):
+        return text
+    title = _PLUS.sub(" ", _masked_affinities(text, slots)).strip()
+    if (not re.fullmatch(r"[\u3400-\u9fff]{2,12}|[a-z][a-z'’-]*(?:\s+[a-z][a-z'’-]*){0,3}", title, re.I)
+            or re.search(r"护符|防具|套装|盔甲|存档|加成|伤害|攻击|防御|抗性|提升|积累|"
+                         r"\b(?:talisman|armou?r|save|bonus|damage|attacks?|defen[cs]e|resistance|boost)\b", title, re.I)):
+        return text
+    return text[:level.start()] + "强化" + text[level.start():]
+
+
+def _affinity_shorthand(
+    text: str, targets: tuple[str, ...], subject_of: Callable[[str], str], *, named_weapon: bool,
+) -> str:
+    """Expand a complete configuration phrase after the planner has removed verified names."""
+    if not has_upgrade_request(text):
+        return text
+    slots = _affinity_slots(text)
+    bare = [m for m in slots if m.re is _BARE_AFFINITY]
+    if not bare:
+        return text
+
+    def subject_in(frame: str) -> str:
+        for pattern in (_MAX_LEVEL, _LEVEL, _PLUS):
+            frame = pattern.sub(" ", frame)
+        return subject_of(frame).strip(" 的")
+
+    frame = _masked_affinities(text, slots)
+    subject = subject_in(frame)
+    # A complete class request can precede a separate visual description.
+    delimiter = re.search(r"[,，;；]", text)
+    if (not named_weapon and subject not in targets and delimiter and delimiter.start() >= slots[-1].end()
+            and has_upgrade_request(text[:delimiter.start()])):
+        subject = subject_in(frame[:delimiter.start()])
+    if not ((named_weapon and not subject) or subject in targets):
+        return text
+    for match in reversed(bare):
+        suffix = "质变 " if match["cn"] else " affinity "
+        text = text[:match.end()] + suffix + text[match.end():].removeprefix("的")
+    return text
+
+
 def _upgrade_shorthand(text: str, targets: tuple[str, ...], *, supplied: bool) -> str:
     """Expand an adjacent +level without consuming bonuses or explicit upgrades."""
     explicit = {match.start("n") for match in _LEVEL.finditer(text)}
@@ -150,16 +259,19 @@ def _upgrade_shorthand(text: str, targets: tuple[str, ...], *, supplied: bool) -
 
 def equipment_terms(
     text: str, ignored: tuple[str, ...], *, weapon_targets: Collection[str] = (), named_weapon: bool = False,
+    subject_of: Callable[[str], str] = condition_residue,
 ) -> EquipmentTerms:
     """Read qualifiers before numeric parsing, preserving explicit unknowns as issues."""
     selected: dict[str, str | int] = {}
     applied = []
     issues = []
     notices = []
+    notices_en = []
     targets = ("武器", "盾牌", *weapon_targets)
     normalized = _status_terms(text, targets, named_weapon=named_weapon)
     if normalized.count("积累>0") > text.count("积累>0"):
         notices.append("按该异常积累大于 0 的已知配置筛选，未判断流派强度。")
+        notices_en.append("Only recorded configurations with positive status buildup are included. Build strength is not rated.")
     text = normalized
     if _INNATE.search(text):
         def innate(match: re.Match[str]) -> str:
@@ -171,6 +283,7 @@ def equipment_terms(
 
         text = _INNATE.sub(innate, text)
         notices.append("自带效果只核对普通质变且未强化的配置。")
+        notices_en.append("Innate effects are checked only at +0 with Standard affinity.")
     scaling = scaling_terms(text, ignored)
     has_scaling = scaling.text != text
     text = scaling.text
@@ -182,7 +295,8 @@ def equipment_terms(
     if not selected and not max_level.search(text) and not re.search(
         r"质变|强化|\+|\b(?:affinity|infusion|infused|unupgraded|upgrade level|upgraded? to)\b", text, re.I,
     ):
-        return EquipmentTerms(text, selected, (), tuple(issues), tuple(notices))
+        return EquipmentTerms(text, selected, (), tuple(issues), tuple(notices), tuple(notices_en))
+    text = _affinity_shorthand(text, targets, subject_of, named_weapon=named_weapon)
     if "+" in text:
         text = _upgrade_shorthand(text, targets, supplied=has_scaling or named_weapon)
     for pattern, key, token in ((_AFFINITY, "affinity", "equipment:affinity"),
@@ -214,7 +328,7 @@ def equipment_terms(
                 else:
                     applied.append({"id": token, "label": match[0]})
         text = pattern.sub(" ", text)
-    if named_weapon and "upgrade_level" in selected and any(
+    if (named_weapon or "affinity" in selected) and "upgrade_level" in selected and any(
         not _bonus(text[m.end():].lstrip()) for m in _PLUS.finditer(text)
     ):
         issues.append("请指定一个强化等级，各配置分别查询。")
@@ -225,4 +339,4 @@ def equipment_terms(
         text = re.sub(r"在\s+(?:(?:并且|且|和|及)\s+)?(?:时|下|的情况下)", " ", text)
         if has_scaling:
             text = re.sub(r"\band\b", "和", text, flags=re.I)
-    return EquipmentTerms(text, selected, tuple(applied), tuple(issues), tuple(notices))
+    return EquipmentTerms(text, selected, tuple(applied), tuple(issues), tuple(notices), tuple(notices_en))

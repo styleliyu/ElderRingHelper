@@ -6,6 +6,7 @@ from collections.abc import Mapping
 import json
 from typing import Any
 
+from elden_rag.application.article_intents import numbered_quest_rows
 from elden_rag.retrieval.base import Candidate
 from elden_rag.retrieval.query import normalize_user_query
 from elden_rag.storage import ReadOnlyRepository
@@ -70,6 +71,8 @@ def quest_projection_candidates(
         # projection must not take down the established P1 search path.
         return ()
 
+    if "quest_step_order" in plan.diagnostics:
+        rows = numbered_quest_rows(plan, repository, rows)
     grouped = _group_quest_matches(rows, terms)
     candidates: list[Candidate] = []
     for entity_id, bucket in grouped.items():

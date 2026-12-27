@@ -1,6 +1,6 @@
 import type { EntryDetailResponse } from "./api/types";
 import {
-  canonicalAffinity, compareGroupForType, comparisonDatasetName, enemyStats, entryType, weaponData,
+  canonicalAffinity, compareGroupForType, comparisonDatasetName, enemyStats, entryType, weaponStat,
   type CompareDatasetChoice,
 } from "./compare-fields";
 import { normalizeDatasetParam, type CompareSlot, type Slots } from "./compare-state";
@@ -50,7 +50,7 @@ function validSlot(slot: CompareSlot): boolean {
     && validText(slot.id) && validText(slot.label) && validText(slot.type) && compareGroupForType(slot.type)
     && validIndex(slot.upgrade, 25) && validIndex(slot.phase, 999)
     && (slot.affinity === undefined || (validText(slot.affinity) && slot.affinity.length <= 40))
-    && (slot.context === undefined || slot.context === "pve" || slot.context === "pvp"));
+    && (slot.context === undefined || slot.context === "shared" || slot.context === "pve" || slot.context === "pvp"));
 }
 
 function validPlan(value: ComparisonPlan): boolean {
@@ -170,7 +170,7 @@ export function currentComparisonPlan(
     slot.type = entryType(detail);
     const guide = Boolean(choice.mod_collection);
     const phase = enemyStats(detail)[slot.phase ?? 0];
-    const stat = weaponData(detail)?.stats[0];
+    const stat = weaponStat(detail);
     const hasWeaponSetting = slot.upgrade != null || Boolean(slot.affinity);
     const unsupported = !validSlot(slot)
       || (guide && (hasWeaponSetting || slot.phase || slot.context))

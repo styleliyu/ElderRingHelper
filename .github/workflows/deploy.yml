@@ -131,6 +131,9 @@ jobs:
             tests/test_mod_convergence_versions.py \
             tests/test_dataset_contract.py \
             tests/test_product_version.py \
+            tests/rag/interfaces/test_public_read.py \
+            tests/rag/interfaces/test_public_dataset_media.py \
+            tests/rag/interfaces/test_reading_collections.py \
             tests/test_release_metrics.py \
             tests/test_feedback_backup.py \
             tests/rag/application/test_acquisition_clues.py \

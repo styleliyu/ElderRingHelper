@@ -33,11 +33,48 @@ it("uses only the source entity for similar icons and aborts on close", async ()
   try {
     trigger.click();
     const dialog = trigger.nextElementSibling as HTMLDialogElement;
-    expect(dialog.querySelector("input")).toBeNull();
+    expect(dialog.querySelector("input[type=file]")).toBeNull();
+    expect(dialog.querySelector<HTMLInputElement>(".icon-query input")?.value).toBe("");
     expect(JSON.stringify(search.mock.calls[0]![0])).toBe('{"entity_id":"one"}');
     dialog.dispatchEvent(new Event("close"));
     expect(search.mock.calls[0]![1].aborted).toBe(true);
   } finally { trigger.remove(); }
+});
+
+it("refines a similar icon by text alone and cancels back to cached results without sending pixels", async () => {
+  const card = { match: "strong", thumbnail: "/media/entry-images/thumb/2.webp", entries: [
+    { id: "er:weapon:102", type: "weapon", name: "匕首" },
+  ] };
+  const data = { dataset_id: "eldenring", build_id: "base", cards: [card] };
+  const search = vi.fn().mockResolvedValueOnce(data).mockResolvedValueOnce({ ...data, cards: [] })
+    .mockReturnValueOnce(new Promise(() => {}));
+  const trigger = iconSearchButton(search, "eldenring", () => ({ entity_id: "er:weapon:100" }), true);
+  document.body.append(trigger);
+  trigger.click();
+  const dialog = trigger.nextElementSibling as HTMLDialogElement;
+  const input = dialog.querySelector<HTMLInputElement>(".icon-query input")!;
+  try {
+    await vi.waitFor(() => expect(dialog.textContent).toContain("匕首"));
+    input.value = "  only in this dialog  ";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true }));
+    expect(search).toHaveBeenCalledOnce();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(search.mock.calls[1]?.[0]).toEqual({
+      entity_id: "er:weapon:100", query: "only in this dialog", limit: 12, offset: 0,
+    });
+    await vi.waitFor(() => expect(dialog.textContent).toContain("没有同时匹配"));
+    expect(dialog.textContent).not.toContain("匕首");
+    input.value = "致命一击";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(search.mock.calls[2]?.[1].aborted).toBe(true);
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(dialog.textContent).toContain("匕首");
+    expect(input.value).toBe("");
+  } finally {
+    dialog.dispatchEvent(new Event("close"));
+    trigger.remove();
+  }
 });
 
 it("requires matching signatures for all three image formats", () => {
@@ -75,6 +112,45 @@ describe("upload dialog lifetime", () => {
   });
 
   const image = (width = 4096) => ({ width, height: width, close: vi.fn() });
+  it.each(["cancel", "pagehide", "abort"])("cleans up a dialog outside its form on %s", reason => {
+    const page = new AbortController();
+    const suggestions = vi.fn().mockReturnValue(new Promise(() => {}));
+    const form = document.createElement("form");
+    const trigger = iconSearchButton(vi.fn(), "eldenring", () => ({}), false, page.signal, { api: { suggestions } });
+    form.append(trigger);
+    document.body.append(form);
+    try {
+      trigger.click();
+      const dialog = document.querySelector<HTMLDialogElement>("dialog.icon-dialog[open]")!;
+      expect(form.contains(dialog)).toBe(false);
+      const input = dialog.querySelector<HTMLInputElement>(".icon-lookup__line input")!;
+      input.value = "pending";
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      const pending = suggestions.mock.calls[0]?.[2] as AbortSignal;
+      expect(pending.aborted).toBe(false);
+      if (reason === "abort") {
+        form.remove();
+        page.abort();
+      } else if (reason === "pagehide") window.dispatchEvent(new Event("pagehide"));
+      else dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+      expect(pending.aborted).toBe(true);
+      expect(dialog.isConnected).toBe(false);
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      if (reason !== "abort") {
+        trigger.click();
+        const reopened = document.querySelector<HTMLDialogElement>("dialog.icon-dialog[open]")!;
+        expect(reopened.querySelector<HTMLInputElement>(".icon-lookup__line input")?.value).toBe("");
+        dialog.dispatchEvent(new Event("close"));
+        expect(reopened.isConnected).toBe(true);
+        page.abort();
+        expect(reopened.isConnected).toBe(false);
+      }
+    } finally {
+      page.abort();
+      form.remove();
+    }
+  });
+
   function drop(dialog: HTMLDialogElement): void {
     const header = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
     const file = { type: "image/png", size: 128, slice: () => ({ arrayBuffer: async () => header.buffer }) };
@@ -106,6 +182,53 @@ describe("upload dialog lifetime", () => {
     };
     return { decode, drawImage, search, open, dispose, remove: () => { dispose(); root.remove(); } };
   }
+
+  it("combines only a confirmed crop and its independent text, replacing rather than merging shared icon entries", async () => {
+    const view = await setup();
+    const url = location.href;
+    try {
+      const first = { id: "er:weapon:1", type: "weapon", name: "短剑" };
+      const second = { id: "er:weapon:2", type: "weapon", name: "长剑" };
+      const response = (...entries: typeof first[]) => ({ dataset_id: "eldenring", build_id: "base", cards: [
+        { match: "strong", thumbnail: "/media/entry-images/thumb/2.webp", entries },
+      ] });
+      view.search.mockResolvedValueOnce(response(first, second)).mockResolvedValueOnce(response(second));
+      view.decode.mockResolvedValue(image(128));
+      const { dialog, canvas, send } = view.open();
+      const panel = dialog.querySelector<HTMLElement>(".icon-query")!;
+      const text = panel.querySelector("input")!;
+      drop(dialog);
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      expect(panel.hidden).toBe(true);
+      send.click();
+      await vi.waitFor(() => expect(dialog.querySelectorAll(".visual-entry")).toHaveLength(2));
+      const original = view.search.mock.calls[0]![0] as Record<string, unknown>;
+      expect(original).toMatchObject({ rgb: expect.any(String), query: "", offset: 0, limit: 12 });
+      expect(text.maxLength).toBe(200);
+      expect(text.value).toBe("");
+      text.value = "  thrusting slash  ";
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(view.search).toHaveBeenCalledOnce();
+      panel.querySelector("button")!.click();
+      await vi.waitFor(() => expect(dialog.querySelectorAll(".visual-entry")).toHaveLength(1));
+      expect(view.search.mock.calls[1]?.[0]).toEqual({ ...original, query: "thrusting slash" });
+      expect(dialog.querySelector(".visual-card")?.textContent).toContain("长剑");
+      expect(dialog.querySelector(".visual-card")?.textContent).not.toContain("短剑");
+      expect(location.href).toBe(url);
+      expect(JSON.stringify([localStorage, sessionStorage])).not.toContain("thrusting slash");
+      text.value = "";
+      text.dispatchEvent(new Event("input"));
+      expect(dialog.querySelectorAll(".visual-entry")).toHaveLength(2);
+      expect(view.search).toHaveBeenCalledTimes(2);
+      text.value = "strike";
+      text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "-" }));
+      expect(view.search.mock.calls[2]?.[1]?.aborted).toBe(true);
+      expect(panel.hidden).toBe(true);
+      expect(text.value).toBe("");
+      expect(dialog.querySelector(".visual-entry")).toBeNull();
+    } finally { view.remove(); }
+  });
 
   it("aborts an upload and releases the bitmap and full-size canvas when leaving the search page", async () => {
     const view = await setup();
@@ -209,6 +332,78 @@ describe("upload dialog lifetime", () => {
       expect(second.send.disabled).toBe(true);
       second.dialog.dispatchEvent(new Event("close"));
       expect(bitmap.close).toHaveBeenCalledOnce();
+    } finally { view.remove(); }
+  });
+
+  it("remembers at most four crops per open image, never sends on selection and releases all previews", async () => {
+    const view = await setup();
+    try {
+      const first = image(200), second = image(160);
+      view.decode.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+      const { dialog, canvas, send } = view.open();
+      drop(dialog);
+      const slots = dialog.querySelector<HTMLElement>(".icon-crop-saved")!;
+      await vi.waitFor(() => expect(slots.hidden).toBe(false));
+      const keep = slots.querySelector("button")!;
+      for (let n = 0; n < 4; n++) {
+        keep.click();
+        expect(keep.disabled).toBe(true);
+        canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "-" }));
+      }
+      const stamps = [...slots.querySelectorAll("canvas")];
+      expect(stamps).toHaveLength(4);
+      expect(keep.disabled).toBe(true);
+      const slot = slots.querySelector<HTMLButtonElement>("[aria-pressed]")!;
+      slot.click();
+      expect(slot.getAttribute("aria-pressed")).toBe("true");
+      expect(view.search).not.toHaveBeenCalled();
+      send.click();
+      expect(view.drawImage).toHaveBeenLastCalledWith(first, 0, 0, 200, 200, 0, 0, 224, 224);
+      drop(dialog);
+      await vi.waitFor(() => expect(canvas.width).toBe(160));
+      expect(first.close).toHaveBeenCalledOnce();
+      expect(view.search.mock.calls[0]?.[1]?.aborted).toBe(true);
+      expect(stamps.every(stamp => stamp.width === 0 && stamp.height === 0 && !stamp.isConnected)).toBe(true);
+      keep.click();
+      const stamp = slots.querySelector("canvas")!;
+      dialog.dispatchEvent(new Event("cancel"));
+      expect(stamp.width).toBe(0);
+      expect(second.close).toHaveBeenCalledOnce();
+      expect(view.search).toHaveBeenCalledOnce();
+    } finally { view.remove(); }
+  });
+
+  it("keeps the confirmed crop, request filters and candidates on failure and retries with the same payload", async () => {
+    const view = await setup();
+    try {
+      view.decode.mockResolvedValue(image(128));
+      const data = { dataset_id: "eldenring", build_id: "test", cards: [{
+        thumbnail: "/media/entry-images/ei-0123456789abcdef/thumb/00010.webp", match: "possible",
+        entries: [{ id: "er:weapon:100", type: "weapon", name: "示例剑" }],
+      }] };
+      view.search.mockResolvedValueOnce(data).mockRejectedValueOnce(new Error()).mockResolvedValueOnce(data);
+      const { dialog, send } = view.open();
+      drop(dialog);
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      send.click();
+      await vi.waitFor(() => expect(dialog.querySelector(".visual-card")).not.toBeNull());
+      const previous = dialog.querySelector(".visual-card");
+      send.click();
+      await vi.waitFor(() => expect(dialog.textContent).toContain("已保留上次结果"));
+      expect(dialog.querySelector(".visual-card")).toBe(previous);
+      dialog.querySelector<HTMLButtonElement>("[role=status] button")!.click();
+      await vi.waitFor(() => expect(dialog.textContent).not.toContain("已保留上次结果"));
+      expect(view.search).toHaveBeenCalledTimes(3);
+      expect(view.search.mock.calls[2]?.[0]).toEqual(view.search.mock.calls[0]?.[0]);
+      expect(view.decode).toHaveBeenCalledOnce();
+      const invalid = image(8);
+      view.decode.mockResolvedValueOnce(invalid);
+      drop(dialog);
+      await vi.waitFor(() => expect(dialog.textContent).toContain("已保留原图和选区"));
+      expect(invalid.close).toHaveBeenCalledOnce();
+      expect(dialog.querySelector("canvas")?.width).toBe(128);
+      expect(dialog.querySelector(".visual-card")?.textContent).toContain("示例剑");
+      expect(send.disabled).toBe(false);
     } finally { view.remove(); }
   });
 

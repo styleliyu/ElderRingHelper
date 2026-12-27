@@ -10,7 +10,7 @@ import deploy_source
 
 
 @pytest.fixture
-def deployment(tmp_path, monkeypatch):
+def source_host(tmp_path, monkeypatch):
     workdir = tmp_path / 'deployment'
     workdir.mkdir()
     env_file = workdir / '.env'
@@ -35,7 +35,6 @@ def deployment(tmp_path, monkeypatch):
     monkeypatch.chdir(workdir)
     monkeypatch.setattr(deploy_source.state, 'capture', lambda *a: previous)
     monkeypatch.setattr(deploy_source.state, 'validate_snapshot', lambda *a: {})
-    monkeypatch.setattr(deploy_source, 'runtime_contract', lambda: copy.deepcopy(contract))
     monkeypatch.setattr(deploy_source.state, 'command', lambda *a: calls.append(a))
     monkeypatch.setattr(deploy_source, 'wait_for_ui', lambda *a: {'compose_up_to_ui_ms': 1000})
     monkeypatch.setattr(deploy_source, 'request', lambda *a: {'ordered_result_ids': ['sample']})
@@ -51,6 +50,13 @@ def deployment(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(deploy_source, 'current_container', lambda *a: container)
     return workdir, root, previous, compose, container, contract, calls
+
+
+@pytest.fixture
+def deployment(source_host, monkeypatch):
+    contract = source_host[5]
+    monkeypatch.setattr(deploy_source, 'runtime_contract', lambda: copy.deepcopy(contract))
+    return source_host
 
 
 def test_source_release_keeps_both_datasets_model_images_inboxes_and_private_settings(deployment):
@@ -106,18 +112,28 @@ def _guide_api(name='tidal-guide', kind='mechanic'):
     entity = 'er:' + kind + ':' + name + '-bell'
     row = dict(id=entity, name='潮钟', name_en='Tide bell', type='other_npc' if kind == 'npc' else kind)
     binding = dict(rag='p1-' + '1' * 16, detail='p5-' + '2' * 16)
+    ref = dict(url='https://example.org/source', revision='v1')
+    english = dict(language='en', text='English evidence', owner_entity_id=entity, source_refs=[ref.copy()],
+                   evidence_type='overview', evidence_id='section-overview-en')
     return binding, {
         'catalog': dict(build_id=binding['detail'], total=12, items=[row], mod_diff_applicable=False),
         'search': dict(build_id=binding['rag'], status='ok', ordered_result_ids=['other', entity],
-                       groups=[dict(results=[dict(entity_id=entity, entity_type=kind)])]),
+                       groups=[dict(results=[dict(entity_id=entity, entity_type=kind, display_name=row['name'],
+                                                 name_en=row['name_en'])])]),
         'detail': dict(build_id=binding['detail'], entry=dict(entity_id=entity, name_zh=row['name'],
                        name_en=row['name_en'], entity_type=kind, subcategory='mod_guide', description='Private text'),
                        sections=[
-                           dict(kind='overview', source_refs=[dict(url='https://example.org/source', revision='v1')]),
-                           dict(kind='evidence', data=dict(items=[dict(language='en', text='English evidence',
-                                                                       owner_entity_id=entity)])),
+                           dict(kind='overview', source_refs=[ref.copy()], data=dict(description='Private text')),
+                           dict(kind='evidence', source_refs=[ref.copy()], data=dict(items=[english])),
                        ]),
     }
+
+
+def _guide_registration(dataset):
+    return dict(id=dataset, api_prefix='/datasets/' + dataset, version='edition-1',
+                release=dict(game='eldenring', dataset=dataset, release='edition-1'),
+                scope='excerpt', baseline=None, languages=['zh-CN', 'en'], available=True,
+                capabilities=dict(hybrid=True, detail=True, catalog=True))
 
 
 @pytest.mark.parametrize('field,value', [
@@ -128,10 +144,7 @@ def _guide_api(name='tidal-guide', kind='mechanic'):
     ('capabilities', {'hybrid': True, 'detail': True, 'catalog': True, 'icon_search': True}),
 ])
 def test_source_contract_recognizes_only_independent_bilingual_guides(monkeypatch, field, value):
-    guide = dict(id='tidal-guide', api_prefix='/datasets/tidal-guide', version='edition-1',
-                 release=dict(game='eldenring', dataset='tidal-guide', release='edition-1'),
-                 scope='excerpt', baseline=None, languages=['zh-CN', 'en'], available=True,
-                 capabilities=dict(hybrid=True, detail=True, catalog=True))
+    guide = _guide_registration('tidal-guide')
     binding, _ = _guide_api()
 
     def request(path):
@@ -150,14 +163,13 @@ def test_source_contract_recognizes_only_independent_bilingual_guides(monkeypatc
 
 @pytest.fixture
 def guide_deployment(deployment, monkeypatch):
-    _, _, _, _, _, contract, _ = deployment
+    _, _, _, _, _, contract, calls = deployment
     contract['the-hollow-throne'] = {'rag': 'overlay', 'detail': 'overlay-detail'}
     responses, log = {}, []
     for name, kind in (('tidal', 'mechanic'), ('forest', 'item'), ('hill', 'npc'), ('mist', 'weapon')):
         dataset = name + '-guide'
         contract[dataset], responses[dataset] = _guide_api(dataset, kind)
     old = copy.deepcopy(responses)
-    seen = set()
 
     def request(path, body=None):
         log.append((path, body))
@@ -165,13 +177,12 @@ def guide_deployment(deployment, monkeypatch):
         dataset = prefix.rsplit('/', 1)[-1]
         if dataset not in responses:
             return dict(ordered_result_ids=['sample'])
-        if dataset not in seen:
-            assert endpoint == 'catalog' and body == {'limit': 1}
-            seen.add(dataset)
-            return old[dataset]['catalog']
         if endpoint.startswith('entries/'):
             assert endpoint == 'entries/' + old[dataset]['catalog']['items'][0]['id'] + '/detail' and body is None
             endpoint = 'detail'
+        if not any('up' in call for call in calls):
+            assert endpoint == 'detail' or (endpoint == 'catalog' and body == {'limit': 1})
+            return old[dataset][endpoint]
         if endpoint == 'catalog' and 'query' in body:
             assert body == {'query': '潮钟', 'limit': 5}
             endpoint = 'filtered'
@@ -189,7 +200,7 @@ def test_source_restart_uses_each_guide_catalog_and_retains_the_three_original_p
     for name in guides:
         prefix = '/datasets/' + name + '/v1/'
         assert [body for path, body in log if path.startswith(prefix)] == [
-            {'limit': 1}, {'limit': 1}, {'query': '潮钟', 'limit_per_group': 5}, None,
+            {'limit': 1}, None, {'limit': 1}, {'query': '潮钟', 'limit_per_group': 5}, None,
         ]
     assert [body['query'] for path, body in log if path.endswith('/search') and '-guide/' not in path] == [
         '石剑钥匙', '给半神的衣装重新裁剪用的金色针',
@@ -526,14 +537,18 @@ def test_startup_wait_retains_180_second_limit_when_http_never_becomes_ready(mon
     assert elapsed[0] == 180
 
 
-def test_illustrated_guide_checks_each_surface_and_rejects_borrowed_icons():
-    dataset = "tidal-guide"
-    binding, api = _guide_api()
-    image = {
+def _guide_icon(dataset):
+    return {
         name: {"url": f"/datasets/{dataset}/media/entry-images/ei-0123456789abcdef/{role}/00001.webp",
                "width": 128, "height": 128}
         for name, role in (("thumbnail", "thumb"), ("detail", "detail"))
     }
+
+
+def test_illustrated_guide_checks_each_surface_and_rejects_borrowed_icons():
+    dataset = "tidal-guide"
+    binding, api = _guide_api()
+    image = _guide_icon(dataset)
     api["catalog"]["items"][0]["image"] = image
     hit = api["search"]["groups"][0]["results"][0]
     hit["image"] = api["detail"]["image"] = image
@@ -549,3 +564,290 @@ def test_illustrated_guide_checks_each_surface_and_rejects_borrowed_icons():
     image["detail"]["url"] = image["detail"]["url"].replace("tidal-guide", "other-guide")
     with pytest.raises(ValueError, match="image"):
         deploy_source._guide_sample(dataset, binding, api["catalog"])
+
+
+def _guide_combination(text_only):
+    game = dict(id='eldenring', available=True, capabilities=dict(
+        similar_icons=True, icon_search=True, visual_search=True, indexed_icon_sources=['eldenring'],
+    ))
+    combination = {'eldenring': dict(registration=game, rag='original', detail_build='detail')}
+    for dataset, illustrated in (('tidal-guide', True), ('mist-guide', False)):
+        binding, api = _guide_api(dataset)
+        registration = _guide_registration(dataset)
+        mounted = dict(visual_search=illustrated, similar_icons=illustrated, icon_search=illustrated)
+        visible_icons = 5 if illustrated and not text_only else 0
+        registration['mod_collection'] = dict(items=12, illustrated=visible_icons)
+        api['catalog']['illustrated'] = visible_icons
+        if text_only:
+            registration['media_policy'] = dict(mode='guide_text_only_v1', mounted=mounted)
+        else:
+            english = api['detail']['sections'][1]['data']['items'][0]
+            english.update(text='Tide bell\n\nEnglish evidence', evidence_type='chunk', evidence_id='original')
+        if illustrated and not text_only:
+            registration['capabilities'].update(mounted, indexed_icon_sources=[dataset, 'eldenring'])
+            game['capabilities']['indexed_icon_sources'].append(dataset)
+            image = _guide_icon(dataset)
+            api['catalog']['items'][0]['image'] = image
+            api['search']['groups'][0]['results'][0]['image'] = image
+            api['detail']['image'] = image
+        api.update(registration=registration, rag=binding['rag'], detail_build=binding['detail'])
+        combination[dataset] = api
+    return combination
+
+
+@pytest.fixture
+def media_rollout(source_host, monkeypatch):
+    _, _, previous, _, _, _, calls = source_host
+    before, after = _guide_combination(False), _guide_combination(True)
+    snapshots = []
+
+    def capture(root, service, selected):
+        snapshots.append(copy.deepcopy(selected))
+        return previous
+
+    def request(path, body=None):
+        combination = after if any('up' in call for call in calls) else before
+        if path in ('/v1/datasets', '/v1/datasets?include_unavailable=true'):
+            rows = [copy.deepcopy(api['registration']) for api in combination.values()]
+            if '?' in path:
+                assert any('media_policy' in row for row in rows)
+                for row in rows:
+                    row['catalog_summary'] = dict(total=12, illustrated=4 if row['id'] == 'eldenring' else 0)
+                    row.update(combination[row['id']].get('picker', {}))
+            return dict(default='eldenring', datasets=rows)
+        prefix, endpoint = path.split('/v1/')
+        dataset = prefix.rsplit('/', 1)[-1] or 'eldenring'
+        api = combination[dataset]
+        if endpoint == 'health':
+            return dict(status='ready', profile='local-full', build_id=api['rag'], retrieval_profile='hybrid')
+        if endpoint == 'diagnostics':
+            return dict(detail=dict(build_id=api['detail_build'], status='ready'), capabilities={})
+        if dataset == 'eldenring':
+            return dict(ordered_result_ids=['sample'])
+        if endpoint.startswith('entries/'):
+            assert endpoint == 'entries/' + api['detail']['entry']['entity_id'] + '/detail'
+            endpoint = 'detail'
+        if endpoint == 'catalog' and 'query' in body:
+            endpoint = 'filtered'
+        return copy.deepcopy(api[endpoint])
+
+    monkeypatch.setattr(deploy_source.state, 'capture', capture)
+    monkeypatch.setattr(deploy_source, 'request', request)
+    return before, after, snapshots
+
+
+@pytest.mark.parametrize('transition', ['remove_icons', 'sorted', 'restart'])
+def test_public_guide_rollout_preserves_mounted_features_for_snapshot_and_restart(
+        source_host, media_rollout, transition):
+    workdir, root, _, _, _, _, calls = source_host
+    before, after, snapshots = media_rollout
+    if transition == 'restart':
+        before.update(copy.deepcopy(after))
+    if transition == 'sorted':
+        guide = after['tidal-guide']
+        item = guide['catalog']['items'][0]
+        other = dict(item, id='er:mechanic:tidal-guide-other', name='塔', name_en='Tower')
+        guide['catalog']['items'] = [other]
+        guide['filtered'] = dict(guide['catalog'], total=2, items=[other, item])
+    old = deploy_source.runtime_contract()
+    report = deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert ('accept',) in calls and ('restore',) not in calls
+    assert snapshots == [{name: binding['features'] for name, binding in old.items()}]
+    assert report['datasets']['eldenring'] == old['eldenring']
+    for dataset in ('tidal-guide', 'mist-guide'):
+        binding = report['datasets'][dataset]
+        policy = after[dataset]['registration']['media_policy']
+        assert binding['media_policy'] == policy
+        assert binding['features'] == old[dataset]['features'] == dict(policy['mounted'], dataset_comparison=False)
+        checks = ['catalog', 'name', 'detail']
+        if transition == 'sorted' and dataset == 'tidal-guide':
+            checks.insert(1, 'catalog-name')
+        assert [r['kind'] for r in report['first_requests'] if r['dataset'] == dataset] == checks
+    saved = json.dumps(report, ensure_ascii=False)
+    assert all(value not in saved for value in ('潮钟', 'Private text', 'English evidence', 'example.org', '.webp'))
+
+
+def _assert_rollout_restored(source_host):
+    workdir, root, previous, _, _, _, calls = source_host
+    with pytest.raises(ValueError):
+        deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert ('restore',) in calls and ('accept',) not in calls
+    assert str(previous / 'compose.json') in (workdir / '.env').read_text(encoding='utf-8')
+
+
+def _set_guide_refs(detail, refs):
+    overview, evidence = detail['sections']
+    for row in (overview, evidence, evidence['data']['items'][0]):
+        row['source_refs'] = copy.deepcopy(refs)
+
+
+@pytest.mark.parametrize('restart', [False, True])
+def test_public_guide_preserves_single_revision_when_another_url_has_several(
+        source_host, media_rollout, restart):
+    workdir, root, _, _, _, _, calls = source_host
+    before, after, _ = media_rollout
+    first = dict(url='https://example.org/source', revision='v1')
+    second = dict(url='https://example.org/other', revision='v3')
+    _set_guide_refs(before['tidal-guide']['detail'], [first, second, dict(first, revision='v2')])
+    _set_guide_refs(after['tidal-guide']['detail'], [second, dict(first, revision=None)])
+    if restart:
+        before.update(copy.deepcopy(after))
+    deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert ('accept',) in calls and ('restore',) not in calls
+
+
+@pytest.mark.parametrize('change', [
+    'wrong_mode', 'missing_feature', 'extra_feature', 'not_boolean', 'malformed', 'game_policy',
+    'inconsistent_icons', 'visual_search', 'similar_icons', 'icon_search', 'own_sources', 'game_sources',
+    'collection_count', 'extra_policy_field', 'null_policy', 'empty_sources', 'false_capability',
+])
+def test_public_guide_contract_rejects_invalid_policies_and_advertised_icons(media_rollout, change):
+    before, after, _ = media_rollout
+    before.update(after)
+    guide = before['tidal-guide']['registration']
+    game = before['eldenring']['registration']
+    policy = guide['media_policy']
+    if change == 'wrong_mode':
+        policy['mode'] = 'guide_text_only_v2'
+    elif change == 'missing_feature':
+        del policy['mounted']['visual_search']
+    elif change == 'extra_feature':
+        policy['mounted']['dataset_comparison'] = False
+    elif change == 'not_boolean':
+        policy['mounted']['visual_search'] = 1
+    elif change == 'malformed':
+        guide['media_policy'] = 'guide_text_only_v1'
+    elif change == 'null_policy':
+        guide['media_policy'] = None
+    elif change == 'extra_policy_field':
+        policy['other'] = True
+    elif change == 'collection_count':
+        guide['mod_collection']['illustrated'] = 1
+    elif change == 'game_policy':
+        game['media_policy'] = policy
+    elif change == 'inconsistent_icons':
+        policy['mounted']['similar_icons'] = False
+    elif change == 'own_sources':
+        guide['capabilities']['indexed_icon_sources'] = ['eldenring']
+    elif change == 'empty_sources':
+        guide['capabilities']['indexed_icon_sources'] = []
+    elif change == 'false_capability':
+        guide['capabilities']['icon_search'] = False
+    elif change == 'game_sources':
+        game['capabilities']['indexed_icon_sources'].append('tidal-guide')
+    else:
+        guide['capabilities'][change] = True
+    with pytest.raises(ValueError):
+        deploy_source.runtime_contract()
+
+
+@pytest.mark.parametrize('change', [
+    'policy_removed', 'partial_policy', 'no_policy', 'unmounted', 'unexpected_mount', 'game_change', 'build_change',
+    'catalog', 'search', 'second_hit', 'weak_hit', 'detail', 'filtered', 'name', 'old_image_preserved',
+    'picker_count', 'picker_policy', 'picker_sources', 'display_name', 'name_en', 'image_url',
+])
+def test_public_guide_rollout_restores_on_contract_or_probe_failure(source_host, media_rollout, change):
+    before, after, _ = media_rollout
+    if change not in ('no_policy', 'old_image_preserved'):
+        before.update(copy.deepcopy(after))
+    guide = after['tidal-guide']
+    policy = guide['registration']['media_policy']
+    item = guide['catalog']['items'][0]
+    hits = guide['search']['groups'][0]['results']
+    image = _guide_icon('tidal-guide')
+    if change in ('policy_removed', 'partial_policy'):
+        if change == 'policy_removed':
+            # An unillustrated guide can lose its policy without changing any mounted features.
+            del before['tidal-guide'], after['tidal-guide']
+        del after['mist-guide']['registration']['media_policy']
+    elif change == 'no_policy':
+        after.update(copy.deepcopy(before))
+        guide = after['tidal-guide']
+        del guide['catalog']['items'][0]['image']
+        del guide['search']['groups'][0]['results'][0]['image']
+        del guide['detail']['image']
+    elif change == 'unmounted':
+        policy['mounted']['visual_search'] = False
+    elif change == 'unexpected_mount':
+        after['mist-guide']['registration']['media_policy']['mounted']['visual_search'] = True
+    elif change == 'game_change':
+        after['eldenring']['registration']['capabilities']['visual_search'] = False
+    elif change == 'build_change':
+        guide['rag'] = guide['search']['build_id'] = 'p1-' + '3' * 16
+    elif change == 'picker_count':
+        guide['picker'] = dict(catalog_summary=dict(total=12, illustrated=1))
+    elif change == 'picker_policy':
+        guide['picker'] = dict(media_policy=dict(policy, mounted=dict(policy['mounted'], icon_search=False)))
+    elif change == 'picker_sources':
+        game = after['eldenring']
+        game['picker'] = dict(capabilities=dict(game['registration']['capabilities'],
+                                                indexed_icon_sources=['eldenring', 'tidal-guide']))
+    elif change == 'old_image_preserved':
+        item['image'] = hits[0]['image'] = guide['detail']['image'] = image
+    elif change == 'catalog':
+        item['image'] = image
+    elif change == 'search':
+        hits[0]['image'] = image
+    elif change in ('display_name', 'name_en'):
+        hits[0][change] = 'Another entry'
+    elif change == 'image_url':
+        guide['detail']['entry']['mod_item'] = dict(image_url='https://example.org/guide.webp')
+    elif change in ('second_hit', 'weak_hit'):
+        other = dict(hits[0], entity_id='er:mechanic:tidal-guide-other', image=image)
+        if change == 'second_hit':
+            hits.append(other)
+        else:
+            guide['search']['weak_results'] = [other]
+    elif change == 'detail':
+        guide['detail']['image'] = image
+    elif change == 'filtered':
+        other = dict(item, id='er:mechanic:tidal-guide-other')
+        guide['catalog']['items'] = [other]
+        guide['filtered'] = dict(guide['catalog'], total=2, items=[dict(other, image=image), item])
+    elif change == 'name':
+        item['name_en'] = guide['detail']['entry']['name_en'] = 'Changed title'
+    _assert_rollout_restored(source_host)
+
+
+def test_inconsistent_original_guide_citations_stop_before_replacing_the_container(source_host, media_rollout):
+    workdir, root, _, _, _, _, calls = source_host
+    before, _, snapshots = media_rollout
+    english = before['tidal-guide']['detail']['sections'][1]['data']['items'][0]
+    english['source_refs'][0]['revision'] = 'other'
+    with pytest.raises(ValueError, match='guide sources'):
+        deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+    assert not snapshots and not calls
+
+
+@pytest.mark.parametrize('change', [
+    'overview', 'english', 'revision', 'url', 'wrong_title', 'empty_english', 'missing_source',
+    'entry_mismatch', 'section_mismatch', 'english_mismatch', 'lost_revision',
+])
+def test_guide_media_transition_cannot_change_the_bilingual_article_or_its_sources(
+        source_host, media_rollout, change):
+    before, after, _ = media_rollout
+    detail = after['tidal-guide']['detail']
+    overview, evidence = detail['sections']
+    english = evidence['data']['items'][0]
+    if change == 'overview':
+        overview['data']['description'] = detail['entry']['description'] = '新的内容'
+    elif change == 'english':
+        english['text'] = 'Changed description'
+    elif change in ('revision', 'url'):
+        for section in (overview, evidence, english):
+            section['source_refs'][0][change] = 'v2' if change == 'revision' else 'https://example.org/other'
+    elif change == 'lost_revision':
+        _set_guide_refs(detail, [dict(url='https://example.org/source', revision=None)])
+    elif change == 'wrong_title':
+        before['tidal-guide']['detail']['sections'][1]['data']['items'][0]['text'] = 'Other\n\nEnglish evidence'
+    elif change == 'empty_english':
+        english['text'] = '  '
+    elif change == 'missing_source':
+        overview['source_refs'] = []
+    elif change == 'entry_mismatch':
+        overview['data']['description'] = '另一条内容'
+    elif change == 'section_mismatch':
+        evidence['source_refs'][0]['revision'] = 'v2'
+    elif change == 'english_mismatch':
+        english['source_refs'][0]['url'] = 'https://example.org/other'
+    _assert_rollout_restored(source_host)

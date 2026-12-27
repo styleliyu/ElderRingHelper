@@ -377,6 +377,17 @@ describe("equipment numeric projection", () => {
     expect(nonZeroNode.textContent).toContain("18");
   });
 
+  it("preserves recorded fractional shield guard boost and values above 100", () => {
+    const node = renderDetailSection(section({ stats: [{
+      projection_version: "p10-equipment-v1", context: "shared", affinity: "standard", upgrade_level: 25,
+      guard_boost: 60.720000000000006, guard_absorption: { holy: 101.2 },
+    }] }, "weapon"), { ...entry, entity_type: "shield", detail_kind: "shield" });
+    expect(node.textContent).toContain("盾牌数值");
+    expect(node.textContent).toContain("防御强度60.72");
+    expect(node.textContent).not.toContain("60.720");
+    expect(node.textContent).toContain("圣101.2%");
+  });
+
   it("renders the selected weapon variant, intrinsic values and zero buildup", () => {
     const node = renderDetailSection(section({ stats: [{
       projection_version: "p10-equipment-v1", game_version: "1.17.1",

@@ -1,0 +1,54 @@
+.dataset-control { position: relative; }
+.entry-switch {
+  position: absolute;
+  inset: calc(100% + .8rem) 0 auto auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .45rem 1rem;
+  width: min(23rem, 90vw);
+  max-height: min(70dvh, 30rem);
+  overflow: auto;
+  padding: .85rem 1rem 1rem;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  border: 1px solid var(--color-line-strong);
+  border-radius: .65rem;
+  box-shadow: var(--shadow-lg);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.entry-switch strong { color: var(--color-accent-strong); }
+.entry-switch__close {
+  padding: 0;
+  width: 2rem;
+  height: 2rem;
+  font-size: 1.3rem;
+  color: var(--color-muted);
+  background: transparent;
+  border: 0;
+  border-radius: .35rem;
+  cursor: pointer;
+}
+.entry-switch__close:hover { background: var(--color-accent-soft); }
+.entry-switch__status, .entry-switch__actions { grid-column: 1 / -1; }
+.entry-switch__status { color: var(--color-muted); line-height: 1.6; font-size: .9rem; }
+.entry-switch__actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .35rem; }
+.entry-switch__actions:empty { display: none; }
+.entry-switch__reading { display: contents; }
+.entry-switch__actions > .button, .entry-switch__reading > .button { white-space: normal; max-width: 100%; }
+.entry-switch__candidate { width: 100%; text-align: start; justify-content: flex-start; }
+@media (max-width: 57.999rem) and (min-height: 36rem) {
+  .app-shell[data-page="entry"] { --atlas-header-height: 6.1rem; }
+  .app-shell[data-page="entry"] .site-header { position: sticky; height: var(--atlas-header-height); }
+}
+@media (max-width: 48rem) {
+  .app-shell:has(.entry-switch) .site-header { backdrop-filter: none; }
+  .entry-switch {
+    position: fixed;
+    inset: auto .6rem max(.6rem, env(safe-area-inset-bottom));
+    width: auto;
+  }
+  .entry-switch__actions > .button, .entry-switch__reading > .button { flex: 1 1 12rem; }
+  .entry-switch__close { height: 2.75rem; width: 2.75rem; }
+}

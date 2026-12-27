@@ -17,14 +17,18 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[3]
+RELEASE = ROOT / "tests/fixtures/synthetic_release/release-manifest.json"
+EXTERNAL = {"base_url": "https://wiki.example", "client": ("192.0.2.1", 3210)}
+DIRECT = {"base_url": "http://127.0.0.1", "client": ("127.0.0.1", 3210)}
+WEAPON = "/v1/entities/demo%3Aweapon%3Aember-blade"
+
+
 @pytest.fixture
 def client():
-    with ReadOnlyRepository.open_manifest(
-        ROOT / "tests/fixtures/synthetic_release/release-manifest.json", public_only=True
-    ) as repository:
+    with ReadOnlyRepository.open_manifest(RELEASE, public_only=True) as repository:
         service = SearchService(repository)
         runtime = AnswerRuntime(AnswerService(FakeProvider(provider_id="synthetic-fake"), search_service=service, remote=True))
-        with TestClient(create_app(service, answer_runtime=runtime, mcp_enabled=False)) as client:
+        with TestClient(create_app(service, answer_runtime=runtime, mcp_enabled=False), **EXTERNAL) as client:
             yield client
 
 
@@ -45,13 +49,158 @@ def test_public_named_questions_keep_only_their_titled_summary(client):
     ]:
         response = client.post("/v1/search", json={"query": query})
         assert response.status_code == 200
+        assert not {"request", "query_plan", "channel_latency_ms"} & response.json().keys()
         results = [hit for group in response.json()["groups"] for hit in group["results"]]
         assert {hit["entity_id"] for hit in results} == expected
         for hit in results:
+            assert "preview" not in hit
+            assert all(ev["publicly_releasable"] is True and ev["entity_id"] == hit["entity_id"]
+                       and not ev["source_refs"] for ev in hit["evidence"])
             public = [ev["evidence_id"] for ev in hit["evidence"] if ev.get("chunk_id")]
             assert public == ["demo:evidence:" + hit["entity_id"].split(":")[-1]]
             if "获得" in query:
                 assert any(ev["evidence_id"] == "demo:acquisition:ember-blade" for ev in hit["evidence"])
+        player = client.post("/v1/search?view=player", json={"query": query})
+        assert player.status_code == 200
+        assert all("evidence" not in hit for group in player.json()["groups"] for hit in group["results"])
+
+
+def _assert_player_only(client):
+    assert client.get(WEAPON).status_code == 404
+    for path in ("/v1/search", "/v1/search?view=full"):
+        response = client.post(path, json={"query": "焰星短刃"})
+        assert response.status_code == 200
+        first = response.json()["groups"][0]["results"][0]
+        assert first["entity_id"] == "demo:weapon:ember-blade"
+        assert not {"preview", "evidence"} & first.keys()
+
+
+@pytest.mark.parametrize("change", [
+    "reader", "external", "internal", "profile", "release_id", "build_id", "digest", "catalog_digest",
+])
+def test_public_evidence_requires_bound_release_metadata(tmp_path, change):
+    root = tmp_path / "release"
+    shutil.copytree(RELEASE.parent, root)
+    manifest = json.loads(RELEASE.read_text(encoding="utf-8"))
+    if change == "internal":
+        # The outer manifest still declares a release with valid hashes, but
+        # the database itself was built without public approval.
+        database = root / manifest["database_path"]
+        connection = sqlite3.connect(database)
+        try:
+            payload = json.loads(connection.execute("SELECT manifest_json FROM build_manifest").fetchone()[0])
+            payload["public_only"] = False
+            encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+            digest = hashlib.sha256(encoded.encode()).hexdigest()
+            connection.execute("UPDATE build_manifest SET manifest_json=?, manifest_sha256=?", (encoded, digest))
+            connection.commit()
+        finally:
+            connection.close()
+        manifest["manifest_sha256"] = digest
+        manifest["database_sha256"] = hashlib.sha256(database.read_bytes()).hexdigest()
+    elif change == "external":
+        manifest["public_only"] = False
+    elif change == "digest":
+        del manifest["database_sha256"]
+    elif change == "catalog_digest":
+        manifest["source_catalog_sha256"] = "0" * 64
+    elif change != "reader":
+        manifest[change] = "different"
+    path = root / RELEASE.name
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with ReadOnlyRepository.open_manifest(path, public_only=change != "reader") as repo:
+        assert not repo.verified_public_release
+        with TestClient(create_app(SearchService(repo), mcp_enabled=False), **EXTERNAL) as external:
+            _assert_player_only(external)
+
+
+@pytest.mark.parametrize("component", ["facade", "catalog", "quest", "exact", "file"])
+def test_public_release_rejects_mixed_readers_even_with_identical_build_ids(client, monkeypatch, component):
+    state = client.app.state
+    service = state.search_service
+    assert service.repository.verified_public_release
+    with ReadOnlyRepository.open_manifest(RELEASE) as private:
+        assert private.build_id == service.build_id
+        if component == "facade":
+            monkeypatch.setattr(state.knowledge_facade, "search_service", SearchService(private))
+        elif component == "catalog":
+            monkeypatch.setattr(state.catalog_service, "repository", private)
+        elif component == "quest":
+            monkeypatch.setattr(service, "quest_projection_repository", private)
+        elif component == "exact":
+            monkeypatch.setattr(service.retrievers["exact"], "repository", private)
+        else:
+            monkeypatch.setattr(service.repository, "verified_database_identity", None)
+        _assert_player_only(client)
+
+
+def test_public_release_rejects_foreign_response_build(client, monkeypatch):
+    facade = client.app.state.knowledge_facade
+    search = facade.search
+    monkeypatch.setattr(facade, "search", lambda query: search(query).model_copy(update={"build_id": "different"}))
+    response = client.post("/v1/search", json={"query": "焰星短刃"})
+    assert response.status_code == 503
+    assert "demo:evidence" not in response.text
+
+
+def test_release_does_not_restore_an_unlisted_entity(client, monkeypatch):
+    catalog = client.app.state.catalog_service
+    assert client.get(WEAPON).status_code == 200
+    monkeypatch.delitem(catalog.member_ids, "demo:weapon:ember-blade")
+    assert client.get(WEAPON).status_code == 404
+    result = client.post("/v1/search", json={"query": "焰星短刃"})
+    assert result.status_code == 200
+    assert "demo:weapon:ember-blade" not in result.text
+    assert "demo:evidence:ember-blade" not in result.text
+
+
+def test_release_search_rechecks_secondary_evidence_and_drops_private_fields(client, monkeypatch):
+    facade = client.app.state.knowledge_facade
+    search = facade.search
+
+    def with_extra_evidence(query):
+        response = search(query)
+        hit = response.groups[0].results[0]
+        summary = next(row for row in hit.evidence if row.chunk_id)
+        acquisition = next(row for row in hit.evidence if row.evidence_type == "acquisition")
+        hit.evidence = [
+            summary,
+            summary.model_copy(update={"publicly_releasable": False, "text": "PRIVATE-HIDDEN"}),
+            summary.model_copy(update={"entity_id": "another", "text": "PRIVATE-OWNER"}),
+            summary.model_copy(update={"source_refs": [], "text": "PRIVATE-NO-SOURCE"}),
+            summary.model_copy(update={"text": "PRIVATE-LONG" * 40}),
+            acquisition.model_copy(update={"structured_fact": {"revoked": True, "region": "PRIVATE-REVOKED"}}),
+            acquisition.model_copy(update={"structured_fact": {
+                "location": "雾谷观测台", "payload": {"path": "PRIVATE-NESTED"}, "path": "PRIVATE-PATH",
+            }}),
+        ]
+        response.weak_results = [hit]
+        return response
+
+    monkeypatch.setattr(facade, "search", with_extra_evidence)
+    result = client.post("/v1/search", json={"query": "焰星短刃在哪里获得"})
+    assert result.status_code == 200 and "PRIVATE-" not in result.text
+    data = result.json()
+    for row in (data["groups"][0]["results"][0], data["weak_results"][0]):
+        summary, acquisition = row["evidence"]
+        assert "焰星短刃" in summary["text"]
+        assert acquisition["structured_fact"] == {"location": "雾谷观测台"}
+
+
+def test_loopback_cannot_expand_an_explicit_public_reader(client, monkeypatch):
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    local = TestClient(client.app, **DIRECT)
+    try:
+        query = {"query": "焰星短刃在哪里获得"}
+        for reader in (local, client):
+            response = reader.post("/v1/search?view=full", json=query)
+            assert response.status_code == 200 and "request" not in response.json()
+            assert response.json()["groups"][0]["results"][0]["evidence"]
+            assert reader.get(WEAPON).json()["entity"]["description"] is None
+        monkeypatch.setattr(client.app.state.search_service.repository, "verified_database_identity", None)
+        _assert_player_only(local)
+    finally:
+        local.close()
 
 
 @pytest.mark.parametrize("patch", [
@@ -91,7 +240,7 @@ def test_synthetic_repository_serves_representative_journeys(client) -> None:
     answer = client.post(
         "/v1/answer", json={"query": "焰星短刃在哪里获得"}
     )
-    detail = client.get("/v1/entities/demo%3Aweapon%3Aember-blade")
+    detail = client.get(WEAPON)
     assert answer.status_code == 200
     answer_payload = answer.json()
     assert answer_payload["status"] == "ok"
@@ -101,7 +250,10 @@ def test_synthetic_repository_serves_representative_journeys(client) -> None:
     assert answer_payload["evidence"][0]["structured_fact"]["location"] == "雾谷观测台"
     assert "D:/" not in answer.text
     assert "ELDEN_RAG_DATA_ROOT" not in answer.text
+    assert detail.status_code == 200
     detail_payload = detail.json()
+    assert detail_payload["entity"]["description"] is None
+    assert not detail_payload["entity"]["source_refs"]
     assert detail_payload["facts"]
     assert detail_payload["acquisitions"]
     assert "local_param_row_id" not in detail.text
@@ -114,12 +266,19 @@ def test_synthetic_repository_serves_representative_journeys(client) -> None:
     assert diagnostics.json()["answering"]["status"] == "ready"
 
 
-def test_local_runtime_uses_full_index_and_serves_entity_details() -> None:
-    with SearchService.open(output_root=ROOT / "artifacts/rag") as service, TestClient(create_app(service, mcp_enabled=False)) as client:
+def test_local_runtime_uses_full_index_and_serves_entity_details(monkeypatch) -> None:
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
+    with (SearchService.open(output_root=ROOT / "artifacts/rag") as service,
+          TestClient(create_app(service, mcp_enabled=False), **DIRECT) as client):
         health = client.get("/v1/health")
         broad_search = client.post("/v1/search", json={"query": "剑"})
         exact_search = client.post("/v1/search", json={"query": "名刀月隐"})
         detail = client.get("/v1/entities/er:weapon:9060000")
+        edge = {"Via": "edge"}
+        assert client.get("/v1/entities/er:weapon:9060000", headers=edge).status_code == 404
+        remote = client.post("/v1/search?view=full", json={"query": "名刀月隐"}, headers=edge)
+        assert remote.status_code == 200
+        assert "evidence" not in remote.json()["groups"][0]["results"][0]
 
     assert health.status_code == 200
     assert health.json()["profile"] == "local-full"

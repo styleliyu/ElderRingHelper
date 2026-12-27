@@ -3,6 +3,7 @@ import { displayEntryNames, t } from "../i18n";
 import { entryHash } from "../router";
 import type { ResultActions } from "./catalog";
 import { catalogTextKey } from "./catalog-view";
+import { confirmObject, type ChooseObject } from "./icon-lookup";
 import "./visual.css";
 
 interface VisualEntry {
@@ -16,6 +17,11 @@ export interface VisualResponse {
   dataset_id: string;
   build_id: string;
   cards: { thumbnail: string; match: "strong" | "possible"; entries: VisualEntry[] }[];
+}
+
+export function withoutSource(data: VisualResponse, id: string): VisualResponse {
+  const cards = data.cards.map(card => ({ ...card, entries: card.entries.filter(entry => entry.id !== id) }));
+  return { ...data, cards: cards.filter(card => card.entries.length) };
 }
 
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, name: string, text?: string): HTMLElementTagNameMap[K] {
@@ -43,7 +49,8 @@ function ownedThumbnail(url: string, dataset: string): boolean {
 function visibleCards({ cards, dataset_id: dataset }: VisualResponse) {
   if (!Array.isArray(cards) || typeof dataset !== "string" || !/^[a-z][a-z0-9-]{0,47}$/.test(dataset)) return [];
   return cards.flatMap(card => {
-    if (!Array.isArray(card?.entries) || !card.entries[0] || !ownedEntry(card.entries[0], dataset)) return [];
+    if (!Array.isArray(card?.entries) || !["strong", "possible"].includes(card.match)
+      || !card.entries[0] || !ownedEntry(card.entries[0], dataset)) return [];
     const thumbnail = ownedThumbnail(card.thumbnail, dataset) ? card.thumbnail : null;
     if (!thumbnail && dataset.endsWith("-guide")) return [];
     const seen = new Set<string>();
@@ -56,7 +63,8 @@ function visibleCards({ cards, dataset_id: dataset }: VisualResponse) {
   });
 }
 
-function appendEntry(host: HTMLElement, entry: VisualEntry, actions?: ResultActions, thumbnail?: string | null): void {
+function appendEntry(host: HTMLElement, entry: VisualEntry, response: VisualResponse, actions?: ResultActions,
+  choose?: ChooseObject, thumbnail?: string | null): void {
   const { primary, secondary } = displayEntryNames(entry.name, entry.name_en);
   const link = node("a", "result-link visual-entry");
   link.href = entryHash(entry.id);
@@ -81,10 +89,17 @@ function appendEntry(host: HTMLElement, entry: VisualEntry, actions?: ResultActi
   } else name.prepend(node("span", "visual-entry__type", entryTypeLabel(entry.type)));
   link.append(name);
   host.append(link);
+  if (choose) {
+    const check = confirmObject({
+      owner: response.dataset_id, build: response.build_id, id: entry.id, type: entry.type, name: primary,
+    }, choose);
+    if (check) host.append(check);
+  }
   if (actions) host.append(actions(entry.id, primary, entry.type));
 }
 
-export function renderVisualResults(host: HTMLElement, response: VisualResponse, actions?: ResultActions, image = false): void {
+export function renderVisualResults(host: HTMLElement, response: VisualResponse, actions?: ResultActions,
+  image = false, choose?: ChooseObject): void {
   const title = document.createElement("h2");
   const cards = visibleCards(response);
   const count = cards.length;
@@ -106,20 +121,22 @@ export function renderVisualResults(host: HTMLElement, response: VisualResponse,
     const [first, ...others] = card.entries;
     if (!first) continue;
     const tile = node("article", "visual-card");
+    tile.dataset.match = card.match;
     const meta = node("div", "visual-card__meta");
     const strong = card.match === "strong";
     const label = node("span", "visual-match", strong ? t("较匹配", "Close match") : t("可能相关", "Possible match"));
     if (strong) label.classList.add("visual-match--strong");
     meta.append(node("span", "", entryTypeLabel(first.type)), label);
     tile.append(meta);
-    appendEntry(tile, first, actions, card.thumbnail);
+    appendEntry(tile, first, response, actions, choose, card.thumbnail);
     if (others.length) {
       const details = node("details", "visual-shared");
+      details.open = !!choose && others.length <= 2;
       const more = node("summary", "", t(`另有 ${others.length} 个词条共用此图`, `${others.length} more with this icon`));
       const list = node("ul", "visual-shared__entries");
       for (const entry of others) {
         const row = document.createElement("li");
-        appendEntry(row, entry, actions);
+        appendEntry(row, entry, response, actions, choose);
         list.append(row);
       }
       details.append(more, list);

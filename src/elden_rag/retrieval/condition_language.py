@@ -155,7 +155,7 @@ _CN_RANGE = re.compile(
     rf'(介于|在)\s*({_RANGE_VALUE})\s*(?:点\s*)?(到|至|和|与|~|～|-)\s*({_RANGE_VALUE})'
 )
 _CN_SUFFIX = re.compile(rf'({_CN_NUMBER})\s*(?:点\s*)?(?:及|或)?(以下|以内|以上)')
-_CN_UPGRADE = re.compile(
+CHINESE_UPGRADE = re.compile(
     rf'(强化\s*(?:等级)?\s*(?:到|为|至|[:：])?\s*\+?\s*)({_CN_NUMBER})(?=\s*(?:级|的|或|且|并|，|,|$))'
 )
 _CN_BOUND = re.compile(
@@ -188,7 +188,7 @@ def chinese_numbers(text: str) -> str:
     def number(value: str) -> str:
         return value if value[0].isdigit() else _decimal(value)
 
-    text = _CN_UPGRADE.sub(lambda m: m[1] + _decimal(m[2]), text)
+    text = CHINESE_UPGRADE.sub(lambda m: m[1] + _decimal(m[2]), text)
     text = _CN_RANGE.sub(lambda m: m[1] + number(m[2]) + m[3] + number(m[4]), text)
     text = _CN_SUFFIX.sub(lambda m: _decimal(m[1]) + m[2], text)
     return _CN_BOUND.sub(lambda m: m[1] + _decimal(m[2]), text)

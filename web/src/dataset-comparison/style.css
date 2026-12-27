@@ -23,6 +23,7 @@
 .version-pair__actions button { font-size: .85rem; min-height: 2.3rem; padding: .3rem .65rem; }
 .version-pair__actions [aria-pressed="true"] { color: var(--color-accent-strong); background: var(--color-accent-soft); }
 .version-pair__link { margin-inline-start: auto; }
+.version-pair__scope { flex-basis: 100%; line-height: 1.55; }
 .versions tbody tr[hidden] { display: none; }
 .versions table {
   width: 100%;

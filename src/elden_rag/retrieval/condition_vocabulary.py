@@ -145,6 +145,11 @@ def plural_class_spans(text: str) -> tuple[tuple[int, int], ...]:
                  if m[2] or m[1].casefold() in {"staves", "glintstone staves", "sorceries", "spirit ashes"})
 
 
+def starts_class_name(text: str, position: int) -> bool:
+    """Preserve the adjectives in class names like Heavy Thrusting Swords and Sacred Seals."""
+    return _EN_NOUN.match(text, position) is not None
+
+
 def has_english_target(text: str, targets: Collection[str]) -> bool:
     return any(_ENGLISH_NOUNS[m[1].casefold()] in targets for m in _EN_NOUN.finditer(text))
 

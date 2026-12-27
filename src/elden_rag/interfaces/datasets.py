@@ -14,7 +14,7 @@ import sqlite3
 from types import MappingProxyType
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 
 from elden_rag.application.guide_outfits import guide_outfits
 from elden_rag.application.guide_smithing import smithing_guide
@@ -29,11 +29,23 @@ from elden_rag.config import load_config
 from elden_rag.domain.dataset import Publication
 from elden_rag.domain.mod_items import GuideOutfit, GuideSmithing, ModReplacement, ModRoute
 from elden_rag.interfaces.comparison_routes import install_comparisons
+from elden_rag.interfaces.entry_access import entry_capabilities
+from elden_rag.interfaces.public_read import public_read, show_media
+from elden_rag.interfaces.visual_setup import release_visual_services
 from elden_rag.retrieval.embedding import EmbeddingError
 from elden_rag.storage.mod_items import check_mod_sources, read_mod_items
 from elden_rag.storage.overlay import OverlayBaselineError, OverlayMountContext
 from elden_rag.storage.repository import RepositoryVersionError
 from elden_rag.storage.vector_store import VectorStoreError, VectorStoreIntegrityError
+
+
+def _mounted_media(app: FastAPI) -> dict[str, bool]:
+    icons = getattr(app.state, "icon_search", None)
+    return {
+        "visual_search": getattr(app.state, "visual_search", None) is not None,
+        "similar_icons": icons is not None,
+        "icon_search": icons is not None and icons.matcher is not None,
+    }
 
 
 def _dataset_capabilities(app: FastAPI) -> dict[str, Any]:
@@ -44,13 +56,7 @@ def _dataset_capabilities(app: FastAPI) -> dict[str, Any]:
         "catalog": getattr(app.state, "catalog_service", None) is not None,
         "detail": bool(getattr(app.state, "detail_enabled", False) or getattr(app.state, "detail_projection_service", None) is not None),
     }
-    if getattr(app.state, "visual_search", None) is not None:
-        caps["visual_search"] = True
-    icons = getattr(app.state, "icon_search", None)
-    if icons is not None:
-        caps["similar_icons"] = True
-        if icons.matcher is not None:
-            caps["icon_search"] = True
+    caps.update({name: True for name, enabled in _mounted_media(app).items() if enabled})
     if scope_cap is not None and hasattr(scope_cap, "to_dict"):
         caps["content_scope"] = scope_cap.to_dict()
     return caps
@@ -71,6 +77,39 @@ def _picker_choice(choice: dict[str, Any], app: FastAPI) -> dict[str, Any]:
         facets = {k: v for k, v in summary["facets"].items() if k != "mod_diff"}
         summary = {**summary, "facets": facets, "mod_diff_applicable": False}
     return {**choice, "catalog_summary": summary}
+
+
+def _request_choice(
+    row: dict[str, Any], app: FastAPI | None, request: Request, *, public: bool, picker: bool,
+) -> dict[str, Any]:
+    # Both cached lists can share the same capability and summary objects.
+    key = row["id"]
+    caps = dict(row["capabilities"])
+    choice = {**row, "capabilities": caps}
+    if picker:
+        caps.update(entry_capabilities(app, request, dataset_id=key))
+    if not public:
+        return choice
+    if picker and key == "eldenring" and row["available"] and app is not None:
+        from .wiki_topics import reading_collections_available
+
+        if reading_collections_available(app):
+            caps["reading_collections"] = True
+    if show_media(key, public=True):
+        if "indexed_icon_sources" in caps:
+            caps["indexed_icon_sources"] = [
+                source for source in caps["indexed_icon_sources"] if show_media(source, public=True)
+            ]
+        return choice
+
+    for name in ("visual_search", "similar_icons", "icon_search", "indexed_icon_sources"):
+        caps.pop(name, None)
+    for field in ("catalog_summary", "mod_collection"):
+        if field in row:
+            choice[field] = {**row[field], "illustrated": 0}
+    if app is not None and row["available"] and key.endswith("-guide"):
+        choice["media_policy"] = {"mode": "guide_text_only_v1", "mounted": _mounted_media(app)}
+    return choice
 
 
 def _publication(app: FastAPI, key: str, publication: Publication) -> dict[str, Any]:
@@ -350,6 +389,7 @@ def _check_ids(entries: list[dict[str, Any]]) -> None:
 
 
 def _close_child(child: FastAPI) -> None:
+    release_visual_services(child)
     for resource in (child.state.catalog_service, child.state.detail_projection_service, child.state.search_service):
         if resource is not None:
             resource.close()
@@ -505,7 +545,7 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
             return choices
         mounted = {"eldenring": app, **app.state.dataset_apps}
         return [
-            _picker_choice(row, mounted[row["id"]]) if row["available"] else row
+            _picker_choice(row, mounted[row["id"]]) if row["available"] and row["id"] in mounted else row
             for row in registered
         ]
 
@@ -513,5 +553,15 @@ def install_datasets(app: FastAPI, path: Path | str | None, *,
     app.state.dataset_choices = dataset_choices
 
     @app.get("/v1/datasets")
-    def datasets(request: Request, include_unavailable: bool = False) -> dict[str, Any]:
-        return {"default": "eldenring", "datasets": request.app.state.dataset_choices(include_unavailable)}
+    def datasets(request: Request, response: Response, include_unavailable: bool = False) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
+        public = public_read(request)
+        apps = {"eldenring": request.app, **request.app.state.dataset_apps}
+        rows = [
+            _request_choice(
+                row, apps.get(row["id"]) if row["available"] else None, request,
+                public=public, picker=include_unavailable,
+            )
+            for row in request.app.state.dataset_choices(include_unavailable)
+        ]
+        return {"default": "eldenring", "datasets": rows}

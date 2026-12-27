@@ -3,12 +3,15 @@
     uv run python scripts/verify_catalog_release.py --port 8765 --player-v5 --deep
     uv run python scripts/verify_catalog_release.py --port 8765 --deep --dataset reforged-guide
     uv run python scripts/verify_catalog_release.py --port 8765 --deep --extra-guide age-of-night-guide
+    uv run python scripts/verify_catalog_release.py --port 8768 --current-atlas --deep
 
 Use --player-v5 for the original seven with excerpt-only guides.
 The default requires item cards for guides and checks all seven libraries and any additional registrations. Repeat
 --extra-guide to require a new guide even if the registry omits it. Use --dataset
 for a targeted check instead. Only deep checks of illustrated guides need Pillow
 with WebP support. Reports omit names, queries, URLs and source text.
+--current-atlas requires all ten exact inventories. It checks the running service,
+not the private approvals checked separately by check_serving_tree --atlas-review.
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ from elden_rag.application.mod_source_version import mod_source_version
 from elden_rag.domain.entry_images import EntryImage
 from elden_rag.domain.guide import GuideIngredient, guide_id, guide_link_types, guide_recipe
 from elden_rag.domain.mod_items import GuideOutfit, GuideSmithing, ModItem, ModItemPreview
+from elden_rag.evaluation.atlas_release import CURRENT_ATLAS
 from elden_rag.storage.guide_links import GuideLink
 
 
@@ -1087,11 +1091,15 @@ class CatalogCheck:
 
 
 def verify(read: Read, selected: list[str], deep: bool, *, extra_guides: Sequence[str] = (),
-           player_v5: bool = False) -> Record:
+           player_v5: bool = False, current_atlas: bool = False) -> Record:
     report: Record = {"schema_version": 1, "deep": deep, "passed": False, "datasets": [],
                       "scope": "selected" if selected else "release"}
     try:
         required = required_datasets(selected, extra_guides)
+        if current_atlas:
+            require(deep and not (selected or extra_guides or player_v5), "atlas_requires_full_deep_check")
+            report["scope"] = "current-atlas"
+            required = tuple(CURRENT_ATLAS)
         report["required_datasets"] = list(required)
         registry = read(BASE, REGISTRY, None)
         require(registry["default"] == BASE, "wrong_default")
@@ -1099,6 +1107,15 @@ def verify(read: Read, selected: list[str], deep: bool, *, extra_guides: Sequenc
         mounted = {row["id"]: row for row in rows}
         require(len(rows) == len(mounted), "duplicate_registration")
         require(all(KEY.fullmatch(key) for key in mounted), "invalid_registration_id")
+        if current_atlas:
+            require(mounted.keys() == CURRENT_ATLAS.keys(), "wrong_atlas_registry")
+            for key, (version, total, illustrated) in CURRENT_ATLAS.items():
+                entry = mounted[key]
+                summary = entry["catalog_summary"]
+                require((entry["release"]["release"], summary["total"], summary["illustrated"])
+                        == (version, total, illustrated), "atlas_inventory_changed")
+                if key.endswith("-guide"):
+                    require(entry.get("mod_collection", {}).get("items") == total, "incomplete_atlas_collection")
         if player_v5:
             report["scope"] = "player-v5"
             require(not selected and not extra_guides and mounted.keys() == PLAYER_V5.keys(), "wrong_player_v5_registry")
@@ -1131,6 +1148,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, required=True, help="HTTP port on 127.0.0.1")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--player-v5", action="store_true", help="Pin the original seven libraries and text guides")
+    scope.add_argument("--current-atlas", action="store_true", help="Require the current ten inventories and --deep")
     scope.add_argument("--dataset", action="append", default=[], help="Check only selected libraries, repeatable")
     scope.add_argument("--extra-guide", action="append", default=[], metavar="ID",
                        help="Require an additional independent -guide in the full release check, repeatable")
@@ -1138,6 +1156,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", type=Path, help="New JSON file below the project's artifacts/rag directory")
     parser.add_argument("--timeout", type=int, default=30, help="Timeout per request in seconds (1 to 300)")
     args = parser.parse_args(argv)
+    if args.current_atlas and not args.deep:
+        parser.error("--current-atlas requires --deep")
     if not 1 <= args.port <= 65535 or not 1 <= args.timeout <= 300:
         parser.error("Expected --port 1 to 65535 and --timeout 1 to 300")
     try:
@@ -1153,7 +1173,8 @@ def main(argv: list[str] | None = None) -> int:
         path = report_path(args.report, stamp)
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(Loopback(args.port, args.timeout)) as client:
-            report = verify(client, args.dataset, args.deep, extra_guides=args.extra_guide, player_v5=args.player_v5)
+            report = verify(client, args.dataset, args.deep, extra_guides=args.extra_guide,
+                            player_v5=args.player_v5, current_atlas=args.current_atlas)
             report.update(port=args.port, started_utc=stamp, requests=client.requests)
         with path.open("x", encoding="utf-8") as output:
             json.dump(report, output, indent=2)

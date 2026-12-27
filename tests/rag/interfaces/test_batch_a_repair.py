@@ -232,7 +232,7 @@ def test_vanilla_api_catalog_and_search_strip_mod_diff_using_prepared_v029() -> 
         )
         try:
             assert app.state.catalog_service is not None
-            with TestClient(app) as client:
+            with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
                 cat_all = client.post("/v1/catalog", json={"limit": 5}).json()
                 cat_mod = client.post("/v1/catalog", json={"mod_diff": "modified", "limit": 5}).json()
                 assert cat_mod["total"] == cat_all["total"] == 3951

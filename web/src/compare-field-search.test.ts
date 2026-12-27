@@ -29,6 +29,8 @@ function escape(composing = false) {
 
 function weapon(level = 0, weight = 5): EntryDetailResponse {
   const stats: DetailStat = {
+    affinity: "standard", context: "shared", game_version: "1.17.1", projection_version: "p10-equipment-v1",
+    source_refs: [{ source_id: "fixture", revision: "r1" }],
     weight, upgrade_level: level, guard_boost: 42,
     requirements: { strength: 15, dexterity: 10, faith: 0, intelligence: 9, arcane: 0 },
     guard_absorption: { physical: 65, holy: 27, magic: 29 },

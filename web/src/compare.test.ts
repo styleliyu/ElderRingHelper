@@ -10,6 +10,7 @@ it("shows a difference only when both weapon projections have comparable conditi
     sections: [{ kind: "weapon", data: {
       available_upgrade_levels: [0, 1], available_affinities: ["standard"],
       stats: [{ game_version: "base", projection_version: "p10-equipment-v1", affinity: "standard", context: "pve",
+        source_refs: [{ source_id: "fixture", revision: "r1" }],
         upgrade_level: query.get("context") === "pvp" && id === "右" ? 1 : 0, weight: id === "左" ? 3 : 5,
         status_buildup: { bleed: id === "左" ? 0 : null } }],
     } }],

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 import gzip
 from html import escape
@@ -24,6 +24,7 @@ from elden_rag.interfaces.seo_urls import (
     _public_base_url,
     _spa_home_url,
     _with_lang,
+    listed_article,
     mounted_catalogs,
 )
 
@@ -33,7 +34,7 @@ _MAX_SITEMAPS = 50_000
 _MAX_BYTES = 52_428_800
 _MAX_CACHED_BYTES = 2 * 1024 * 1024
 _XML = "application/xml; charset=utf-8"
-_CACHE = {"Cache-Control": "public, max-age=3600"}
+_CACHE = {"Cache-Control": "public, no-cache, must-revalidate"}
 _UI_ROOT = _spa_home_url("eldenring")
 _DECLARATION = b'<?xml version="1.0" encoding="UTF-8"?>\n'
 _NAMESPACE = b'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
@@ -64,7 +65,8 @@ class _Inventory:
         if detail:
             # Only canonical catalogue keys have public pages. The member
             # lists also contain related and duplicate source records.
-            paths.extend(_entry_path(key, eid) for eid in sorted(catalog.member_ids))
+            paths.extend(_entry_path(key, eid) for eid in sorted(catalog.member_ids)
+                         if listed_article(catalog, eid) == eid)
         return cls(tuple(paths), max(map(len, paths)))
 
     def capacity(self, base: bytes) -> int:
@@ -145,8 +147,11 @@ class _Sitemaps:
         for public in mounted_catalogs(app):
             state = mounts[public.dataset_id].state
             sources[public.dataset_id] = state.catalog_service, getattr(state, "knowledge_facade", None) is not None
-        signature = (ui, tuple((key, id(catalog), id(catalog.member_ids), catalog.build_id, detail)
-                               for key, (catalog, detail) in sources.items()))
+        signature = (ui, tuple(
+            (key, id(catalog), id(catalog.member_ids), catalog.build_id, detail,
+             len(catalog.member_ids) if isinstance(catalog.member_ids, Mapping) else None)
+            for key, (catalog, detail) in sources.items()
+        ))
         if self.signature == signature and self.base == base:
             return
         if self.signature != signature:

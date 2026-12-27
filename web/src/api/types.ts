@@ -1,4 +1,5 @@
 export type ServiceProfile = "local-full";
+export type { QuestPlaces, QuestItemMention } from "./quest-places";
 
 export interface ImageResource { url: string; width: number; height: number }
 export interface ModItemFact {
@@ -72,6 +73,15 @@ export interface ScopeCapability {
 }
 
 export interface DatasetCapabilities {
+  entry_links?: boolean;
+  provided_items?: boolean;
+  quest_rewards?: boolean;
+  quest_places?: boolean;
+  weapon_matrix?: boolean;
+  map_routes?: boolean;
+  map_markers?: boolean;
+  wiki_topics?: boolean;
+  reading_collections?: boolean;
   dataset_comparison?: boolean;
   visual_search?: boolean;
   similar_icons?: boolean;
@@ -167,6 +177,41 @@ export interface DatasetComparisonResponse {
   dataset_id: string;
   entity_id: string;
   items: DatasetComparisonItem[];
+}
+
+export type SkillLinkKind = "built_in" | "ash_compatible";
+export type LinkDirection = "in" | "out";
+
+export interface SkillLinkItem {
+  id: string;
+  name: string;
+  name_en: string | null;
+  entity_type: "weapon" | "shield" | "skill";
+  weapon_type: number | null;
+  bindings: {
+    edge_id: string;
+    weapon_id: string;
+    skill_id: string;
+    ash_id: string | null;
+    replaceable: boolean;
+    replacement_basis: "slot" | "infusion_enabled";
+    weapon_type: number | null;
+    slot_role: "default_active" | "compatible_candidate";
+    source_kind: "equipment_binding";
+  }[];
+}
+
+export interface EntryLinks {
+  dataset_id: string;
+  entity_id: string;
+  build_id: string;
+  kind: SkillLinkKind;
+  direction: LinkDirection;
+  availability: "available" | "empty" | "no_data" | "not_applicable";
+  total: number;
+  items: SkillLinkItem[];
+  next_cursor: string | null;
+  weapon_types: number[];
 }
 
 export interface IntegrationCapabilities {
@@ -368,8 +413,10 @@ export interface SameNameConfiguration {
 }
 
 export interface MatchedConfiguration {
+  entity_id?: string;
   context?: string;
   affinity?: string | null;
+  form_affinity?: string | null;
   upgrade_level?: number | null;
   entity_name?: string;
   branches?: number[];
@@ -379,6 +426,8 @@ export interface MatchedConfiguration {
 }
 
 export interface PlayerSearchResult {
+  intent_section?: "acquisition" | "questline" | "relationship_summary";
+  intent_quest_stage?: { stage_id: string; display_order: number };
   mod_item?: ModItemPreview;
   same_name_hint?: string | null;
   disambiguation_hint?: string | null;
@@ -545,6 +594,16 @@ export interface DetailStat {
 export interface EnemyStat {
   variant_id: string;
   value_scope: "npc_base";
+  encounter?: {
+    member_id: string;
+    member_type: "boss" | "creature";
+    game_version: string;
+    basis: "healthbar" | "phase_record";
+    instance_count: number | null;
+    name_zh: string | null;
+    name_en: string | null;
+    is_dlc: boolean | null;
+  };
   phase: string | null;
   cycle: number | null;
   multiplayer: string | null;
@@ -671,6 +730,43 @@ export interface DetailSection {
 }
 
 export type QuestEvidenceLevel = "guide" | "game_script" | "reviewed_derivation" | "unknown";
+
+export interface RewardBranch {
+  stage_id: string;
+  kind: "optional" | "exclusive" | "failure";
+  label_zh: string | null;
+  label_en: string | null;
+  evidence_level: QuestEvidenceLevel;
+}
+
+export interface RewardStep {
+  reward_id: string;
+  amount: number | null;
+  character_id: string;
+  character_name: string;
+  character_name_en: string | null;
+  quest_id: string;
+  quest_name: string;
+  quest_name_en: string | null;
+  stage_id: string;
+  display_order: number;
+  title_zh: string | null;
+  title_en: string | null;
+  script_verification_status: QuestStageData["script_verification_status"];
+  evidence_level: QuestEvidenceLevel;
+  has_warning: boolean;
+  branches: RewardBranch[];
+}
+
+export interface QuestRewards {
+  dataset_id: string;
+  build_id: string;
+  entity_id: string;
+  availability: "available" | "empty" | "no_data" | "not_applicable";
+  total: number;
+  items: RewardStep[];
+  mentions: import("./quest-places").QuestItemMention[];
+}
 
 export interface QuestEvidence {
   evidence_id: string;
@@ -831,6 +927,10 @@ export interface GuideSmithing {
 }
 
 export interface EntryDetailResponse {
+  catalog_navigation?: {
+    filters: { facet: string; value: string; label?: string | null }[];
+    peers: { id: string; name: string; name_en?: string | null }[];
+  };
   guide_smithing?: GuideSmithing | null;
   guide_outfit?: GuideOutfit | null;
   replacements?: {

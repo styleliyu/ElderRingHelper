@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from html import escape
 import re
 from typing import Any
 
+from elden_rag.application.entry_chapters import displayable_record
 from elden_rag.domain.guide import (
     GuideIngredient, GuideRecipeQuantities, guide_id, guide_link_text, guide_link_types,
     guide_recipe, guide_recipe_quote,
@@ -36,8 +38,8 @@ def _local(entity_id: Any, kind: Any, dataset: str) -> bool:
     return len(slug) <= 80 and bool(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug))
 
 
-def _displayable(link: Any, entry: dict[str, Any], dataset: str) -> bool:
-    if not isinstance(link, dict) or link.get("source_type") != "mod_guide":
+def displayable_guide_link(link: Any, entry: dict[str, Any], dataset: str) -> bool:
+    if not displayable_record(link) or link.get("source_type") != "mod_guide":
         return False
     other = link.get("entity_id")
     if (
@@ -123,7 +125,8 @@ def _recipe_row(
 
 
 def render_guide_links(
-    detail: dict[str, Any], dataset: str, lang: str, description: str,
+    detail: dict[str, Any], dataset: str, lang: str, description: str, *,
+    target_visible: Callable[[str], bool] | None = None,
 ) -> str:
     links = detail.get("guide_links")
     entry = detail.get("entry")
@@ -142,7 +145,9 @@ def render_guide_links(
     rows = []
     recipes: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for link in links:
-        if not _displayable(link, entry, dataset):
+        if not displayable_guide_link(link, entry, dataset):
+            continue
+        if target_visible is not None and not target_visible(link["entity_id"]):
             continue
         if link["kind"] == "crafting_ingredient":
             product = link["entity_id"] if link["direction"] == "incoming" else entry["entity_id"]
@@ -174,6 +179,6 @@ def render_guide_links(
     note = ("Each link cites one guide entry. Check game data and in-game behavior separately."
             if en else "每条关联都引用一篇指南的原句。游戏参数和实测结果需另行核对。")
     return (
-        f'<section class="card guide-links"><h2>{"Guide links" if en else "指南关联"}</h2>'
+        f'<section class="card guide-links"><h2 id="section-guide-links">{"Guide links" if en else "指南关联"}</h2>'
         f'<p class="muted">{note}</p><ul>{"".join(rows)}</ul></section>'
     )

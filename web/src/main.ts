@@ -1,3 +1,6 @@
+// Keep these shared controls in the first stylesheet in their original cascade order.
+import "./components/entry-icon-fit.css";
+import "./search/category-quick.css";
 import "./styles.css";
 import { createApp } from "./app";
 import "./search/mobile-toolbar.css";

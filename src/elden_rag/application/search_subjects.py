@@ -37,6 +37,8 @@ def question_notice(
     if message:
         field = "issues" if kind == "clarify" else "notices"
         conditions[field] = [*conditions.get(field, ()), message]
+        if message_en:
+            conditions[field + "_en"] = [*conditions.get(field + "_en", ()), message_en]
         summary.update(message=message, message_en=message_en)
     conditions["question"] = summary
     diagnostics = {**plan.diagnostics, "query_conditions": conditions}

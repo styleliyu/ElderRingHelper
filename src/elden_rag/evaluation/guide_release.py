@@ -13,8 +13,7 @@ from elden_rag.ingest.mod_guide import Text
 from elden_rag.ingest.review_input import parse_review
 
 
-class GuidePin(StrictModel):
-    format: Literal["mod-guide-pin-v1"]
+class GuideBinding(StrictModel):
     publication: Publication
     total: int = Field(gt=0)
     label: Text
@@ -22,11 +21,9 @@ class GuidePin(StrictModel):
     query: Text
     rag_build_id: str = Field(pattern=r"^p1-[a-f0-9]{16}$")
     detail_build_id: str = Field(pattern=r"^p5-[a-f0-9]{16}$")
-    report_sha256: Digest
-    transfer_sha256: Digest
 
     @model_validator(mode="after")
-    def check_scope(self) -> GuidePin:
+    def check_scope(self) -> GuideBinding:
         release = self.publication
         dataset = guide_id(release.identity.dataset)
         if release.baseline or release.scope != "excerpt" or release.languages != ("zh-CN", "en"):
@@ -42,6 +39,12 @@ class GuidePin(StrictModel):
             "total": self.total, "entity_id": self.entity_id, "query": self.query,
             "publication": self.publication.model_dump(mode="json"), "label": self.label,
         }
+
+
+class GuidePin(GuideBinding):
+    format: Literal["mod-guide-pin-v1"]
+    report_sha256: Digest
+    transfer_sha256: Digest
 
 
 def guide_expectations(pins: tuple[Path, ...]) -> dict[str, dict]:

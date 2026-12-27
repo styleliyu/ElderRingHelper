@@ -732,6 +732,7 @@ class EvidenceHydrator:
     ) -> tuple[Any, ...]:
         return (
             str(getattr(self.repository, "build_id", "unknown-build")),
+            getattr(self.repository, "acquisition_revision", ""),
             entity_id,
             contract.intent,
             contract.evidence_types,

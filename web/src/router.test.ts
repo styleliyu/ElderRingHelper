@@ -5,6 +5,9 @@ import { applyRouteRedirect, datasetComparisonHash, entryHash, resolveRoute } fr
 describe("hash router", () => {
   it.each([
     ["#/search", "search"],
+    ["#/topic/remembrances", "topic"],
+    ["#/topic/quest-choices?kind=failure", "topic"],
+    ["#/topic/unknown", "not-found"],
     ["#/integrations", "integrations"],
     ["#/characters", "not-found"],
     ["#/settings", "integrations"],

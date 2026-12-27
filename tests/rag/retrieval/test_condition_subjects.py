@@ -16,6 +16,7 @@ def planner():
         "er:weapon:3": ("晨风银牙", "Morning Fang", "weapon"),
         "er:weapon:4": ("轻大剑", "Light Greatsword", "weapon"),
         "er:weapon:5": ("短剑", "Dagger", "weapon"),
+        "er:weapon:8": ("火焰骑士大剑", "Cold Iron Blade", "weapon"),
         "er:accessory:1": ("白羽护符", "Feather Charm", "talisman"),
         "er:accessory:2": ("白羽护符+1", "Feather Charm +1", "talisman"),
         "er:skill:9": ("寒霜斩", "Cold Slash", "skill"),
@@ -112,6 +113,105 @@ def test_plus_number_is_a_level_only_next_to_verified_weapon_titles(planner, que
     parsed = plan.diagnostics["query_conditions"]
     assert parsed.get("equipment") == {"upgrade_level": level}
     assert _subjects(plan) == {"er:weapon:" + name}
+
+
+@pytest.mark.parametrize(("query", "affinity", "owner"), [
+    ("厚重 银牙 +12", "heavy", 1),
+    ("厚重银牙+12", "heavy", 1),
+    ("厚重的银牙+12", "heavy", 1),
+    ("厚重质变 银牙 强化+12", "heavy", 1),
+    ("魔力 银牙 强化到十二级", "magic", 1),
+    ("寒冷 晨风银牙 强化等级为十二级", "cold", 3),
+    ("请问厚重的晨风银牙+12", "heavy", 3),
+    ("银牙 +12 锋利", "keen", 1),
+    ("+12 寒冷 银牙", "cold", 1),
+    ("神秘 晨风银牙 +12", "occult", 3),
+    ("Heavy Silver Fang +12", "heavy", 1),
+    ("Morning Fang Heavy +12", "heavy", 3),
+    ("Morning Fang at +12 Flame Art", "flame_art", 3),
+    ("Cold Morning Fang at upgrade level 12", "cold", 3),
+    ("Keen Morning Fang +12 with STR under 20", "keen", 3),
+    ("Keen Morning Fang +12 and STR under 20", "keen", 3),
+    ("血 晨风银牙 +12，出血积累大于30", "blood", 3),
+    ("锋利 火焰骑士大剑 +12", "keen", 8),
+    ("Keen Cold Iron Blade +12", "keen", 8),
+])
+def test_affinity_and_upgrade_remain_bound_to_the_verified_title(planner, query, affinity, owner):
+    plan = planner.plan(query)
+    parsed = plan.diagnostics["query_conditions"]
+    assert not parsed["issues"]
+    assert parsed["equipment"] == {"affinity": affinity, "upgrade_level": 12}
+    assert _subjects(plan) == {f"er:weapon:{owner}"}
+
+
+@pytest.mark.parametrize("query", ["火焰骑士大剑+12", "Cold Iron Blade +12"])
+def test_affinity_inside_the_registered_title_is_never_a_filter(planner, query):
+    plan = planner.plan(query)
+    assert plan.diagnostics["query_conditions"]["equipment"] == {"upgrade_level": 12}
+    assert _subjects(plan) == {"er:weapon:8"}
+
+
+def test_collision_of_a_proper_name_and_a_form_stops_upgrade_lookup_but_keeps_plain_lookup():
+    entities = {
+        eid: dict(entity_id=eid, name_zh="火焰骑士大剑", name_en=name, entity_type="weapon",
+                  identity_id=eid, form_id=form)
+        for eid, name, form in (("one", "Fire Knight's Greatsword", "affinity:standard"),
+                                ("two", "Fire Knight Sword", "affinity:fire"))
+    }
+    planner = QueryPlanner(mention_resolver=MentionResolver(entities=entities))
+    query = "火焰骑士大剑 +12"
+    plan = planner.plan(query)
+    assert plan.diagnostics["query_conditions"]["equipment"] == {"upgrade_level": 12}
+    assert plan.diagnostics["query_conditions"]["issues"] and not _subjects(plan)
+    assert not planner.plan("火焰骑士大剑").diagnostics["query_conditions"]["issues"]
+    assert not planner.plan(SearchRequest(query, automatic_conditions=False)).diagnostics["query_conditions"]["issues"]
+    assert _subjects(planner.plan("Fire Knight's Greatsword +12")) == {"one"}
+
+
+@pytest.mark.parametrize(("query", "weapon_type", "affinity"), [
+    ("厚重 大剑 +12", 5, "heavy"), ("厚重大剑+12", 5, "heavy"), ("大剑 +12 厚重", 5, "heavy"),
+    ("列出厚重大剑+12", 5, "heavy"), ("请问厚重 大剑 +12", 5, "heavy"),
+    ("厚重 大剑 +12，重击时有火花", 5, "heavy"),
+    ("厚重 大剑 +12，重量小于8且力量小于15", 5, "heavy"),
+    ("厚重 大剑 +12，重量小于8或力量小于15", 5, "heavy"),
+    ("哪几把厚重的大剑+12，力量要求低于20", 5, "heavy"),
+    ("Heavy Greatswords at +12 with STR < 20", 5, "heavy"),
+    ("Heavy Dagger +12", 1, "heavy"), ("Heavy Light Greatsword +12", 93, "heavy"),
+    ("Heavy Thrusting Swords +12", 16, None), ("Sacred Seals +12", 61, None),
+    ("Keen Heavy Thrusting Swords +12", 16, "keen"), ("Dagger +12", 1, None),
+])
+def test_affinity_with_class_name_stays_a_class_filter(planner, query, weapon_type, affinity):
+    plan = planner.plan(query)
+    parsed = plan.diagnostics["query_conditions"]
+    assert not parsed["issues"] and parsed["weapon_types"] == [weapon_type]
+    assert not _subjects(plan) and not plan.entity_anchor_ids
+    assert parsed["equipment"] == {"upgrade_level": 12, **({"affinity": affinity} if affinity else {})}
+
+
+@pytest.mark.parametrize("query", [
+    "厚重的武器", "Heavy weapons", "Cold Iron Blade", "火焰骑士大剑",
+    "Magic weapons +5 strength", "出血 大剑 +12", "Greatswords +12 with poison buildup > 30",
+])
+def test_description_status_bonus_and_proper_name_do_not_become_an_affinity(planner, query):
+    assert "affinity" not in (planner.plan(query).diagnostics["query_conditions"].get("equipment") or {})
+
+
+@pytest.mark.parametrize("query", [
+    "厚重或寒冷 大剑 +12", "Heavy and keen daggers +12", "厚重 银牙 +12 寒冷", "厚重 大剑 +12 +15",
+])
+def test_conflicting_shorthand_affinities_require_clarification(planner, query):
+    assert planner.plan(query).diagnostics["query_conditions"]["issues"]
+
+
+def test_shorthand_has_separately_removable_level_affinity_and_title(planner):
+    query = "厚重 银牙 +12"
+    for ignored, selected in (("equipment:affinity", {"upgrade_level": 12}),
+                              ("equipment:level", {"affinity": "heavy"})):
+        plan = planner.plan(SearchRequest(query, ignored_conditions=(ignored,)))
+        assert plan.diagnostics["query_conditions"]["equipment"] == selected
+        assert _subjects(plan) == {"er:weapon:1"}
+    manual = planner.plan(SearchRequest(query, automatic_conditions=False))
+    assert not manual.diagnostics["query_conditions"]["applied"] and not _subjects(manual)
 
 
 @pytest.mark.parametrize("query", [

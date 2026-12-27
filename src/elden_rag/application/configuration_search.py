@@ -10,6 +10,7 @@ from elden_rag.domain.equipment import FIELD_LABELS, NumericPredicate, matches_s
 from elden_rag.domain.weapon_scaling import ScalingUnavailable, requires_source_rows
 from elden_rag.retrieval.base import SearchRequest, allowed_stat_contexts
 from elden_rag.retrieval.conditions import conditions_conflict
+from elden_rag.retrieval.equipment_language import form_affinity
 from elden_rag.retrieval.fusion import FusedCandidate
 from elden_rag.retrieval.structured import StructuredRetriever
 from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT
@@ -17,6 +18,23 @@ from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT
 
 _Rows = tuple[dict[str, Any], ...]
 _Branches = tuple[tuple[NumericPredicate, ...], ...]
+
+
+def _member_affinities(ids: frozenset[str], structured: StructuredRetriever, detail: Any) -> dict[str, str]:
+    repository = getattr(structured, "repository", None)
+    baseline = getattr(detail, "manifest", {}).get("rag_baseline") or {}
+    if (getattr(repository, "public_only", True) or getattr(detail, "public_only", True)
+            or not isinstance(baseline, Mapping) or not baseline.get("database_sha256")
+            or baseline.get("build_id") != repository.build_id
+            or baseline["database_sha256"] != repository.manifest.get("database_sha256")):
+        return {}
+    forms = {}
+    for eid in ids:
+        member = structured.entity_metadata(eid)
+        if (member.get("identity_id") and member.get("entity_type") in ("weapon", "shield")
+                and (affinity := form_affinity(member.get("form_id")))):
+            forms[eid] = affinity
+    return forms
 
 
 def display_configuration_rows(
@@ -37,8 +55,12 @@ def restrict_equipment_subjects(
         identity
         for mention in mentions if mention.get("kind") == "identity"
         for eid in mention.get("entity_ids", ()) if eid in subjects
-        if (identity := structured.entity_metadata(eid).get("identity_id"))
+        if (member := structured.entity_metadata(eid))
+        and (identity := member.get("identity_id"))
         and identity in mention.get("identity_ids", ())
+        # Some editions index the exact form title as a shared identity alias.
+        and not (not member.get("identity_primary") and str(member.get("form_id") or "").startswith("affinity:")
+                 and member["form_id"] in mention.get("form_ids", ()))
     }
     if not identities:
         return subjects & eligible
@@ -110,6 +132,19 @@ class ConfigurationQuery:
             "manual_branches": sorted({i % count for i in row["branches"]}) if self.manual_count else [],
         } for row in rows)
 
+    def selected_rows(self, rows: _Rows, form: str | None) -> _Rows:
+        verified = []
+        for row in rows:
+            if row.get("context") not in self.contexts:
+                continue
+            if form and "affinity" in row and row["affinity"] is None:
+                # A Mod can store affinity on the member. Preserve the null axis for source lookup.
+                if matches_selection(dict(row, affinity=form), self.selected):
+                    verified.append(dict(row, form_affinity=form))
+            elif (not form or row.get("affinity") == form) and matches_selection(row, self.selected):
+                verified.append(row)
+        return tuple(verified)
+
 
 @dataclass(slots=True)
 class ConfigurationMatches:
@@ -169,35 +204,41 @@ class ConfigurationMatches:
 
     def find(self, request: SearchRequest, structured: StructuredRetriever) -> None:
         query = self.query
+        allowed = structured.eligible_entity_ids(request)
+        forms = _member_affinities(allowed, structured, self.detail) if query.selected else {}
+        if forms and (affinity := query.selected.get("affinity")):
+            # The primary's aggregate table may repeat configurations owned by other forms.
+            allowed = frozenset(eid for eid in allowed if eid not in forms or forms[eid] == affinity)
         if requires_source_rows(query.selected):
             # Aggregate stats have neither the grade table nor the complete upgrade series.
             if not callable(getattr(self.detail, "matching_equipment_configurations", None)):
                 raise ScalingUnavailable("no_equipment_source")
-            allowed = structured.eligible_entity_ids(request)
-            equipment, _ = self._equipment(allowed, True)
-            self.rows = {
-                eid: query.label_rows(selected)
-                for eid, rows in equipment.items()
-                if eid in allowed and (selected := tuple(row for row in rows if matches_selection(row, query.selected)))
-            }
-            return
-        matches = structured.matching_configurations(request, query.branches)
-        if query.selected:
-            matches = {eid: selected for eid, rows in matches.items()
-                       if (selected := tuple(row for row in rows if matches_selection(row, query.selected)))}
+            matches = {}
+        else:
+            matches = structured.matching_configurations(request, query.branches)
         unknown = [i for i, branch in enumerate(query.branches) if all(p.operator == "not_gt" for p in branch)]
         if unknown and not query.manual and not query.selected:
             recorded = structured.repository.entity_ids_with_stats(query.contexts)
-            for eid in structured.eligible_entity_ids(request) - recorded:
+            for eid in allowed - recorded:
                 matches[eid] = ({"stat_id": None, "context": "unknown", "branches": unknown,
                                  "values": {}, "unknown": True},)
         if callable(getattr(self.detail, "matching_equipment_configurations", None)):
             defer = bool(getattr(self.detail, "prepared_equipment_filtering", False)) and not query.selected
-            equipment, ids = self._equipment(structured.eligible_entity_ids(request), not defer)
+            matching_forms = frozenset(eid for eid, value in forms.items() if value == query.selected.get("affinity"))
+            equipment, ids = self._equipment(allowed - matching_forms, not defer)
+            if matching_forms:
+                # Drop only the already proven member constraint. Keep every other bound in storage.
+                remaining = {k: v for k, v in query.selected.items() if k != "affinity"}
+                extra, owners = self._equipment(matching_forms, True, selected=remaining)
+                equipment.update(extra)
+                ids |= owners
             if defer:
                 self.deferred.update(equipment)
             matches = {eid: rows for eid, rows in matches.items() if eid not in ids}
             matches.update(equipment)
+        if query.selected:
+            matches = {eid: selected for eid, rows in matches.items()
+                       if eid in allowed and (selected := query.selected_rows(rows, forms.get(eid)))}
         self.rows = {eid: query.label_rows(rows) for eid, rows in matches.items()}
 
     def load_groups(
@@ -220,9 +261,14 @@ class ConfigurationMatches:
             self.rows.update({eid: self.query.label_rows(rows) for eid, rows in loaded.items()})
             self.deferred.difference_update(pending)
 
-    def _equipment(self, ids: frozenset[str], include: bool) -> tuple[dict[str, _Rows], frozenset[str]]:
+    def _equipment(
+        self, ids: frozenset[str], include: bool, *, selected: Mapping[str, str | int] | None = None,
+    ) -> tuple[dict[str, _Rows], frozenset[str]]:
+        if not ids:
+            return {}, frozenset()
         rows, owners = self.detail.matching_equipment_configurations(
             branches=self.query.branches, manual=self.query.manual, contexts=self.query.contexts,
-            entity_ids=ids, include_configurations=include, selected=self.query.selected,
+            entity_ids=ids, include_configurations=include,
+            selected=self.query.selected if selected is None else selected,
         )
         return {eid: row for eid, row in rows.items() if eid in ids}, owners & ids

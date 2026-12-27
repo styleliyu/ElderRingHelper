@@ -91,11 +91,12 @@ function node<K extends keyof HTMLElementTagNameMap>(tag:K, text?:string):HTMLEl
   const n=document.createElement(tag); if(text!==undefined)n.textContent=text; return n;
 }
 
-function filterLabel(key: string, option: Option): string {
+export function filterLabel(key: string, option: Option): string {
   const { value } = option;
   const label = playerName(option.label);
   const zh = playerName((key === "weapon_types" ? WEAPONS : LABELS)[value]);
   const en = key === "weapon_types" ? WEAPON_TYPE_LABELS_EN[value]
+    : key === "subcategories" ? ITEM_CATEGORY_LABELS_EN[value]
     : key === "factions" ? FACTION_LABELS_EN[value]
     : key === "regions" || key === "place_regions" ? value
     : key === "acquisition_types" ? ACQUISITION_LABELS_EN[value] : FACET_LABELS_EN[value];

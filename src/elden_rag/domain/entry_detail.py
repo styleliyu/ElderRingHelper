@@ -16,6 +16,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     StrictInt,
     StrictStr,
@@ -284,6 +285,19 @@ class EnemyResistance(DetailModel):
         return self
 
 
+class EnemyEncounter(DetailModel):
+    """An existing article member with a healthbar-backed base stat projection."""
+
+    member_id: str = Field(pattern=r"^er:npc:[0-9]+$")
+    member_type: Literal["boss", "creature"]
+    game_version: str = Field(min_length=1)
+    basis: Literal["healthbar", "phase_record"]
+    instance_count: int | None = Field(default=None, ge=1)
+    name_zh: str | None = None
+    name_en: str | None = None
+    is_dlc: bool | None = None
+
+
 class EnemyStat(DetailModel):
     variant_id: str = Field(min_length=1)
     value_scope: Literal["npc_base"] = "npc_base"
@@ -298,6 +312,8 @@ class EnemyStat(DetailModel):
     resistances: dict[str, EnemyResistance]
     limitations: tuple[str, ...] = ()
     source_refs: tuple[DetailSourceRef, ...] = Field(min_length=1)
+    encounter: EnemyEncounter | None = Field(default=None, exclude_if=lambda value: value is None)
+    _local_encounter: EnemyEncounter | None = PrivateAttr(default=None)
 
 
 class EnemyData(DetailModel):
@@ -1129,6 +1145,24 @@ class GuideLinkedEntry(DetailModel):
         return self
 
 
+class CatalogFilterLink(DetailModel):
+    facet: Literal["types", "weapon_types", "armor_slots", "subcategories", "place_regions",
+                   "factions", "effects", "acquisition_types", "regions"]
+    value: str
+    label: str | None = None
+
+
+class CatalogPeer(DetailModel):
+    id: str
+    name: str
+    name_en: str | None = None
+
+
+class CatalogNavigation(DetailModel):
+    filters: tuple[CatalogFilterLink, ...] = Field(min_length=1, max_length=8)
+    peers: tuple[CatalogPeer, ...] = Field(max_length=4)
+
+
 class EntryDetail(DetailModel):
     """Stable typed detail envelope for one known entity."""
 
@@ -1152,10 +1186,13 @@ class EntryDetail(DetailModel):
     same_name_configurations: tuple[SameNameConfiguration, ...] = ()
     remembrance_rewards: tuple[RemembranceReward, ...] = ()
     guide_links: tuple[GuideLinkedEntry, ...] = ()
+    catalog_navigation: CatalogNavigation | None = None
 
     @model_serializer(mode="wrap")
     def _omit_empty_guide_links(self, handler: SerializerFunctionWrapHandler):
         data = handler(self)
+        if self.catalog_navigation is None:
+            data.pop("catalog_navigation", None)
         if not self.guide_links:
             data.pop("guide_links", None)
         if self.mod_item is None:
@@ -1221,6 +1258,7 @@ __all__ = [
     "EquipmentData",
     "EquipmentSection",
     "EnemyResistance",
+    "EnemyEncounter",
     "EnemyStat",
     "EnemyData",
     "EnemySection",

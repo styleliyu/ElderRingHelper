@@ -7,26 +7,34 @@ import json
 import sqlite3
 import threading
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from copy import deepcopy
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 from urllib.parse import quote
 
 from elden_rag.domain.alias_keys import compact_alias_key
 from elden_rag.domain.vector import VectorQueryStore
+from elden_rag.storage.guide_links import guide_dataset_id, guide_evidence_languages
+from elden_rag.storage.local_repairs import active_repairs
 from elden_rag.storage.relation_reads import (
+    RemembranceOffers,
     build_remembrance_reward_index,
     chunks_for_entity_fast,
     creatures_for_drop_fast,
     drops_for_creature_fast,
     entities_for_chunk_fast,
+    remembrance_offers,
     same_named_entity_ids_fast,
     skills_for_weapon_fast,
     weapons_for_skill_fast,
 )
+
+if TYPE_CHECKING:
+    from elden_rag.storage.acquisition_repairs import AcquisitionRepairs
 
 
 class RepositoryVersionError(RuntimeError):
@@ -380,6 +388,19 @@ class ReadOnlyRepository:
     def manifest(self) -> dict[str, Any]:
         return dict(self._current_manifest)
 
+    @property
+    def verified_public_release(self) -> bool:
+        """A public reader bound to the same verified, standalone release."""
+        binding = getattr(self, "_public_release_binding", None)
+        if (binding is None or self._closed or self.public_only is not True
+                or self._current_manifest.get("public_only") is not True
+                or binding != (self._current_manifest, self.verified_database_identity)
+                or self._serving_reads is not None):
+            return False
+        from elden_rag.storage.overlay import file_identity
+
+        return self.verified_database_identity == file_identity(self.database_path)
+
     def close(self) -> None:
         projection = getattr(self, '_serving_reads', None)
         if projection is not None:
@@ -420,6 +441,36 @@ class ReadOnlyRepository:
         value = self._one("entities", "entity_id = ?", (entity_id,))
         return self._redact_entity(value)
 
+    @cached_property
+    def exchange_offers(self) -> RemembranceOffers | None:
+        return remembrance_offers(self)
+
+    @property
+    def acquisition_repairs(self) -> AcquisitionRepairs | None:
+        """Resolve the request's plan without binding it to this shared repository."""
+        return active_repairs(self)
+
+    @property
+    def acquisition_revision(self) -> str:
+        from elden_rag.storage.local_repairs import repair_revision
+
+        return repair_revision(self)
+
+    @property
+    def acquisition_visibility(self) -> tuple[AcquisitionRepairs | None, frozenset[str]]:
+        """Read the repair plan and its exclusions together for a single lookup."""
+        repairs = self.acquisition_repairs
+        offers = self.exchange_offers
+        excluded = offers.excluded if offers else frozenset()
+        if repairs:
+            excluded = excluded | repairs.excluded
+        return repairs, excluded
+
+    @property
+    def excluded_acquisition_ids(self) -> frozenset[str]:
+        """Player-facing exclusions only. iter_acquisitions retains the raw audit rows."""
+        return self.acquisition_visibility[1]
+
     def remembrance_rewards(
         self, entity_id: str, *, use_legacy_sql: bool = False
     ) -> tuple[dict[str, Any], ...]:
@@ -448,7 +499,9 @@ class ReadOnlyRepository:
             "AND json_extract(r.value,'$.entity_id')=? ORDER BY a.entity_id,a.acquisition_id",
             (self.build_id, entity_id),
         )
-        return tuple(self._decode_row('acquisitions', row) for row in rows)
+        excluded = self.excluded_acquisition_ids
+        return tuple(self._decode_row('acquisitions', row) for row in rows
+                     if row["acquisition_id"] not in excluded)
 
     @cached_property
     def _overlay_alias_removed_set(self) -> frozenset[tuple[str, str, str]]:
@@ -835,6 +888,13 @@ class ReadOnlyRepository:
             predicate += " AND publicly_releasable = 1"
         return self._one("chunks", predicate, (chunk_id,))
 
+    def guide_evidence_languages(
+        self, entity_id: str, evidence: Sequence[Mapping[str, Any]],
+    ) -> tuple[str, ...]:
+        if self.public_only or not self.is_mod_guide or not self.guide_dataset_id or self._closed:
+            return ("unknown",) * len(evidence)
+        return guide_evidence_languages(self._connection, self.build_id, self.guide_dataset_id, entity_id, evidence)
+
     def article_member_ids(self, entity_id: str) -> tuple[str, ...]:
         """Expand only a new canonical article; concrete old links stay concrete."""
         entity = self.get_entity(entity_id)
@@ -883,6 +943,12 @@ class ReadOnlyRepository:
             ("acquisitions", "acquisition_id", "acquisition"),
             ("relations", "relationship_id", "relation"),
         ):
+            if table == "acquisitions":
+                repairs, excluded = self.acquisition_visibility
+                if evidence_id in excluded:
+                    continue
+                if repairs and evidence_id in repairs.by_id:
+                    return {"evidence_type": evidence_type, **deepcopy(repairs.by_id[evidence_id])}
             value = self._one(table, f"{key} = ?", (evidence_id,))
             if value is not None:
                 return {"evidence_type": evidence_type, **value}
@@ -909,14 +975,26 @@ class ReadOnlyRepository:
                 chunk_rows[str(value.get("chunk_id") or "")] = value
 
         unresolved = tuple(eid for eid in ids if eid not in chunk_rows)
+        excluded: frozenset[str] = frozenset()
         for table, key, evidence_type in (
             ("facts", "fact_id", "fact"),
             ("stats", "stat_id", "stat"),
             ("acquisitions", "acquisition_id", "acquisition"),
             ("relations", "relationship_id", "relation"),
         ):
+            if table == "acquisitions" and unresolved:
+                repairs, excluded = self.acquisition_visibility
+                if repairs:
+                    for eid in unresolved:
+                        if eid in repairs.by_id and eid not in excluded:
+                            structured_rows.setdefault(eid, {
+                                "evidence_type": evidence_type, **deepcopy(repairs.by_id[eid]),
+                            })
+                    unresolved = tuple(eid for eid in unresolved if eid not in structured_rows)
             for batch in self._batches(unresolved):
                 for row in self._evidence_rows(table, (key,), batch):
+                    if table == "acquisitions" and row[key] in excluded:
+                        continue
                     value = {"evidence_type": evidence_type, **self._decode_row(table, row)}
                     structured_rows[str(value.get(key) or "")] = value
 
@@ -2595,6 +2673,23 @@ class ReadOnlyRepository:
         ).hexdigest()
         if semantic_hash != row["manifest_sha256"]:
             raise RepositoryVersionError("database semantic manifest hash is corrupt")
+        # Matching build hashes alone do not bind the external public_only bit
+        # to the data. Keep normal local mounts unchanged on any disagreement.
+        self._public_release_binding = None
+        manifest = self._current_manifest
+        if (self.public_only is True and self.verified_database_identity is not None
+                and not self._overlay_mode and isinstance(payload, dict)
+                and manifest.get("public_only") is True and payload.get("public_only") is True
+                and manifest.get("profile") == payload.get("profile") == "public-demo"
+                and manifest.get("schema_version") == payload.get("schema_version") == 1
+                and manifest.get("build_id") == payload.get("build_id") == self.build_id
+                and isinstance(payload.get("release_id"), str) and payload["release_id"]
+                and manifest.get("release_id") == payload["release_id"]
+                and isinstance(payload.get("source_catalog"), dict)
+                and isinstance(manifest.get("source_catalog_sha256"), str)
+                and manifest["source_catalog_sha256"] == payload["source_catalog"].get("sha256")):
+            self._public_release_binding = (dict(manifest), self.verified_database_identity)
+        self.guide_dataset_id = guide_dataset_id(payload)
         self.is_mod_guide = (
             isinstance(payload, dict) and payload.get("chunk_version") == "mod-guide-v1"
             and isinstance(payload.get("dataset_id"), str) and payload["dataset_id"].endswith("-guide")
@@ -2708,6 +2803,7 @@ class ReadOnlyRepository:
     ) -> dict[str, tuple[dict[str, Any], ...]]:
         ids = self._normalise_id_batch(entity_ids)
         grouped: dict[str, list[dict[str, Any]]] = {entity_id: [] for entity_id in ids}
+        repairs, excluded = self.acquisition_visibility if ids and table == "acquisitions" else (None, ())
         for batch in self._batches(ids):
             # IN (?) may scan the whole build in record-ID order. A one-row
             # subquery avoids that plan on tables but prevents predicate
@@ -2725,10 +2821,19 @@ class ReadOnlyRepository:
                 (self.build_id, *batch),
             ).fetchall()
             for row in rows:
+                if row[id_column] in excluded:
+                    continue
                 value = self._decode_row(table, row)
                 entity_id = str(value.get("entity_id") or "")
                 if entity_id in grouped:
                     grouped[entity_id].append(value)
+        if repairs:
+            # A query for only the new owner never selects the old owner's row.
+            # Merge the decoded additions once per requested owner, even across batches.
+            for eid, additions in repairs.by_entity.items():
+                if eid in grouped:
+                    grouped[eid].extend(deepcopy(row) for row in additions if row[id_column] not in excluded)
+                    grouped[eid].sort(key=lambda row: row[id_column])
         return {entity_id: tuple(grouped[entity_id]) for entity_id in ids}
 
 

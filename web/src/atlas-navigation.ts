@@ -1,7 +1,7 @@
 import type { DatasetChoice } from "./api/types";
 import { datasetIds } from "./dataset-selection";
 import { guideQuery, isGuideDataset, selectedDatasets } from "./datasets";
-import { entryHash, resolveRoute, selectionHref, type Route } from "./router";
+import { resolveRoute, selectionHref, type Route } from "./router";
 import type { SearchPosition } from "./search/cache";
 
 export interface SearchOrigin {
@@ -13,16 +13,22 @@ export interface SearchOrigin {
 
 type EntryRoute = Extract<Route, { kind: "entry" }>;
 
+export interface AcquisitionOrigin {
+  hash: string;
+  owner: string;
+  build?: string;
+  acquisitionId?: string;
+}
+
+export function readAcquisitionOrigin(origin: AcquisitionOrigin | undefined, owner: string) {
+  if (!origin || typeof origin.hash !== "string" || origin.owner !== owner || !origin.hash.startsWith("#/")) return;
+  const source = resolveRoute(origin.hash).route;
+  if (source.kind === "map" || source.kind === "entry" || source.kind === "topic") return origin;
+}
+
 export function entryOwner(route: EntryRoute, state: unknown, current: string): string {
   const stored = state && typeof state === "object" && "p10EntryDataset" in state ? state.p10EntryDataset : null;
   return datasetIds([route.query.get("entry_for"), stored])[0] ?? current;
-}
-
-export function scopedEntryHash(route: EntryRoute, owner: string, target: string): string {
-  const params = new URLSearchParams(route.query);
-  if (owner === target) params.delete("entry_for");
-  else params.set("entry_for", owner);
-  return entryHash(route.entityId) + (params.size ? "?" + params : "");
 }
 
 export function datasetContext(params: URLSearchParams, choices: DatasetChoice[]) {
@@ -71,17 +77,28 @@ export function followAtlasLink(
   const target = new URL(link.href, location.href);
   if (target.origin !== location.origin || target.pathname !== location.pathname || !target.hash.startsWith("#/")) return;
   const route = resolveRoute(target.hash).route;
-  if (route.kind === "not-found" || (target.search === location.search && route.kind !== "entry")) return;
+  if (route.kind === "not-found" || (target.search === location.search
+    && route.kind !== "entry" && route.kind !== "map" && route.kind !== "topic")) return;
   event.preventDefault();
   const destination = datasetContext(target.searchParams, []);
   const keepOrigin = origin.selection === destination.selection;
-  history.pushState({
+  const promoting = link.hasAttribute("data-promote") && link.closest(".wiki-reader--sheet")
+    && history.state?.previewFor === location.href;
+  const state = {
     p10Navigation: navigation(),
+    ...(route.kind === "topic" && target.search === location.search && /^#\/(entry\/|search(?:\?|$))/.test(location.hash)
+      ? { topicFrom: location.hash } : {}),
+    ...(route.kind === "entry" && /^#\/(map(?:\?|$)|topic\/)/.test(location.hash) && target.search === location.search
+      ? { acquisitionOrigin: {
+        hash: location.hash, owner: destination.owner, acquisitionId: link.dataset.acquisitionId, build: link.dataset.build,
+      } } : {}),
     ...(keepOrigin ? { atlasOrigin: origin } : {}),
     ...(route.kind === "entry" ? { p10EntryDataset: destination.owner } : {}),
-  }, "", target.href);
+  };
+  if (promoting) history.replaceState(state, "", target.href);
+  else history.pushState(state, "", target.href);
   render();
-  if (route.kind === "entry") window.scrollTo?.({ top: 0, behavior: "instant" });
+  if (route.kind === "entry" || route.kind === "map" || route.kind === "topic") window.scrollTo?.({ top: 0, behavior: "instant" });
 }
 
 export function restoreAddress(ids: string[], origin: SearchOrigin): string {

@@ -17,7 +17,7 @@ from elden_rag.storage.guide_links import GuideLink, GuideLinkIndex, guide_datas
 from elden_rag.storage.repository import ReadOnlyRepository, RepositoryVersionError
 from elden_rag.storage.scaling_bundle import open_scaling_bundle
 from elden_rag.storage.scaling_index import ScalingIndex
-from elden_rag.storage.skill_owners import SkillOwnerHit, SkillOwnerIndex, SkillOwnerMode
+from elden_rag.storage.skill_owners import SkillBinding, SkillOwnerHit, SkillOwnerIndex, SkillOwnerMode
 from elden_rag.storage.weapon_scaling import check_scaling_sources, matching_source_configurations
 
 
@@ -672,6 +672,13 @@ class DetailReadOnlyRepository(ReadOnlyRepository):
         if self.public_only:
             return None
         return self._skill_owners().ashes_for_weapon(weapon_id)
+
+    def skill_bindings(
+        self, members: set[str], *, incoming: bool, compatible: bool,
+    ) -> tuple[SkillBinding, ...] | None:
+        if self.public_only or getattr(self, "is_mod_guide", False):
+            return None
+        return self._skill_owners().bindings(members, incoming=incoming, compatible=compatible)
 
     def _skill_owners(self) -> SkillOwnerIndex:
         with self._conn_lock:

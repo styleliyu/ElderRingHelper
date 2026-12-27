@@ -1,0 +1,91 @@
+.relation-explorer { min-width: 0; container: relations / inline-size; }
+.relation-message { display: flex; align-items: center; gap: .6rem; color: var(--color-muted); }
+.relation-message:empty { display: none; }
+.relation-explorer .explorer-controls .button[aria-pressed=true],
+.relation-explorer .depth-controls .button[aria-pressed=true],
+.relation-explorer .graph-key[aria-pressed=true] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+.relation-center { color: var(--color-accent-strong); font: 600 1.18rem/1.55 var(--font-display); margin-right: auto; }
+.relation-count { color: var(--color-muted); font-size: .89rem; margin-left: auto; }
+.relation-type { width: auto; max-width: 100%; min-width: 0; font-size: .9rem; padding: .45rem .6rem; }
+.relation-explorer .relation-person { display: flex; align-items: center; flex-wrap: wrap; gap: .12rem; }
+.relation-person .relation-node-link { display: inline-flex; gap: .4rem; align-items: center; overflow-wrap: anywhere; }
+.relation-person .button { padding: .25rem .55rem; min-height: 2.25rem; font-size: .84rem; }
+.relation-explorer .relation-node-list { gap: .7rem 1.1rem; }
+.relation-explorer .relation-graph-view { grid-template-columns: minmax(0, 1fr); }
+.relation-explorer .relation-graph-canvas {
+  height: var(--relation-height);
+  max-width: 64rem;
+  margin: auto;
+  background: radial-gradient(ellipse at center, var(--color-accent-soft), transparent 65%), var(--color-canvas-deep);
+}
+.star-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: .4rem;
+  font-size: .85rem;
+  margin: auto;
+  width: min(100%, 64rem);
+}
+.star-controls > span { margin-right: auto; }
+.star-controls .button { padding: .25rem .7rem; min-width: 2.5rem; font-size: .9rem; }
+.star-controls output { min-width: 4ch; text-align: center; font-variant-numeric: tabular-nums; }
+.relation-graph-canvas:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.relation-graph-canvas svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  user-select: none;
+  touch-action: pan-y;
+}
+.relation-graph-canvas .is-zoomed { touch-action: none; }
+.relation-graph-canvas .is-dragging, .relation-graph-canvas .is-dragging * { cursor: grabbing; }
+.relation-graph-canvas .direct_fact { fill: var(--color-accent-strong); }
+.relation-graph-canvas .plot_inference { fill: var(--color-restricted); }
+.relation-graph-canvas .selected { fill: var(--color-focus); }
+.star-stage g { cursor: pointer; color: var(--color-accent-strong); }
+.star-stage [data-assertion=plot_inference] { color: var(--color-restricted); }
+.star-stage [data-star-node] rect { fill: var(--color-surface); stroke: currentColor; stroke-width: 1.5; }
+.star-stage [data-star-node] text { pointer-events: none; fill: var(--color-ink); font-family: system-ui, sans-serif; }
+.star-stage [data-center=true] rect { fill: currentColor; }
+.star-stage [data-center=true] text { fill: var(--color-surface); font-weight: 700; }
+.star-stage .star-hit { fill: transparent; }
+.star-stage .star-line { stroke: currentColor; stroke-width: 1.8; }
+.star-stage [data-star-edge] text {
+  paint-order: stroke;
+  stroke-width: 6;
+  stroke-linejoin: round;
+  stroke: var(--color-canvas-deep);
+  fill: var(--color-ink);
+  font-size: 12px;
+}
+.star-stage g.is-selected { color: var(--color-focus); }
+.star-stage g:is(:hover, .is-selected) :is(.star-line, rect) { stroke-width: 3; }
+.star-stage g:is(:hover, .is-selected)[data-center=false] rect { fill: var(--color-canvas-deep); }
+.relation-graph-status.visually-hidden { position: absolute; height: 1px; width: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+.relation-graph-keys .graph-key { max-width: 100%; overflow-wrap: anywhere; line-height: 1.45; }
+.relation-graph-keys [data-graph-kind=edge] { text-align: start; border-radius: var(--radius-sm); }
+.relation-graph-keys [data-graph-kind=edge]:not([aria-pressed=true]) { color: var(--color-muted); }
+.relation-graph-keys .graph-key:hover { border-color: var(--color-accent); }
+.graph-selection:has(.relation-person) { display: grid; gap: .55rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
+.graph-selection .relation-person { grid-column: 1 / -1; }
+.relation-selection-title { font-size: .84rem; color: var(--color-muted); }
+.relation-event, .relation-inference, .relation-note { color: var(--color-muted); font-size: .86rem; margin: 0; line-height: 1.65; }
+.relation-note { margin-top: .75rem; }
+.relation-explorer .relation-evidence__item { overflow-wrap: anywhere; }
+@container relations (max-width: 39rem) {
+  .star-controls > span { flex: 1 1 6.5rem; font-size: .77rem; }
+  .star-controls .button { padding: .25rem .4rem; }
+  .relation-explorer .relation-card-list { grid-template-columns: minmax(0,1fr); }
+  .relation-explorer :is(.button, .relation-node-link, .graph-key, .relation-type) { min-height: 2.7rem; }
+  .relation-person .relation-node-link { padding: .28rem .55rem; }
+  .relation-explorer .relation-card { padding: .75rem; }
+  .relation-explorer .graph-selection { padding: .65rem; }
+  .relation-graph-keys [data-graph-kind=edge] { flex: 1 1 100%; }
+}

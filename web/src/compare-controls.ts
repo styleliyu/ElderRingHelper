@@ -1,5 +1,6 @@
 import type { EntryDetailResponse } from "./api/types";
-import { affinityName, canonicalAffinity, enemyPhaseLabel, enemyStats, node, weaponData, type CompareGroup } from "./compare-fields";
+import { commonWeaponContext, distinctUpgradeCaps } from "./compare-basis";
+import { affinityName, canonicalAffinity, enemyPhaseLabel, enemyStats, node, weaponData, weaponStat, type CompareGroup } from "./compare-fields";
 import type { CompareSlot } from "./compare-state";
 import { t } from "./i18n";
 
@@ -10,16 +11,24 @@ export function renderComparisonControls(
   host: HTMLElement, group: CompareGroup,
   slots: [CompareSlot, CompareSlot], responses: [EntryDetailResponse, EntryDetailResponse],
   update: (name: string) => void, reset: () => void,
+  independent = false, toggleIndependent?: () => void,
 ): void {
   host.replaceChildren();
 
   function select(
     key: string, label: string, value: string, options: Option[], apply: (choice: string) => void,
+    prompt = t("未收录", "Not recorded"),
   ): void {
-    if (options.length < 2) return;
+    const selected = options.some(([id]) => id === value);
+    if (!options.length || (options.length === 1 && selected)) return;
     const field = node("label", "field", label);
     const input = node("select");
     input.dataset.compareControl = key;
+    if (!selected) {
+      const empty = new Option(prompt, "", true, true);
+      empty.disabled = true;
+      input.append(empty);
+    }
     for (const [id, text] of options) input.append(new Option(text, id, false, value === id));
     input.onchange = () => { apply(input.value); update(key); };
     field.append(input);
@@ -39,59 +48,102 @@ export function renderComparisonControls(
   if (group === "weapon") {
     const left = weaponData(responses[0]);
     const right = weaponData(responses[1]);
-    const context = slots[0].context ?? slots[1].context ?? "pve";
-    const contexts = left?.stats.length && right?.stats.length ? (["pve", "pvp"] as const).filter(id =>
-      [left, right].every(data => !data?.available_contexts?.length
-        || data.available_contexts.includes(id) || data.available_contexts.includes("shared"))) : [];
-    select("context", t("适用场景", "Context"), context,
-      contexts.map(id => [id, id === "pve" ? "PvE" : "PvP"]),
-      value => { for (const slot of slots) slot.context = value === "pvp" ? "pvp" : "pve"; });
+    const sides = [0, 1] as const;
+    const context = commonWeaponContext(slots, responses);
+    const contexts = (indices: readonly Side[]) => (["shared", "pve", "pvp"] as const).filter(id =>
+      indices.every(index => {
+        const data = weaponData(responses[index]);
+        if (!data?.stats.length) return false;
+        return data.available_contexts?.length
+          ? data.available_contexts.includes(id) || data.available_contexts.includes("shared")
+          : id !== "shared" || weaponStat(responses[index])?.context === "shared";
+      }));
+    function contextField(key: string, label: string, value: string, indices: readonly Side[]): void {
+      select(key, label, value,
+        contexts(indices).map(id => [id, id === "shared" ? t("通用", "Shared") : id === "pve" ? "PvE" : "PvP"]),
+        choice => {
+          if (choice === "shared" || choice === "pve" || choice === "pvp") {
+            for (const index of indices) slots[index].context = choice;
+          }
+        }, t("分别设置", "Separate"));
+    }
+    if (independent) {
+      for (const side of sides) {
+        const selected = slots[side].context ?? weaponStat(responses[side])?.context ?? "pve";
+        contextField(side ? "right-context" : "left-context", side ? t("右侧场景", "Right context")
+          : t("左侧场景", "Left context"), selected, [side]);
+      }
+    }
+    if (!independent || !context) contextField("context", t("适用场景", "Context"), context ?? "", sides);
 
     const levels = [left?.available_upgrade_levels ?? [], right?.available_upgrade_levels ?? []] as const;
     const affinities = [left?.available_affinities ?? [], right?.available_affinities ?? []] as const;
-    const sides = [0, 1] as const;
+    const currentLevel = (side: Side) => slots[side].upgrade ?? weaponStat(responses[side])?.upgrade_level;
+    const currentAffinity = (side: Side) => {
+      const affinity = slots[side].affinity ?? weaponStat(responses[side])?.affinity;
+      return affinity ? canonicalAffinity(affinity) : "";
+    };
+    const confirmLevel = distinctUpgradeCaps(levels) && slots.some(slot => slot.upgrade == null);
+    const common = levels[0].filter(value => levels[1].includes(value));
+    const rightKeys = new Set(affinities[1].map(canonicalAffinity));
+    const commonAffinities = affinities[0].filter(value => rightKeys.has(canonicalAffinity(value)));
 
     function level(index: Side, shared: boolean): void {
       const label = shared ? t("强化等级", "Upgrade") : index ? t("右侧强化", "Right upgrade") : t("左侧强化", "Left upgrade");
       const options: Option[] = levels[index].map(value => [String(value), "+" + value]);
       select(shared ? "upgrade" : index ? "right-upgrade" : "left-upgrade", label,
-        String(slots[index].upgrade ?? 0), options, value => {
+        String(currentLevel(index) ?? ""), options, value => {
           for (const side of shared ? sides : [index]) slots[side].upgrade = Number(value);
         });
     }
 
-    function affinity(index: Side, shared: boolean): void {
-      if (affinities[index].length < 2) return;
-      const label = shared ? t("质变", "Affinity") : index ? t("右侧质变", "Right affinity") : t("左侧质变", "Left affinity");
-      const options: Option[] = affinities[index].map(value => [canonicalAffinity(value), affinityName(value)]);
-      const selected = slots[index].affinity ?? weaponData(responses[index])?.stats[0]?.affinity;
-      select(shared ? "affinity" : index ? "right-affinity" : "left-affinity", label,
-        canonicalAffinity(selected), options, value => {
-          for (const side of shared ? sides : [index]) {
-            slots[side].affinity = affinities[side].find(item => canonicalAffinity(item) === value);
-          }
-        });
+    function setAffinity(indices: readonly Side[], value: string): void {
+      for (const side of indices) {
+        slots[side].affinity = affinities[side].find(item => canonicalAffinity(item) === value);
+      }
     }
 
-    const sameLevels = levels[0].length === levels[1].length && levels[0].every(value => levels[1].includes(value))
-      && (slots[0].upgrade ?? 0) === (slots[1].upgrade ?? 0);
-    if (sameLevels) level(0, true);
+    function affinity(index: Side, shared: boolean): void {
+      const label = shared ? t("质变", "Affinity") : index ? t("右侧质变", "Right affinity") : t("左侧质变", "Left affinity");
+      const options: Option[] = affinities[index].map(value => [canonicalAffinity(value), affinityName(value)]);
+      select(shared ? "affinity" : index ? "right-affinity" : "left-affinity", label,
+        currentAffinity(index), options, value => setAffinity(shared ? sides : [index], value));
+    }
+
+    const sameLevels = levels[0].length === levels[1].length && common.length === levels[0].length
+      && currentLevel(0) === currentLevel(1);
+    if (sameLevels && !independent) level(0, true);
     else for (const index of sides) level(index, false);
 
-    const rightKeys = new Set(affinities[1].map(canonicalAffinity));
-    const sameAffinities = affinities[0].length === affinities[1].length
-      && affinities[0].every(value => rightKeys.has(canonicalAffinity(value)))
-      && canonicalAffinity(slots[0].affinity ?? left?.stats[0]?.affinity) === canonicalAffinity(slots[1].affinity ?? right?.stats[0]?.affinity);
-    if (sameAffinities) affinity(0, true);
+    const sameAffinities = affinities[0].length === affinities[1].length && commonAffinities.length === affinities[0].length
+      && currentAffinity(0) === currentAffinity(1);
+    if (sameAffinities && !independent) affinity(0, true);
     else for (const index of sides) affinity(index, false);
 
+    if (confirmLevel || currentLevel(0) !== currentLevel(1)) {
+      select("align-upgrade", t("共同强化", "Set both levels"), "", common.map(value => [String(value), "+" + value]),
+        value => { for (const slot of slots) slot.upgrade = Number(value); }, t("选择等级", "Choose level"));
+    }
+    if (currentAffinity(0) !== currentAffinity(1)) {
+      select("align-affinity", t("共同质变", "Set both affinities"), "",
+        commonAffinities.map(value => [canonicalAffinity(value), affinityName(value)]),
+        value => setAffinity(sides, value), t("选择质变", "Choose affinity"));
+    }
     const actions = node("div", "comparison-presets");
+    if (toggleIndependent && (independent || contexts(sides).length > 1 || (sameLevels && common.length > 1)
+      || (sameAffinities && commonAffinities.length > 1))) {
+      const split = node("button", "button button--quiet", t("独立调节", "Adjust separately"));
+      split.type = "button";
+      split.dataset.compareControl = "independent";
+      split.setAttribute("aria-pressed", String(independent));
+      split.onclick = toggleIndependent;
+      actions.append(split);
+    }
     function preset(key: string, label: string, targets: [number, number]): void {
       const button = node("button", "button button--quiet", label);
       button.type = "button";
       button.dataset.compareControl = key;
-      button.setAttribute("aria-pressed", String(sides.every(side =>
-        (slots[side].upgrade ?? weaponData(responses[side])?.stats[0]?.upgrade_level) === targets[side])));
+      button.setAttribute("aria-pressed", String(!confirmLevel && sides.every(side => currentLevel(side) === targets[side])));
       button.onclick = () => {
         if (button.getAttribute("aria-pressed") === "true") return;
         for (const side of sides) slots[side].upgrade = targets[side];
@@ -99,7 +151,6 @@ export function renderComparisonControls(
       };
       actions.append(button);
     }
-    const common = levels[0].filter(value => levels[1].includes(value));
     const highestCommon = Math.max(...common);
     const maxLeft = Math.max(...levels[0]);
     const maxRight = Math.max(...levels[1]);
@@ -111,7 +162,7 @@ export function renderComparisonControls(
       const suffix = maxLeft === maxRight ? "+" + maxLeft : "+" + maxLeft + " / +" + maxRight;
       preset("highest", t("各自最高 ", "Highest listed ") + suffix, [maxLeft, maxRight]);
     }
-    if (slots.some(slot => slot.affinity || slot.upgrade != null || slot.context === "pvp")) {
+    if (slots.some(slot => slot.affinity || slot.upgrade != null || slot.context)) {
       const button = node("button", "button button--quiet", t("重置配置", "Reset settings"));
       button.type = "button";
       button.dataset.compareControl = "reset";

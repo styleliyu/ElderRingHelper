@@ -1,0 +1,109 @@
+.weapon-matrix {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--color-ink);
+  background-color: var(--color-canvas-deep);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: .6rem .85rem;
+  container: matrix / inline-size;
+}
+.weapon-matrix > summary {
+  cursor: pointer;
+  color: var(--color-accent-strong);
+  font-weight: 600;
+  line-height: 1.55;
+  padding-block: .2rem;
+  list-style-position: inside;
+}
+.weapon-matrix > summary::marker { color: var(--color-accent); }
+.weapon-matrix[open] > summary { padding-bottom: .6rem; }
+.weapon-matrix__body { display: grid; gap: .65rem; grid-template-columns: minmax(0,1fr); }
+.weapon-matrix__status:empty { display: none; }
+.weapon-matrix__status:not(:empty) { margin: .35rem 0; }
+.matrix-heading, .matrix-controls, .matrix-views {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .38rem;
+}
+.matrix-views { gap: .2rem; justify-content: start; }
+.matrix-heading strong { font-weight: 600; font-size: .95rem; }
+.matrix-heading .button, .matrix-views .button, .matrix-controls select {
+  width: auto;
+  min-height: 2.3rem;
+  max-width: 100%;
+  font-size: .86rem;
+  padding: .36rem .6rem;
+}
+.matrix-views .button[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-strong); }
+.matrix-scroll {
+  position: relative;
+  max-height: clamp(17rem, 54dvh, 33rem);
+  overflow: auto;
+  isolation: isolate;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  font-variant-numeric: tabular-nums;
+  scroll-padding: 3rem 0 0 10rem;
+}
+.matrix-scroll table { border-spacing: 0; border-collapse: separate; font-size: .91rem; width: 100%; }
+.matrix-scroll caption { text-align: left; padding: .5rem .7rem; color: var(--color-muted); font-size: .84rem; }
+.matrix-scroll th, .matrix-scroll td {
+  font-size: inherit;
+  padding: .5rem .7rem;
+  text-align: end;
+  white-space: nowrap;
+  line-height: 1.4;
+  border-top: 1px solid var(--color-line);
+}
+.matrix-scroll th { color: var(--color-muted); background: var(--color-surface); font-weight: 600; }
+.matrix-scroll thead th { position: sticky; top: 0; z-index: 2; }
+.matrix-scroll tr > th:first-child { position: sticky; left: 0; width: 1%; text-align: start; border-right: 1px solid var(--color-line); }
+.matrix-scroll thead th:first-child { z-index: 3; }
+.matrix-scroll tbody th { padding-block: .19rem; z-index: 1; }
+.matrix-scroll .matrix-selected > * { background-color: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface)); }
+.matrix-scroll .matrix-reference > * { box-shadow: inset 0 -2px var(--color-accent); }
+.matrix-scroll td strong { color: var(--color-accent-strong); margin-right: .42rem; }
+.matrix-scroll td small { display: block; font-size: .8rem; }
+.matrix-up { color: var(--color-accent-strong); }
+.matrix-down { color: var(--color-muted); }
+.matrix-select, .matrix-pin {
+  font: inherit;
+  cursor: pointer;
+  background: none;
+  border: none;
+  color: var(--color-ink);
+  padding: .32rem 0;
+  min-height: 2.2rem;
+}
+.matrix-select { padding-right: 1rem; }
+.matrix-select[aria-pressed="true"], .matrix-pin[aria-pressed="true"] { color: var(--color-accent-strong); }
+.matrix-select:hover, .matrix-pin:hover { color: var(--color-accent-strong); text-decoration: underline; }
+.matrix-pin { font-size: .79rem; color: var(--color-muted); font-weight: 400; }
+.weapon-matrix .matrix-note { margin: 0; color: var(--color-muted); line-height: 1.55; font-size: .83rem; }
+.matrix-chart { margin: 0; }
+.matrix-chart svg { display: block; width: min(100%, 40rem); margin: auto; overflow: visible; }
+.matrix-chart path { stroke: var(--color-accent-strong); stroke-width: 2; }
+.matrix-chart circle { fill: var(--color-accent-strong); }
+.matrix-chart circle.is-current { stroke: var(--color-ink); stroke-width: 2; }
+.matrix-chart line { stroke: var(--color-line-strong); }
+.matrix-chart text { font: 15px var(--font-body, sans-serif); fill: var(--color-muted); }
+.matrix-chart figcaption { font-size: .9rem; text-align: center; color: var(--color-accent-strong); }
+@container matrix (max-width: 36rem) {
+  .matrix-scroll th, .matrix-scroll td { font-size: .84rem; padding-inline: .52rem; }
+  .matrix-scroll tr > th:first-child { padding-inline: .45rem; }
+  .matrix-select { padding-inline-end: .55rem; }
+  .matrix-select, .matrix-pin { min-height: 2.55rem; }
+  .matrix-heading .button, .matrix-views .button, .matrix-controls select { padding-inline: .48rem; }
+  .matrix-heading {
+    padding-block: .3rem;
+    position: sticky;
+    top: var(--entry-scroll-offset);
+    z-index: 4;
+    background: var(--color-canvas-deep);
+  }
+  .matrix-controls select { flex-grow: 1; }
+  .matrix-chart text { font-size: 18px; }
+}

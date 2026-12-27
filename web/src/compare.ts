@@ -1,9 +1,10 @@
 import type { ApiClient } from "./api/client";
 import type { EntryDetailResponse } from "./api/types";
+import { matchesSettings } from "./compare-basis";
 import { renderComparisonControls } from "./compare-controls";
 import {
   affinityName, compareGroupForType, compareGroupLabel, comparisonDatasetName, enemyPhaseLabel, enemyStats, entryType,
-  GROUP_TYPES, node, typeDisplayLabel, weaponData, type CompareDatasetChoice,
+  GROUP_TYPES, node, typeDisplayLabel, weaponStat, type CompareDatasetChoice,
 } from "./compare-fields";
 import { comparisonPicker } from "./compare-picker";
 import { comparisonPlanPanel } from "./compare-plan-panel";
@@ -70,6 +71,28 @@ function entryName(data: EntryDetailResponse): string {
   return entryLabel(data.entry.entity_id, data.entry.name_zh, data.entry.name_en);
 }
 
+function confirmedIdentity(slot: CompareSlot, detail: EntryDetailResponse): boolean {
+  if (!detail?.entry || !Array.isArray(detail.sections) || (detail.status && detail.status !== "found")
+      || (detail.schema_version && detail.schema_version !== "entry-detail-v1")) return false;
+  if (detail.entry.entity_id === slot.id) return true;
+  const group = detail.weapon_affinities;
+  return Boolean(group && group.canonical_entity_id === detail.entry.entity_id
+    && group.variants.some(variant => variant.entity_id === slot.id));
+}
+
+function scopeLabel(context: CompareSlot["context"]): string {
+  if (!context) return "";
+  return context === "shared" ? t("通用", "Shared") : context === "pvp" ? "PvP" : "PvE";
+}
+
+function weaponConfiguration(response: EntryDetailResponse, slot: CompareSlot, showVersion = false): string {
+  const stat = weaponStat(response);
+  if (!stat) return "";
+  const detail = statContext({ ...stat, affinity: stat.affinity && affinityName(stat.affinity), context: null }, showVersion);
+  const context = stat.context === "shared" ? slot.context ?? stat.context : stat.context;
+  return [detail, scopeLabel(context ?? undefined)].filter(Boolean).join(" · ");
+}
+
 function displayVersion(choice?: CompareDatasetChoice, response?: EntryDetailResponse): string {
   const reference = choice ?? { id: "", label: "", available: false };
   return datasetVersion(reference) || datasetVersion({ ...reference, release: undefined,
@@ -121,6 +144,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
   let statFilter: ComparisonFilterState = {};
   let disposed = false;
   let restoreControl: string | undefined;
+  let independent = false;
   let sharing = 0;
 
   const workbench = node("div", "compare-workbench");
@@ -128,6 +152,14 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
   const back = node("a", "text-link", t("← 返回检索", "← Back to search"));
   back.href = !legacy && input.returnSearchHash?.startsWith("#/search") ? input.returnSearchHash : "#/search";
   const count = node("span", "compare-count");
+  function jumpTo(target: HTMLElement): void {
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "start" });
+  }
+  const jump = button(t("查看结果 ↓", "See results ↓"), () => {
+    jumpTo(results.querySelector<HTMLElement>(".comparison-notice, .comparison-filter, .comparison-table") ?? results);
+  }, "compare-jump");
   const shareStatus = node("span", "muted");
   shareStatus.setAttribute("role", "status");
   const share = button(t("复制对比链接", "Copy link"), async () => {
@@ -164,7 +196,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     update();
     cards[0].select.focus();
   });
-  nav.append(back, count, swap, clear, share, shareStatus);
+  nav.append(back, count, jump, swap, clear, share, shareStatus);
   const slotBar = node("div", "compare-workbench-slots");
   const controls = node("div", "comparison-controls");
   controls.hidden = true;
@@ -181,10 +213,6 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
   function choose(side: Side, slot: CompareSlot | null): void {
     statFilter = statFilter.baseline === undefined || statFilter.baseline === side ? {} : { baseline: statFilter.baseline };
     slots[side] = slot;
-    if (slot) {
-      const other = slots[side ? 0 : 1];
-      if (other?.context && !isGuide(slot.dataset)) slot.context = other.context;
-    }
     cards[side].picker.reset();
     cards[side].picker.input.value = "";
     update();
@@ -252,7 +280,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     registry: choicesById,
     describe: () => currentComparisonPlan(slots, [loads[0].response, loads[1].response],
       choicesById, loads.some(item => item.failed)),
-    read: (slot, signal) => client(slot.dataset).entryDetail<EntryDetailResponse>(slot.id, requestFor(slot).query, signal),
+    read: (slot, signal) => readDetail(slot, requestFor(slot).query, signal),
     apply: (plan, details) => {
       restoreControl = undefined;
       statFilter = {};
@@ -320,21 +348,28 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     const version = displayVersion(choice, response);
     const subline = [typeDisplayLabel(slot.type), choice?.mod_collection ? t("图鉴", "Curated") : "", version].filter(Boolean);
     if (subline.length) meta.append(node("span", "muted compare-slot-source", subline.join(" · ")));
-    if (response && !choice?.mod_collection) {
-      const stat = weaponData(response)?.stats[0];
+    const configured = slot.upgrade != null || slot.affinity || slot.context;
+    const stat = response && weaponStat(response);
+    const unavailable = configured && (failed || (response && compareGroupForType(slot.type) === "weapon"
+      && (!stat || !matchesSettings(slot, stat))));
+    if (unavailable) {
+      const options = [slot.upgrade != null ? "+" + slot.upgrade : "", slot.affinity ? affinityName(slot.affinity) : "",
+        scopeLabel(slot.context)].filter(Boolean);
+      meta.append(node("span", "compare-slot-problem", [...options, t("配置不可用", "Settings unavailable")].join(" · ")));
+    } else if (response && !choice?.mod_collection) {
       const phase = slot.phase ?? 0;
       const enemy = enemyStats(response)[phase];
-      const subtitle = stat ? statContext({ ...stat, affinity: stat.affinity && affinityName(stat.affinity) }, !version)
+      const subtitle = stat ? weaponConfiguration(response, slot, !version)
         : enemy ? enemyPhaseLabel(enemy, phase) : "";
       if (subtitle) meta.append(node("span", "compare-slot-context", subtitle));
     }
     selectedBox.append(meta);
     const actions = node("div", "compare-slot-actions");
-    if (failed) {
-      actions.append(button(t("重试", "Retry"), () => { abort(side); load(); }));
-      if (slot.upgrade != null || slot.affinity || slot.context === "pvp") {
-        actions.append(button(t("重置配置", "Reset settings"), resetSettings));
-      }
+    if (failed) actions.append(button(t("重试", "Retry"), () => { abort(side); load(); }));
+    if (unavailable) {
+      const reset = button(t("重置本侧", "Reset this side"), () => resetSettings(side));
+      reset.dataset.compareControl = side ? "reset-right" : "reset-left";
+      actions.append(reset);
     }
     const remove = button(t("移除", "Remove"), () => choose(side, null), "compare-slot-clear");
     remove.setAttribute("aria-label", t("移除", "Remove ") + card.getAttribute("aria-label") + (name ? " · " + name : ""));
@@ -342,8 +377,8 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     selectedBox.append(actions);
   }
 
-  function resetSettings(): void {
-    for (const slot of slots) {
+  function resetSettings(only?: Side): void {
+    for (const slot of only == null ? slots : [slots[only]]) {
       if (slot) {
         delete slot.upgrade;
         delete slot.affinity;
@@ -405,6 +440,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     const total = Number(Boolean(left)) + Number(Boolean(right));
     count.textContent = t("已选 ", "Selected ") + total + " / 2";
     swap.hidden = clear.hidden = total < 2;
+    jump.hidden = true;
     share.hidden = !total;
     plans?.describe();
     if (!legacy) for (const side of SIDES) renderCard(side);
@@ -459,12 +495,31 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     }
     const pair: [CompareSlot, CompareSlot] = [left, right];
     const responses: [EntryDetailResponse, EntryDetailResponse] = [l, r];
+    jump.hidden = false;
     const guide = pair.some(slot => isGuide(slot.dataset)) || Boolean(l.mod_item || r.mod_item);
     if (!guide) {
       renderComparisonControls(controls, group, pair, responses, name => {
         restoreControl = name;
         update();
-      }, resetSettings);
+      }, () => resetSettings(), independent, () => {
+        independent = !independent;
+        restoreControl = "independent";
+        render();
+      });
+      if (group === "weapon" && responses.some(weaponStat)) {
+        const raw = button(t("原始参数", "Raw parameters"), () => {
+          statFilter.raw = !statFilter.raw;
+          restoreControl = "raw";
+          render();
+        });
+        raw.dataset.compareControl = "raw";
+        raw.setAttribute("aria-pressed", String(Boolean(statFilter.raw)));
+        raw.title = t("查看取整前的攻击力、防御强度和补正系数", "Show attack, guard boost and scaling before rounding");
+        const actions = controls.querySelector(".comparison-presets") ?? node("div", "comparison-presets");
+        actions.append(raw);
+        if (!actions.parentNode) controls.append(actions);
+        controls.hidden = false;
+      }
       if (restoreControl) {
         if (document.activeElement === document.body) {
           controls.querySelector<HTMLElement>('[data-compare-control="' + restoreControl + '"]')?.focus({ preventScroll: true });
@@ -507,9 +562,14 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
         const title = node("span", "comparison-name", entryName(responses[side]));
         const button = column.querySelector("button");
         column.replaceChildren(title, source);
+        if (group === "weapon" && !guide) {
+          const config = weaponConfiguration(responses[side], pair[side]);
+          if (config) column.append(node("small", "comparison-configuration", config));
+        }
         if (button) column.append(button);
       }
     }
+    if (!legacy) results.append(button(t("返回配置 ↑", "Back to settings ↑"), () => jumpTo(nav), "compare-jump"));
   }
 
   function update(): void {
@@ -525,13 +585,20 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     loads[side] = { key: "" };
   }
 
+  async function readDetail(slot: CompareSlot, query: URLSearchParams, signal: AbortSignal): Promise<EntryDetailResponse> {
+    const source = client(slot.dataset);
+    if (source.datasetId && source.datasetId !== slot.dataset) throw new Error("Unexpected comparison dataset");
+    const detail = await source.entryDetail<EntryDetailResponse>(slot.id, query, signal);
+    if (!confirmedIdentity(slot, detail)) throw new Error("Unexpected comparison entry");
+    return detail;
+  }
+
   async function fetchSlot(side: Side, slot: CompareSlot, key: string, query: URLSearchParams): Promise<void> {
     const request = new AbortController();
     loads[side] = { key, request };
     try {
-      const detail = await client(slot.dataset).entryDetail<EntryDetailResponse>(slot.id, query, request.signal);
+      const detail = await readDetail(slot, query, request.signal);
       if (request.signal.aborted || disposed) return;
-      if (!detail?.entry || !Array.isArray(detail.sections)) throw new Error("Expected entry detail");
       slot.label = entryName(detail);
       slot.type = entryType(detail);
       if (slot.phase && !enemyStats(detail)[slot.phase]) delete slot.phase;

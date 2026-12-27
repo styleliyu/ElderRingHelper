@@ -164,7 +164,7 @@ function pickerRow(choice: DatasetChoice, missing: boolean): HTMLLabelElement {
 let nextPickerId = 0;
 
 export function renderDatasetPicker(
-  host: HTMLElement, choices: DatasetChoice[], selected: string[], change: (ids: string[]) => void,
+  host: HTMLElement, choices: DatasetChoice[], selected: string[], change: (ids: string[]) => boolean | void,
 ): () => void {
   const current = datasetIds(selected);
   if (!current.length) current.push("eldenring");
@@ -281,8 +281,8 @@ export function renderDatasetPicker(
   const commit = (ids: string[]): void => {
     if (!ids.length || ids.some(id => !byId.get(id)?.available)) return;
     dismiss();
-    rememberDatasets(ids);
-    change(ids);
+    if (change(ids) !== false) rememberDatasets(ids);
+    else reset(current);
   };
   renderDatasetSelector(quick, choices, primary, id => {
     if (!byId.get(id)?.available) return;

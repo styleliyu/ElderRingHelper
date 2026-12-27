@@ -1,0 +1,151 @@
+"""Synthetic checks for the local cross-library browser runner."""
+import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from scripts import smoke_wiki_switches as switches
+
+
+pytestmark = pytest.mark.synthetic_contract
+
+
+@pytest.fixture
+def books() -> dict:
+    return {key: {
+        "id": key, "api_prefix": switches.prefix(key), "available": True,
+        "capabilities": {"detail": True, "catalog": True}, "release": {"release": "edition"},
+        "mod_collection": {"items": 1} if key in switches.GUIDES else None,
+    } for key in switches.LIBRARIES}
+
+
+def test_all_directed_pairs_have_separate_controls_and_no_self_switch() -> None:
+    ids = list(switches.LIBRARIES)
+    jobs = list(switches.jobs(ids, ids))
+    pairs = [(a, b) for a, targets, case, _ in jobs if case == "pair" for b in targets]
+    assert len(pairs) == len(set(pairs)) == 90
+    assert set(pairs) == {(a, b) for a in ids for b in ids if a != b}
+    assert [case for _, _, case, _ in jobs if case != "pair"] == ["missing", "replacement", "original"]
+    assert list(switches.jobs(["eldenring"], ["eldenring"])) == []
+
+
+def test_registry_requires_all_and_only_the_ten_real_library_ids(books: dict) -> None:
+    rows = list(books.values())
+    assert switches.registry({"default": switches.BASE, "datasets": rows}) == books
+    for wrong in (rows[:-1], rows + rows[:1], rows + [{"id": "private"}]):
+        with pytest.raises(switches.Unverified, match="registry_mismatch"):
+            switches.registry({"default": switches.BASE, "datasets": wrong})
+
+
+@pytest.mark.parametrize("patch", [
+    {"api_prefix": ""}, {"available": False}, {"capabilities": {"detail": True}},
+    {"release": {}}, {"mod_collection": {"items": 0}},
+])
+def test_an_unavailable_target_is_never_reported_as_missing(books: dict, patch: dict) -> None:
+    guide = switches.smoke.GUIDE
+    books[guide].update(patch)
+    with pytest.raises(switches.Unverified, match="library_unavailable"):
+        switches.destination(books, switches.BASE, guide, {})
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_only_a_matching_direction_and_edition_can_authorize_a_replacement(books: dict, reverse: bool) -> None:
+    source, target = switches.BASE, switches.smoke.GUIDE
+    if reverse:
+        source, target = target, source
+    row = {"dataset": target, "direction": "replaces" if reverse else "replaced_by",
+           "entity_id": "example", "version": "edition"}
+    detail = {"replacements": [row]}
+    assert switches.destination(books, source, target, detail) == "example"
+    assert switches.destination(books, source, "convergence", detail) is None
+    for invalid in ([row, row], [{**row, "version": "old"}], [{**row, "direction": "same_name"}]):
+        with pytest.raises(switches.Unverified, match="ambiguous_or_stale_replacement"):
+            switches.destination(books, source, target, {"replacements": invalid})
+    for owner in (source, target):
+        books[owner]["capabilities"]["dataset_comparison"] = True
+    with pytest.raises(switches.Unverified, match="comparison_requires_review"):
+        switches.destination(books, source, target, {})
+
+
+def test_summary_excludes_controls_failures_and_duplicates_from_pair_count() -> None:
+    row = {"source": switches.BASE, "target": "convergence", "case": "pair",
+           "width": 390, "status": "pass", "result": "retained_no_verified_match"}
+    rows = [row, row, {**row, "case": "missing", "target": "other"},
+            {**row, "target": "private", "status": "fail"}, {**row, "width": 1440, "status": "unverified"}]
+    report = switches.summary(rows, [390, 1440], 5198)
+    assert report["widths"]["390"]["distinct_passed_pairs"] == 1
+    assert report["widths"]["390"]["controls"] == {"missing": 1}
+    assert report["widths"]["1440"]["distinct_passed_pairs"] == 0
+    assert report["full_pair_count_per_width"] == 90
+    assert report["checks"] == {"pass": 3, "unverified": 1, "fail": 1}
+    assert "private" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_switch_activates_the_visible_button_without_scrolling_the_sticky_header(width: int) -> None:
+    page, button = Mock(), Mock()
+    p = switches.smoke.Probe(page, 5198, width)
+    button.bounding_box.return_value = {"x": 20, "y": 40, "width": 90, "height": 36}
+    button.evaluate.return_value = False
+    with pytest.raises(switches.smoke.CheckFailed, match="covered_action"):
+        switches.activate(p, button)
+    page.mouse.click.assert_not_called()
+    page.touchscreen.tap.assert_not_called()
+    button.evaluate.return_value = True
+    switches.activate(p, button)
+    button.click.assert_not_called()
+    if width == 390:
+        page.touchscreen.tap.assert_called_once_with(65, 58)
+        page.mouse.click.assert_not_called()
+    else:
+        page.mouse.click.assert_called_once_with(65, 58)
+        page.touchscreen.tap.assert_not_called()
+
+
+def test_source_failure_preserves_local_guards_and_omits_private_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(Error=ConnectionError, expect=Mock()))
+    browser = Mock()
+    context = browser.new_context.return_value
+
+    def fail(probe, *_):
+        probe.step = "source_detail"
+        probe.errors["connection_failed"] += 1
+        raise AssertionError("private URL, body and source material")
+
+    monkeypatch.setattr(switches, "read_source", fail)
+    rows = switches.run_source(browser, 5198, 1200, 390, "eldenring", ["convergence", "erte-guide"])
+    assert [item["status"] for item in rows] == ["fail", "unverified", "unverified"]
+    assert rows[0]["errors"] == {"connection_failed": 1}
+    assert "private" not in json.dumps(rows)
+    assert browser.new_context.call_args.kwargs["service_workers"] == "block"
+    assert context.route.call_args.args[1].__func__ is switches.smoke.Probe.intercept
+    context.route_web_socket.assert_called_once()
+    context.unroute_all.assert_called_once_with(behavior="wait")
+    context.close.assert_called_once()
+
+
+def test_report_counts_a_late_connection_failure_even_after_assertions_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(Error=ConnectionError, expect=Mock()))
+    browser = Mock()
+    context = browser.new_context.return_value
+
+    def configure(probe, *_):
+        context.unroute_all.side_effect = lambda **_: probe.errors.update(["connection_failed"])
+        return {}, {"entry": {}}, "sample"
+
+    monkeypatch.setattr(switches, "read_source", configure)
+    monkeypatch.setattr(switches, "switch", lambda *_: "explicit_replacement")
+    rows = switches.run_source(browser, 8937, 1200, 1440, "eldenring", ["onimusha-guide"], "replacement", "sample")
+    assert rows[0]["status"] == "fail"
+    assert rows[0]["errors"] == {"connection_failed": 1}
+
+
+@pytest.mark.parametrize("argv", [
+    ["--port", "443"], ["--source", "other"], ["--source", "erte-guide", "--target", "erte-guide"],
+])
+def test_runner_rejects_nonpreview_port_or_unplanned_pairs_before_launch(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        switches.main(argv)
+    assert exc.value.code == 2

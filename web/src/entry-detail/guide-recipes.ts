@@ -8,10 +8,6 @@ import "./guide-recipes.css";
 
 type Citation = (link: GuideLink) => HTMLDetailsElement;
 
-export function isRecipeLink(link: GuideLink): boolean {
-  return link.kind === "recipe_unlock" || link.kind === "crafting_ingredient";
-}
-
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   if (className) el.className = className;

@@ -460,6 +460,31 @@ describe("multi-page lifecycle", () => {
 });
 
 describe("multi-dataset catalog", () => {
+  it("preserves the correct member, mode, level and affinity when re-scoping matched links", async () => {
+    const apis = clients();
+    apis.other.search.mockImplementation(async request => {
+      const response = search("mod", request);
+      const match = response.groups[0]!.results[0]!;
+      match.matching_configurations = [
+        { entity_id: match.entity_id, affinity: "heavy", upgrade_level: 12, context: "shared" },
+        { entity_id: match.entity_id, affinity: "cold", upgrade_level: 12, context: "pve" },
+        { entity_id: "some-other-member", affinity: "heavy", upgrade_level: 15, context: "pvp" },
+      ];
+      return response;
+    });
+    const { group } = mount("q=青剑", apis);
+    await vi.waitFor(() => expect(group("mod").querySelectorAll(".result-configuration-link")).toHaveLength(2));
+    const links = [...group("mod").querySelectorAll<HTMLAnchorElement>(".result-configuration-link")];
+    const title = links[0]!.closest("li")!.querySelector<HTMLAnchorElement>(".result-link")!;
+    expect(title.href).toBe(links[0]!.href);
+    expect(title.hash).toBe("#/entry/entry-1?context=shared&upgrade=12&affinity=heavy");
+    expect(links[1]?.hash).toBe("#/entry/entry-1?context=pve&upgrade=12&affinity=cold");
+    for (const link of links) {
+      expect(new URL(link.href).searchParams.get("dataset")).toBe("mod");
+      expect(new URL(link.href).searchParams.get("datasets")).toBe("eldenring,mod");
+    }
+  });
+
   it("separates identical IDs, merges real coverage and saves each entry under its owner", async () => {
     const { container, group, library, click } = mount();
     await tick();

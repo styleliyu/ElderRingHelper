@@ -4,16 +4,22 @@ from __future__ import annotations
 import base64
 import logging
 from typing import Any
+from weakref import ref
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from elden_rag.application.catalog import CatalogQuery, CatalogService
+from elden_rag.application.entry_chapters import displayable_record
+from elden_rag.application.icon_text_search import IconTextIndex, visible_icon_source
 from elden_rag.application.mod_source_version import mod_source_version
-from elden_rag.application.visual_search_service import InvalidIconReference, VisualEncoderPool
+from elden_rag.application.visual_search_service import IconSearchService, InvalidIconReference, VisualEncoderPool
 from elden_rag.domain.scope import resolve_scope_request
+from elden_rag.storage.entry_images import EntryImageStore
 from elden_rag.storage.visual_store import MountedIconFiles
+from .public_read import public_read, show_media
+from .seo_urls import listed_article
 from .visual_setup import install_visual_services
 
 
@@ -68,24 +74,61 @@ def _normalize_catalog_query(body: CatalogQuery, service: CatalogService, *, dat
     return body
 
 
+def _current_icons(app: FastAPI, icons: IconSearchService) -> bool:
+    state = app.state
+    catalog = state.catalog_service
+    repo = getattr(catalog, "repository", None)
+    build = icons.manifest.build
+    return (
+        state.icon_search is icons and catalog is not None and not getattr(catalog, "_closed", False)
+        and not getattr(repo, "_closed", False) and getattr(repo, "build_id", catalog.build_id) == catalog.build_id
+        and build.dataset_id == state.dataset_id and build.detail_build_id == catalog.build_id
+        and icons.visual.images is state.entry_images and icons.visual.store.manifest.build == build
+        and show_media(build.dataset_id, public=getattr(repo, "public_only", False))
+    )
+
+
 def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool | None = None,
                            icon_files: MountedIconFiles | None = None) -> None:
     dataset_id = app.state.dataset_id
     install_visual_services(app, visual_encoders, icon_files=icon_files)
+    icon_text = IconTextIndex()
+    if isinstance(icons := app.state.icon_search, IconSearchService):
+        mounted = ref(app)
+        index = ref(icons)
+
+        def reference_visible(entity_id: str) -> bool:
+            source = mounted()
+            current = index()
+            return (source is not None and current is not None and _current_icons(source, current)
+                    and visible_icon_source(source.state.catalog_service, entity_id))
+
+        icons.reference_visible = reference_visible
+    mounted_images = getattr(app.state, "entry_images", None)
+    owners: dict[str, list[str]] = {}
+    if (show_media(dataset_id, public=True) and isinstance(mounted_images, EntryImageStore)
+            and mounted_images.dataset_id == dataset_id):
+        for eid, image in mounted_images.images.items():
+            for variant in (image, *image.alternatives):
+                for resource in (variant.thumbnail, variant.detail):
+                    path = resource.url.rsplit("/", 2)
+                    owners.setdefault(f"{path[-2]}/{path[-1]}", []).append(eid)
 
     @app.get("/v1/catalog/merchant-stock")
-    def merchant_stock(request: Request) -> dict[str, Any]:
+    def merchant_stock(request: Request, response: Response) -> dict[str, Any]:
         """Return the bound merchant facts together to avoid fetching one detail per shop."""
         stock = getattr(request.app.state, "merchant_stock", None)
-        if dataset_id != "reforged-guide" or not stock or stock.get("dataset_id") != dataset_id:
+        if (public_read(request) or dataset_id != "reforged-guide" or not stock
+                or stock.get("dataset_id") != dataset_id):
             raise HTTPException(status_code=404, detail="本库没有可查的商店清单")
+        response.headers["Cache-Control"] = "private, no-store"
         return stock
 
     @app.post("/v1/visual-search")
     def visual_search(request: Request, body: CatalogBody) -> dict[str, Any]:
         catalog_service = request.app.state.catalog_service
         visual = request.app.state.visual_search
-        if visual is None or catalog_service is None:
+        if visual is None or catalog_service is None or not show_media(dataset_id, public=public_read(request)):
             raise HTTPException(status_code=503, detail="外观检索暂不可用")
         query = body.query.strip()
         if not query or body.offset or body.require_all_terms or body.name_only:
@@ -103,13 +146,18 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
         return {"dataset_id": dataset_id, "build_id": catalog_service.build_id, "cards": cards}
 
     @app.post("/v1/icon-search")
-    def icon_search(request: Request, body: IconBody) -> dict[str, Any]:
+    def icon_search(request: Request, body: IconBody, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
         catalog_service = request.app.state.catalog_service
         service = request.app.state.icon_search
-        if service is None or catalog_service is None or (body.rgb is not None and service.matcher is None):
+        public = public_read(request)
+        if (service is None or catalog_service is None or (body.rgb is not None and service.matcher is None)
+                or (isinstance(service, IconSearchService) and not _current_icons(request.app, service))
+                or not show_media(dataset_id, public=public)):
             raise HTTPException(status_code=503, detail="图标检索暂不可用")
-        if body.query or body.offset or body.require_all_terms or body.name_only:
-            raise HTTPException(status_code=422, detail="请提供一个词条或一张图标")
+        if body.offset or body.require_all_terms or body.name_only:
+            raise HTTPException(status_code=422, detail="图标检索不支持分页或切换文字匹配方式")
+        query = body.query.strip()
         pixels = None
         if body.rgb is not None:
             try:
@@ -120,21 +168,40 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
                 raise HTTPException(status_code=422, detail="图标像素格式无效") from exc
         scope = resolve_scope_request(body.scope, request.app.state.scope_capability, strict=body.strict_scope)
         filters = CatalogQuery.model_validate({
-            **body.model_dump(exclude={"strict_scope", "entity_id", "rgb", "reference"}), "scope": scope.effective_scope,
+            **body.model_dump(exclude={"strict_scope", "entity_id", "rgb", "reference", "query"}),
+            "scope": scope.effective_scope,
+            # Use the catalogue's member-level scope/filter join with no raw
+            # text. Only the visibility-checked fields below see the hint.
+            "require_all_terms": bool(query),
         })
-        allowed = catalog_service.eligible_entity_ids(_normalize_catalog_query(filters, catalog_service, dataset_id=dataset_id))
+        filters = _normalize_catalog_query(filters, catalog_service, dataset_id=dataset_id)
         try:
             limit = min(12, body.limit)
+            source = None
             if body.reference is not None:
                 sources = getattr(request.app.state, "indexed_icon_sources", {})
                 source = sources.get(body.reference.dataset_id)
-                if source is None or body.reference.entity_id not in source[1]:
+                if (source is None or body.reference.entity_id not in source[1]
+                        or body.reference.build_id != source[0].manifest.build.detail_build_id
+                        or not show_media(body.reference.dataset_id, public=public)):
                     raise InvalidIconReference
+            allowed = catalog_service.eligible_entity_ids(filters)
+            if query:
+                allowed = icon_text.match(
+                    catalog_service, frozenset(service.visual.entries), allowed, query=query,
+                    public=public, guide=dataset_id.endswith("-guide"), cards=getattr(request.app.state, "mod_items", None),
+                )
+            if body.reference is not None and source is not None:
                 cards = service.search_reference(
                     source=source[0], **body.reference.model_dump(), allowed=allowed, limit=limit,
+                    require_similarity=bool(query),
                 )
+            elif body.entity_id is not None and not visible_icon_source(catalog_service, body.entity_id):
+                cards = []
             else:
-                cards = service.search(entity_id=body.entity_id, pixels=pixels, allowed=allowed, limit=limit)
+                cards = service.search(
+                    entity_id=body.entity_id, pixels=pixels, allowed=allowed, limit=limit, require_similarity=bool(query),
+                )
         except InvalidIconReference as exc:
             raise HTTPException(status_code=422, detail="图标引用已失效或不可用") from exc
         except Exception as exc:
@@ -143,9 +210,11 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
         return {"dataset_id": dataset_id, "build_id": catalog_service.build_id, "cards": cards}
 
     @app.post("/v1/catalog")
-    def catalog(request: Request, body: CatalogBody) -> dict[str, Any]:
+    def catalog(request: Request, body: CatalogBody, http_response: Response) -> dict[str, Any]:
+        http_response.headers["Cache-Control"] = "private, no-store"
+        public = public_read(request)
         catalog_service = request.app.state.catalog_service
-        image_store = request.app.state.entry_images
+        image_store = request.app.state.entry_images if show_media(dataset_id, public=public) else None
         if catalog_service is None:
             raise HTTPException(status_code=503, detail="词条目录暂不可用")
         scope_res = resolve_scope_request(body.scope, request.app.state.scope_capability, strict=body.strict_scope)
@@ -153,7 +222,21 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
             {**body.model_dump(exclude={"strict_scope"}), "scope": scope_res.effective_scope}
         )
         normalized_body = _normalize_catalog_query(base_query, catalog_service, dataset_id=dataset_id)
-        response = catalog_service.browse(normalized_body)
+        data = catalog_service.browse(normalized_body)
+        # Keep request-specific previews out of shared catalogue rows.
+        items = [dict(row) for row in data["items"]
+                 if not public or (displayable_record(row) and listed_article(catalog_service, row["id"]) == row["id"])]
+        response = {**data, "items": items}
+        if public:
+            response["items"] = [{key: value for key, value in item.items() if key in (
+                "id", "name", "name_en", "type", "types", "dlc", "matched_name",
+                "disambiguation_hint", "disambiguation_hint_en", "mod_diff",
+            )} for item in items]
+            if image_store is None:
+                response["illustrated"] = 0
+            if len(items) != len(data["items"]):
+                response.update(total=len(items), facets={}, category_counts={}, type_counts={},
+                                type_unfiltered_total=None, illustrated=0)
         if dataset_id == "eldenring":
             facets = dict(response.get("facets") or {})
             facets.pop("mod_diff", None)
@@ -171,7 +254,7 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
                 image = image_store.get(item["id"], build_id=catalog_service.build_id)
                 if image is not None:
                     item["image"] = image.model_dump(mode="json")
-        mod_items = getattr(request.app.state, "mod_items", None)
+        mod_items = None if public else getattr(request.app.state, "mod_items", None)
         if mod_items:
             for item in response["items"]:
                 if card := mod_items.get(item["id"]):
@@ -187,10 +270,18 @@ def install_catalog_routes(app: FastAPI, *, visual_encoders: VisualEncoderPool |
 
     @app.get("/media/entry-images/{version}/{kind}/{filename}", include_in_schema=False)
     def entry_image_file(request: Request, version: str, kind: str, filename: str) -> FileResponse:
-        image_store = request.app.state.entry_images
+        public = public_read(request)
+        image_store = request.app.state.entry_images if show_media(dataset_id, public=public) else None
         path = image_store.file(version, kind, filename) if image_store is not None else None
+        if public and path is not None:
+            catalog = request.app.state.catalog_service
+            if image_store is not mounted_images or not any(
+                listed_article(catalog, eid) for eid in owners.get(f"{kind}/{filename}", ())
+            ):
+                path = None
         if path is None:
             raise HTTPException(status_code=404, detail="图片不可用")
         return FileResponse(path, media_type="image/webp", headers={
-            "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "public, no-cache, must-revalidate" if public else "private, no-store",
+            "X-Content-Type-Options": "nosniff",
         })

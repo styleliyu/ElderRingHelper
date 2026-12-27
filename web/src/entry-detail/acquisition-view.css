@@ -1,0 +1,37 @@
+.acquisition-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem .75rem;
+  color: var(--color-muted);
+  font-size: .86rem;
+}
+.acquisition-filter select {
+  min-width: 0;
+  width: auto;
+  max-width: 100%;
+  padding: .42rem .65rem;
+  min-height: 2.5rem;
+  font-size: inherit;
+}
+.acquisition-card .acquisition-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .15rem .55rem;
+  font-variant-numeric: tabular-nums;
+}
+.acquisition-price span { color: var(--color-muted); font-size: .84rem; }
+.acquisition-card .acquisition-caveat { color: var(--color-muted); font-size: .84rem; }
+.acquisition-card .acquisition-conditions li + li { margin-top: .35rem; }
+.acquisition-card .acquisition-references { font-size: .82rem; color: var(--color-muted); }
+.acquisition-aggregate-summary[hidden],
+.acquisition-more-toggle[hidden] { display: none; }
+.acquisition-references > summary { cursor: pointer; width: fit-content; }
+.acquisition-references[open] { display: grid; gap: .35rem; }
+.acquisition-card[data-acquisition-id] { scroll-margin-top: var(--entry-scroll-offset, 8rem); }
+@media (max-width: 36rem) {
+  .acquisition-filter select { min-height: 2.75rem; }
+  .acquisition-references summary,
+  .acquisition-card .acquisition-original summary { padding-block: .4rem; }
+}

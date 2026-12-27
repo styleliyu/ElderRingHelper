@@ -136,7 +136,10 @@ def _build_mini_stage3_store(tmp_path: Path) -> tuple[Path, Path, Path]:
     return decoded, store_path, review_path
 
 
-def test_tht_projection_builds_servable_rag_detail_catalog_and_filters_omnipotent_merchant(tmp_path: Path) -> None:
+def test_tht_projection_builds_servable_rag_detail_catalog_and_filters_omnipotent_merchant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
     decoded, store_path, review_path = _build_mini_stage3_store(tmp_path)
     out_dir = tmp_path / "release_out"
 
@@ -197,7 +200,8 @@ def test_tht_projection_builds_servable_rag_detail_catalog_and_filters_omnipoten
             ui_default_entry=False,
             mcp_enabled=False,
         )
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
+            client.headers["Via"] = "edge"
             # Five-tier catalog filtering
             cat_all = client.post("/v1/catalog", json={}).json()
             cat_added = client.post("/v1/catalog", json={"mod_diff": "added"}).json()
@@ -231,6 +235,12 @@ def test_tht_projection_builds_servable_rag_detail_catalog_and_filters_omnipoten
             assert sc_sec["data"]["dataset_id"] == "the-hollow-throne"
             assert any(eq["entity_id"] == "er:weapon:50010000" and eq["quantity"] == 15 for eq in sc_sec["data"]["starting_equipment"])
 
+            public_weapon = client.get("/v1/entries/er:weapon:2000000/detail").json()
+            assert public_weapon["entry"]["name_en"] == "Longsword"
+            assert public_weapon["weapon_affinities"] is None
+            assert client.get("/v1/entries/er:goods:232000/detail").json()["reinforcement"] is None
+
+            del client.headers["Via"]
             d_wep = client.get("/v1/entries/er:weapon:2000000/detail").json()
             assert d_wep["entry"]["name_en"] == "Longsword"
             assert d_wep["weapon_affinities"] is not None
@@ -270,7 +280,10 @@ def test_tht_projection_normalizes_flag_gated_recipes_to_schema_v2_unmapped(tmp_
         assert rows and all(r == (67000, "unmapped", None) for r in rows)
 
 
-def test_tht_projection_dedups_goods_appearance_and_preserves_old_ids_diff_routes_and_search(tmp_path: Path) -> None:
+def test_tht_projection_dedups_goods_appearance_and_preserves_old_ids_diff_routes_and_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
     decoded = _create_mini_decoded_tht(tmp_path)
     reg = decoded / "regulation-bin"
     zh_item = decoded / "msg/zhocn/item_dlc02-msgbnd-dcx"
@@ -433,7 +446,8 @@ def test_tht_projection_dedups_goods_appearance_and_preserves_old_ids_diff_route
             ui_default_entry=False,
             mcp_enabled=False,
         )
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
+            client.headers["Via"] = "edge"
             # 1. Catalog groups 100 & 170 into one primary entry, keeps 111 & 183 separate
             cat_finger = client.post("/v1/catalog", json={"query": "褪色者勾指"}).json()
             assert cat_finger["total"] == 1
@@ -462,6 +476,14 @@ def test_tht_projection_dedups_goods_appearance_and_preserves_old_ids_diff_route
             assert {"tht:map_lot:100100:1", "tht:map_lot:100170:1"} <= set(raw_acqs)
             acq_sec = next(s for s in d_100["sections"] if s["kind"] == "acquisition")
             assert acq_sec["availability"] == "no_data" and acq_sec["data"] is None
+            assert client.get("/v1/entities/er:goods:170").status_code == 404
+            public_member = client.get("/v1/entries/er:goods:170/detail")
+            assert public_member.status_code == 200
+            assert public_member.json()["entry"]["entity_id"] == "er:goods:170"
+            assert "the-hollow-throne:EquipParamGoods" not in public_member.text
+
+            del client.headers["Via"]
+            d_100 = client.get("/v1/entries/er:goods:100/detail").json()
             diff_100 = next(s for s in d_100["sections"] if s["kind"] == "dataset_diff")
             assert diff_100["data"]["status"] == "unchanged"
             assert diff_100["data"]["paired_entity_id"] == "er:goods:100"

@@ -115,7 +115,8 @@ from elden_rag.domain.entry_detail import (
     WeaponSection,
 )
 from elden_rag.domain.relation_graph import RelationGraph, RelationGraphRequest
-from elden_rag.application.relation_graph_service import RelationGraphService
+from elden_rag.application.boss_encounters import encounter_candidate
+from elden_rag.application.relation_graph_service import RelationGraphService, boss_character_relations
 from elden_rag.domain.detail_mechanics import EQUIPMENT_PROJECTION_VERSION, ENEMY_PROJECTION_VERSION
 
 
@@ -658,9 +659,23 @@ class EntryDetailService:
             request,
             evidence,
             entry,
+            response_build_id=self._text(response.get("build_id")),
         )
 
         default_kinds = list(self.section_kinds_for_entity(entity_type, subcategory))
+        if (detail_kind == "boss" and relations and not is_guide and not self.is_public_profile
+                and self.profile == "local-full" and response.get("build_id") == entity.get("build_id") == self.build_id
+                and (not request.include or "relationship_summary" in request.include)):
+            reviews = getattr(self.search_service.repository, "character_directory_reviews", None)
+            if callable(reviews):
+                people = {row["entity_id"]: row for row in self._rows(response.get("related_entities"))
+                          if row.get("entity_id")}
+                facts = boss_character_relations(entity, relations, people, reviews())
+                if facts:
+                    sections_by_kind["relationship_summary"] = self._relationship_section(
+                        request, resolved_entity_id, list(facts),
+                    )
+                    default_kinds.insert(default_kinds.index("evidence"), "relationship_summary")
         if is_guide and "skill" in default_kinds:
             default_kinds.remove("skill")
         if entity_type == 'character' and entity.get('identity_primary') and entity.get('identity_id'):
@@ -1636,7 +1651,11 @@ class EntryDetailService:
             if projection.get("schema_version") != ENEMY_PROJECTION_VERSION:
                 raise ValueError("unsupported enemy projection version")
             records.append(value)
-        selected = self._select_stats(request, records)
+        # A shared stat may supplement the same member, never a different form in the article.
+        by_member: dict[str, list] = {}
+        for record in records:
+            by_member.setdefault(record.get("entity_id") or request.entity_id, []).append(record)
+        selected = [row for group in by_member.values() for row in self._select_stats(request, group)]
         if not selected:
             version_missing = bool(records and request.game_version and not any(row["game_version"] == request.game_version for row in records))
             return EnemySection(availability="unsupported_version" if version_missing else "no_data", context=context,
@@ -1644,7 +1663,9 @@ class EntryDetailService:
         stats = []
         for record in selected:
             for row in record["computed"]["enemy"]["rows"]:
-                stats.append(EnemyStat.model_validate({**row, "source_refs": self._source_refs(row)}))
+                stat = EnemyStat.model_validate({**row, "source_refs": self._source_refs(row), "encounter": None})
+                stat._local_encounter = encounter_candidate(record, row, self.build_id)
+                stats.append(stat)
         if not stats:
             return EnemySection(availability="no_data", context=context, reason="enemy projection contains no variants")
         phase_order = {'first_elden_lord_phase_1': 0, 'hoarah_loux': 1,
@@ -1918,9 +1939,16 @@ class EntryDetailService:
         repository: Any,
         quest_rows: tuple[Any, ...],
     ) -> tuple[QuestlineData, list[dict[str, Any]], bool]:
-        normalized_quests = [
-            row for value in quest_rows if (row := self._as_mapping(value)) is not None
-        ]
+        public_only = self.is_public_profile
+
+        def visible_rows(values: Iterable[Any]) -> list[dict[str, Any]]:
+            return [
+                row for value in values
+                if (row := self._as_mapping(value)) is not None
+                and (not public_only or row.get("visibility", "public_only") == "public_only")
+            ]
+
+        normalized_quests = visible_rows(quest_rows)
         if not normalized_quests:
             raise ValueError("questline repository returned no mappings")
         stage_reader = getattr(repository, "quest_stages_for_quest", None)
@@ -1936,20 +1964,20 @@ class EntryDetailService:
             quest_id = self._text(quest.get("quest_id"))
             if not quest_id:
                 raise ValueError("questline row has no quest_id")
-            stage_rows.extend(
-                row
-                for value in tuple(stage_reader(quest_id))
-                if (row := self._as_mapping(value)) is not None
-            )
-            transition_rows.extend(
-                row
-                for value in tuple(transition_reader(quest_id))
-                if (row := self._as_mapping(value)) is not None
-            )
+            visible = [row for row in visible_rows(stage_reader(quest_id)) if row.get("quest_id") == quest_id]
+            stage_rows.extend(visible)
+            stage_ids = {row["stage_id"] for row in visible if row.get("stage_id")}
+            # A visible transition can refer to a hidden step. Filter before
+            # collecting evidence or resolving speakers, without joining over gaps.
+            for transition in visible_rows(transition_reader(quest_id)):
+                if transition.get("quest_id", quest_id) != quest_id or transition.get("from_stage_id") not in stage_ids:
+                    continue
+                target = transition.get("to_stage_id")
+                if target in stage_ids or (target is None and transition.get("transition_type") == "terminal"):
+                    transition_rows.append(transition)
             dialogue_rows.extend(
-                row
-                for value in tuple(dialogue_reader(quest_id))
-                if (row := self._as_mapping(value)) is not None
+                row for row in visible_rows(dialogue_reader(quest_id))
+                if row.get("quest_id", quest_id) == quest_id and row.get("stage_id") in stage_ids
             )
 
         all_entity_ids: list[str] = []
@@ -2376,11 +2404,25 @@ class EntryDetailService:
         except (TypeError, ValueError):
             return default
 
+    def _guide_evidence_languages(
+        self, entry: EntryIdentity, rows: list[dict[str, Any]], response_build_id: str | None,
+    ) -> tuple[str, ...]:
+        repository = getattr(self.search_service, "repository", None)
+        reader = getattr(repository, "guide_evidence_languages", None)
+        dataset = getattr(repository, "guide_dataset_id", None)
+        if (self.is_public_profile or not dataset or self.serving_dataset_id not in (None, dataset)
+                or not response_build_id or response_build_id != self.build_id
+                or response_build_id != getattr(repository, "build_id", None) or not callable(reader)):
+            return ("unknown",) * len(rows)
+        return reader(entry.entity_id, rows)
+
     def _evidence_section(
         self,
         request: EntryDetailRequest,
         rows: list[dict[str, Any]],
         entry: EntryIdentity,
+        *,
+        response_build_id: str | None,
     ) -> EvidenceSection:
         if not rows:
             return EvidenceSection(
@@ -2390,9 +2432,12 @@ class EntryDetailService:
                 source_refs=(),
                 reason="no evidence is available",
             )
-        items = self._deduplicate_evidence_items(
-            tuple(self._evidence_item(row, entry) for row in rows)
-        )
+        languages = (self._guide_evidence_languages(entry, rows, response_build_id)
+                     if entry.subcategory == "mod_guide" else (None,) * len(rows))
+        items = self._deduplicate_evidence_items(tuple(
+            self._evidence_item(row, entry, guide_language=language)
+            for row, language in zip(rows, languages, strict=True)
+        ))
         repository = getattr(self.search_service, "repository", None)
         owner_ids = {item.related_entities[0].entity_id for item in items if item.related_entities}
         identities = {}
@@ -2670,6 +2715,8 @@ class EntryDetailService:
         self,
         row: Mapping[str, Any],
         entry: EntryIdentity,
+        *,
+        guide_language: str | None = None,
     ) -> EvidenceItem:
         evidence_id = (
             self._safe_text(row.get("evidence_id"))
@@ -2720,7 +2767,7 @@ class EntryDetailService:
                 (entry.description for line in lines if player_mechanic_text(line) == entry.description),
                 None,
             )
-        language = self._evidence_language(text)
+        language = guide_language if guide_language is not None else self._evidence_language(text)
         evidence_kind = self._evidence_kind(evidence_type, text, owner, entry, row)
         owner_name = (owner.name_zh or owner.name_en) if owner is not None else None
         entry_name = entry.name_zh or entry.name_en or entry.entity_id

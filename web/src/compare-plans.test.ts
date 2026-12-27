@@ -78,6 +78,17 @@ afterEach(() => {
 });
 
 describe("local comparison plans", () => {
+  it("round trips an explicitly shared slot without overriding the other context", async () => {
+    const selected: Slots = [{ ...pair[0], context: "shared" }, pair[1]];
+    mount(selected);
+    await save();
+    expect(records()[0]?.slots).toMatchObject(selected);
+    const { changed } = mount([null, null]);
+    action("comparison-plans").click();
+    action("load-plan").click();
+    await vi.waitFor(() => expect(changed.mock.calls.at(-1)?.[1]).toBe(compareSlotsHash(selected)));
+  });
+
   it("allows excerpt releases with real stats and keeps legacy text-only guides unavailable", async () => {
     const left = { ...base, scope: "excerpt" as const };
     const right = { ...mod, scope: "excerpt" as const };

@@ -1,359 +1,349 @@
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { RelationGraphEdge, RelationGraphNode, RelationGraphResponse } from "../api/types";
 import { hydrateEntryThumbnails } from "../components/entry-image";
-import { createStatePanel } from "../components/state-panel";
-import { isEn, localizedName, RELATION_LABELS_EN, t } from "../i18n";
-import {
-  createRelationGraph,
-  type CytoscapeLoader,
-  type GraphSelection,
-  type RelationGraphController,
-} from "./relation-graph";
+import { t } from "../i18n";
+import type { PanelHistory } from "../entry-reading";
+import { assertion, button, direction, edgeCard, element, personActions, personName } from "./relation-cards";
+import { filterRelations, readRelations, relationName, type CharacterRelations } from "./relation-data";
+import { createRelationGraph, type GraphSelection, type RelationGraphController } from "./relation-graph";
+import "./relation-view.css";
 
 interface RelationViewOptions {
   api: ApiClient;
   entityId: string;
+  buildId?: string;
+  views?: PanelHistory;
   query: URLSearchParams;
   updateQuery: (updates: Record<string, string | null>) => void;
-  graphLoader?: CytoscapeLoader | null;
 }
 
-type RelationViewMode = "list" | "graph";
-
-const RELATION_LABELS: Record<string, string> = {
-  same_identity: "同一身份",
-  child_of: "子女",
-  sibling_of: "手足",
-  spouse_of: "配偶",
-  consort_of: "伴侣",
-  friend_of: "朋友",
-  companion_of: "同伴",
-  serves: "侍奉",
-  hostile_to: "敌对",
-  allied_with: "结盟",
-  family_of: "亲属",
-  associated_with: "相关",
-  mentor_of: "指导",
-  quest_associated_with: "任务关联",
-  key_event_co_participant: "共同参与关键事件",
-};
-
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
+interface Location {
+  center: string;
+  type: string;
+  mode: "list" | "graph";
+  depth: 1 | 2;
+  page: number;
 }
 
-function entryHref(entityId: string): string {
-  return `#/entry/${encodeURIComponent(entityId)}`;
+export interface RelationSnapshot {
+  position: Location;
+  trail: Location[];
 }
 
-function displayName(node: RelationGraphNode | undefined, fallbackZh: string, fallbackEn: string): string {
-  return localizedName(node?.name_zh, node?.name_en, fallbackZh, fallbackEn);
-}
+const actorId = /^er:(?:npc|identity):[A-Za-z0-9._-]{1,125}$/;
 
-function relationName(type: string): string {
-  if (isEn()) return RELATION_LABELS_EN[type] ?? type.replaceAll("_", " ");
-  return RELATION_LABELS[type] ?? type.replaceAll("_", " ");
-}
-
-function relationDirection(edge: RelationGraphEdge, nodes: Map<string, RelationGraphNode>): string {
-  const source = displayName(nodes.get(edge.source_entity_id), "关系起点", "Source");
-  const target = displayName(nodes.get(edge.target_entity_id), "关系终点", "Target");
-  return edge.directionality === "symmetric" ? `${source} ↔ ${target}` : `${source} → ${target}`;
-}
-
-function endpointLink(node: RelationGraphNode): HTMLAnchorElement {
-  const link = element("a", "relation-node-link", displayName(node, "未命名人物", "Unnamed Character"));
-  link.href = entryHref(node.entity_id);
-  link.dataset.nodeId = node.entity_id;
-  return link;
-}
-
-function renderEvidence(edge: RelationGraphEdge): HTMLElement {
-  const disclosure = element("details", "relation-evidence");
-  disclosure.append(element("summary", undefined, isEn() ? `Evidence (${edge.evidence.length})` : `查看依据（${edge.evidence.length}）`));
-  const list = element("div", "relation-evidence__items");
-  for (const evidence of edge.evidence) {
-    const item = element("article", "relation-evidence__item");
-    item.dataset.evidenceId = evidence.document_id;
-    item.append(element("p", undefined, evidence.quote ?? t("当前资料范围未提供可公开的文字摘录。", "No text excerpt available in the current data scope.")));
-    if (evidence.source_url) {
-      const source = element("a", "text-link", t("查看公开来源", "View Source"));
-      source.href = evidence.source_url;
-      source.target = "_blank";
-      source.rel = "noreferrer noopener";
-      item.append(source);
-    }
-    list.append(item);
-  }
-  disclosure.append(list);
-  return disclosure;
-}
-
-function renderEdgeCard(edge: RelationGraphEdge, nodes: Map<string, RelationGraphNode>): HTMLElement {
-  const card = element("article", "relation-card");
-  card.dataset.relationId = edge.relationship_id;
-  card.dataset.assertionType = edge.assertion_type;
-  const heading = element("div", "relation-card__heading");
-  const title = element("h3", undefined, relationName(edge.relationship_type));
-  const badge = element(
-    "span",
-    `relation-assertion relation-assertion--${edge.assertion_type}`,
-    edge.assertion_type === "direct_fact" ? t("直接事实", "Direct Fact") : t("剧情推断", "Lore Inference"),
-  );
-  heading.append(title, badge);
-  card.append(heading, element("p", "relation-direction", relationDirection(edge, nodes)));
-  if (edge.depth === 2) card.append(element("span", "detail-tag", t("二跳关系", "2-Hop")));
-  card.append(renderEvidence(edge));
-  return card;
+function validPosition(value: Location, entityId: string) {
+  return value && typeof value.center === "string" && (value.center === entityId
+    || (actorId.test(value.center) && actorId.test(entityId)))
+    && typeof value.type === "string" && value.type.length < 100
+    && (value.mode === "list" || value.mode === "graph") && (value.depth === 1 || value.depth === 2)
+    && (value.mode !== "graph" || value.depth === 1) && Number.isSafeInteger(value.page) && value.page >= 0;
 }
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiClientError) {
-    if (error.kind === "timeout") return t("关系资料加载超时，请稍后重试。", "Relationships timed out. Please try again.");
-    if (error.kind === "network") return t("无法连接资料库，关系列表暂不可用。", "Unable to reach the knowledge base; relationships are unavailable.");
-    if (error.status === 404) return t("没有找到这个词条的关系资料。", "No relationship records found for this entry.");
+    if (error.kind === "timeout") return t("读取人物关系超时。", "Relationships timed out.");
+    if (error.kind === "network") return t("暂时无法连接资料库。", "Unable to reach the library.");
+    if (error.status === 404) return t("没有找到这位人物。", "Character not found.");
   }
-  return t("关系资料暂时无法加载，词条其他内容不受影响。", "Relationships could not be loaded right now.");
+  return t("暂时无法读取这一版的人物关系。", "Relationships unavailable for this edition.");
 }
 
 export function mountRelationView(container: HTMLElement, options: RelationViewOptions): () => void {
-  let depth: 1 | 2 = options.query.get("relation_depth") === "2" ? 2 : 1;
-  let mode: RelationViewMode = options.query.get("relation_view") === "graph" ? "graph" : "list";
-  let cursor = options.query.get("relation_cursor");
-  let controller: AbortController | null = null;
-  let graphController: RelationGraphController | null = null;
-  let sequence = 0;
+  const { api, entityId, query, updateQuery } = options;
+  const depth = query.get("relation_depth") === "2" ? 2 : 1;
+  const startInList = depth === 2 || query.get("relation_view") === "list";
+  let position: Location = { center: entityId, type: "", mode: startInList ? "list" : "graph", depth, page: 0 };
+  const trail: Location[] = [];
+  const prior = options.views?.read("relations");
+  if (prior && validPosition(prior.position, entityId) && Array.isArray(prior.trail)
+    && prior.trail.length <= 32 && prior.trail.every(place => validPosition(place, entityId))) {
+    position = { ...prior.position };
+    trail.push(...prior.trail);
+  }
+  let data: CharacterRelations | undefined;
+  let build = options.buildId;
+  let request: AbortController | undefined;
+  let display: AbortController | undefined;
+  let renderer: RelationGraphController | undefined;
   let disposed = false;
-  const graphLoader = options.graphLoader === undefined
-    ? (navigator.userAgent.toLowerCase().includes("jsdom") ? null : undefined)
-    : options.graphLoader;
+  const message = element("p", "relation-message");
+  message.setAttribute("role", "status");
+  const root = element("section", "detail-section relation-explorer");
+  root.dataset.sectionKind = "relations";
+  root.setAttribute("aria-label", t("人物关系", "Character relationships"));
+  container.replaceChildren(message, root);
 
-  const navigate = (updates: Record<string, string | null>): void => options.updateQuery(updates);
+  function cancelVisit() {
+    request?.abort();
+    root.removeAttribute("aria-busy");
+    message.textContent = "";
+  }
 
-  const render = (response: RelationGraphResponse): void => {
-    graphController?.destroy();
-    graphController = null;
-    const shell = element("section", "detail-section relation-explorer");
-    shell.dataset.sectionKind = "relations";
-    const heading = element("div", "explorer-heading");
-    const headingCopy = element("div");
-    headingCopy.append(element("h2", undefined, t("人物关系", "Relationships")));
-    const controls = element("div", "explorer-controls");
-    const listButton = element("button", `button button--quiet${mode === "list" ? " is-active" : ""}`, t("关系列表", "List"));
-    const graphButton = element("button", `button button--quiet${mode === "graph" ? " is-active" : ""}`, t("关系图", "Graph"));
-    listButton.type = graphButton.type = "button";
-    listButton.setAttribute("aria-pressed", String(mode === "list"));
-    graphButton.setAttribute("aria-pressed", String(mode === "graph"));
-    controls.append(listButton, graphButton);
-    heading.append(headingCopy, controls);
-
-    const depthControls = element("div", "depth-controls");
-    depthControls.append(element("span", "field__label", t("探索范围", "Depth")));
-    for (const value of [1, 2] as const) {
-      const button = element(
-        "button",
-        `button button--secondary${depth === value ? " is-active" : ""}`,
-        value === 1 ? t("一跳关系", "1-Hop") : t("扩展到二跳", "Expand to 2-Hop"),
-      );
-      button.type = "button";
-      button.setAttribute("aria-pressed", String(depth === value));
-      button.addEventListener("click", () => {
-        if (depth === value) return;
-        depth = value;
-        cursor = null;
-        navigate({ relation_depth: value === 2 ? "2" : null, relation_cursor: null });
-        void run();
-      });
-      depthControls.append(button);
-    }
-
-    const summary = element("div", "coverage-note");
-    summary.append(element("strong", undefined, response.status === "empty"
-      ? t("暂无人物关系", "No relationships")
-      : (isEn() ? `${response.total_edges} relationships` : `${response.total_edges} 条人物关系`)));
-    if (response.coverage.is_truncated) summary.append(element("span", "detail-tag", t("当前页未显示全部关系", "Showing partial page")));
-
-    const listPanel = element("div", "relation-list-view");
-    listPanel.dataset.view = "list";
-    const nodes = new Map(response.nodes.map((node) => [node.entity_id, node]));
-    if (!response.edges.length) {
-      listPanel.append(element("p", "muted", t("暂无人物关系。", "No relationships recorded.")));
-    } else {
-      const nodeList = element("nav", "relation-node-list");
-      nodeList.setAttribute("aria-label", t("相关人物", "Related characters"));
-      const thumbTargets: { entityId: string; host: HTMLElement; label: string }[] = [];
-      for (const node of response.nodes) {
-        if (!node.is_center) {
-          const link = endpointLink(node);
-          nodeList.append(link);
-          thumbTargets.push({ entityId: node.entity_id, host: link, label: link.textContent ?? "" });
-        }
+  const load = async (next: Location, move: "start" | "visit" | "back" | "depth") => {
+    request?.abort();
+    const pending = request = new AbortController();
+    root.setAttribute("aria-busy", "true");
+    message.textContent = t("正在读取人物关系…", "Reading relationships…");
+    try {
+      const result = await readRelations(api, next.center, next.depth, build, pending.signal);
+      if (disposed || pending.signal.aborted) return;
+      build = result.build;
+      if (move === "visit") {
+        trail.push(position);
+        if (trail.length > 32) trail.shift();
       }
-      const edgeList = element("div", "relation-card-list");
-      for (const edge of response.edges) edgeList.append(renderEdgeCard(edge, nodes));
-      listPanel.append(nodeList, edgeList);
-      hydrateEntryThumbnails(thumbTargets, options.api, controller?.signal);
+      if (move === "back") trail.pop();
+      if (!result.edges.some(edge => edge.relationship_type === next.type)) next.type = "";
+      const changes: Record<string, string | null> = {};
+      if (position.depth !== next.depth) {
+        changes.relation_depth = next.depth === 2 ? "2" : null;
+        changes.relation_cursor = null;
+      }
+      if (position.mode !== next.mode) changes.relation_view = next.mode;
+      position = next;
+      data = result;
+      if (Object.keys(changes).length) updateQuery(changes);
+      message.textContent = "";
+      render(move === "start" ? undefined : ".relation-center");
+    } catch (error) {
+      if (disposed || pending.signal.aborted) return;
+      message.replaceChildren(errorMessage(error), button(t("重试", "Retry"), () => void load(next, move)));
+    } finally {
+      if (!pending.signal.aborted) root.removeAttribute("aria-busy");
     }
+  };
 
-    const graphPanel = element("div", "relation-graph-view");
-    graphPanel.dataset.view = "graph";
-    const graphStatus = element("p", "muted", t("正在准备关系图…", "Preparing relationship graph…"));
-    graphStatus.setAttribute("role", "status");
-    const graphCanvas = element("div", "relation-graph-canvas");
-    graphCanvas.setAttribute("aria-hidden", "true");
-    const graphKeys = element("div", "relation-graph-keys");
-    graphKeys.setAttribute("aria-label", t("选择图中人物或关系", "Select character or relationship in graph"));
-    const inspector = element("div", "graph-selection", t("可用下方按钮选择图中人物或关系。选择结果会与图形同步。", "Use the buttons below to select a character or relationship. Selection stays synced with the graph."));
+  function recenter(center: string) {
+    if (center !== position.center && data?.nodes.some(node => node.entity_id === center)) {
+      void load({ center, depth: 1, mode: position.mode, type: "", page: 0 }, "visit");
+    }
+  }
+
+  function setMode(mode: Location["mode"]) {
+    if (mode === position.mode) return;
+    const next: Location = { ...position, mode, page: 0, depth: mode === "graph" ? 1 : position.depth };
+    if (next.depth !== position.depth) {
+      void load(next, "depth");
+      return;
+    }
+    cancelVisit();
+    position = next;
+    updateQuery({ relation_view: mode });
+    render(".explorer-controls [aria-pressed=true]");
+  }
+
+  function header(all: CharacterRelations, shown: CharacterRelations) {
+    const heading = element("div", "explorer-heading");
+    const center = all.center.entity_id === entityId ? element("strong", undefined, personName(all.center))
+      : personActions(all.center, entityId, position.center, recenter);
+    center.classList.add("relation-center");
+    center.tabIndex = -1;
+    const controls = element("div", "explorer-controls");
+    for (const mode of ["graph", "list"] as const) {
+      const label = mode === "graph" ? t("人物星图", "Star map") : t("关系列表", "List");
+      const control = button(label, () => setMode(mode));
+      control.setAttribute("aria-pressed", String(mode === position.mode));
+      control.classList.toggle("is-active", mode === position.mode);
+      controls.append(control);
+    }
+    const previous = trail.at(-1);
+    if (previous) {
+      const back = button(t("← 上个中心", "← Previous center"), () => void load(previous, "back"));
+      back.classList.add("relation-back");
+      heading.append(back);
+    }
+    heading.append(center, controls);
+    root.append(heading);
+    const filters = element("div", "depth-controls");
+    if (position.mode === "list") {
+      for (const value of [1, 2] as const) {
+        const label = value === 1 ? t("一跳关系", "1-hop") : t("扩展到二跳", "Expand to 2-hop");
+        const control = button(label, () => {
+          if (value !== position.depth) void load({ ...position, depth: value, type: "", page: 0 }, "depth");
+        }, "button button--secondary");
+        control.setAttribute("aria-pressed", String(position.depth === value));
+        filters.append(control);
+      }
+    }
+    const counts = new Map<string, number>();
+    for (const edge of all.edges) counts.set(edge.relationship_type, (counts.get(edge.relationship_type) ?? 0) + 1);
+    if (counts.size > 1) {
+      const type = element("select", "relation-type");
+      type.setAttribute("aria-label", t("关系类型", "Relationship type"));
+      type.append(new Option(t("全部关系", "All relationships"), ""));
+      for (const [key, n] of counts) type.append(new Option(`${relationName(key)} · ${n}`, key));
+      type.value = position.type;
+      type.onchange = () => {
+        cancelVisit();
+        position = { ...position, type: type.value, page: 0 };
+        render(".relation-type");
+      };
+      filters.append(type);
+    }
+    const size = shown.edges.length;
+    const summary = element("span", "relation-count", size
+      ? t(`${size} 条人物关系`, size === 1 ? "1 relationship" : `${size} relationships`)
+      : t("暂无可展示的审核关系", "No reviewed relationships available"));
+    summary.setAttribute("role", "status");
+    filters.append(summary);
+    root.append(filters);
+  }
+
+  function listView(shown: CharacterRelations, signal: AbortSignal) {
+    const { nodes, edges, pageSize } = shown;
+    const people = new Map(nodes.map(node => [node.entity_id, node]));
+    const list = element("div", "relation-list-view");
+    list.dataset.view = "list";
+    const related = element("nav", "relation-node-list");
+    related.setAttribute("aria-label", t("相关人物", "Related characters"));
+    const cards = element("div", "relation-card-list");
+    const pages = Math.ceil(edges.length / pageSize);
+    const page = Math.min(position.page, pages - 1);
+    const slice = edges.slice(page * pageSize, (page + 1) * pageSize);
+    const endpoints = new Set(slice.flatMap(edge => [edge.source_entity_id, edge.target_entity_id]));
+    const thumbs = [];
+    for (const node of nodes) {
+      if (node.is_center || !endpoints.has(node.entity_id)) continue;
+      const actions = personActions(node, entityId, position.center, recenter);
+      related.append(actions);
+      thumbs.push({ entityId: node.entity_id, host: actions.querySelector("a")!, label: personName(node) });
+    }
+    for (const edge of slice) cards.append(edgeCard(edge, people));
+    list.append(related, cards);
+    if (shown.edges.some(edge => edge.assertion_type === "plot_inference")) {
+      list.append(element("p", "relation-note", t("剧情推断由线索归纳，展开依据可核对原文和推断理由。",
+        "Lore inferences draw on clues. Expand evidence to check their sources and reasoning.")));
+    }
+    root.append(list);
+    hydrateEntryThumbnails(thumbs, api, signal, shown.build);
+    if (pages > 1) {
+      const nav = element("div", "pagination relation-pagination");
+      const go = (n: number) => {
+        cancelVisit();
+        position = { ...position, page: n };
+        render(".relation-center");
+      };
+      const previous = button(t("上一页", "Previous"), () => go(page - 1));
+      const next = button(t("查看下一页", "Next page"), () => go(page + 1));
+      if (page > 0) nav.append(previous);
+      nav.append(element("span", "muted", `${page + 1} / ${pages}`));
+      if (page < pages - 1) nav.append(next);
+      root.append(nav);
+    }
+  }
+
+  function graphView(shown: CharacterRelations, signal: AbortSignal) {
+    const people = new Map(shown.nodes.map(node => [node.entity_id, node]));
+    const panel = element("div", "relation-graph-view");
+    panel.dataset.view = "graph";
+    const canvas = element("div", "relation-graph-canvas");
+    canvas.tabIndex = 0;
+    canvas.setAttribute("role", "group");
+    canvas.setAttribute("aria-label", t("人物星图。方向键平移，加减键缩放，0 复位。下方有可选择的人物与关系。",
+      "Star map. Arrow keys pan, plus and minus zoom, zero resets. Select characters and relationships below."));
+    const rows = Math.ceil((shown.nodes.length - 1) / 2);
+    canvas.style.setProperty("--relation-height", Math.max(320, rows * 80 + 88) + "px");
+    const status = element("p", "muted relation-graph-status", t("正在准备人物星图…", "Preparing the star map…"));
+    status.setAttribute("role", "status");
+    const legend = element("p", "graph-legend", t("实线表示直接事实，虚线表示剧情推断，箭头表示关系方向。",
+      "Solid lines show direct facts. Dashed lines show inferences. Arrows show direction."));
+    const keys = element("div", "relation-graph-keys");
+    keys.setAttribute("role", "group");
+    keys.setAttribute("aria-label", t("选择图中人物或关系", "Select a character or relationship"));
+    const inspector = element("div", "graph-selection", t("选择人物可以换中心或预览词条，选择关系可以查看依据。",
+      "Select a character to recenter or preview their entry. Select a relationship to read the evidence."));
     inspector.tabIndex = -1;
-    const supportKeyboardActivation = (button: HTMLButtonElement): void => {
-      button.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        button.click();
-      });
-    };
-    const showSelection = (selection: GraphSelection, focus = false): void => {
-      const node = selection.kind === "node" ? nodes.get(selection.id) : undefined;
-      const edge = selection.kind === "edge" ? response.edges.find((item) => item.relationship_id === selection.id) : undefined;
-      inspector.textContent = node
-        ? (isEn()
-          ? `Selected character: ${displayName(node, "未命名人物", "Unnamed Character")}. Switch to List view for full evidence.`
-          : `已选择人物：${displayName(node, "未命名人物", "Unnamed Character")}。可在列表视图查看完整关系依据。`)
-        : edge
-          ? (isEn()
-            ? `Selected relationship: ${relationDirection(edge, nodes)}, ${relationName(edge.relationship_type)} (${edge.assertion_type === "direct_fact" ? "Direct Fact" : "Lore Inference"}).`
-            : `已选择关系：${relationDirection(edge, nodes)}，${relationName(edge.relationship_type)}，${edge.assertion_type === "direct_fact" ? "直接事实" : "剧情推断"}。`)
-          : t("未找到选择项。", "Selection not found.");
+    const select = ({ kind, id }: GraphSelection, focus = false) => {
+      if (signal.aborted) return;
+      const node = kind === "node" ? people.get(id) : undefined;
+      const edge = kind === "edge" ? shown.edges.find(row => row.relationship_id === id) : undefined;
+      if (!node && !edge) return;
+      for (const key of keys.querySelectorAll("button")) {
+        key.setAttribute("aria-pressed", String(key.dataset.graphKind === kind && key.dataset.graphId === id));
+      }
+      inspector.replaceChildren();
+      if (node) {
+        inspector.append(personActions(node, entityId, position.center, recenter));
+        if (!node.is_center) {
+          for (const row of shown.edges) {
+            if (row.source_entity_id === id || row.target_entity_id === id) inspector.append(edgeCard(row, people));
+          }
+        }
+      } else if (edge) {
+        const other = edge.source_entity_id === position.center ? edge.target_entity_id : edge.source_entity_id;
+        inspector.append(element("span", "relation-selection-title", t("已选择关系", "Selected relationship")),
+          personActions(people.get(other)!, entityId, position.center, recenter), edgeCard(edge, people));
+      }
       if (focus) inspector.focus();
     };
-    for (const node of response.nodes) {
-      const button = element("button", "graph-key graph-key--node", displayName(node, "未命名人物", "Unnamed Character"));
-      button.type = "button";
-      button.dataset.graphKind = "node";
-      button.dataset.graphId = node.entity_id;
-      button.addEventListener("click", () => {
-        graphController?.select({ kind: "node", id: node.entity_id });
-        showSelection({ kind: "node", id: node.entity_id }, true);
-      });
-      supportKeyboardActivation(button);
-      graphKeys.append(button);
+    function addKey(selection: GraphSelection, label: string, cls: string) {
+      const key = button(label, () => {
+        renderer?.select(selection);
+        select(selection, true);
+      }, "graph-key " + cls);
+      key.dataset.graphKind = selection.kind;
+      key.dataset.graphId = selection.id;
+      key.setAttribute("aria-pressed", "false");
+      key.onkeydown = event => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        key.click();
+      };
+      keys.append(key);
     }
-    for (const edge of response.edges) {
-      const button = element("button", `graph-key graph-key--${edge.assertion_type}`, relationName(edge.relationship_type));
-      button.type = "button";
-      button.dataset.graphKind = "edge";
-      button.dataset.graphId = edge.relationship_id;
-      button.addEventListener("click", () => {
-        graphController?.select({ kind: "edge", id: edge.relationship_id });
-        showSelection({ kind: "edge", id: edge.relationship_id }, true);
-      });
-      supportKeyboardActivation(button);
-      graphKeys.append(button);
+    for (const node of shown.nodes) addKey({ kind: "node", id: node.entity_id }, personName(node), "graph-key--node");
+    for (const edge of shown.edges) {
+      const text = [direction(edge, people), relationName(edge.relationship_type), assertion(edge)].join(" · ");
+      addKey({ kind: "edge", id: edge.relationship_id }, text, "graph-key--" + edge.assertion_type);
     }
-    const legend = element("p", "graph-legend", t("实线＝直接事实 · 虚线＝剧情推断 · 箭头＝关系方向", "Solid = Direct Fact · Dashed = Lore Inference · Arrow = Direction"));
-    graphPanel.append(graphStatus, graphCanvas, legend, graphKeys, inspector);
-
-    const pagination = element("div", "pagination relation-pagination");
-    pagination.append(element("p", "muted", response.next_cursor ? t("还有更多关系。", "More relationships available.") : t("已显示全部。", "All relationships shown.")));
-    if (response.next_cursor) {
-      const next = element("button", "button button--secondary", t("查看下一页", "Next Page"));
-      next.type = "button";
-      next.addEventListener("click", () => {
-        cursor = response.next_cursor ?? null;
-        navigate({ relation_cursor: cursor });
-        void run();
-      });
-      pagination.append(next);
-    }
-
-    const activateMode = (next: RelationViewMode): void => {
-      mode = next;
-      listPanel.hidden = next !== "list";
-      graphPanel.hidden = next !== "graph";
-      listButton.classList.toggle("is-active", next === "list");
-      graphButton.classList.toggle("is-active", next === "graph");
-      listButton.setAttribute("aria-pressed", String(next === "list"));
-      graphButton.setAttribute("aria-pressed", String(next === "graph"));
-      navigate({ relation_view: next === "graph" ? "graph" : null });
-      if (next === "graph") void startGraph();
+    panel.append(status, canvas, legend, inspector, keys);
+    root.append(panel);
+    const disclosure = root.closest("details");
+    let started = false;
+    const fallback = () => {
+      if (signal.aborted) return;
+      position = { ...position, mode: "list" };
+      updateQuery({ relation_view: "list" });
+      render();
+      message.textContent = t("星图暂时无法显示，仍可查看关系列表。", "Star map unavailable. Relationships are listed below.");
     };
-    listButton.addEventListener("click", () => activateMode("list"));
-    graphButton.addEventListener("click", () => activateMode("graph"));
-
-    const startGraph = async (): Promise<void> => {
-      if (graphController || graphPanel.hidden) return;
-      if (graphLoader === null) {
-        graphStatus.textContent = t("当前环境无法显示图形，完整关系仍可在关系列表中操作。", "Graph rendering is unavailable here; full relationships remain accessible in List view.");
-        const fallback = element("p", "search-notice", graphStatus.textContent);
-        fallback.setAttribute("role", "status");
-        listPanel.prepend(fallback);
-        activateMode("list");
-        return;
-      }
+    const start = () => {
+      if (signal.aborted || started || (disclosure && !disclosure.open)) return;
+      started = true;
       try {
-        const graphSequence = sequence;
-        const created = await createRelationGraph(graphCanvas, response, (selection) => {
-          showSelection(selection);
-          const key = graphKeys.querySelector<HTMLButtonElement>(`[data-graph-kind="${selection.kind}"][data-graph-id="${CSS.escape(selection.id)}"]`);
-          key?.focus();
-        }, graphLoader);
-        if (disposed || graphSequence !== sequence) {
-          created.destroy();
-          return;
-        }
-        graphController = created;
-        graphStatus.textContent = t("关系图已就绪。也可使用下方按钮以键盘选择图中元素。", "Graph ready. You can also select nodes and edges with the buttons below.");
+        renderer = createRelationGraph(canvas, shown, selection => select(selection), fallback);
+        status.textContent = t("关系图已就绪。", "Star map ready.");
+        status.classList.add("visually-hidden");
       } catch {
-        graphStatus.textContent = t("关系图加载失败，已保留完整关系列表。", "Failed to load graph; full relationship list remains available.");
-        activateMode("list");
+        fallback();
       }
     };
+    disclosure?.addEventListener("toggle", start, { signal });
+    start();
+  }
 
-    listPanel.hidden = mode !== "list";
-    graphPanel.hidden = mode !== "graph";
-    shell.append(heading, depthControls, summary, listPanel, graphPanel, pagination);
-    container.replaceChildren(shell);
-    if (mode === "graph") void startGraph();
-  };
-
-  const run = async (): Promise<void> => {
-    controller?.abort();
-    graphController?.destroy();
-    graphController = null;
-    const current = new AbortController();
-    controller = current;
-    const currentSequence = ++sequence;
-    container.replaceChildren(createStatePanel({
-      kind: "loading",
-      title: t("正在整理人物关系", "Loading Relationships"),
-      message: t("正在读取人物关系。", "Fetching character relationships…"),
-    }));
-    const query = new URLSearchParams({ depth: String(depth), limit: "3" });
-    if (cursor) query.set("cursor", cursor);
-    try {
-      const response = await options.api.relations<RelationGraphResponse>(options.entityId, query, current.signal);
-      if (disposed || current.signal.aborted || currentSequence !== sequence) return;
-      if (response.schema_version !== "relation-graph-v1" || response.center_entity_id !== options.entityId) {
-        throw new Error("unsupported relation graph response");
-      }
-      render(response);
-    } catch (error) {
-      if (disposed || current.signal.aborted || currentSequence !== sequence) return;
-      container.replaceChildren(createStatePanel({
-        kind: "error",
-        title: t("人物关系暂不可用", "Relationships Unavailable"),
-        message: errorMessage(error),
-      }));
+  function render(focus?: string) {
+    if (!data || disposed) return;
+    display?.abort();
+    renderer?.destroy();
+    renderer = undefined;
+    display = new AbortController();
+    const shown = filterRelations(data, position.type);
+    options.views?.write("relations", { position, trail });
+    root.replaceChildren();
+    header(data, shown);
+    if (shown.edges.length) {
+      if (position.mode === "graph") graphView(shown, display.signal);
+      else listView(shown, display.signal);
     }
-  };
+    if (focus) root.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
+  }
 
-  void run();
+  void load(position, "start");
   return () => {
     disposed = true;
-    controller?.abort();
-    graphController?.destroy();
+    request?.abort();
+    display?.abort();
+    renderer?.destroy();
   };
 }

@@ -19,7 +19,7 @@ from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.acquisition_language import route_conflict, route_qualifier_spans
 from elden_rag.retrieval.route_locations import verified_locations
 from elden_rag.retrieval.combat_effects import combat_spans
-from elden_rag.retrieval.equipment_language import equipment_spans
+from elden_rag.retrieval.equipment_language import equipment_spans, guide_upgrade_shorthand
 from elden_rag.retrieval.conditions import parse_conditions, only_condition_target
 from elden_rag.retrieval.condition_subjects import condition_subjects, framed_classes, weapon_context
 from elden_rag.retrieval.condition_targets import explicit_class_spans
@@ -502,7 +502,7 @@ class QueryPlanner:
         # starting class. Words inside the list cannot be equipment filters.
         inventory = guide_hint is not None and guide_hint.kind in {"class", "npc"}
         conditions = parse_conditions(
-            spoken.text,
+            guide_upgrade_shorthand(spoken.text) if self.guide_text and automatic and not mentions else spoken.text,
             enabled=not full_name and automatic and not inventory,
             ignored=ignored,
             manual_numeric=manual_numeric,
@@ -643,6 +643,34 @@ class QueryPlanner:
                 final_types = (context_target.kind,)
         if conditions.entity_types:
             final_types = tuple(sorted(set(explicit_types) & set(conditions.entity_types))) if explicit_types else conditions.entity_types
+        # A compact alias covering part of a keyword query can name a different
+        # item. Pass all matching formal names to the normal sourced route check
+        # before choosing the subject, without widening a form or scope filter.
+        regional = None
+        if (automatic and not self.guide_text and not full_name and not scoped_name
+                and not conditions.has_condition_syntax and not conditions.route and not manual_numeric
+                and not conditions.applied and "route:region" not in ignored and not explicit_filters.relation
+                and (decision.intent in (QueryIntent.MULTI_KEYWORD, QueryIntent.EXACT_ENTITY)
+                     or "explicit_acquisition_filter" in decision.matched_rules
+                     or decision.intent is QueryIntent.ENTITY_DETAIL and normalized.count(" ") == 1)
+                and self.mention_resolver is not None and resolution is not None and not resolution.form_anchor_ids
+                and " " in normalized):
+            regional = self.mention_resolver.regional_title(SearchRequest(
+                normalized, entity_types=final_types, content_scope=final_scope, allowed_entity_ids=allowed_ids,
+                filters=explicit_filters,
+            ))
+        if regional:
+            retrieval_query = " ".join(regional.terms)
+            descriptive = False
+            conditions = replace(conditions, description=retrieval_query)
+            if regional.label:
+                conditions = replace(conditions, route={"region": regional.region},
+                                     applied=({"id": "route:region", "label": regional.label},))
+            allowed_ids = regional.ids
+            combined_filters = explicit_filters
+            decision = IntentDecision(QueryIntent.MULTI_KEYWORD, normalized, ("regional_title",),
+                                      ("separate name terms qualified by one acquisition region",))
+            resolution, mentions = None, ()
         condition_issues = list(conditions.issues)
         if conditions.route:
             conflict = route_conflict(
@@ -711,7 +739,9 @@ class QueryPlanner:
             semantic_queries=semantic_queries if descriptive else (),
         )
         keywords, anchor = self._keywords_and_anchor(retrieval_query, decision, combined_filters)
-        if scoped_name:
+        if regional:
+            keywords, anchor = regional.terms, retrieval_query
+        elif scoped_name:
             keywords, anchor = (scoped_name,), scoped_name
         elif full_name and not explicit_filters.values():
             keywords, anchor = (normalized,), normalized

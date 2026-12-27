@@ -4,7 +4,7 @@ import { MARKET_OWNER } from "./components/merchant-button";
 import { renderCraftingGroup } from "./crafting-list-group";
 import { CRAFTING_CHANGE, CRAFTING_PREFIX, readList, validGuideId, type CheckedRecipe, type CraftingList } from "./crafting-list-store";
 import { datasetIds, datasetShortName } from "./dataset-selection";
-import { checkedGuideRecipe } from "./entry-detail/guide-links";
+import { checkedGuideRecipe } from "./entry-detail/guide-link-data";
 import { datasetDisplayLabel, t } from "./i18n";
 import { resolveRoute } from "./router";
 import { element } from "./saved-row";

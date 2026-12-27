@@ -8,7 +8,8 @@ import { displayEntryNames, isEn, t } from "../i18n";
 import { entryHash, selectionHref } from "../router";
 import type { CatalogResponse } from "../search/catalog";
 import { entryTypeLabel } from "./entry-controls";
-import "./name-lookup.css";
+import { createWorldReading, type ReadingSnapshot } from "./world-reading";
+import { currentSlot } from "./world-reading-view";
 
 const key = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
 
@@ -82,15 +83,16 @@ function validate(page: CatalogPage, lookup: Lookup, names: ReadonlySet<string>)
 
 export function addNameLookup(
   host: HTMLElement, entry: EntryIdentity, api: ApiClient, choices: DatasetChoice[], selected: string[],
-  lifetime: AbortSignal,
-): void {
+  lifetime: AbortSignal, snapshot?: ReadingSnapshot,
+): HTMLButtonElement | undefined {
   const current = choices.find(choice => choice.id === api.datasetId);
   const multiple = selected.length > 1;
   const others = choices.filter(choice => choice.id !== api.datasetId && (!multiple || selected.includes(choice.id)));
   const terms = [...new Set([entry.name_zh, entry.name_en].flatMap(s => s?.trim() ? [s.trim()] : []))];
   if (!current || !others.length || !terms.length || !api.forDataset || lifetime.aborted) return;
-  const title = t("查找同名词条", "Find same-name entries");
+  const title = snapshot ? t("跨库并读", "Read across libraries") : t("查找同名词条", "Find same-name entries");
   const trigger = node("button", "button button--quiet same-name-trigger", title);
+  if (snapshot) trigger.title = t("查找同名词条、替换关系，或自选另一个词条", "Find namesakes, replacements or another entry");
   trigger.type = "button";
   trigger.setAttribute("aria-haspopup", "dialog");
   const names = new Set(terms.map(key));
@@ -104,7 +106,11 @@ export function addNameLookup(
   close.type = "button";
   close.setAttribute("aria-label", t("关闭", "Close"));
   heading.append(node("h2", "", currentName), close);
-  const info = node("p", "muted", multiple
+  const info = node("p", "muted", snapshot
+    ? multiple
+      ? t("在已选的其他库中查找。同名或手选只供并读，不代表同一对象。", "Search the other selected libraries. Names and manual picks do not establish identity.")
+      : t("并读时留在本页。同名或手选不代表同一对象。", "Read here without switching libraries. Names and manual picks do not establish identity.")
+    : multiple
     ? t("仅查已选的其他资料库。中英文主名任一相同就会列出，效果和获取方式可能不同。",
         "Searching the other selected datasets for the same Chinese or English name. Effects and locations may differ.")
     : t("查找其他资料库中同中文名或英文名的词条。打开或对比时会同时选中两个库。",
@@ -125,7 +131,7 @@ export function addNameLookup(
   }
   const owner = current.id;
   const group = supported(current) ? compareGroupForType(entry.entity_type) : null;
-  function match(item: CatalogResponse["items"][number], choice: DatasetChoice): HTMLElement {
+  function match(item: CatalogResponse["items"][number], choice: DatasetChoice, read?: HTMLButtonElement): HTMLElement {
     const ids = multiple ? selected : [owner, choice.id];
     const name = displayEntryNames(item.name, item.name_en);
     const line = node("div", "same-name-lookup__match");
@@ -139,10 +145,11 @@ export function addNameLookup(
       [entryTypeLabel(item.type), name.secondary, context].filter(Boolean).join(" · ")));
     link.append(text);
     line.append(link);
+    if (read) line.append(read);
     if (group && supported(choice) && group === compareGroupForType(item.type)) {
       const compare = node("a", "button button--secondary", t("并排对比", "Compare"));
       compare.href = selectionHref(owner, ids, compareHash([
-        { dataset: owner, id: entry.entity_id, label: currentName },
+        { dataset: owner, id: entry.entity_id, label: currentName, ...(snapshot && currentSlot(snapshot().query)) },
         { dataset: choice.id, id: item.id, label: name.primary },
       ]));
       line.append(compare);
@@ -165,6 +172,9 @@ export function addNameLookup(
     const results = node("div", "same-name-lookup__results");
     list.replaceChildren(skipped, failures, results);
     panel.replaceChildren(heading, info, summary, tools, list);
+    const reading = snapshot && createWorldReading({
+      dialog, panel, heading, list, api, current: current!, choices, others, selected, signal, snapshot,
+    });
     let showAll = false;
     let running = 0;
     const queue: Lookup[] = [];
@@ -250,7 +260,7 @@ export function addNameLookup(
         if (signal.aborted) return;
         if (source.datasetId !== choice.id || api.datasetId !== owner) throw new ChangedPage();
         validate(page, item, names);
-        const rows = page.items.map(row => match(row, choice));
+        const rows = page.items.map(row => match(row, choice, reading?.sameName(choice, row, page.build_id)));
         const restoreFocus = document.activeElement === action;
         if (!offset) {
           item.ids.clear();
@@ -316,4 +326,5 @@ export function addNameLookup(
   trigger.onclick = open;
   close.onclick = dismiss;
   lifetime.addEventListener("abort", dismiss, { once: true });
+  return trigger;
 }

@@ -1,0 +1,131 @@
+.spatial-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .85rem;
+  min-width: 0;
+  padding-block: .65rem 1.3rem;
+  border-block: 1px solid var(--color-line);
+  color: var(--color-ink);
+}
+.spatial-view [hidden] { display: none; }
+.spatial-heading, .spatial-tools, .spatial-pages, .spatial-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+.spatial-heading { justify-content: space-between; }
+.spatial-heading h2 { margin: 0; font: 600 1.3rem/1.4 var(--font-display); }
+.spatial-heading span, .spatial-hint, .spatial-site small { color: var(--color-muted); font-size: .86rem; }
+.spatial-filter { flex: 1 1 10rem; width: auto; min-height: 2.75rem; min-width: 0; max-width: 100%; }
+.spatial-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(16rem, 1fr);
+  align-items: start;
+  gap: 1.3rem;
+}
+.spatial-map, .spatial-panel { min-width: 0; display: grid; gap: .65rem; }
+.spatial-view button {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  border-radius: .35rem;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  padding: .35rem .75rem;
+  cursor: pointer;
+  font: inherit;
+}
+.spatial-view button:hover { border-color: var(--color-accent); }
+.spatial-view :focus-visible { outline: 2px solid var(--color-accent-strong); outline-offset: 2px; }
+.spatial-view button[aria-disabled="true"] { color: var(--color-muted); opacity: .64; cursor: default; }
+.spatial-level, .spatial-pages { font-variant-numeric: tabular-nums; font-size: .9rem; }
+.spatial-level { min-width: 3rem; text-align: center; }
+.spatial-stage {
+  overflow: hidden;
+  position: relative;
+  isolation: isolate;
+  block-size: clamp(20rem, 56vh, 34rem);
+  background: var(--color-canvas);
+  box-shadow: inset 0 0 0 1px var(--color-line);
+  border-radius: .5rem;
+  user-select: none;
+  touch-action: pan-y;
+}
+.spatial-stage.can-pan { touch-action: none; cursor: grab; }
+.spatial-stage.is-dragging { cursor: grabbing; }
+.spatial-paper {
+  position: absolute;
+  background-color: var(--color-surface);
+  background-image: linear-gradient(to right, var(--color-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--color-line) 1px, transparent 1px),
+    linear-gradient(to right, var(--color-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--color-line) 1px, transparent 1px);
+  background-size: 16.666667% 16.666667%, 16.666667% 16.666667%, 4.166667% 4.166667%, 4.166667% 4.166667%;
+  box-shadow: 0 0 0 1px var(--color-line-strong);
+  pointer-events: none;
+}
+.spatial-view .spatial-pin {
+  position: absolute;
+  display: grid;
+  place-content: center;
+  width: 44px;
+  height: 44px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  font-size: .95rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  border-radius: 50%;
+  border: 1px solid var(--color-accent);
+  background: var(--color-canvas);
+  color: var(--color-accent-strong);
+}
+.spatial-view .spatial-pin:hover, .spatial-view .spatial-pin[aria-pressed="true"] {
+  color: var(--color-canvas);
+  background: var(--color-accent-strong);
+  z-index: 1;
+}
+.spatial-view .spatial-pin[aria-pressed="true"] { box-shadow: 0 0 0 5px var(--color-accent-soft); }
+.spatial-view .spatial-pin:focus-visible { z-index: 2; outline-offset: 0; }
+.spatial-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  padding: 1rem;
+  background: color-mix(in srgb, var(--color-canvas) 60%, transparent);
+  pointer-events: none;
+}
+.spatial-summary { margin: 0; font: 600 1.03rem/1.5 var(--font-display); }
+.spatial-selection { color: var(--color-accent-strong); font-size: .92rem; overflow-wrap: anywhere; }
+.spatial-sites {
+  margin: 0;
+  padding: .2rem;
+  list-style: none;
+  overflow-y: auto;
+  max-height: clamp(18rem, 53vh, 31rem);
+  scrollbar-gutter: stable;
+}
+.spatial-site { padding-block: .35rem .6rem; border-block-start: 1px solid var(--color-line); }
+.spatial-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .35rem; }
+.spatial-view .spatial-pick { text-align: left; overflow-wrap: anywhere; }
+.spatial-view .spatial-pick, .spatial-view .spatial-read { border-color: transparent; background: transparent; }
+.spatial-view .spatial-pick[aria-pressed="true"] {
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+}
+.spatial-pick small { display: block; margin-top: .15rem; }
+.spatial-view .spatial-read { color: var(--color-accent-strong); font-size: .9rem; }
+.spatial-pages { justify-content: center; }
+
+@media (max-width: 48rem) {
+  .spatial-layout { grid-template-columns: minmax(0, 1fr); }
+  .spatial-filter { flex: 1 1 8rem; }
+  .spatial-stage { block-size: clamp(16rem, 42vh, 24rem); }
+  .spatial-sites { max-height: 20rem; }
+  .spatial-tools { gap: .3rem; }
+  .spatial-tools button { padding-inline: .55rem; }
+}

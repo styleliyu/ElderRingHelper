@@ -17,6 +17,7 @@ WEAPON = "demo:weapon:ember-blade"
 
 @pytest.fixture
 def client(monkeypatch):
+    monkeypatch.delenv("ELDEN_RAG_PUBLIC_BASE_URL", raising=False)
     with ReadOnlyRepository.open_manifest(
         ROOT / "tests/fixtures/synthetic_release/release-manifest.json"
     ) as repository:
@@ -36,7 +37,8 @@ def client(monkeypatch):
                 "status_buildup": {"bleed": 50},
             }]}},
         }]), raising=False)
-        with TestClient(create_app(SearchService(repository), mcp_enabled=False)) as client:
+        with TestClient(create_app(SearchService(repository), mcp_enabled=False),
+                        base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
             yield client
 
 

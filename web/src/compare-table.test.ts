@@ -12,10 +12,14 @@ afterEach(() => {
 });
 
 function detail(stat: DetailStat, kind = "weapon", skill?: string) {
+  const weapon: DetailStat = {
+    upgrade_level: 0, affinity: "standard", context: "shared", projection_version: "p10-equipment-v1",
+    game_version: "1.17.1", source_refs: [{ source_id: "fixture", revision: "r1" }], ...stat,
+  };
   return {
     entry: { entity_id: "one", entity_type: kind, detail_kind: kind },
     sections: [
-      { kind, data: { stats: [stat] } },
+      { kind, data: { stats: [kind === "weapon" ? weapon : stat] } },
       ...(skill ? [{ kind: "skill", data: { records: [{ name_zh: skill, name_en: skill }] } }] : []),
     ],
   } as unknown as EntryDetailResponse;
@@ -24,6 +28,14 @@ function detail(stat: DetailStat, kind = "weapon", skill?: string) {
 const visible = () => [...host.querySelectorAll("tbody tr:not([hidden])")].map(row =>
   [...row.children].map(cell => cell.textContent));
 const filter = (mode: string) => host.querySelector<HTMLButtonElement>(`[data-compare-filter="${mode}"]`)!;
+
+it("compares fractional shield guard boost without truncating the inputs or difference", () => {
+  const left = detail({ guard_boost: 60.720000000000006 });
+  const right = detail({ guard_boost: 50.6 });
+  left.entry.entity_type = right.entry.entity_type = "shield";
+  renderComparisonData(host, [left, right], slots, ["A", "B"], "weapon", false);
+  expect(visible()).toContainEqual(["防御强度", "60.72", "50.6", "-10.12"]);
+});
 
 it("distinguishes numeric changes, text changes, one-sided fields and absent data", () => {
   const left = detail({
@@ -52,7 +64,7 @@ it("distinguishes numeric changes, text changes, one-sided fields and absent dat
   filter("missing").click();
   expect(visible()).toEqual([
     ["信仰需求仅左侧", "0", "暂无数据", "暂无数据"],
-    ["火防御减伤仅右侧", "暂无数据", "0%", "暂无数据"],
+    ["火防御减伤仅右侧", "不适用", "0%", "暂无数据"],
   ]);
   filter("all").click();
   expect(visible()).toHaveLength(8);
@@ -68,7 +80,7 @@ it("keeps explicit armor zeroes separate from missing or inapplicable fields in 
   renderComparisonData(host, [left, right], slots, ["A", "B"], "armor", false);
   filter("missing").click();
   expect(visible()).toEqual([
-    ["WeightLeft only", "0", "N/A", "N/A"], ["Physical DefenseLeft only", "0", "N/A", "N/A"],
+    ["WeightLeft only", "0", "Not applicable", "N/A"], ["Physical DefenseLeft only", "0", "Not applicable", "N/A"],
   ]);
   filter("different").click();
   expect(visible()).toEqual([["Fire Negation", "2.25%", "7.5%", "+5.25 pp"]]);
@@ -83,8 +95,19 @@ it("does not calculate a delta across incompatible projections or substitute +0 
     expect(host.querySelector(".comparison-filter")).toBeNull();
   };
   compare({ upgrade_level: 0, weight: 4, projection_version: "other" });
-  compare({ weight: 4, projection_version: "p10" });
+  compare({ weight: 4, projection_version: "p10", upgrade_level: null });
   compare({ upgrade_level: 0, weight: 4, projection_version: "p10" }, [{ ...slots[0], upgrade: 2 }, slots[1]]);
+});
+
+it.each<DetailStat>([
+  { source_refs: [] }, { source_refs: [{ source_id: "fixture", revision: null }] },
+  { source_refs: [{ source_id: "fixture", revision: "r1", game_version: "old" }] },
+  { source_refs: [{ source_id: "fixture", revision: "r1", kind: "opinion" }] },
+  { projection_version: null }, { game_version: null }, { affinity: null }, { context: null },
+])("shows recorded zeros but withholds deltas without verified sources or configurations %o", missing => {
+  renderComparisonData(host, [detail({ weight: 0 }), detail({ weight: 2, ...missing })], slots, ["A", "B"], "weapon", false);
+  expect(visible()).toEqual([["重量", "0", "2"]]);
+  expect(host.querySelector(".comparison-notice")?.textContent).toContain("来源");
 });
 
 it("does not compare different metrics merely because they have the same element or attribute", () => {
@@ -95,6 +118,19 @@ it("does not compare different metrics merely because they have the same element
   filter("missing").click();
   expect(visible()).toHaveLength(4);
   expect(visible().every(row => row.at(-1) === "暂无数据")).toBe(true);
+});
+
+it("keeps a verified shared setting compatible with implicit shared data, and omits ambiguous rows", () => {
+  const left = detail({ weight: 10 });
+  const right = detail({ weight: 13 });
+  const selected: [CompareSlot, CompareSlot] = [{ ...slots[0], context: "shared" }, slots[1]];
+  renderComparisonData(host, [left, right], selected, ["A", "B"], "weapon", false);
+  expect(visible()).toEqual([["重量", "10", "13", "+3"]]);
+  host.replaceChildren();
+  (right.sections[0]!.data!.stats as DetailStat[]).push({ weight: 99 });
+  renderComparisonData(host, [left, right], selected, ["A", "B"], "weapon", false);
+  expect(visible()).toEqual([["重量", "10", "暂无数据"]]);
+  expect(host.querySelector(".comparison-notice")?.textContent).toContain("来源");
 });
 
 it("reverses displayed signed values without changing the selected rows or comparing missing fields", () => {

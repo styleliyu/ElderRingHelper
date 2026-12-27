@@ -1,7 +1,7 @@
 import type { DatasetChoice, EntryIdentity } from "../api/types";
 import { datasetVersion, linkedDatasets } from "../dataset-selection";
 import { ENTITY_TYPE_LABELS_EN, isEn, t } from "../i18n";
-import { entryHash, resolveRoute, selectionHref } from "../router";
+import { acquisitionRecord, entryHash, resolveRoute, selectionHref } from "../router";
 import { parseDetailState, serializeDetailState } from "./state";
 
 const TYPE_LABELS: Record<string, string> = {
@@ -68,6 +68,16 @@ export function shareUrl(dataset: string, entityId: string, current: string): st
     const anchor = route.query.get("anchor");
     if (anchor && /^(?:guide-excerpt|(?:section|skill|quest-stage)-[a-z0-9.:_-]{1,240})$/i.test(anchor)) {
       query.set("anchor", anchor);
+      const record = acquisitionRecord(route.query);
+      if (record && dataset === "eldenring") {
+        query.set("record", record.id);
+        query.set("edition", record.build);
+      }
+      const mention = route.query.get("mention");
+      if (anchor === "section-overview" && mention && route.query.getAll("mention").length === 1
+        && /^er:[a-z_]+:[a-z0-9.:_-]{1,180}$/i.test(mention)) {
+        query.set("mention", mention);
+      }
     }
     if (query.size) href.hash += "?" + query;
   }

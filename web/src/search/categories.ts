@@ -1,7 +1,6 @@
 import { entrySigil } from "../components/sigil";
 import { CATEGORY_LABELS_EN, ENTITY_TYPE_LABELS_EN, isEn, t } from "../i18n";
 import type { CatalogResponse } from "./catalog";
-import "./category-quick.css";
 
 export const CATEGORIES = [
   ["all", "全部", []], ["classes", "职业", ["class"]], ["weapons", "武器", ["weapon", "shield", "ammo"]],

@@ -7,11 +7,12 @@ import json
 import logging
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from elden_rag.application import KnowledgeFacade, SearchResponse, SearchService
 from elden_rag.application.acquisition_presentation import sanitize_public_text
+from elden_rag.application.article_intents import numbered_quest
 from elden_rag.application.catalog import CatalogFilters, CatalogQuery, CatalogService
 from elden_rag.application.guide_conditions import guide_literal_terms
 from elden_rag.application.mod_source_version import mod_source_version
@@ -25,6 +26,8 @@ from elden_rag.storage.entry_images import EntryImageStore
 
 from .catalog_routes import equipment_hint, resolve_regions
 from .player_search import PlayerSearchResponse
+from .search_destinations import numbered_quest_enabled, player_destinations
+from .public_read import ReleasedSearchResponse, is_public_release, listed_results, public_read, show_media
 
 
 class FilterBody(BaseModel):
@@ -274,9 +277,14 @@ def install_search_route(
 ) -> None:
     @app.post("/v1/search", responses=errors)
     def search(
-        request: Request, body: SearchBody, view: Literal["full", "player"] = "full",
-    ) -> SearchResponse | PlayerSearchResponse:
-        """Return the complete search contract by default, or its display fields for the web client."""
+        request: Request, body: SearchBody, http_response: Response, view: Literal["full", "player"] = "full",
+    ) -> SearchResponse | ReleasedSearchResponse | PlayerSearchResponse:
+        """Full retrieval evidence is available only to direct local requests."""
+        http_response.headers["Cache-Control"] = "private, no-store"
+        public = public_read(request)
+        release = public and view == "full" and is_public_release(request)
+        if public:
+            view = "player"
         state = request.app.state
         dataset_id = state.dataset_id
         scope = state.scope_capability
@@ -284,24 +292,33 @@ def install_search_route(
         scoped = body.model_copy(update={"content_scope": resolved.effective_scope})
         normalized, filters = _normalize_search_body(scoped, state.catalog_service, dataset_id=dataset_id)
         query = _request(normalized, filters, state.catalog_service, state.search_service)
+        if numbered_quest(query) and not numbered_quest_enabled(state, public=public):
+            # A relaxed facet search must not reconstruct the suppressed quest result.
+            query = replace(query, allowed_entity_ids=frozenset())
+            normalized = normalized.model_copy(update={"include_facets": False})
         facade = require_facade()
         response = facade.search(replace(query, include_configuration_sources=view == "full",
                                          supports_content_scope=scope.supported))
         facets, facet_scope = _facets(normalized, filters, response, state.catalog_service, facade, dataset_id,
                                      supports_content_scope=scope.supported)
-        cards = getattr(state, "mod_items", None)
-        if cards and response.build_id != state.search_service.repository.build_id:
+        cards = None if public else getattr(state, "mod_items", None)
+        if (cards or release) and response.build_id != state.search_service.repository.build_id:
             raise HTTPException(status_code=503, detail="资料版本已变更，请重新搜索")
-        response = _decorate(response, state.catalog_service, state.entry_images, dataset_id,
-                             full=view == "full", mod_items=cards, query=normalized.query)
         response = response.model_copy(update={
             "facets": facets, "facet_scope": facet_scope,
             "requested_scope": resolved.requested_scope, "effective_scope": resolved.effective_scope,
             "scope_adjusted": resolved.adjusted, "scope_adjusted_reason": resolved.reason,
             "scope_capability": scope.to_dict(),
         })
+        if public:
+            response = listed_results(response, state.catalog_service)
+        images = state.entry_images if show_media(dataset_id, public=public) else None
+        response = _decorate(response, state.catalog_service, images, dataset_id,
+                             full=view == "full", mod_items=cards, query=normalized.query)
+        if release:
+            return ReleasedSearchResponse.model_validate(response, from_attributes=True)
         if view == "player":
-            return PlayerSearchResponse.model_validate(response, from_attributes=True)
+            return player_destinations(state, response, public=public)
         details = {k: v for k, v in response.request.items() if k != "catalog_filters"}
         if filters:
             details["catalog_filters"] = filters

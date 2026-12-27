@@ -83,7 +83,7 @@ def atlas(tmp_path_factory):
         child = app.state.dataset_apps[DATASET]
         for name in ("search_service", "detail_projection_service", "catalog_service"):
             stack.callback(getattr(child.state, name).close)
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
             yield client
 
 

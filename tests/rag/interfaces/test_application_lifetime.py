@@ -29,6 +29,18 @@ def test_closed_routes_release_app_state_and_repositories_without_clearing_frame
     assert [type(ref()).__name__ for ref in refs if ref() is not None] == []
 
 
+def test_shutdown_drops_visual_owners_while_the_app_is_retained():
+    fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"
+    with SearchService(ReadOnlyRepository.open_manifest(fixture), owns_repository=True) as service:
+        app = create_app(service, mcp_enabled=False, mcp_http_enabled=False)
+        with TestClient(app):
+            app.state.icon_search = object()
+            app.state.visual_search = object()
+            app.state.indexed_icon_sources = {"peer": (object(), {})}
+        assert app.state.icon_search is app.state.visual_search is None
+        assert not app.state.indexed_icon_sources
+
+
 def test_retained_endpoints_release_warm_dataset_picker_and_entry_suggestions():
     def close_and_retain_endpoints():
         fixture = Path(__file__).resolve().parents[2] / "fixtures/synthetic_release/release-manifest.json"

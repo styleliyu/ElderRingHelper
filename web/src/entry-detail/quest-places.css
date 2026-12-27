@@ -1,0 +1,20 @@
+.quest-places { min-width: 0; overflow-wrap: anywhere; }
+.quest-places__body, .quest-places__group, .quest-places article {
+  display: grid;
+  gap: .45rem;
+  min-width: 0;
+}
+.quest-places :is(p, h3, h4) { margin: 0; line-height: 1.55; }
+.quest-places__group + .quest-places__group { margin-block-start: 1rem; }
+.quest-places .quest-places__note { font-size: .92rem; margin-block-end: .35rem; }
+.quest-places article + article {
+  border-block-start: 1px solid var(--color-line);
+  padding-block-start: .85rem;
+}
+.quest-places__quest { color: var(--color-accent-strong); font-size: .92rem; }
+.quest-places__basis { color: var(--color-muted); font-size: .86rem; }
+.quest-places__warning { color: var(--color-error); font-size: .9rem; }
+.quest-places__links { display: flex; flex-wrap: wrap; gap: 0 1.2rem; }
+.quest-places__step { min-width: 0; padding-block: .5rem; line-height: 1.6; font-weight: 650; }
+.quest-places button { justify-self: start; }
+.quest-places :is(a, button):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

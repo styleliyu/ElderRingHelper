@@ -6,7 +6,7 @@ export interface CompareSlot {
   upgrade?: number;
   affinity?: string;
   phase?: number;
-  context?: "pve" | "pvp";
+  context?: "shared" | "pve" | "pvp";
 }
 
 export interface ComparisonEntry extends Omit<CompareSlot, "dataset" | "label"> {
@@ -23,9 +23,9 @@ export function normalizeDatasetParam(value: string | null | undefined, fallback
 }
 
 export function compareHash(entries: (ComparisonEntry | CompareSlot | null)[], defaultDataset = "eldenring"): string {
-  const items = entries.filter((entry): entry is ComparisonEntry | CompareSlot => Boolean(entry?.id.trim()));
-  const slot = (item?: ComparisonEntry | CompareSlot) => item ? { ...item, dataset: item.dataset || defaultDataset } : null;
-  return compareSlotsHash([slot(items[0]), slot(items[1])]);
+  const slot = (item?: ComparisonEntry | CompareSlot | null) => item?.id.trim()
+    ? { ...item, dataset: item.dataset || defaultDataset } : null;
+  return compareSlotsHash([slot(entries[0]), slot(entries[1])]);
 }
 
 export function compareSlotsHash(slots: Slots): string {
@@ -39,8 +39,8 @@ export function compareSlotsHash(slots: Slots): string {
     if (slot.upgrade != null) params.set(key + "_upgrade", String(slot.upgrade));
     if (slot.affinity) params.set(key + "_affinity", slot.affinity);
     if (slot.phase) params.set(key + "_phase", String(slot.phase));
+    if (slot.context) params.set(key + "_context", slot.context);
   }
-  if (slots.some(slot => slot?.context === "pvp")) params.set("context", "pvp");
   return params.size ? "#/compare?" + params : "#/compare";
 }
 
@@ -63,12 +63,13 @@ export function parseCompareSlots(query: URLSearchParams, defaultDataset: string
     const upgrade = boundedIndex(query.get(key + "_upgrade"), 25);
     const phase = boundedIndex(query.get(key + "_phase"), 999);
     const affinity = query.get(key + "_affinity")?.trim();
+    const context = query.get(key + "_context") ?? query.get("context");
     return {
       dataset, id,
       ...(upgrade !== undefined ? { upgrade } : {}),
       ...(affinity && affinity.length <= 40 ? { affinity } : {}),
       ...(phase ? { phase } : {}),
-      ...(query.get("context") === "pvp" ? { context: "pvp" as const } : {}),
+      ...(context === "shared" || context === "pve" || context === "pvp" ? { context } : {}),
     };
   };
   return [parse("l"), parse("r")];

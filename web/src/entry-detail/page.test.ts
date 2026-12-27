@@ -28,6 +28,39 @@ async function rendered(container: HTMLElement): Promise<void> {
 }
 
 describe("entry detail page", () => {
+  it("keeps public catalog links independent and limits editorial reading to public topics", async () => {
+    const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+    detail.entry.description = null;
+    detail.sections = [{ kind: "overview", availability: "restricted_by_profile", context: {}, source_refs: [] }];
+    detail.links = { self: "#", legacy_entity: "#" };
+    detail.catalog_navigation = {
+      filters: [{ facet: "types", value: "weapon" }, { facet: "weapon_types", value: "5" },
+        { facet: "regions", value: "Caelid" }, { facet: "acquisition_types", value: "pickup" }],
+      peers: [{ id: "er:weapon:3", name: "同类样例" }],
+    };
+    const api = { datasetId: "eldenring", entryDetail: vi.fn().mockResolvedValue(detail),
+      readTopic: vi.fn(), wikiCollections: vi.fn().mockResolvedValue({
+        dataset_id: "eldenring", build_id: detail.build_id, items: [
+          { slug: "demo", title: "主题样例", chapters: [{ entries: [detail.entry.entity_id], blurb: "引读样例" }] },
+        ],
+      }) };
+    const main = document.createElement("main");
+    document.body.append(main);
+    const dispose = mountEntryDetailPage(main, { api: api as unknown as ApiClient,
+      entityId: detail.entry.entity_id, query: new URLSearchParams(), navigate: vi.fn(),
+      currentUrl: () => location.href, topicsAvailable: Promise.resolve("reading") });
+    try {
+      await vi.waitFor(() => expect(main.textContent).toContain("引读样例"));
+      const links = [...main.querySelectorAll<HTMLAnchorElement>(".entry-catalog a")];
+      expect(links.map(link => link.hash)).toEqual(expect.arrayContaining([
+        "#/search?type=weapon&weapon_types=5", "#/search?type=weapon&regions=Caelid",
+        "#/search?type=weapon&acquisition_types=pickup", "#/entry/er%3Aweapon%3A3",
+      ]));
+      expect(api.wikiCollections).toHaveBeenCalledWith(expect.anything(), detail.build_id, true);
+      expect(api.readTopic).not.toHaveBeenCalled();
+    } finally { dispose(); main.remove(); }
+  });
+
   it("compares only loaded weapon values against the pinned configuration and keeps known zeroes", async () => {
     const make = (upgrade: number, context: "pve" | "pvp" = "pve"): EntryDetailResponse => {
       const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
@@ -273,12 +306,12 @@ describe("entry detail page", () => {
     dispose();
   });
 
-  it("uses current defaults and removes the entire conditions panel", async () => {
+  it("carries the requested stat context without reviving the old version selector", async () => {
     const entryDetail = vi.fn().mockResolvedValue(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
     const { container, dispose } = mount({ entryDetail } as unknown as ApiClient, undefined,
       new URLSearchParams("version=old&context=pve&upgrade=10&affinity=keen"));
     await rendered(container);
-    expect((entryDetail.mock.calls[0]?.[1] as URLSearchParams).toString()).toBe("upgrade_level=10&affinity=keen");
+    expect((entryDetail.mock.calls[0]?.[1] as URLSearchParams).toString()).toBe("context=pve&upgrade_level=10&affinity=keen");
     expect(container.querySelector(".detail-controls")).toBeNull();
     for (const label of ["资料条件", "玩法环境", "更新资料", "清除条件", "复制当前链接"]) {
       expect(container.textContent).not.toContain(label);

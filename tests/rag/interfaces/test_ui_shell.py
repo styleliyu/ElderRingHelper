@@ -118,7 +118,8 @@ def test_p6_rollback_combination_preserves_schema_v1_rest_and_manifest(
             detail_enabled=False,
             mcp_enabled=False,
             ui_enabled=False,
-        )
+        ),
+        base_url="http://127.0.0.1", client=("127.0.0.1", 3210),
     )
 
     assert client.get("/v1/health").status_code == 200

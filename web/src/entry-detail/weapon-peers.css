@@ -1,0 +1,68 @@
+.weapon-peers {
+  margin-top: .85rem;
+  border-block-start: 1px solid var(--color-line);
+  font-size: .9rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.weapon-peers > summary {
+  padding-block: .75rem;
+  color: var(--color-accent-strong);
+  cursor: pointer;
+  font-weight: 600;
+}
+.weapon-peers > summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+.weapon-peers .weapon-peers__intro { margin: 0 0 .45rem; font-size: .84rem; }
+.weapon-peers__item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .4rem .8rem;
+  align-items: center;
+  padding-block: .45rem;
+  border-block-start: 1px solid var(--color-line);
+}
+.weapon-peers__read, .weapon-peers__footer, .weapon-peers__links {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+}
+.weapon-peers__read { min-width: 0; text-decoration: none; }
+.weapon-peers__read:hover strong { text-decoration: underline; text-underline-offset: .24em; }
+.weapon-peers__read small { display: block; }
+.weapon-peers__read .entry-thumbnail { flex: none; }
+.weapon-peers .button { padding: .4rem .7rem; min-height: 2.35rem; font-size: .85rem; }
+.weapon-peers [aria-expanded="true"] { color: var(--color-accent-strong); background: var(--color-accent-soft); }
+.weapon-peers__footer, .weapon-peers__links { justify-content: space-between; flex-wrap: wrap; }
+.weapon-peers__footer:empty { display: none; }
+.weapon-peers__selection {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: .6rem;
+  padding: .75rem;
+  border-inline-start: .18rem solid var(--color-accent-strong);
+  background: var(--color-accent-soft);
+}
+.weapon-peers__selection > .button { justify-self: start; }
+.weapon-peers__selection p { margin: 0; }
+.weapon-peers__selection .weapon-peers__stats {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: .86rem;
+  font-variant-numeric: tabular-nums;
+}
+.weapon-peers__stats th, .weapon-peers__stats td {
+  text-align: end;
+  padding: .3rem .35rem;
+  border-bottom: 1px solid var(--color-line);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.weapon-peers__stats th:first-child { text-align: start; width: 28%; }
+.weapon-peers__stats tbody th { font-weight: 400; }
+@media (max-width: 34rem) {
+  .weapon-peers__item { column-gap: .4rem; }
+  .weapon-peers .button { min-height: 2.7rem; }
+  .weapon-peers__selection { padding: .55rem; }
+  .weapon-peers__read { gap: .35rem; }
+}

@@ -1,10 +1,12 @@
 import { ApiClientError, type ApiClient } from "../api/client";
+import { isEnchantmentMedium } from "../api/enchantment-medium";
 import type { DatasetChoice, EntryDetailResponse, WeaponDetailData } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { datasetShortName } from "../dataset-selection";
 import type { SavedLibrary } from "../saved";
 import { mountSavedDetail } from "../saved-detail";
 import { mountCraftingView } from "./crafting-view";
+import { revealAcquisition } from "./acquisition-view";
 import { publicDiffCoverage } from "./diff-view";
 import { entryDirectory, focusSection } from "./directory";
 import { aliasKey, copyEntryLink, entryAliases, entryEdition, entryTypeLabel } from "./entry-controls";
@@ -17,6 +19,14 @@ import { iconProvenance } from "./icon-provenance";
 import { guideRoutes } from "./guide-routes";
 import { guideLore, withoutGuideLore } from "./guide-lore";
 import { replacementLinks } from "./replacements";
+import { mountSkillLinks, type LinkHistory } from "./skill-links";
+import { mountQuestRewards } from "./quest-rewards";
+import type { AcquisitionOrigin } from "../atlas-navigation";
+import { mountReader } from "./reader";
+import { mountMechanicLinks } from "./mechanic-links";
+import { mountWeaponEffects } from "./weapon-effects";
+import type { PanelHistory } from "../entry-reading";
+import { mountWeaponMatrix } from "./weapon-matrix";
 import { mountRelationView } from "./relation-view";
 import { weaponReference } from "./weapon-reference";
 import {
@@ -27,10 +37,12 @@ import {
   renderMechanicBody,
   renderSameNameConfigurations,
 } from "./registry";
-import { datasetComparisonHash, datasetHref, entryHash } from "../router";
+import { acquisitionRecord, datasetComparisonHash, datasetHref, entryHash } from "../router";
 import { isComparableType } from "../compare-fields";
+import { filterLabel } from "../search/catalog";
 import { entryPicture, hydrateEntryThumbnails } from "../components/entry-image";
 import { iconSearchButton } from "../search/icon-dialog";
+import { entryLookupButton } from "../search/icon-lookup";
 import { multiSimilarIconButton, type MultiIconOptions } from "../search/multi-icon";
 import {
   datasetDisplayLabel,
@@ -44,12 +56,21 @@ import { revealQuestStage, restoreQuestPosition, type QuestPosition } from "./qu
 import {
   parseDetailState,
   serializeDetailState,
+  toDetailRequestQuery,
   type DetailPageState,
 } from "./state";
 import "./entry-detail.css";
+import "./weapon-peers.css";
+import "./reading-mentions.css";
+import "./provided-items.css";
+import "./enchantable-weapons.css";
+import "./quest-places.css";
 
 export interface EntryDetailPageOptions {
   api: ApiClient;
+  initialDetail?: EntryDetailResponse;
+  onReady?: (detail: EntryDetailResponse) => void;
+  onConfiguration?: (detail: EntryDetailResponse, query: URLSearchParams) => void;
   dataset?: DatasetChoice;
   selectedDatasets?: string[];
   savedLibrary?: SavedLibrary;
@@ -58,6 +79,17 @@ export interface EntryDetailPageOptions {
   similarAvailable?: Promise<boolean>;
   multiIcon?: MultiIconOptions;
   comparisonAvailable?: Promise<boolean>;
+  linksAvailable?: Promise<boolean>;
+  questRewardsAvailable?: Promise<boolean>;
+  questPlacesAvailable?: Promise<boolean>;
+  topicsAvailable?: Promise<boolean | "reading">;
+  matrixAvailable?: Promise<boolean>;
+  mapAvailable?: Promise<boolean>;
+  acquisitionOrigin?: AcquisitionOrigin;
+  openItem?: (hash: string, acquisitionId: string, build: string) => void;
+  providedItemsAvailable?: Promise<boolean>;
+  panelHistory?: (build: string, id: string) => PanelHistory;
+  linkHistory?: (build: string, entity: string) => LinkHistory;
   entityId: string;
   query: URLSearchParams;
   navigate: (hash: string, options?: { replace?: boolean }) => void;
@@ -228,6 +260,31 @@ function renderResponse(
   }
 
   const sections = element("div", "detail-sections");
+  const catalog = response.catalog_navigation;
+  if (!actions.guide && catalog?.filters.length) {
+    const index = element("section", "detail-section entry-catalog");
+    index.dataset.sectionKind = "overview";
+    const labels = element("div", "detail-tag-list");
+    const type = catalog.filters[0]?.value ?? entry.entity_type;
+    for (const { facet, value, label } of catalog.filters) {
+      const params = new URLSearchParams({ type });
+      if (facet !== "types") params.set(facet, value);
+      const link = element("a", "detail-tag text-link", facet === "types"
+        ? entryTypeLabel(value) : filterLabel(facet, { value, count: 1, label: label ?? undefined }));
+      link.href = "#/search?" + params;
+      labels.append(link);
+    }
+    index.append(element("h2", undefined, t("按特征查找", "Browse by attribute")), labels);
+    if (catalog.peers.length) {
+      index.append(element("h3", undefined, t("同类词条", "Similar entries")));
+      for (const peer of catalog.peers) {
+        const link = element("a", "text-link entry-topic-link", displayEntryNames(peer.name, peer.name_en).primary);
+        link.href = entryHash(peer.id);
+        index.append(link);
+      }
+    }
+    sections.append(index);
+  }
   if (!profile && response.remembrance_rewards?.length) {
     const exchange = element("section", "detail-section remembrance-rewards");
     exchange.append(element("h2", undefined, t("追忆兑换记录", "Remembrance Exchange")));
@@ -285,7 +342,9 @@ function renderResponse(
     if (isCharacter && section.kind === "evidence") deferredEvidence.push(rendered);
     else sections.append(rendered);
   }
-  if (!actions.guide && response.links.relations && response.sections.some((section) => section.kind === "relationship_summary")) {
+  if (!actions.guide && response.links.relations && response.sections.some(section =>
+    section.kind === "relationship_summary" && section.availability !== "not_applicable"
+    && (entry.entity_type !== "boss" || section.availability === "available"))) {
     widgets.relations = element("div", "detail-widget-root");
     widgets.relations.dataset.widget = "relations";
     const disclosure = element("details", "detail-section detail-disclosure");
@@ -320,6 +379,8 @@ function renderResponse(
       skill: "战技", enemy: "敌人数值", drops: "掉落", acquisition: "获取", geography: "地点",
       dataset_diff: "差异对照", biography: "人物资料", questline: "支线", dialogue_archive: "人物对白", evidence: "来源",
     };
+  if (entry.entity_type === "shield") jumpLabels.weapon = t("盾牌数值", "Shield Stats");
+  if (catalog) jumpLabels.overview = t("目录", "Catalog");
   if (actions.guide) {
     jumpLabels.overview = profile?.overview.querySelector("h2")?.textContent || t("玩法要点", "Gameplay");
     jumpLabels.guide_links = sections.querySelector(".guide-links h2")?.textContent || t("相关词条", "Related entries");
@@ -404,11 +465,12 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
   const state = parseDetailState(normalizedQuery);
   const pageQuery = new URLSearchParams(options.query);
   for (const key of ["version", "context", "upgrade", "upgrade_level", "affinity"]) pageQuery.delete(key);
+  if (state.context) pageQuery.set("context", state.context);
   let currentEntityId = options.entityId;
   const setConfig = (query: URLSearchParams, affinity: string, level: number | null): void => {
-    if (affinity && affinity !== "standard") query.set("affinity", affinity);
+    if (affinity) query.set("affinity", affinity);
     else query.delete("affinity");
-    if (level !== null && level > 0) query.set("upgrade", String(level));
+    if (level !== null && level >= 0) query.set("upgrade", String(level));
     else query.delete("upgrade");
   };
   const updateAnchor = (anchor: string): void => {
@@ -461,7 +523,8 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         saveQuestPosition();
       }
     } else if (target.classList.contains("questline-link")) {
-      activeStage = target.closest<HTMLElement>(".questline-stage")?.id ?? activeStage;
+      activeStage = target.closest<HTMLElement>(".questline-stage")?.id
+        ?? target.closest<HTMLElement>("[data-flow-origin]")?.dataset.flowOrigin ?? activeStage;
       saveQuestPosition();
       if (options.openQuestEntry) {
         event.preventDefault();
@@ -496,10 +559,8 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       message: t("正在读取资料。", "Fetching entry data…"),
     }));
     try {
-      const initialQuery = new URLSearchParams();
-      if (next.upgradeLevel !== null) initialQuery.set("upgrade_level", String(next.upgradeLevel));
-      if (next.affinity) initialQuery.set("affinity", next.affinity);
-      const response = await options.api.entryDetail<EntryDetailResponse>(
+      const initialQuery = toDetailRequestQuery(next);
+      const response = (sequence === 1 ? options.initialDetail : undefined) ?? await options.api.entryDetail<EntryDetailResponse>(
         options.entityId,
         initialQuery,
         controller.signal,
@@ -522,6 +583,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         }
       }
       const canonicalId = response.entry.entity_id;
+      const views = options.panelHistory?.(response.build_id, canonicalId);
       currentEntityId = canonicalId;
       const weaponSec = response.sections.find((item) => item.kind === "weapon");
       const weaponData = weaponSec?.data as WeaponDetailData | undefined;
@@ -543,6 +605,47 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
 
       const widgetRoots = renderResponse(container, response, options.api.datasetId ?? "eldenring", options, updateAnchor);
+      const mechanicLinks = !options.guide ? mountMechanicLinks(widgetRoots.contentRoot, {
+        api: options.api, detail: response, signal: controller.signal, linksAvailable: options.linksAvailable, query: pageQuery,
+      }) : undefined;
+      const weaponEffects = !options.guide ? mountWeaponEffects(widgetRoots.contentRoot, {
+        api: options.api, detail: response, signal: controller.signal,
+        linksAvailable: options.linksAvailable, matrixAvailable: options.matrixAvailable,
+      }) : undefined;
+      if (!options.guide) mountReader(container, widgetRoots.sectionsContainer, options.api, response, controller.signal);
+      const attachLinks = (section: HTMLElement, kind: string, label: string, after?: HTMLElement | null) => {
+        const { sectionsContainer, directory, contentRoot } = widgetRoots;
+        const evidence = sectionsContainer.querySelector(':scope > [data-section-kind="evidence"]');
+        if (after) after.after(section);
+        else sectionsContainer.insertBefore(section, evidence);
+        directory.add(section, kind, label);
+        if (!directory.nav.isConnected && directory.nav.childElementCount > 1) {
+          contentRoot.insertBefore(directory.nav, sectionsContainer);
+        }
+        if (pageQuery.get("anchor") === section.id) directory.reveal(section.id);
+      };
+      if (!options.guide && response.profile === "local-full") {
+        void options.linksAvailable?.then(async available => {
+          if (!available || controller.signal.aborted || !options.api.readingMentions) return;
+          const { mountReadingMentions } = await import("./reading-mentions");
+          await mountReadingMentions({
+            api: options.api, entityId: response.entry.entity_id, build: response.build_id,
+            sections: widgetRoots.sectionsContainer, signal: controller.signal, history: views,
+            highlight: pageQuery.get("anchor") === "section-overview" ? pageQuery.get("mention") : null,
+            attach: section => attachLinks(section, "mentions", t("正文提及", "Mentions")),
+          });
+        }).catch(() => { /* Keep the unlinked description when optional navigation is offline. */ });
+      }
+      if (!options.guide && ["skill", "ash_of_war"].includes(response.entry.entity_type)) {
+        void options.linksAvailable?.then(available => {
+          if (!available || disposed || controller.signal.aborted) return;
+          mountSkillLinks({
+            api: options.api, detail: response, signal: controller.signal,
+            history: options.linkHistory?.(response.build_id, canonicalId),
+            attach: section => attachLinks(section, "skill_links", t("关联装备", "Linked equipment")),
+          });
+        });
+      }
       const actions = widgetRoots.contentRoot.querySelector<HTMLElement>(".entry-actions");
       if (options.api.datasetId === MARKET_OWNER) {
         const stock = widgetRoots.contentRoot.querySelector(".guide-stock");
@@ -567,13 +670,28 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
       void options.allDatasets?.then(datasets => {
         if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+        const book = datasets.find(item => item.id === options.api.datasetId);
+        const peerHost = widgetRoots.contentRoot.querySelector('[data-section-kind="weapon"], .guide-profile');
+        if (peerHost && book && ["weapon", "shield"].includes(response.entry.entity_type)) {
+          void import("./weapon-peers").then(({ weaponPeers }) => {
+            if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
+            const peers = weaponPeers({
+              api: options.api, book, detail: response, query: pageQuery,
+              selected: options.selectedDatasets, signal: controller.signal,
+            });
+            if (peers) peerHost.append(peers);
+          }).catch(() => { /* Keep the current weapon available if the comparison module cannot load. */ });
+        }
+        const reverse = entryLookupButton(options.api, book, response, controller.signal);
+        if (reverse) widgetRoots.contentRoot.querySelector(".entry-nav-bar")?.append(reverse);
         const badges = widgetRoots.contentRoot.querySelector<HTMLElement>(".entry-badges");
         if (badges && !badges.querySelector(".entry-edition")) {
-          const edition = entryEdition(datasets.find(item => item.id === options.api.datasetId));
+          const edition = entryEdition(book);
           if (edition) badges.append(element("span", "entry-edition", edition));
         }
         if (actions) addNameLookup(actions, response.entry, options.api, datasets,
-          options.selectedDatasets ?? [options.api.datasetId], controller.signal);
+          options.selectedDatasets ?? [options.api.datasetId], controller.signal,
+          () => ({ detail: response, query: new URLSearchParams(pageQuery) }));
       });
       const comparison = element("a", "button button--secondary dataset-comparison-link", t("跨库对照", "Compare Versions"));
       comparison.href = datasetComparisonHash(canonicalId, serializeDetailState(weaponData ? parseDetailState(pageQuery) : next));
@@ -589,7 +707,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           void options.similarAvailable?.then(available => {
             if (!available || disposed || controller.signal.aborted || sequence !== requestSequence) return;
             const button = iconSearchButton(options.api.iconSearch.bind(options.api), options.api.datasetId,
-              () => ({ entity_id: canonicalId }), true, controller.signal);
+              () => ({ entity_id: canonicalId }), true, controller.signal, { api: options.api, source: response });
             container.querySelector(".entry-picture")?.append(button);
           });
         }
@@ -638,6 +756,82 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         return sectionEl.querySelector<HTMLElement>(":scope > .detail-section__header")!;
       };
 
+      const acquisition = widgetRoots.sectionsContainer.querySelector<HTMLElement>(':scope > [data-section-kind="acquisition"]');
+      if (!options.guide) {
+        void options.topicsAvailable?.then(async enabled => {
+          if (!enabled || controller.signal.aborted) return;
+          const { attachTopicLinks } = await import("./topic-links");
+          await attachTopicLinks(widgetRoots.sectionsContainer, options.api, response, controller.signal, enabled === "reading");
+        }).catch(() => { /* The entry remains readable if its topic is unavailable. */ });
+      }
+      if (!options.guide && ["character", "npc", "creature", "boss"].includes(response.entry.entity_type)) {
+        void options.providedItemsAvailable?.then(async enabled => {
+          if (!enabled || controller.signal.aborted) return;
+          const { mountProvidedItems } = await import("./provided-items");
+          if (controller.signal.aborted) return;
+          mountProvidedItems({
+            api: options.api, detail: response, signal: controller.signal, openItem: options.openItem,
+            existingDrops: widgetRoots.sectionsContainer.querySelector(':scope > [data-section-kind="drops"]'),
+            attach: section => attachLinks(section, "provided_items", t("可获得的物品", "Obtainable items")),
+          });
+        }).catch(() => { /* A failed optional chapter must not interrupt the article. */ });
+      }
+      if (!options.guide) {
+        void options.questRewardsAvailable?.then(enabled => {
+          if (!enabled || controller.signal.aborted) return;
+          mountQuestRewards({
+            api: options.api, detail: response, signal: controller.signal,
+            attach: section => attachLinks(section, "quest_rewards", t("支线奖励", "Quest rewards"), acquisition),
+            attachMentions: section => attachLinks(section, "quest_item_mentions", t("支线提及", "Quest mentions")),
+          });
+        });
+      }
+      if (!options.guide && options.api.datasetId === "eldenring" && isEnchantmentMedium(response)) {
+        void options.matrixAvailable?.then(async enabled => {
+          if (!enabled || controller.signal.aborted) return;
+          const { mountEnchantableWeapons } = await import("./enchantable-weapons");
+          if (controller.signal.aborted || options.api.datasetId !== "eldenring") return;
+          mountEnchantableWeapons({
+            api: options.api, detail: response, signal: controller.signal,
+            attach: section => attachLinks(section, "enchantable_weapons", t("可附魔武器", "Enchantable weapons")),
+          });
+        }).catch(() => { /* Keep the item readable if the weapon index is unavailable. */ });
+      }
+      const isPlace = response.entry.entity_type === "location";
+      if (isPlace && options.api.datasetId === "eldenring") {
+        void options.questPlacesAvailable?.then(async enabled => {
+          if (!enabled || controller.signal.aborted) return;
+          const { mountQuestPlaces } = await import("./quest-places");
+          if (controller.signal.aborted || options.api.datasetId !== "eldenring") return;
+          mountQuestPlaces({
+            api: options.api, detail: response, signal: controller.signal,
+            attach: section => attachLinks(section, "quest_places", t("相关支线步骤", "Related quest steps")),
+          });
+        }).catch(() => { /* The location article is useful without its quest index. */ });
+        void options.mapAvailable?.then(async enabled => {
+          if (!enabled || controller.signal.aborted) return;
+          const { graceForPlace } = await import("../api/grace-lookup");
+          const match = await graceForPlace(options.api.mapPage.bind(options.api), response.entry, response.build_id, controller.signal);
+          if (!match || controller.signal.aborted || options.api.datasetId !== "eldenring") return;
+          const nearby = element("a", "text-link acquisition-map-link", t(
+            `赐福附近的物品（${match.article_total}）`, `Nearby items (${match.article_total})`,
+          ));
+          nearby.href = "#/map?" + new URLSearchParams({ grace_id: match.id });
+          widgetRoots.contentRoot.querySelector(".entry-nav-bar")?.append(nearby);
+        }).catch(() => { /* Nearby items and explicit place associations use different evidence. */ });
+      }
+      if (isPlace || acquisition?.querySelector(".acquisition-card")) {
+        void options.mapAvailable?.then(async enabled => {
+          if (!enabled || controller.signal.aborted) return;
+          const { acquisitionMapLink } = await import("./acquisition-map");
+          const jump = await acquisitionMapLink(options.api, response.build_id, canonicalId, isPlace, acquisition, controller.signal);
+          if (!jump || controller.signal.aborted) return;
+          if (isPlace) {
+            widgetRoots.contentRoot.querySelector(".entry-nav-bar")?.append(jump);
+          } else if (acquisition) appendToolbarToSection(acquisition, jump);
+        }).catch(() => { /* The location index is optional. */ });
+      }
+
       const replaceUrlStatParams = (aff: string, upg: number | null, targetEntityId = canonicalId): void => {
         if (typeof window === "undefined") return;
         const nextParams = new URLSearchParams(pageQuery);
@@ -649,6 +843,8 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           `${window.location.pathname}${window.location.search}${entryHash(targetEntityId)}${suffix ? `?${suffix}` : ""}`,
         );
         setConfig(pageQuery, aff, upg);
+        container.querySelector(".weapon-peers")?.dispatchEvent(new Event("weapon-configuration"));
+        options.onConfiguration?.(response, pageQuery);
         comparison.href = datasetComparisonHash(targetEntityId, serializeDetailState(parseDetailState(pageQuery)));
       };
 
@@ -661,7 +857,10 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       const legacyVariantOnly = !options.guide && !supportsInPlaceAffinity
         && Boolean(response.weapon_affinities && response.weapon_affinities.variants.length > 1);
 
-      if (weaponSectionEl && (supportsInPlaceAffinity || supportsInPlaceUpgrade || legacyVariantOnly)) {
+      const shield = response.entry.entity_type === "shield";
+      const matrixCandidate = !options.guide && (response.entry.entity_type === "weapon" || shield)
+        && activeStat?.context === "shared" && activeStat.game_version && Boolean(options.matrixAvailable);
+      if (weaponSectionEl && (supportsInPlaceAffinity || supportsInPlaceUpgrade || legacyVariantOnly || matrixCandidate)) {
         const toolbar = element("div", "stat-toolbar");
         const refreshStatus = element("p", "stat-refresh-status");
         refreshStatus.setAttribute("role", "status");
@@ -670,6 +869,8 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         let upgradeSelect: HTMLSelectElement | null = null;
         let confirmedAffinity = activeAffinity || availableAffinities[0] || "";
         let confirmedUpgrade = availableUpgrades.includes(activeUpgrade) ? activeUpgrade : availableUpgrades[0];
+        let matrix: ReturnType<typeof mountWeaponMatrix> | undefined;
+        let latest = activeStat;
 
         const refreshWeaponStatsInPlace = async (): Promise<void> => {
           statRefreshController?.abort();
@@ -678,6 +879,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           const nextAffinity = affinitySelect?.value ?? activeAffinity;
           const nextUpgrade = upgradeSelect ? Number(upgradeSelect.value) : activeStat?.upgrade_level ?? null;
           const reqQuery = new URLSearchParams({ include: "weapon" });
+          if (state.context) reqQuery.set("context", state.context);
           if (nextAffinity) reqQuery.set("affinity", nextAffinity);
           if (nextUpgrade !== null && Number.isFinite(nextUpgrade)) reqQuery.set("upgrade_level", String(nextUpgrade));
           refreshStatus.textContent = "";
@@ -688,21 +890,28 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             if (disposed || refreshCtrl.signal.aborted) return;
             const nextWeaponSection = updated.sections.find((item) => item.kind === "weapon");
             const stats = (nextWeaponSection?.data as WeaponDetailData | undefined)?.stats;
-            if (updated.entry.entity_id !== canonicalId || updated.build_id !== response.build_id
+            if (updated.entry.entity_id !== canonicalId || updated.entry.entity_type !== response.entry.entity_type
+              || updated.build_id !== response.build_id
               || !nextWeaponSection || !["available", "partial"].includes(nextWeaponSection.availability)
               || !Array.isArray(stats) || !stats.length
+              || (matrix && (stats.length !== 1 || stats[0]?.game_version !== activeStat?.game_version
+                || stats[0]?.context !== "shared" || stats[0]?.affinity !== nextAffinity || stats[0]?.upgrade_level !== nextUpgrade))
               || stats.some(stat => (nextAffinity && stat.affinity != null && stat.affinity !== nextAffinity)
                 || (nextUpgrade !== null && stat.upgrade_level != null && stat.upgrade_level !== nextUpgrade))) {
               throw new Error("Weapon stats did not match the selected configuration");
             }
             const oldBody = weaponSectionEl.querySelector(":scope > .mechanic-list, :scope > p.muted:not(.stat-toolbar-note)");
-            const nextBody = renderMechanicBody(nextWeaponSection);
+            const nextBody = renderMechanicBody(nextWeaponSection, shield);
             replaceUrlStatParams(nextAffinity, nextUpgrade);
             if (oldBody) oldBody.replaceWith(nextBody);
             else weaponSectionEl.append(nextBody);
             reference?.update(stats);
             confirmedAffinity = nextAffinity;
             if (nextUpgrade !== null) confirmedUpgrade = nextUpgrade;
+            latest = stats[0]!;
+            mechanicLinks?.update(latest);
+            weaponEffects?.update(updated);
+            matrix?.update({ affinity: confirmedAffinity, level: confirmedUpgrade ?? 0 }, latest);
           } catch {
             if (!disposed && !refreshCtrl.signal.aborted) {
               if (affinitySelect) affinitySelect.value = confirmedAffinity;
@@ -719,6 +928,29 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             }
           }
         };
+
+        if (matrixCandidate) {
+          void options.matrixAvailable?.then(enabled => {
+            if (!enabled || disposed || controller.signal.aborted || !latest?.game_version || latest.context !== "shared") return;
+            const title = displayEntryNames(response.entry.name_zh, response.entry.name_en).primary;
+            matrix = mountWeaponMatrix(weaponSectionEl, {
+              views, shield,
+              api: options.api, id: canonicalId, build: response.build_id, version: latest.game_version, title,
+              initial: { affinity: confirmedAffinity, level: confirmedUpgrade ?? 0 }, initialStat: latest, signal: controller.signal,
+              compare: options.compareEntry ? () => options.compareEntry!(canonicalId, title, response.entry.entity_type) : undefined,
+              select({ affinity, level }) {
+                if ((!affinitySelect && affinity !== confirmedAffinity) || (!upgradeSelect && level !== confirmedUpgrade)
+                  || (affinitySelect && !availableAffinities.includes(affinity)) || (upgradeSelect && !availableUpgrades.includes(level))) {
+                  refreshStatus.textContent = t("正文没有可核对的这一组配置。", "This configuration is missing from the article.");
+                  return;
+                }
+                if (affinitySelect) affinitySelect.value = affinity;
+                if (upgradeSelect) upgradeSelect.value = String(level);
+                void refreshWeaponStatsInPlace();
+              },
+            });
+          });
+        }
 
         if (supportsInPlaceAffinity) {
           const field = element("label", "stat-toolbar__field weapon-affinity-selector");
@@ -840,7 +1072,13 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       }
       const back = container.querySelector<HTMLAnchorElement>(".entry-back");
       if (back) {
-        back.href = options.returnSearchHash ?? "#/search";
+        back.href = options.acquisitionOrigin?.hash ?? options.returnSearchHash ?? "#/search";
+        if (options.acquisitionOrigin) {
+          const from = options.acquisitionOrigin.hash;
+          back.textContent = from.startsWith("#/map") ? options.api.datasetId === "eldenring"
+            ? t("← 返回地点查询", "← Back to locations") : t("← 返回获取指引", "← Back to acquisition guide")
+            : from.startsWith("#/topic/") ? t("← 返回专题", "← Back to topic") : t("← 返回物品来源", "← Back to source");
+        }
         back.addEventListener("click", (event) => {
           if (options.returnToSearch && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && !event.defaultPrevented && event.button === 0) {
             event.preventDefault();
@@ -866,6 +1104,27 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             }
             focusSection(target);
           }
+        }
+      }
+      if (!restored && anchor === "section-acquisition") {
+        const shared = options.api.datasetId === "eldenring" ? acquisitionRecord(pageQuery) : undefined;
+        const origin = options.acquisitionOrigin;
+        const matches = !origin || !shared
+          || (origin.build === shared.build && origin.acquisitionId === shared.id);
+        const edition = shared?.build ?? origin?.build;
+        const id = shared?.id ?? origin?.acquisitionId;
+        const card = matches && acquisition && id && edition === response.build_id ? revealAcquisition(acquisition, id) : null;
+        if (card) {
+          card.classList.add("acquisition-card--target");
+          focusSection(card);
+        } else if (shared || id) {
+          const note = element("p", "muted acquisition-record-missing", t(
+            "当前版本找不到对应的获取记录，请核对本页收录的途径。",
+            "This acquisition record is unavailable in the current edition. Check the sources on this page.",
+          ));
+          note.setAttribute("role", "status");
+          if (acquisition) acquisition.querySelector(".detail-section__header")?.after(note);
+          else widgetRoots.sectionsContainer.prepend(note);
         }
       }
       restoringQuest = false;
@@ -911,8 +1170,10 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       ));
       if (widgetRoots.relations) {
         widgetDisposers.push(mountRelationView(widgetRoots.relations, {
+          views,
           api: options.api,
           entityId: canonicalId,
+          buildId: response.build_id,
           query: pageQuery,
           updateQuery,
         }));
@@ -940,6 +1201,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
       disposeWidgets = () => {
         for (const dispose of widgetDisposers) dispose();
       };
+      options.onReady?.(response);
     } catch (error) {
       if (disposed || controller.signal.aborted || sequence !== requestSequence) return;
       container.setAttribute("aria-busy", "false");

@@ -26,6 +26,15 @@
 }
 
 .compare-workbench [hidden] { display: none !important; }
+.compare-workbench .compare-jump { display: none; }
+.compare-workbench .comparison-configuration {
+  display: block;
+  color: var(--color-accent-strong);
+  font-size: .82rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
 
 .compare-workbench .compare-toolbar {
   display: flex;
@@ -461,6 +470,11 @@
 
 @media (max-width: 43rem) {
   .compare-workbench { gap: .8rem; }
+  .compare-workbench .compare-jump { display: inline-flex; color: var(--color-accent-strong); }
+  .compare-workbench :is(.compare-toolbar, .compare-results, .comparison-notice, .comparison-filter, .comparison-table) {
+    scroll-margin-top: calc(var(--atlas-header-height, 0px) + .6rem);
+  }
+  .compare-workbench .comparison-configuration { margin-top: .12rem; font-size: .75rem; }
   .compare-workbench .compare-workbench-slots { grid-template-columns: minmax(0, 1fr); }
   .compare-workbench .compare-slot-card { gap: .5rem; }
   .compare-workbench .compare-slot-card__selected { min-height: 2rem; }

@@ -1,11 +1,17 @@
 import { createApiClient, type ApiClient } from "./api/client";
-import type { AnsweringSettingsResponse, DatasetCapabilities, DatasetChoice, DiagnosticsResponse, HealthResponse } from "./api/types";
+import type { AnsweringSettingsResponse, DatasetCapabilities, DatasetChoice, DiagnosticsResponse, EntryDetailResponse, HealthResponse } from "./api/types";
 import { createStatePanel, type ViewState } from "./components/state-panel";
 import { viewStateFixtures } from "./fixtures/view-states";
 import type { EntryDetailPageOptions } from "./entry-detail/page";
 import { mountIntegrationsPage } from "./integrations/page";
 import { applyRouteRedirect, datasetHref, entryHash, resolveRoute, selectionHref, type Route } from "./router";
-import { changeSearchScope, datasetContext, entryOwner, followAtlasLink, restoreAddress, scopedEntryHash, type SearchOrigin } from "./atlas-navigation";
+import { changeSearchScope, datasetContext, entryOwner, followAtlasLink, readAcquisitionOrigin, restoreAddress, type SearchOrigin } from "./atlas-navigation";
+import { beginEntrySwitch } from "./entry-switch";
+import { panelHistory, rememberReading } from "./entry-reading";
+import { parseDetailState } from "./entry-detail/state";
+import { mountHome } from "./home/page";
+import { topicTitle } from "./home/topics";
+import { recordVisit } from "./home/reading";
 import { modCreator, renderSearchHeading, themeButton } from "./atlas-header";
 import { attachSuggestions } from "./search/suggestions";
 import { entrySigil } from "./components/sigil";
@@ -24,7 +30,7 @@ import { mountCraftingList } from "./crafting-list";
 import { datasetShortName, guideQuery, guideScope, isGuideDataset, renderDatasetPicker, selectedDatasets } from "./datasets";
 import { compareGroupForType, compareGroupLabel, isComparableType } from "./compare-fields";
 import { compareHash, parseCompareSlots, type CompareSlot, type ComparisonEntry } from "./compare-state";
-import { datasetFullName, datasetReferenceLabel } from "./dataset-selection";
+import { datasetFullName, datasetReferenceLabel, rememberDatasets } from "./dataset-selection";
 import { detectInitialLocale, getLocale, isEn, setLocale, t, type Locale } from "./i18n";
 import "./atlas.css";
 
@@ -47,6 +53,9 @@ function element<K extends keyof HTMLElementTagNameMap>(
 
 function routeTitle(route: Route): string {
   switch (route.kind) {
+    case "home": return t("首页", "Home");
+    case "topic": return topicTitle(route.topic);
+    case "map": return t("地点与获取", "Locations and acquisition");
     case "search":
       return t("浏览与检索", "Browse & Search");
     case "entry":
@@ -65,6 +74,10 @@ function routeTitle(route: Route): string {
 
 function placeholderState(route: Route): ViewState {
   switch (route.kind) {
+    case "home":
+    case "topic":
+    case "map":
+      return { kind: "loading", title: t("正在读取目录", "Loading index"), message: "" };
     case "feedback":
       return { kind: "empty", title: t("反馈暂不可用", "Feedback Unavailable"), message: t("请稍后重试。", "Please try again later.") };
     case "search":
@@ -101,7 +114,7 @@ function placeholderState(route: Route): ViewState {
 
 function navLink(href: string, label: string, active: boolean): HTMLAnchorElement {
   const link = element("a", "nav-link", label);
-  link.prepend(entrySigil(href.slice(2)));
+  link.prepend(entrySigil(href === "#/map" ? "location" : href.slice(2)));
   link.href = href;
   if (active) link.setAttribute("aria-current", "page");
   return link;
@@ -169,7 +182,16 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   let disposeHeaderMenu: (() => void) | null = null;
   let disposePicker: (() => void) | null = null;
   let disposeSuggestions: (() => void) | null = null;
+  let disposeSwitch: (() => void) | undefined;
+  let reading: ReturnType<typeof rememberReading> | undefined;
+  let currentDetail: EntryDetailResponse | undefined;
+  let destination: { dataset: string; detail: EntryDetailResponse } | undefined;
   const disposeRoute = (): void => {
+    disposeSwitch?.();
+    disposeSwitch = undefined;
+    reading?.dispose();
+    reading = undefined;
+    currentDetail = undefined;
     disposeSuggestions?.();
     disposeSuggestions = null;
     disposePage?.();
@@ -192,6 +214,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
   const diagnosticsCache = new Map<string, Promise<DiagnosticsResponse>>();
   const healthCache = new Map<string, Promise<HealthResponse>>();
   const switchLocale = (nextLocale: Locale): void => {
+    reading?.save();
     setLocale(nextLocale, true);
     const query = new URLSearchParams(location.search);
     if (nextLocale === "en") query.set("lang", "en");
@@ -247,7 +270,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     return state;
   };
   const push = (hash: string): void => {
-    history.pushState(resumedHistory(hash, navigationState()), "", `${location.pathname}${location.search}${hash}`);
+    const pageState = hash.startsWith("#/entry/") ? history.state : undefined;
+    history.pushState(resumedHistory(hash, { ...pageState, ...navigationState() }), "", `${location.pathname}${location.search}${hash}`);
     renderedKey = `${getLocale()}|${location.search}|${hash}|${navigationId}`;
     if (hash.startsWith("#/search")) {
       lastSearchHash = hash;
@@ -349,7 +373,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       lastSearchPosition = origin.position;
       searchOwner = origin.owner;
     }
-    awaitingGuide = (multiple || dataset.endsWith("-guide") || route.kind === "integrations") && !registryLoaded;
+    awaitingGuide = (multiple || dataset.endsWith("-guide") || route.kind === "integrations"
+      || route.kind === "home" || route.kind === "map" || route.kind === "topic") && !registryLoaded;
     if (awaitingGuide) {
       root.replaceChildren(createStatePanel({
         kind: "loading", title: t("正在读取资料库", "Loading dataset"),
@@ -380,10 +405,11 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     shell.dataset.selection = selection;
     if (multiple) shell.classList.add("app-shell--multiple");
     if (guide && (!multiple || route.kind === "entry")) shell.classList.add("app-shell--guide");
-    if (route.kind === "search") shell.classList.add("app-shell--search");
+    if (route.kind === "search" || route.kind === "home") shell.classList.add("app-shell--search");
     const header = element("header", "site-header");
     const brand = element("a", "brand");
-    brand.href = "#/search";
+    brand.href = "#/home";
+    if (route.kind === "home") brand.setAttribute("aria-current", "page");
     brand.setAttribute("aria-label", t("交界地手记首页", "Lands Between Compendium Home"));
     const wordmark = element("span", "brand-title", t("交界地手记", "Lands Between"));
     wordmark.append(element("small", undefined, t("Lands Between", "Compendium")));
@@ -409,6 +435,13 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     };
     refreshComparison();
     if (canCompare) nav.append(comparison);
+    const comparisonConfig = (query: URLSearchParams) => {
+      const { affinity, upgradeLevel, context } = parseDetailState(query);
+      return {
+        affinity: affinity || undefined, upgrade: upgradeLevel ?? undefined,
+        context: context || undefined,
+      };
+    };
     const compareFor = (owner: string) => (id: string, label: string, entryType?: string): HTMLElement => {
       const control = element("span", "save-control");
       const button = element("button", "button button--quiet compare-toggle", t("对比", "Compare"));
@@ -435,7 +468,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
             return;
           }
           if (compareSelections.length < 2) {
-            compareSelections = [...compareSelections, { id, label, dataset: owner, type: entryType }];
+            const active = resolveRoute(location.hash).route;
+            const config = active.kind === "entry" && active.entityId === id && dataset === owner && entryType === "weapon"
+              ? comparisonConfig(active.query) : {};
+            compareSelections = [...compareSelections, { id, label, dataset: owner, type: entryType, ...config }];
           } else {
             status.textContent = t("已选两项，请先取消一项", "2 entries selected; remove one first");
             return;
@@ -550,7 +586,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       const heading = element("div");
       renderSearchHeading(heading, selected);
       main.append(heading);
-    } else if (route.kind !== "entry") {
+    } else if (route.kind !== "entry" && route.kind !== "home" && route.kind !== "topic") {
       main.append(element("h1", "page-title", routeTitle(route)));
     }
     disposeRandom = mountRandomEntry(exploration, api, route.kind === "entry" ? route.entityId : undefined, (id) => {
@@ -566,6 +602,18 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         && choice.capabilities?.[capability] === true
         && (!isGuideDataset(choice) || (capability !== "dataset_comparison"
           && Boolean(choice.mod_collection?.illustrated)))) ?? false);
+    void supports("map_routes").then(enabled => {
+      if (!enabled || disposed || root.firstElementChild !== shell) return;
+      const original = dataset === "eldenring";
+      const places = navLink("#/map", original ? t("地图", "Map") : t("获取", "Items"), route.kind === "map");
+      places.classList.add("nav-places");
+      nav.firstElementChild?.after(places);
+      const compact = element("a", "auxiliary-button auxiliary-places",
+        original ? t("地点与获取", "Find by location") : t("获取指引", "Acquisition guide"));
+      compact.href = "#/map";
+      compact.onclick = () => closeHeaderMenu();
+      feedback.before(compact);
+    });
     void diagnosticsRequest.then(diagnostics => {
       if (disposed || root.firstElementChild !== shell) return;
       uiAnsweringEnabled = diagnostics.answering?.ui_enabled !== false
@@ -607,7 +655,67 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         action: { label: t("返回搜索", "Back to search"), href: "#/search" },
       }));
     });
-    if (route.kind === "search") {
+    const navigateFromIndex = (hash: string, jump?: "region" | "world") => {
+      const view = route.kind === "map" && hash.startsWith("#/map") ? history.state?.mapView : null;
+      const carry = view ? { mapView: { key: "", cursors: [], build: view.build, world: view.world, jump } } : {};
+      history.pushState({ ...navigationState(), ...carry }, "", `${location.pathname}${location.search}${hash}`);
+      render();
+      window.scrollTo?.({ top: 0, behavior: "instant" });
+    };
+    const openItem = (hash: string, acquisitionId: string, build: string) => {
+      if (!content.isConnected || api.datasetId !== dataset || resolveRoute(hash).route.kind !== "entry") return;
+      reading?.save();
+      history.pushState({
+        ...navigationState(), p10EntryDataset: dataset,
+        acquisitionOrigin: { hash: location.hash, owner: dataset, acquisitionId, build },
+      }, "", `${location.pathname}${location.search}${hash}`);
+      render();
+      window.scrollTo?.({ top: 0, behavior: "instant" });
+    };
+    if (route.kind === "home") {
+      disposePage = mountHome(content, api, selected, ids, navigateFromIndex, { entryHref, resultActions });
+    } else if (route.kind === "topic") {
+      const caps = activeChoice?.capabilities;
+      const readingOnly = route.topic === "collections" && caps?.reading_collections === true && caps.wiki_topics !== true;
+      if (dataset === "eldenring" && api.datasetId === dataset && activeChoice?.available && (caps?.wiki_topics === true || readingOnly)) {
+        disposePage = mountRoute(content, import("./topics/page"), page => page.mountTopic(content, {
+          api, topic: route.topic, query: route.query, openItem, readingOnly,
+          from: history.state?.topicFrom,
+          feedback: diagnosticsRequest.then(d => d.capabilities.entry_feedback === true, () => false),
+          read: () => history.state?.topicView,
+          write(view, hash) {
+            if (!content.isConnected || resolveRoute(location.hash).route.kind !== "topic") return;
+            history.replaceState({ ...history.state, topicView: view }, "", `${location.pathname}${location.search}${hash}`);
+            renderedKey = `${getLocale()}|${location.search}|${hash}|${history.state?.p10Navigation ?? ""}`;
+          },
+        }));
+      } else {
+        content.append(createStatePanel({
+          kind: "restricted", title: t("当前资料库没有这个专题", "This topic is unavailable in this library"),
+          message: t("可从首页按分类浏览。", "Browse the categories on the home page."),
+          action: { label: t("返回首页", "Back home"), href: "#/home" },
+        }));
+      }
+    } else if (route.kind === "map") {
+      if (activeChoice?.available && activeChoice.capabilities?.map_routes && api.datasetId === dataset) {
+        disposePage = mountRoute(content, import("./map/page"), page => page.mountMap(content, {
+          api, query: route.query, navigate: navigateFromIndex, openItem,
+          markersAvailable: activeChoice.capabilities?.map_markers === true,
+          read: () => history.state?.mapView,
+          write(view) {
+            if (content.isConnected && resolveRoute(location.hash).route.kind === "map") {
+              history.replaceState({ ...history.state, mapView: view }, "", location.href);
+            }
+          },
+        }));
+      } else {
+        content.append(createStatePanel({
+          kind: "restricted", title: t("这个资料库暂未开放地点查询", "Location lookup is unavailable in this library"),
+          message: t("可从首页按分类浏览词条。", "Browse entries by category from the home page."),
+          action: { label: t("返回首页", "Back to home"), href: "#/home" },
+        }));
+      }
+    } else if (route.kind === "search") {
       const query = !multiple && guide ? guideQuery(route.query, activeChoice) : route.query;
       if (query !== route.query) replace(searchHash(parseSearchState(query)));
       lastSearchHash = location.hash;
@@ -635,6 +743,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
           registry?.datasets.find(choice => choice.id === dataset)?.catalog_summary),
         initialDiagnostics: freshDiagnostics ? diagnosticsRequest : undefined,
         scopeCapability: activeChoice?.capabilities?.content_scope ?? null,
+        topicsAvailable: supports("wiki_topics"),
+        mapAvailable: supports("map_routes"),
+        linksAvailable: Promise.all([supports("weapon_matrix"), supports("quest_rewards"), supports("quest_places")])
+          .then(([weapon_matrix, quest_rewards, quest_places]) => ({ weapon_matrix, quest_rewards, quest_places })),
         visualAvailable: supports("visual_search"), iconAvailable: supports("icon_search"),
         resultActions: resultActions(dataset),
       });
@@ -649,28 +761,61 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       }
       if (route.query.get("fixture") === "states") renderStateFixtures(content);
     } else if (route.kind === "entry" && entryOwner(route, history.state, dataset) !== dataset) {
-      const panel = createStatePanel({
+      content.append(createStatePanel({
         kind: "empty",
-        title: t("此数据集没有对应词条", "No Matching Entry in This Dataset"),
-        message: t(
-          "两套资料没有可靠的对应关系。你可以浏览当前数据集，或切回原数据集继续阅读。",
-          "There is no verified cross-dataset match for this entry. Browse this dataset or switch back.",
-        ),
-        action: { label: t("浏览当前数据集", "Browse Current Dataset"), href: "#/search" },
-      });
-      const back = element("button", "button button--secondary", t("切回原数据集", "Switch Back")); back.type = "button";
-      back.onclick = () => switchDataset(entryOwner(route, history.state, dataset));
-      panel.append(back); content.append(panel);
+        title: t("词条与资料库不匹配", "Entry and library do not match"),
+        message: t("请在当前资料库中重新选择词条。", "Select an entry in this library."),
+        action: { label: t("浏览当前资料库", "Browse this library"), href: "#/search" },
+      }));
     } else if (route.kind === "entry") {
       let entryUrl = location.hash;
+      const initialDetail = destination?.dataset === dataset && destination.detail.entry.entity_id === route.entityId
+        ? destination.detail : undefined;
+      destination = undefined;
+      const origin = readAcquisitionOrigin(history.state?.acquisitionOrigin, dataset);
       const options: EntryDetailPageOptions = {
-        api,
+        api, initialDetail,
+        onReady(detail) {
+          currentDetail = detail;
+          recordVisit(dataset, detail, route.query);
+          reading?.dispose();
+          reading = rememberReading(content, dataset, detail, history, location);
+        },
+        onConfiguration(detail, query) {
+          recordVisit(dataset, detail, query);
+          if (detail.entry.entity_type !== "weapon") return;
+          compareSelections = compareSelections.map(slot => slot.id === detail.entry.entity_id && (slot.dataset ?? dataset) === dataset
+            ? { ...slot, ...comparisonConfig(query) } : slot);
+          refreshComparison();
+        },
         dataset: activeChoice,
         selectedDatasets: ids,
         savedLibrary: library,
         allDatasets: datasetRegistry.then(registry => registry?.datasets ?? []),
         guide,
         comparisonAvailable: supports("dataset_comparison"),
+        linksAvailable: supports("entry_links"),
+        questRewardsAvailable: supports("quest_rewards"),
+        questPlacesAvailable: supports("quest_places"),
+        topicsAvailable: Promise.all([supports("wiki_topics"), supports("reading_collections")])
+          .then(([local, reading]) => local || (dataset === "eldenring" && reading && "reading" as const)),
+        matrixAvailable: supports("weapon_matrix"),
+        mapAvailable: supports("map_routes"),
+        acquisitionOrigin: origin, openItem,
+        providedItemsAvailable: supports("provided_items"),
+        panelHistory: (build, id) => panelHistory(content, dataset, build, id, history, location),
+        linkHistory(build, entity) {
+          const key = [dataset, build, entity].join("/");
+          const read = () => history.state?.skillLists?.key === key ? history.state.skillLists : {};
+          return {
+            read: kind => read()[kind],
+            write(kind, view) {
+              if (content.isConnected) history.replaceState({
+                ...history.state, skillLists: { ...read(), key, [kind]: view },
+              }, "", location.href);
+            },
+          };
+        },
         similarAvailable: supports("similar_icons"),
         multiIcon: multiple ? { api, choices: selected, entryHref, resultActions } : undefined,
         entityId: route.entityId,
@@ -702,6 +847,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         updateQuestAnchor: (anchor) => {
           const current = resolveRoute(location.hash).route;
           const query = new URLSearchParams(current.kind === "entry" ? current.query : route.query);
+          for (const key of ["record", "edition", "mention"]) query.delete(key);
           query.set("anchor", anchor);
           entryUrl = `#/entry/${encodeURIComponent(route.entityId)}?${query.toString()}`;
           history.replaceState(history.state, "", `${location.pathname}${location.search}${entryUrl}`);
@@ -714,6 +860,11 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         },
         returnToQuest: history.state?.p10QuestOrigin ? () => history.back() : undefined,
         returnToSearch: () => {
+          if (origin) {
+            if (history.state?.acquisitionOrigin?.hash === origin.hash) history.back();
+            else navigateFromIndex(origin.hash);
+            return;
+          }
           history.pushState({ p10Navigation: ++navigationId, p10Search: lastSearchPosition }, "", restoreAddress(ids, searchOrigin()));
           render();
         },
@@ -753,7 +904,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       disposePage = mountFeedbackPage(content, api, reference, diagnosticsRequest);
     } else if (route.kind === "saved") {
       const disposeSaved = renderSavedPage(content, library, dataset, mayCompare(activeChoice) ? compareEntry : undefined, api, {
-        onSwitchDataset: switchDataset,
+        onSwitchDataset: id => switchDatasets([id]),
         selected: ids,
         compareForDataset: owner => mayCompare(datasetChoices.find(choice => choice.id === owner)) ? compareFor(owner) : undefined,
         entryHref: multiple ? entryHref : undefined,
@@ -841,26 +992,46 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     );
   };
 
-  function switchDataset(value: string): void {
-    switchDatasets([value]);
-  }
-
-  function switchDatasets(ids: string[]): void {
+  function switchDatasets(ids: string[]): boolean | void {
+    disposeSwitch?.();
+    disposeSwitch = undefined;
     if (!ids.length) return;
     const route = resolveRoute(location.hash).route;
     const context = datasetContext(new URLSearchParams(location.search), datasetChoices);
-    const origin = route.kind === "entry" ? entryOwner(route, history.state, context.owner) : undefined;
+    const origin = route.kind === "entry" ? context.owner : undefined;
     const next = origin && ids.includes(origin) ? origin : ids[0]!;
     const target = datasetChoices.find(choice => choice.id === next);
-    if (context.owner === next && context.selection === ids.join(",") && !history.state?.p10EntryDataset) return;
+    if (context.owner === next && context.selection === ids.join(",")) return;
+    if (route.kind === "entry" && origin && next !== origin) {
+      const host = root.querySelector<HTMLElement>(".dataset-control");
+      if (!host) return false;
+      disposeSwitch = beginEntrySwitch({
+        api, host, ids, choices: datasetChoices, detail: currentDetail, query: route.query,
+        commit(target, detail) {
+          reading?.save();
+          rememberDatasets(ids);
+          destination = detail ? { dataset: target.id, detail } : undefined;
+          const hash = detail ? entryHash(detail.entry.entity_id) : "#/search";
+          history.pushState({ p10Navigation: ++navigationId }, "", selectionHref(target.id, ids, hash));
+          render();
+          window.scrollTo?.({ top: 0, behavior: "instant" });
+          root.querySelector<HTMLElement>("#main-content")?.focus({ preventScroll: true });
+        },
+      });
+      return false;
+    }
     let hash = location.hash;
     let defaultDiff = false;
     let atlasSuspended: ReturnType<typeof suspendFilters>;
     if (route.kind === "dataset-comparisons" ||
         (route.kind === "compare" && ids.length === 1 && isGuideDataset(target) && !target?.mod_collection)) {
       hash = "#/search";
-    } else if (route.kind === "entry" && origin) {
-      hash = scopedEntryHash(route, origin, next);
+    } else if (route.kind === "entry") {
+      reading?.save();
+    } else if (route.kind === "topic" && next !== context.owner) {
+      hash = "#/home";
+    } else if (route.kind === "map" && next !== context.owner) {
+      hash = target?.available && target.capabilities?.map_routes ? "#/map" : "#/home";
     } else if (route.kind === "feedback") {
       hash = "#/feedback";
     } else if (route.kind === "search") {
@@ -870,7 +1041,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       if (ids.length === 1) atlasSuspended = suspendFilters(route.query, context.ids, next, hash);
     }
     const state = {
-      p10Navigation: ++navigationId, atlasDefaultDiff: defaultDiff, ...(origin ? { p10EntryDataset: origin } : {}),
+      p10Navigation: ++navigationId, atlasDefaultDiff: defaultDiff, ...(origin ? {
+        p10EntryDataset: origin, reading: history.state?.reading, p10Quest: history.state?.p10Quest,
+        skillLists: history.state?.skillLists, entryViews: history.state?.entryViews,
+      } : {}),
       ...(atlasSuspended ? { atlasSuspended } : {}),
     };
     history.pushState(state, "", selectionHref(next, ids, hash));
@@ -911,7 +1085,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     datasetChoices = registry?.datasets ?? [];
     if (restoreHome && ["", "#", "#/"].includes(location.hash)) {
       const ids = datasetChoices.length ? selectedDatasets(initial, datasetChoices) : ["eldenring"];
-      history.replaceState(history.state, "", selectionHref(ids[0]!, ids, "#/search"));
+      history.replaceState(history.state, "", selectionHref(ids[0]!, ids, "#/home"));
       render();
       return;
     }

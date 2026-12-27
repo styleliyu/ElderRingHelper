@@ -70,7 +70,7 @@ def _references(row: dict[str, Any], version: str) -> _Refs:
 def iter_equipment_source_rows(
     repository: ReadOnlyRepository, entity_ids: Sequence[str], contexts: Sequence[str], *,
     row_filter: Callable[[Mapping[str, Any]], bool] | None = None, required_schema: str | None = None,
-    requested: Mapping[_Key, Any] | None = None,
+    requested: Mapping[_Key, Any] | None = None, weapon_only: bool = False,
 ) -> Iterator[tuple[_Key, dict[str, Any], _Refs]]:
     """Yield complete rows. Empty refs still participate in the caller's key ambiguity check."""
     options = repository.manifest.get("options")
@@ -83,6 +83,8 @@ def iter_equipment_source_rows(
         return
     context_params = ",".join("?" for _ in scopes)
     build_id = repository.build_id
+    if weapon_only and repository._overlay_mode:
+        return
     base = mounted_baseline(repository)
     if repository._overlay_mode and repository.manifest.get("overlay_base") and base is None:
         return
@@ -94,12 +96,13 @@ def iter_equipment_source_rows(
     else:
         source = "temp.detail_records" if repository._overlay_mode else "main.detail_records"
         binding = "build_id=?"
+    kinds = "detail_kind='weapon'" if weapon_only else "detail_kind IN ('weapon','shield','ammo')"
     for batch in repository._batches(ids):
         placeholders = ",".join("?" for _ in batch)
         sql = f"""SELECT entity_id, context, affinity, upgrade_level, computed_json
                   FROM {source} AS d WHERE {binding} AND entity_id IN ({placeholders})
                   AND game_version=? AND context IN ({context_params}) AND visibility='local_only'
-                  AND detail_kind IN ('weapon','shield','ammo')"""
+                  AND {kinds}"""
         # When both a sparse patch and a complete replacement claim an
         # owner/context, neither record establishes a unique source.
         guard = """ AND NOT EXISTS (SELECT 1 FROM main.ov_detail_record_patches p

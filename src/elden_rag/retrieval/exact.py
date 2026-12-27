@@ -14,6 +14,7 @@ from elden_rag.retrieval.base import (
     content_scope_allows,
 )
 from elden_rag.retrieval.fuzzy import FuzzyAliasIndex, FuzzySearchConfig
+from elden_rag.retrieval.name_terms import title_matches
 from elden_rag.retrieval.ranking import RankingConfig, load_ranking_config
 from elden_rag.retrieval.readers import ExactReader
 
@@ -111,7 +112,12 @@ class ExactRetriever:
             and content_scope_allows(match["entity"].get("is_dlc"), request.content_scope)
         ]
         has_exact_match = any(str(match.get("match_kind", "exact")) == "exact" for match in aliases)
-        if allow_fuzzy and not anchor_entity_ids and not has_exact_match and self.fuzzy_config.enabled:
+        fragments = []
+        if (not has_exact_match and not anchor_entity_ids and callable(name_finder)
+                and not getattr(self.repository, "is_mod_guide", False) and " " in request.normalized_query):
+            fragments = title_matches(request, name_finder, tuple(request.normalized_query.split()))
+            aliases.extend(fragments)
+        if allow_fuzzy and not fragments and not anchor_entity_ids and not has_exact_match and self.fuzzy_config.enabled:
             if self._fuzzy_index is None:
                 self._fuzzy_index = FuzzyAliasIndex(self.repository, self.fuzzy_config)
             aliases.extend(self._fuzzy_index.find(request))
@@ -215,6 +221,8 @@ class ExactRetriever:
                     reasons=reasons,
                     diagnostics={
                         "query": request.normalized_query,
+                        **({"matched_terms": best["name_terms"], "all_terms": True}
+                           if "name_terms" in best else {}),
                         "matched_values": matched_values,
                         "alias_types": fields,
                         "primary_alias_type": str(best["alias_type"]),
@@ -236,7 +244,8 @@ class ExactRetriever:
                         "ranking_config_sha256": self.ranking.sha256,
                         "evidence_count": len(evidence_ids),
                         "admission_reason": (
-                            anchor_reason if anchor_entity_ids else "explicit exact alias"
+                            anchor_reason if anchor_entity_ids else
+                            "all query terms in one formal name" if "name_terms" in best else "explicit exact alias"
                         ),
                         "explicit_anchor": bool(anchor_entity_ids),
                         "hit_channel": (
@@ -355,6 +364,8 @@ class ExactRetriever:
     @staticmethod
     def _match_reason(match: dict[str, Any]) -> str:
         kind = str(match.get("match_kind", "exact"))
+        if "name_terms" in match:
+            return f"名称包含全部关键词 {match['alias_type']}: {match['alias']}"
         if kind == "fuzzy":
             return (
                 f"容错命中 {match['alias_type']}: {match['alias']} "

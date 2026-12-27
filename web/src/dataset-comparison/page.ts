@@ -1,5 +1,6 @@
 import { ApiClientError, type ApiClient } from "../api/client";
-import type { DatasetChoice, DatasetComparisonResponse } from "../api/types";
+import { matchesQuery } from "./identity";
+import type { DatasetChoice } from "../api/types";
 import { createStatePanel } from "../components/state-panel";
 import { detailHash, parseDetailState, serializeDetailState } from "../entry-detail/state";
 import { t } from "../i18n";
@@ -14,24 +15,6 @@ interface PageOptions {
   query: URLSearchParams;
   datasets?: DatasetChoice[];
   signal: AbortSignal;
-}
-
-function matchesQuery(
-  response: DatasetComparisonResponse, dataset: string, entityId: string, active: Map<string, DatasetChoice>,
-): boolean {
-  const current = (id: string, revision: string): boolean => {
-    const release = active.get(id)?.release;
-    return release?.game === "eldenring" && release.dataset === id && release.release === revision;
-  };
-  return response.dataset_id === dataset && response.entity_id === entityId && Array.isArray(response.items)
-    && response.items.every(({ original, target, status, fields }) => {
-      if (!current(original.dataset_id, original.release) || !current(target.dataset_id, target.release)
-        || original.dataset_id !== "eldenring" || target.dataset_id === "eldenring"
-        || !original.entity_id || !original.release || !target.release || !Array.isArray(fields)) return false;
-      const origin = dataset === "eldenring" ? original : target;
-      if (origin.dataset_id !== dataset || origin.entity_id !== entityId) return false;
-      return status === "matched" ? Boolean(target.entity_id) : status === "removed" && target.entity_id === null;
-    });
 }
 
 export function mountDatasetComparison(container: HTMLElement, options: PageOptions): void {
@@ -104,7 +87,7 @@ export function mountDatasetComparison(container: HTMLElement, options: PageOpti
           message: t("现有资料不足以判断此词条在其他版本中的情况。", "There is not enough information to compare this entry across versions."),
         }));
       } else {
-        content.replaceChildren(...response.items.map(item => renderComparison(item, active)));
+        content.replaceChildren(...response.items.map(item => renderComparison(item, active, { dataset, state })));
       }
     } catch (error) {
       if (signal.aborted) return;

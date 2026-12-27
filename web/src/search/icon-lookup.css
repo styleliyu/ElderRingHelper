@@ -1,0 +1,106 @@
+.icon-dialog .icon-lookup {
+  display: grid;
+  min-width: 0;
+  gap: .8rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+  scroll-margin-block: 4.5rem;
+}
+.icon-dialog .icon-lookup:empty, .icon-dialog .icon-lookup [hidden] { display: none; }
+.icon-dialog.icon-lookup-dialog { width: min(92vw, 37rem); }
+.icon-dialog.icon-lookup-dialog > p { margin-block: .65rem; }
+.icon-dialog .icon-lookup__header, .icon-lookup__line, .icon-lookup__option {
+  display: flex;
+  gap: .6rem;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+.icon-dialog .icon-lookup__header h2 { margin: 0; font-size: 1.28rem; }
+.icon-lookup__picker { min-width: 0; border-top: 1px solid var(--color-line); }
+.icon-lookup__picker summary {
+  cursor: pointer;
+  padding-block: .65rem;
+  color: var(--color-accent-strong);
+  min-height: 2.75rem;
+  font-weight: 600;
+}
+.icon-dialog .icon-lookup__line input {
+  min-width: 0;
+  flex: 1;
+  min-height: 2.75rem;
+  font-size: 1rem;
+  border: 1px solid var(--color-line-strong);
+  color: var(--color-ink);
+  background: var(--color-surface);
+  padding-inline: .65rem;
+  border-radius: var(--radius-sm);
+}
+.icon-dialog .icon-lookup .button, .icon-dialog .icon-lookup__header .button {
+  flex: none;
+  width: auto;
+  min-height: 2.75rem;
+  margin: 0;
+  padding: .3rem .5rem;
+}
+.icon-lookup p:empty { display: none; }
+.icon-dialog .icon-lookup p { font-size: .87rem; margin: .4rem 0 0; }
+.icon-lookup__option { padding-block: .4rem; border-bottom: 1px solid var(--color-line); }
+.icon-lookup__option > span:last-of-type { min-width: 0; flex: 1; }
+.icon-lookup__option small { display: block; font-size: .8rem; }
+.icon-dialog a.icon-lookup__entry {
+  color: var(--color-accent-strong);
+  font-weight: 600;
+  text-underline-offset: .18rem;
+}
+.icon-dialog a.icon-lookup__entry:is(:hover, :focus-visible) { text-decoration: underline; }
+.icon-lookup__result {
+  padding: .75rem;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  scroll-margin-top: 4.5rem;
+}
+.icon-lookup__group { border-top: 1px solid var(--color-line); margin-top: .7rem; padding-top: .7rem; }
+.icon-lookup__group ul { margin: .3rem 0; padding: 0; list-style: none; }
+.icon-dialog .icon-lookup__group ul a { display: block; padding-block: .45rem; }
+.icon-lookup__related li {
+  display: grid;
+  min-width: 0;
+  padding-bottom: .4rem;
+}
+.icon-lookup__related li + li { border-top: 1px dotted var(--color-line); }
+.icon-lookup__related small { line-height: 1.5; font-size: .84rem; }
+.icon-lookup__also { display: flex; flex-wrap: wrap; gap: 0 .8rem; font-size: .87rem; }
+.icon-lookup__related .icon-lookup__also a { width: fit-content; }
+.icon-lookup__related :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.icon-dialog .icon-lookup__more, .icon-dialog .icon-lookup__recovery:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .3rem .75rem;
+  margin-top: .45rem;
+  font-size: .89rem;
+}
+.icon-dialog .icon-lookup__recovery .button { min-height: 2.75rem; width: auto; padding: .3rem .5rem; }
+.icon-dialog .icon-lookup__more a, .icon-dialog .icon-lookup__recovery a { padding-block: .6rem; }
+.icon-dialog .icon-crop-saved:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  margin-block: .8rem;
+}
+.icon-dialog .icon-crop-saved button { width: auto; min-height: 2.75rem; padding: .3rem .55rem; }
+.icon-dialog .icon-crop-saved canvas:not([hidden]) { width: 2.5rem; height: 2.5rem; margin: 0; cursor: pointer; }
+.icon-dialog .icon-crop-saved button[aria-pressed="true"] { border-color: var(--color-accent); background: var(--color-accent-soft); }
+.icon-dialog > .icon-lookup { margin-block: .75rem; }
+.icon-dialog > .icon-lookup:has(> [hidden]:only-child) { display: none; }
+@media (max-width: 40rem) {
+  .wiki-home .search-bar:has(.icon-lookup-trigger) { flex-wrap: wrap; grid-template-columns: minmax(0, 1fr) auto; }
+  .wiki-home .search-bar .icon-lookup-trigger { flex-basis: 100%; grid-column: 1 / -1; }
+  .icon-dialog .icon-lookup__line, .icon-dialog .icon-lookup__option { gap: .35rem; }
+  .icon-dialog .icon-lookup__group ul a { min-height: 2.75rem; }
+  .icon-dialog .icon-lookup__related ul a { display: flex; align-items: center; }
+  .icon-lookup__related .icon-lookup__also a { max-width: 100%; }
+}

@@ -1,0 +1,25 @@
+.detail-sections > .enchantable-weapons { grid-column: 1 / -1; }
+.enchantable-weapons[hidden], .enchantable-weapons > :empty { display: none; }
+.enchantable-weapons p { margin: 0; font-size: .87rem; line-height: 1.55; }
+.enchantable-weapons .skill-links__head { scroll-margin-top: var(--entry-scroll-offset); }
+.enchantable-weapons .skill-links__head strong { margin-inline-end: auto; font-variant-numeric: tabular-nums; }
+.enchantable-weapons .skill-links__head select { margin-inline-start: 0; }
+.enchantable-weapons .skill-links__list { align-items: start; }
+.enchantable-weapons .skill-links__list li { display: block; padding-inline: .75rem; }
+.enchantable-weapons .skill-links__entry small { margin-top: .15rem; font-size: .84rem; }
+.enchantable-weapons__more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 .9rem;
+  border-top: 1px solid var(--color-line);
+}
+.enchantable-weapons__more a { display: inline-flex; align-items: center; min-height: 2.2rem; font-size: .86rem; }
+.enchantable-weapons div + p, .enchantable-weapons ul + p { margin-top: .7rem; }
+.enchantable-weapons > [role="status"] button { margin-inline-start: .65rem; }
+.enchantable-weapons[aria-busy="true"] .skill-links__list { opacity: .6; }
+@media (max-width: 35rem) {
+  .enchantable-weapons .skill-links__head strong { flex-basis: 100%; }
+  .enchantable-weapons .skill-links__head select { flex: 1 1 8rem; font-size: 1rem; }
+  .enchantable-weapons :is(select, button, .text-link) { min-height: 2.75rem; }
+}

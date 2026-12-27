@@ -111,6 +111,16 @@ def _repeat_bound_field(text: str) -> str:
     return "".join((*chunks, text[previous:])) if chunks else text
 
 
+def _configuration_subject(frame: str) -> str:
+    """Verify the class or masked title without treating independent bounds as part of its name."""
+    normalized = normalize_comparisons(frame)
+    remainder = _EXCLUSION.sub(" ", _COMPARISON.sub(" ", normalized))
+    if remainder != normalized:
+        remainder = re.sub(r"并且|同时|或者?|和|且|与|及", " ", remainder)
+    remainder = re.sub(r"^\s*(?:请问|请查|查询|看看)\s*", "", remainder)
+    return compact_target(condition_residue(remainder))
+
+
 def parse_conditions(
     query: str, *, ignored: tuple[str, ...] = (), enabled: bool = True, manual_numeric: bool = False,
     target_supplied: bool = False, named_weapon: bool = False,
@@ -127,7 +137,8 @@ def parse_conditions(
         text = text.replace(question, affirmative.rjust(len(question)))
     route = acquisition_terms(text, ignored, weapon_targets=WEAPON_TARGETS, target_supplied=target_supplied)
     status_text, status_issue = status_constraints(route.text, named_weapon=named_weapon)
-    equipment = equipment_terms(status_text, ignored, weapon_targets=WEAPON_TARGETS, named_weapon=named_weapon)
+    equipment = equipment_terms(status_text, ignored, weapon_targets=WEAPON_TARGETS, named_weapon=named_weapon,
+                                subject_of=_configuration_subject)
     text = expand_shared_recovery(equipment.text)
     text = normalize_combat_effects(normalize_comparisons(text))
     if _EXCLUSION.search(text) or EFFECT_PATTERN.search(text):
@@ -238,7 +249,7 @@ def parse_conditions(
     group = ConditionGrouping()
     choices = ()
     notices = list(equipment.notices)
-    notices_en = []
+    notices_en = list(equipment.notices_en)
     if spans:
         try:
             text = ungroup_annotations(text)
@@ -275,6 +286,10 @@ def parse_conditions(
     filtered = bool(matches or equipment.selected or route.selected or combat or manual_numeric)
     if filtered:
         description = condition_residue(description)
+    if equipment.selected:
+        if matches:
+            description = re.sub(r"\s*(?:并且|同时|和|且)\s*$", "", description)
+        description = re.sub(r"^请问\s*", "", description)
     description = re.sub(r"[()（）]", ' ', description)
     if status_text != route.text:
         description = re.sub(r"\s+(?:和|且|并且|but)\s*$", "", description, flags=re.I)

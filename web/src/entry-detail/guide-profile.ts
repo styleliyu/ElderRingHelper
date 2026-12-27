@@ -1,7 +1,8 @@
 import type { EntryDetailResponse, GuideLink, ModItemFact } from "../api/types";
 import { isEn, t } from "../i18n";
 import { entryHash } from "../router";
-import { GUIDE_EXCERPT_ANCHOR, verifiedGuideLinks } from "./guide-links";
+import { GUIDE_EXCERPT_ANCHOR } from "./guide-links";
+import { verifiedGuideLinks } from "./guide-link-data";
 import { guideUpgrades } from "./guide-upgrades";
 import { guideSmithing } from "./guide-smithing";
 import { guideOutfit } from "./guide-outfit";

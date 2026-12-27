@@ -139,6 +139,18 @@ def test_identity_scope_can_match_an_eligible_sibling_but_form_scope_cannot():
         assert not restrict_equipment_subjects(request, index, (SWORD,), ({**mention, **mismatch},))
 
 
+def test_exact_affinity_alias_cannot_expand_to_siblings_even_when_indexed_as_identity():
+    members = {
+        "main": dict(identity_id="family", identity_primary=True, form_id="affinity:standard"),
+        "heavy": dict(identity_id="family", identity_primary=False, form_id="affinity:heavy"),
+    }
+    index = SimpleNamespace(eligible_entity_ids=lambda _: frozenset(members), entity_metadata=members.__getitem__)
+    request = SearchRequest("厚重 寒铁大剑 +12")
+    for eid, expected in (("heavy", {"heavy"}), ("main", {"main", "heavy"})):
+        mention = dict(entity_ids=[eid], identity_ids=["family"], form_ids=[members[eid]["form_id"]], kind="identity")
+        assert restrict_equipment_subjects(request, index, (eid,), (mention,)) == expected
+
+
 def test_detail_rows_outside_the_request_cannot_expand_the_named_equipment():
     def rows(**kwargs):
         assert kwargs["entity_ids"] == {HAMMER}

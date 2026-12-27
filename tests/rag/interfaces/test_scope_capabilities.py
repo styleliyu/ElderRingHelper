@@ -225,7 +225,7 @@ def test_synthetic_unscoped_dataset_falls_back_with_reason_and_supports_strict_e
             ui_enabled=False,
             random_enabled=True,
         )
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
             diag = client.get("/v1/diagnostics").json()
             assert diag["capabilities"]["content_scope_supported"] is False
             assert diag["capabilities"]["content_scope"]["status"] == "unsupported"

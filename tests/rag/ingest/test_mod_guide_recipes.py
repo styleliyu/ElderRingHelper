@@ -111,7 +111,7 @@ def test_wire_quantities_match_in_both_directions_without_extra_sql_columns(pack
         assert len(repo._connection.execute("PRAGMA table_info(guide_links)").fetchall()) == 9
         app = create_app(facade=KnowledgeFacade(service), dataset_id=DATASET,
                          project_root=package.parent, mcp_enabled=False, ui_enabled=False)
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 3210)) as client:
             detail = client.get(f"/v1/entries/{PRODUCT}/detail").json()
             links = {link["entity_id"]: link for link in detail["guide_links"]}
             assert list(links) == [SAND, WAX, BOOK]

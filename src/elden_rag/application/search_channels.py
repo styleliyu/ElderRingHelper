@@ -7,8 +7,9 @@ from dataclasses import dataclass, replace
 import inspect
 from typing import Any
 
+from elden_rag.application.article_intents import relationship_candidates
 from elden_rag.application.condition_candidates import condition_candidates
-from elden_rag.application.search_planning import PreparedQuery
+from elden_rag.application.search_planning import PreparedQuery, add_notice
 from elden_rag.application.search_timing import SearchTiming
 from elden_rag.retrieval.base import Candidate, SearchRequest
 from elden_rag.retrieval.guide_text import lexical_query
@@ -121,6 +122,15 @@ class PrimaryChannels:
         p1_started = timing.begin()
         raw: dict[str, list[Candidate]] = defaultdict(list)
         condition_only = prepared.condition_only
+        if plan.diagnostics.get("relation_scope"):
+            started = timing.begin()
+            records = relationship_candidates(plan, self.retrievers["structured"])
+            raw["structured"].extend(self._filter(records, plan.request.allowed_entity_ids, ()))
+            timing.end_sub("p1_retrieval", "structured", started)
+            timing.end("p1_retrieval", p1_started)
+            for channel in ("exact", "bm25", "quest_projection"):
+                timing.ensure_sub("p1_retrieval", channel)
+            return ChannelResults(plan, raw, (), 0, False, True)
         if condition_only:
             direct, count = condition_candidates(
                 self.retrievers["structured"], configurations=matched, routes=routes, skills=prepared.skills,
@@ -134,10 +144,11 @@ class PrimaryChannels:
                     for row in direct
                 }
             if count > retained_limit:
-                conditions["notices"] = [
-                    *conditions.get("notices", ()),
+                add_notice(
+                    conditions,
                     f"共有 {count} 个候选词条，本次最多保留 {retained_limit} 个。可添加条件缩小范围。",
-                ]
+                    f"Found {count} possible matches. Showing up to {retained_limit}. Add filters to narrow the results.",
+                )
                 conditions["matched_identity_count"] = count
                 conditions["retained_limit"] = retained_limit
                 plan = replace(plan, diagnostics={**plan.diagnostics, "query_conditions": conditions})
@@ -172,6 +183,13 @@ class PrimaryChannels:
         )
         acquisitions = self._add_acquisitions(request, plan, prepared, raw, condition_only)
         quest_count = self._add_quests(request, plan, raw, timing, prepared.form_boundary_ids)
+        if "quest_step_order" in plan.diagnostics and quest_count == len(raw["structured"]) == 1:
+            candidate = raw["structured"][0]
+            matches = candidate.diagnostics.get("quest_matches") or ()
+            if len(matches) == 1:
+                plan = replace(plan, diagnostics={**plan.diagnostics, "quest_step_match": {
+                    "entity_id": candidate.entity_id, "stage_id": matches[0]["stage_id"],
+                }})
         if plan.relationship_enabled and supplement:
             self._supplement_relations(plan, raw, timing)
         timing.end("p1_retrieval", p1_started)

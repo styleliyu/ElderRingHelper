@@ -9,6 +9,7 @@ from pathlib import Path, PureWindowsPath
 import shutil
 import tempfile
 
+from elden_rag.evaluation.atlas_release import load_review
 from elden_rag.evaluation.catalog_release import (
     available_versions,
     expectations,
@@ -192,6 +193,9 @@ def main() -> int:
     parser.add_argument("--build-to", type=Path)
     parser.add_argument("--registry", type=Path)
     parser.add_argument("--guide-pin", type=Path, action="append", help="Pin an additional text-only guide (repeatable)")
+    parser.add_argument("--atlas-review", type=Path,
+                        help="Verify all ten libraries with a private atlas-review-v1 file "
+                             "(schema from elden_rag.evaluation.atlas_release.AtlasReview.model_json_schema())")
     parser.add_argument("--runtime-manifest", type=Path)
     parser.add_argument(
         "--catalog-version", choices=available_versions(), default="player-v3"
@@ -203,6 +207,20 @@ def main() -> int:
     parser.add_argument("--visual-base-images", type=Path)
     args = parser.parse_args()
     guide_pins = tuple(pin.resolve() for pin in args.guide_pin or ())
+    if args.atlas_review:
+        if (args.catalog_version != "player-v5" or not args.registry or guide_pins or args.build_to
+                or args.verify_relocation or args.check_visual):
+            parser.error("--atlas-review requires --catalog-version player-v5 --registry, without text-only pins, "
+                         "projection rebuilding, relocation or separate visual checks")
+        if args.report.exists() or args.report.is_symlink():
+            parser.error("choose a new report file for the atlas audit")
+        try:
+            review = load_review(args.atlas_review)
+        except (ValueError, OSError, RuntimeError):
+            parser.error("missing or invalid atlas review or asset roots")
+        target = args.report.resolve()
+        if target == args.registry.resolve() or any(target.is_relative_to(root) for root in review.asset_roots()):
+            parser.error("write the report outside the registry and approved assets")
     if args.check_visual and not (args.registry and args.visual_base_images):
         parser.error("--check-visual requires --registry and --visual-base-images")
     root = args.root.resolve()
@@ -221,6 +239,7 @@ def main() -> int:
         runtime_manifest_path=args.runtime_manifest,
         catalog_version=args.catalog_version,
         guide_pins=guide_pins,
+        atlas_review=args.atlas_review,
         execute_probes=True,
     )
 
@@ -248,9 +267,8 @@ def main() -> int:
         report["errors"].extend(errors)
 
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(
-        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
-    )
+    with args.report.open("x" if args.atlas_review else "w", encoding="utf8") as stream:
+        stream.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     for row in report["files"]:
         print(json.dumps(row, ensure_ascii=False), flush=True)
     if not report["ok"]:

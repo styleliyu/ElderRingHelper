@@ -79,6 +79,8 @@ def test_equipment_queries_still_report_a_missing_per_level_table():
         repo.is_mod_guide = True
         with SearchService(repo) as guide:
             for query in (
+                "厚重 大剑 +12", "Heavy Greatswords +12", "厚重 打刀 +12", "Heavy Claymore +12",
+                "厚重质变 打刀 +12", "Claymore at +12 Heavy",
                 "焰星短刃强化+17的攻击力是多少？", "强化+17且重量低于4的武器",
                 "My +17 weapon from an old save seems broken. What is its attack rating?",
             ):
@@ -86,3 +88,13 @@ def test_equipment_queries_still_report_a_missing_per_level_table():
                 assert result.status == "ambiguous"
                 assert not result.groups and not result.weak_results
                 assert "no verified upgrade data" in result.query_conditions["issues_en"][0]
+
+
+@pytest.mark.parametrize("query", [
+    "Heavy talisman +1", "厚重 护符 +2", "Heavy Claymore +5 strength", "火焰骑士大剑 +12",
+    "Heavy attacks +15", "火焰 伤害 +12",
+])
+def test_guide_prose_and_unverified_compound_titles_do_not_gain_implicit_affinities(query):
+    from elden_rag.retrieval.equipment_language import guide_upgrade_shorthand
+
+    assert guide_upgrade_shorthand(query) == query

@@ -52,6 +52,7 @@ function weaponDetail(overrides: Partial<EntryDetailResponse> = {}): EntryDetail
           {
             projection_version: "p10-equipment-v1",
             game_version: "1.17.1",
+            source_refs: [{ source_id: "fixture-base", revision: "r1", game_version: "1.17.1" }],
             context: "shared",
             affinity: "standard",
             upgrade_level: 0,
@@ -171,6 +172,7 @@ describe("Catalog UX Repair V3 Phase 1", () => {
               {
                 projection_version: "p10-equipment-v1",
                 game_version: "conv",
+                source_refs: [{ source_id: "fixture-mod", revision: "r2", game_version: "conv" }],
                 context: "shared",
                 affinity: "standard",
                 upgrade_level: 0,
@@ -253,7 +255,10 @@ describe("Catalog UX Repair V3 Phase 1", () => {
       ],
     });
 
-    await vi.waitFor(() => expect(host1.querySelector("table")).not.toBeNull());
+    await vi.waitFor(() => expect(host1.querySelector(".comparison-notice")?.textContent).toContain("强化上限不同"));
+    expect(host1.querySelector("table")?.dataset.delta).toBe("false");
+    host1.querySelector<HTMLButtonElement>('[data-compare-control="base"]')!.click();
+    await vi.waitFor(() => expect(host1.querySelector("table")?.dataset.delta).toBe("true"));
     const rows = [...host1.querySelectorAll("tbody tr")];
     const weightRow = rows.find((r) => r.textContent?.includes("重量"));
     const strReqRow = rows.find((r) => r.textContent?.includes("力气需求"));

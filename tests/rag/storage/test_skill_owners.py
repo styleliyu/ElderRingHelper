@@ -130,6 +130,10 @@ def test_unavailable_or_legacy_schema_fails_closed(schema):
     "resolution_status='unresolved'", "compatibility_category=NULL", "gem_entity_ids_json='bad'",
     "gem_entity_ids_json='{}'", "gem_entity_ids_json='[null]'", "source_refs_json='bad'",
     "source_refs_json='[]'", "source_refs_json='[null]'", "source_refs_json='[{}]'",
+    """source_refs_json='[{"source_id":"x","kind":"opinion"}]'""",
+    """source_refs_json='[{"source_id":"x","reviewed":false}]'""",
+    """source_refs_json='[{"source_id":"x","uses":["display"]}]'""",
+    """source_refs_json='[{"source_id":"x"},{"i":"y","withdrawn":true}]'""",
 ])
 def test_unproved_ash_relationship_is_not_a_hit(corrupt):
     with _mount() as (repo, db):
@@ -241,3 +245,60 @@ def test_contradictory_default_slots_do_not_authorize_compatible_ashes():
         _bind(db, skill=OTHER)
         _bind(db, gems=[ASH])
         assert repo.eligible_skill_owners([SPIN, OTHER, ASH]) is None
+        assert repo.skill_bindings({SWORD}, incoming=False, compatible=True) is None
+
+
+def test_link_lookup_reuses_confirmed_slots_in_both_directions():
+    with _mount() as (repo, db):
+        _entities(db)
+        _bind(db)
+        _bind(db, LOCKED, OTHER, replaceable=False)
+        _bind(db, skill=OTHER, gems=[ASH, ASH, SECOND])
+        _bind(db, LOCKED, SPIN, gems=[ASH])
+        _bind(db, SHIELD, SPIN, source='[{"source_id":123}]')
+        db.execute("PRAGMA query_only=ON")
+        queries = []
+        db.set_trace_callback(queries.append)
+        incoming = repo.skill_bindings({OTHER}, incoming=True, compatible=True)
+        assert {row.hit.ash_id for row in incoming} == {ASH, SECOND}
+        assert all(row.weapon_id == SWORD and row.replaceable for row in incoming)
+        queries.clear()
+        assert set(repo.skill_bindings({SWORD}, incoming=False, compatible=True)) == set(incoming)
+        assert not repo.skill_bindings({LOCKED}, incoming=False, compatible=True)
+        assert not repo.skill_bindings({SHIELD}, incoming=False, compatible=False)
+        assert not repo.skill_bindings({ASH}, incoming=True, compatible=False)
+        assert len(repo.skill_bindings({ASH}, incoming=True, compatible=True)) == 1
+        fixed, = repo.skill_bindings({LOCKED}, incoming=False, compatible=False)
+        assert fixed.hit.skill_id == OTHER and fixed.hit.ash_id is None and not fixed.replaceable
+        assert not queries
+        repo.public_only = True
+        assert repo.skill_bindings({SWORD}, incoming=False, compatible=True) is None
+        repo.public_only = False
+        repo.is_mod_guide = True
+        assert repo.skill_bindings({SWORD}, incoming=False, compatible=False) is None
+
+
+def test_infusion_confirms_only_this_default_slot_and_never_authorizes_an_ash():
+    with _mount() as (repo, db):
+        _entities(db)
+        _bind(db, SWORD, SPIN, replaceable=False)
+        _bind(db, LOCKED, OTHER, replaceable=False)
+        _bind(db, SHIELD, OTHER, replaceable=False)
+        _bind(db, SWORD, OTHER, gems=[ASH])
+        db.execute("CREATE TABLE detail_records(build_id, entity_id, detail_kind, computed_json, source_refs_json)")
+        allowed = '{"inputs":{"infusion_enabled":true}}'
+        refs = '[{"i":"detail"}]'
+        db.executemany("INSERT INTO detail_records VALUES (?, ?, ?, ?, ?)", [
+            ("one", SWORD, "weapon", allowed, refs),
+            ("other", LOCKED, "weapon", allowed, refs),
+            ("one", LOCKED, "weapon", allowed, '[{"i":"detail","withdrawn":true}]'),
+            ("one", SHIELD, "shield", allowed, refs),
+            ("one", SHIELD, "shield", '{"inputs":{"infusion_enabled":false}}', refs),
+        ])
+        db.execute("PRAGMA query_only=ON")
+        bindings = repo.skill_bindings({SWORD, LOCKED, SHIELD}, incoming=False, compatible=False)
+        assert {row.weapon_id for row in bindings if row.replaceable} == {SWORD}
+        default, = repo.skill_bindings({SPIN}, incoming=True, compatible=False)
+        assert default in bindings and default.replacement_basis == "infusion_enabled"
+        assert repo.skill_bindings({ASH}, incoming=True, compatible=True) is None
+        assert repo.skill_bindings({SWORD}, incoming=False, compatible=True) is None

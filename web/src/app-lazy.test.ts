@@ -22,6 +22,35 @@ afterEach(() => {
   history.replaceState(null, "", "/ui/#/search");
 });
 
+it("opens editorial collections from a public deep link without enabling private topic views", async () => {
+  const api = new ApiClient({ mode: "fixture" });
+  vi.spyOn(api, "datasets").mockResolvedValue({
+    default: "eldenring", datasets: [{
+      id: "eldenring", available: true, label: "原版", capabilities: { reading_collections: true, wiki_topics: false },
+    }],
+  });
+  const collections = vi.spyOn(api, "wikiCollections").mockResolvedValue({
+    dataset_id: "eldenring", build_id: "edition", items: [{
+      slug: "sky", title: "夜空", title_en: "Night sky", lead: "群星", lead_en: "Stars", target: 0,
+      chapters: [{ label: "星", label_en: "Star", blurb: "星光", blurb_en: "Light", entries: ["er:goods:1"] }],
+    }],
+  });
+  const index = vi.spyOn(api, "wikiTopics");
+  const privateTopic = vi.spyOn(api, "readTopic");
+  start(api, "/ui/#/topic/collections");
+  await vi.waitFor(() => expect(root.querySelector<HTMLAnchorElement>(".collection-group a")?.hash)
+    .toBe("#/topic/collections?set=sky"));
+  expect(collections).toHaveBeenCalledWith(expect.any(AbortSignal), undefined, true);
+  for (const slug of ["quest-choices", "remembrances"]) {
+    history.pushState(null, "", "/ui/#/topic/" + slug);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(root.querySelector(".content-panel [data-state=restricted]")).not.toBeNull();
+  }
+  expect(collections).toHaveBeenCalledOnce();
+  expect(index).not.toHaveBeenCalled();
+  expect(privateTopic).not.toHaveBeenCalled();
+});
+
 it("loads only the latest dataset when switching during the first entry import", async () => {
   const api = new ApiClient({ mode: "fixture" });
   const detail = vi.spyOn(api, "entryDetail");

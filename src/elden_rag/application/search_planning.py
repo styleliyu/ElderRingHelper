@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from elden_rag.application.acquisition_search import RouteMatches
+from elden_rag.application.article_intents import focus_character_request
 from elden_rag.application.configuration_search import (
     ConfigurationMatches, ConfigurationQuery, configuration_issue, restrict_equipment_subjects,
 )
@@ -24,6 +25,17 @@ from elden_rag.retrieval.intent_classifier import IntentClassifier
 from elden_rag.retrieval.planner import QueryPlan, QueryPlanner
 from elden_rag.retrieval.route_query import RouteQuery
 from elden_rag.retrieval.vector import VectorRetriever
+from elden_rag.storage.equipment_filtering import DISPLAY_LIMIT
+
+
+_PLAYER_CONFIGURATION_ROWS = 4096
+_ROW_BUDGET_BYTES = 2048
+
+
+def add_notice(conditions: dict[str, Any], zh: str, en: str) -> None:
+    """The player switches languages only when the two lists have matching positions."""
+    conditions["notices"] = [*conditions.get("notices", ()), zh]
+    conditions["notices_en"] = [*conditions.get("notices_en", ()), en]
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +66,17 @@ class PreparedQuery:
             ))
             and not (plan.filters.theme or plan.filters.relation or plan.filters.subtype)
         )
+
+    def for_configuration_pages(self, max_bytes: int) -> PreparedQuery:
+        """Size only a player's structured equipment pass. The cache still measures actual bytes."""
+        if (not self.configurations or not self.condition_only or self.routes or self.skills is not None
+                or self.guide_numeric or self.plan.relationship_enabled or self.conditions.get("preferences")
+                or any(atom["kind"] != "numeric" for branch in self.conditions.get("clauses", ()) for atom in branch)):
+            return self
+        # Reserve space for each identity's complete display allowance, including variants.
+        rows = min(_PLAYER_CONFIGURATION_ROWS, max_bytes // _ROW_BUDGET_BYTES)
+        limit = min(len(self.configurations.rows), rows // DISPLAY_LIMIT)
+        return replace(self, retained_limit=limit) if limit > self.retained_limit else self
 
 
 def _plan_query(
@@ -129,8 +152,7 @@ def _equipment_subject_scope(
     }
     conditions["applied"] = [label, *conditions.get("applied", ())]
     if not eligible:
-        conditions["notices"] = ["指定装备不在当前筛选范围内。"]
-        conditions["notices_en"] = ["The named equipment is outside the selected filters."]
+        add_notice(conditions, "指定装备不在当前筛选范围内。", "The named equipment is outside the selected filters.")
     return replace(plan, request=replace(request, allowed_entity_ids=eligible),
                    diagnostics={**plan.diagnostics, "query_conditions": conditions})
 
@@ -153,9 +175,7 @@ def _guide_numeric_scope(
         return plan, False
     eligible = matches & structured.eligible_entity_ids(plan.request)
     if not eligible:
-        conditions["notices"] = [*conditions.get("notices", ()), "没有已核实的图鉴条目满足这些条件。"]
-        conditions["notices_en"] = [*conditions.get("notices_en", ()),
-                                    "No verified guide entries meet these conditions."]
+        add_notice(conditions, "没有已核实的图鉴条目满足这些条件。", "No verified guide entries meet these conditions.")
     return replace(plan, request=replace(plan.request, allowed_entity_ids=eligible),
                    diagnostics={**plan.diagnostics, "query_conditions": conditions,
                                 "numeric_eligible_count": len(eligible)}), True
@@ -198,7 +218,8 @@ def _route_scope(
                 routes = RouteMatches.find(route_query, plan.request, retrievers["structured"])
                 plan = replace(plan, request=replace(plan.request, allowed_entity_ids=frozenset(routes.by_owner)))
                 if not routes.by_owner:
-                    conditions["notices"] = [*conditions.get("notices", ()), "没有一条有来源的获取记录同时满足全部路线条件。"]
+                    add_notice(conditions, "没有一条有来源的获取记录同时满足全部路线条件。",
+                               "No documented acquisition route meets all of these conditions.")
         timing.end_sub("configuration_filtering", "acquisition", route_started)
     if conditions.get('issues') or routes is not None:
         plan = replace(plan, diagnostics={**plan.diagnostics, 'query_conditions': conditions})
@@ -225,6 +246,8 @@ def prepare_query(
         if text != request.query:
             planning_request = replace(request, query=text)
     plan = reviewed.plan(request, planner) if reviewed else _plan_query(planning_request, planner, detail, classifier, vector)
+    if not reviewed and planner.guide_text is not True:
+        plan = focus_character_request(plan, request, retrievers.get("structured"))
     if planning_request is not request:
         plan = replace(plan, original_query=request.query)
     timing.end("planning", planning_started)
@@ -298,10 +321,11 @@ def prepare_query(
         if not eligible:
             timing.end("configuration_filtering", configurations_started)
             if conditions.get("equipment_subjects"):
-                conditions["notices"] = ["没有可核实的配置同时满足这些条件。"]
-                conditions["notices_en"] = ["No verified configuration meets all of these conditions."]
+                add_notice(conditions, "没有可核实的配置同时满足这些条件。",
+                           "No verified configuration meets all of these conditions.")
             else:
-                conditions["notices"] = ["没有符合全部条件的词条，请调整筛选条件。"]
+                add_notice(conditions, "没有符合全部条件的词条，请调整筛选条件。",
+                           "No entries meet all of these conditions. Try adjusting the filters.")
             return PreparedQuery(plan, conditions, request.limit, stopped="configurations")
     elif plan.filters.stat_min is not None or plan.filters.stat_max is not None:
         eligible = retrievers["structured"].eligible_numeric_entities(plan.request)

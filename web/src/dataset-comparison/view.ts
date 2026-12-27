@@ -1,7 +1,8 @@
 import type {
   DatasetChoice, DatasetComparisonField, DatasetComparisonItem,
 } from "../api/types";
-import { compareSlotsHash } from "../compare-state";
+import { compareSlotsHash, type CompareSlot } from "../compare-state";
+import { detailHash, type DetailPageState } from "../entry-detail/state";
 import { datasetDisplayLabel, displayEntryNames, localizeAffinity, t } from "../i18n";
 import { datasetHref, entryHash } from "../router";
 
@@ -26,6 +27,20 @@ function configuration(slot: DatasetComparisonField["slot"]): string {
   return [form, localizeAffinity(slot.affinity), `+${slot.level}`, mode, slot.route].filter(Boolean).join(" · ");
 }
 
+function reviewedDifference(field: DatasetComparisonField): string {
+  const { slot, original_value: left, target_value: right } = field;
+  const units = slot.field === "weight" ? "weight" : slot.field === "fp_cost" ? "fp"
+    : slot.field === "stamina_cost" ? "stamina" : "attribute_points";
+  if (field.comparison !== "modified" || field.original_state !== "known" || field.target_state !== "known"
+      || !FIELDS.has(slot.field) || slot.unit !== units || !slot.affinity || !slot.form
+      || !Number.isInteger(slot.level) || slot.level < 0 || !["shared", "pve", "pvp"].includes(slot.context)
+      || typeof left !== "number" || typeof right !== "number" || !Number.isFinite(left) || !Number.isFinite(right)
+      || left < 0 || right < 0 || left === right) return "";
+  const diff = right - left;
+  const amount = Number(diff.toFixed(5)) || Number(diff.toPrecision(3));
+  return t("较原版 ", "vs. base ") + (amount > 0 ? "+" : "") + amount;
+}
+
 function valueCell(state: DatasetComparisonField["original_state"], value: DatasetComparisonField["original_value"]): HTMLTableCellElement {
   const cell = document.createElement("td");
   if (state === "known" && value !== null) {
@@ -42,7 +57,12 @@ function valueCell(state: DatasetComparisonField["original_state"], value: Datas
   return cell;
 }
 
-function header(entry: DatasetComparisonItem["target"], datasets: Map<string, DatasetChoice>): HTMLTableCellElement {
+interface Origin {
+  dataset: string;
+  state: DetailPageState;
+}
+
+function header(entry: DatasetComparisonItem["target"], datasets: Map<string, DatasetChoice>, origin?: Origin): HTMLTableCellElement {
   const cell = document.createElement("th");
   cell.scope = "col";
   const choice = datasets.get(entry.dataset_id);
@@ -52,7 +72,8 @@ function header(entry: DatasetComparisonItem["target"], datasets: Map<string, Da
   cell.append(label);
   if (entry.entity_id !== null) {
     const link = document.createElement("a");
-    link.href = datasetHref(entry.dataset_id, entryHash(entry.entity_id));
+    link.href = datasetHref(entry.dataset_id, origin?.dataset === entry.dataset_id
+      ? detailHash(entry.entity_id, origin.state) : entryHash(entry.entity_id));
     link.textContent = displayEntryNames(entry.name, entry.name_en).primary;
     link.setAttribute("aria-label", [dataset, link.textContent, t("词条详情", "Entry details")].join(" · "));
     cell.append(link);
@@ -78,7 +99,7 @@ function fieldRow(field: DatasetComparisonField, showConfig: boolean): HTMLTable
     : ["weight", "fp", "stamina"].includes(slot.unit) ? "" : ` (${slot.unit})`;
   label.textContent = (names ? t(...names) : slot.field.replace(/[._]/g, " ")) + unit;
   const status = document.createElement("small");
-  status.textContent = t(...STATUS[field.comparison]);
+  status.textContent = [t(...STATUS[field.comparison]), reviewedDifference(field)].filter(Boolean).join(" · ");
   label.append(status);
   if (showConfig) {
     const config = document.createElement("small");
@@ -89,7 +110,7 @@ function fieldRow(field: DatasetComparisonField, showConfig: boolean): HTMLTable
   return row;
 }
 
-export function renderComparison(item: DatasetComparisonItem, datasets: Map<string, DatasetChoice>): HTMLElement {
+export function renderComparison(item: DatasetComparisonItem, datasets: Map<string, DatasetChoice>, origin?: Origin): HTMLElement {
   const table = document.createElement("table");
   const target = datasets.get(item.target.dataset_id);
   const label = datasetDisplayLabel(item.target.dataset_id, target?.label, target?.label_en);
@@ -103,7 +124,7 @@ export function renderComparison(item: DatasetComparisonItem, datasets: Map<stri
     common.textContent = [...configs][0]!;
     fields.append(common);
   }
-  table.createTHead().insertRow().append(fields, header(item.original, datasets), header(item.target, datasets));
+  table.createTHead().insertRow().append(fields, header(item.original, datasets, origin), header(item.target, datasets, origin));
   const body = table.createTBody();
   if (item.status === "removed" || !item.fields.length) {
     const note = body.insertRow().insertCell();
@@ -147,11 +168,23 @@ export function renderComparison(item: DatasetComparisonItem, datasets: Map<stri
     const pairLink = document.createElement("a");
     pairLink.className = "text-link version-pair__link";
     pairLink.textContent = t("在对比页并排查看", "Open side by side");
+    const slot = (dataset: string, id: string): CompareSlot => {
+      if (origin?.dataset !== dataset) return { dataset, id };
+      const { context, affinity, upgradeLevel } = origin.state;
+      return { dataset, id, context: context || undefined, affinity: affinity || undefined, upgrade: upgradeLevel ?? undefined };
+    };
     pairLink.href = compareSlotsHash([
-      { dataset: item.original.dataset_id, id: item.original.entity_id },
-      { dataset: item.target.dataset_id, id: item.target.entity_id },
+      slot(item.original.dataset_id, item.original.entity_id),
+      slot(item.target.dataset_id, item.target.entity_id),
     ]);
     tools.append(pairLink);
+    if (origin && (origin.state.upgradeLevel != null || origin.state.affinity || origin.state.context)) {
+      const note = document.createElement("small");
+      note.className = "version-pair__scope";
+      note.textContent = t("下表采用已核验的档位。并排查看时保留原词条的配置，另一侧可单独调整。",
+        "This table uses reviewed settings. Side-by-side view keeps your source settings and lets you adjust the other entry.");
+      tools.append(note);
+    }
     section.append(tools);
   }
   section.append(table);

@@ -1,4 +1,5 @@
-import type { MatchedConfiguration } from "../api/types";
+import type { MatchedConfiguration, PlayerSearchResult } from "../api/types";
+import { detailHash } from "../entry-detail/state";
 import { AFFINITY_LABELS_ZH, isEn, localizeAffinity, MECHANIC_LABELS_EN, STAT_FILTER_LABELS_EN, t } from "../i18n";
 import { playerName } from "./player-display";
 
@@ -18,8 +19,9 @@ function fieldName(key: string): string {
 function configurationLabel(row: MatchedConfiguration, displayName: string): string {
   const title = playerName(row.entity_name);
   const name = title && title !== displayName ? title + " · " : "";
-  const affinity = row.affinity
-    ? Object.hasOwn(AFFINITY_LABELS_ZH, row.affinity) ? localizeAffinity(row.affinity) : t("未标明质变", "Unspecified affinity")
+  const key = row.affinity ?? row.form_affinity;
+  const affinity = key
+    ? Object.hasOwn(AFFINITY_LABELS_ZH, key) ? localizeAffinity(key) : t("未标明质变", "Unspecified affinity")
     : t("基础数值", "Base stats");
   const level = row.upgrade_level == null ? "" : ` +${row.upgrade_level}`;
   const maximum = row.is_max_upgrade ? t("（已收录最高强化）", " (highest recorded upgrade)") : "";
@@ -48,21 +50,44 @@ function configurationValues(row: MatchedConfiguration): string[] {
   return [...grades, ...values];
 }
 
-export function matchingConfigurations(rows: MatchedConfiguration[], displayName: string): HTMLDetailsElement {
+export function configurationHash(result: PlayerSearchResult, row: MatchedConfiguration): string | undefined {
+  const { entity_id: id, context, upgrade_level: level } = row;
+  const affinity = row.affinity ?? row.form_affinity;
+  // Some Mods record affinity on a specific member while the source stat has a null axis.
+  if (row.form_affinity != null && (id !== result.entity_id || row.form_affinity !== affinity)) return;
+  if (!["weapon", "shield"].includes(result.entity_type) || !id
+    || (id !== result.entity_id && id !== result.article_entity_id)
+    || !affinity || !Object.hasOwn(AFFINITY_LABELS_ZH, affinity)
+    || level == null || !Number.isSafeInteger(level) || level < 0 || level > 25
+    || (context !== "shared" && context !== "pve" && context !== "pvp")) return;
+  return detailHash(id, { affinity, upgradeLevel: level, context, gameVersion: "" });
+}
+
+export function matchingConfigurations(result: PlayerSearchResult): HTMLDetailsElement {
+  const { matching_configurations: rows = [], display_name: displayName } = result;
   const details = document.createElement("details");
   details.className = "result-matched-configuration";
   const summary = document.createElement("summary");
   const title = t("符合条件的数值", "Matching stats");
   const first = rows[0];
-  summary.textContent = first && (first.is_max_upgrade || first.scaling_grades)
+  summary.textContent = first && (first.is_max_upgrade || first.scaling_grades || configurationHash(result, first))
     ? `${title} · ${configurationLabel(first, displayName)}`
     : title;
   details.append(summary);
   for (const row of rows) {
     const item = document.createElement("p");
     item.className = "muted";
-    item.textContent = [configurationLabel(row, displayName), configurationValues(row).join(" · ")]
-      .filter(Boolean).join(t("：", ": "));
+    const href = configurationHash(result, row);
+    const label = configurationLabel(row, displayName);
+    if (href) {
+      const link = document.createElement("a");
+      link.className = "result-configuration-link";
+      link.href = href;
+      link.textContent = label;
+      item.append(link);
+    } else item.append(label);
+    const values = configurationValues(row).join(" · ");
+    if (values) item.append(t("：", ": "), values);
     details.append(item);
   }
   return details;

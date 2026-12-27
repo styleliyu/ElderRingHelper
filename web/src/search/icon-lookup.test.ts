@@ -1,0 +1,264 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiClient } from "../api/client";
+import { fixtureEntryDetail } from "../api/fixtures";
+import type { DatasetChoice, EntryLinks, EntrySuggestions, SkillLinkKind } from "../api/types";
+import { setLocale } from "../i18n";
+import { entryHash } from "../router";
+import { createIconLookup, entryLookupButton, objectLookupButton } from "./icon-lookup";
+import { renderVisualResults, withoutSource, type VisualResponse } from "./visual";
+
+const owner = "eldenring", mod = "convergence";
+const base: DatasetChoice = { id: owner, label: "原版", available: true, capabilities: { entry_links: true, icon_search: false } };
+const overlay: DatasetChoice = { ...base, id: mod, label: "法环", label_en: "Convergence" };
+const skill = { id: "er:skill:100", type: "skill", name: "测试战技", name_en: "Example skill" };
+const ash = { id: "er:gem:10000", type: "ash_of_war", name: "测试战灰", name_en: "Example ash" };
+const weapon = { id: "er:weapon:101", type: "weapon", name: "测试武器", name_en: "Example sword" };
+const version = "detail-1";
+const shared: VisualResponse = {
+  dataset_id: owner, build_id: version, cards: [{
+    match: "possible", thumbnail: "/media/entry-images/ei-0123456789abcdef/thumb/00100.webp", entries: [ash, skill, skill],
+  }],
+};
+const controllers: AbortController[] = [];
+
+function detail(item = skill) {
+  const response = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword"));
+  response.build_id = version;
+  Object.assign(response.entry, { entity_id: item.id, entity_type: item.type, name_zh: item.name, name_en: item.name_en });
+  response.image = null;
+  return response;
+}
+
+function links(id: string, kind: SkillLinkKind, dataset = owner, cursor?: string): EntryLinks {
+  const incoming = id !== weapon.id;
+  const next = !cursor && kind === "ash_compatible";
+  const item = incoming ? weapon : skill;
+  return {
+    dataset_id: dataset, build_id: version, entity_id: id, kind, direction: incoming ? "in" : "out",
+    total: kind === "ash_compatible" ? 2 : 1, availability: "available", next_cursor: next ? "next" : null,
+    weapon_types: [],
+    items: [{
+      id: item.id + (cursor ? "2" : ""), entity_type: incoming ? "weapon" : "skill",
+      name: item.name, name_en: item.name_en, weapon_type: null, bindings: [],
+    }],
+  };
+}
+
+function setup() {
+  const api = new ApiClient({ mode: "fixture" });
+  const other = api.forDataset(mod);
+  vi.spyOn(api, "forDataset").mockImplementation(ownerId => ownerId === owner ? api : other);
+  const suggestions = vi.spyOn(api, "suggestions");
+  const load = vi.spyOn(api, "entryDetail").mockImplementation(async id => detail(id === ash.id ? ash : skill));
+  const read = vi.spyOn(api, "entryLinks").mockImplementation(async (id, _, filter) => links(id, filter.kind, owner, filter.cursor));
+  const image = vi.spyOn(api, "iconSearch");
+  const controller = new AbortController();
+  controllers.push(controller);
+  const picker = () => {
+    const lookup = createIconLookup({
+      root: api, choices: [base], ids: [owner], client: () => api, href: (_, id) => entryHash(id),
+    });
+    document.body.append(lookup.panel);
+    controller.signal.addEventListener("abort", lookup.dispose);
+    const cards = document.createElement("div");
+    document.body.append(cards);
+    renderVisualResults(cards, shared, undefined, true, lookup.choose);
+    return { lookup, cards };
+  };
+  const home = (choices: DatasetChoice[] = [base, overlay]) => {
+    const trigger = objectLookupButton(api, choices, controller.signal);
+    document.body.append(trigger);
+    trigger.click();
+    const dialog = document.querySelector<HTMLDialogElement>(".icon-lookup-dialog")!;
+    const input = dialog.querySelector("input")!;
+    const find = (text: string) => {
+      input.value = text;
+      input.dispatchEvent(new Event("input"));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    };
+    return { dialog, input, find, trigger };
+  };
+  return { api, other, controller, suggestions, load, read, image, picker, home };
+}
+
+afterEach(() => {
+  for (const controller of controllers.splice(0)) controller.abort();
+  document.body.replaceChildren();
+  setLocale("zh", false);
+  vi.restoreAllMocks();
+});
+
+describe("reverse lookup by object", () => {
+  it("keeps shared-image alternatives distinct and does not resolve a possible match before confirmation", async () => {
+    const f = setup();
+    const { lookup, cards } = f.picker();
+    const checks = cards.querySelectorAll<HTMLButtonElement>(".icon-lookup-confirm");
+    expect(checks).toHaveLength(2);
+    expect(cards.querySelector("details")?.open).toBe(true);
+    expect(cards.textContent).toContain("可能相关");
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.load).not.toHaveBeenCalled();
+    checks[0]!.click();
+    await vi.waitFor(() => expect(lookup.panel.textContent).toContain("可安装此战灰"));
+    expect(f.read).toHaveBeenCalledOnce();
+    expect(f.read.mock.calls[0]!.slice(0, 2)).toEqual([ash.id, version]);
+    expect(lookup.panel.textContent).not.toContain("自带此战技");
+    checks[1]!.click();
+    await vi.waitFor(() => expect(lookup.panel.textContent).toContain("自带此战技"));
+    expect(f.read.mock.calls.slice(1).map(([id, , filter]) => [id, filter.direction, filter.kind])).toEqual([
+      [skill.id, "in", "built_in"], [skill.id, "in", "ash_compatible"],
+    ]);
+    expect(lookup.panel.querySelectorAll(".icon-lookup__group li")).toHaveLength(2);
+    lookup.panel.querySelector<HTMLButtonElement>(".icon-lookup__group button")!.click();
+    await vi.waitFor(() => expect(lookup.panel.querySelectorAll(".icon-lookup__group li")).toHaveLength(3));
+    expect(f.read.mock.calls.at(-1)?.[2].cursor).toBe("next");
+    expect(f.image).not.toHaveBeenCalled();
+    expect(cards.querySelectorAll(".icon-lookup-confirm")).toHaveLength(2);
+  });
+
+  it("removes just the originating object from a shared icon and suppresses duplicates and foreign owners", () => {
+    const host = document.createElement("div");
+    const choose = vi.fn();
+    renderVisualResults(host, withoutSource(shared, ash.id), undefined, true, choose);
+    expect(host.querySelectorAll(".result-link")).toHaveLength(1);
+    expect(host.querySelector("a")?.hash).toBe(entryHash(skill.id));
+    expect(shared.cards[0]!.entries).toHaveLength(3);
+    const entries = [{ ...skill, id: "er:skill:other-guide-hidden" }];
+    renderVisualResults(host, { ...shared, cards: [{ ...shared.cards[0]!, entries }] }, undefined, true, choose);
+    expect(host.querySelector(".icon-lookup-confirm")).toBeNull();
+    expect(host.textContent).toContain("没有找到足够相似");
+    expect(choose).not.toHaveBeenCalled();
+  });
+
+  it("uses the selected edition and preserves it in every link even without an image collection", async () => {
+    setLocale("en", false);
+    const f = setup();
+    const lookup = vi.spyOn(f.other, "entryDetail").mockResolvedValue(detail());
+    const read = vi.spyOn(f.other, "entryLinks").mockImplementation(async (id, _, filter) => links(id, filter.kind, mod));
+    f.suggestions.mockResolvedValue({ items: [owner, owner, mod, "offline"].map(dataset => ({ ...skill, dataset })), unavailable: [] });
+    const { find, input, dialog, trigger } = f.home();
+    find("Example");
+    await vi.waitFor(() => expect(dialog.querySelectorAll(".icon-lookup__option")).toHaveLength(2));
+    expect(f.suggestions.mock.calls[0]![1]).toEqual([owner, mod]);
+    expect(dialog.querySelector("input[type=file]")).toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
+    const row = dialog.querySelectorAll(".icon-lookup__option")[1]!;
+    row.querySelector("button")!.click();
+    await vi.waitFor(() => expect(dialog.textContent).toContain("Compatible equipment"));
+    expect(f.read).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(input.value).toBe("Example");
+    for (const result of dialog.querySelectorAll<HTMLAnchorElement>(".icon-lookup__result a")) {
+      const params = new URL(result.href).searchParams;
+      expect(params.get("dataset")).toBe(mod);
+      expect(params.get("datasets")).toBe([owner, mod].join(","));
+    }
+    dialog.dispatchEvent(new Event("cancel"));
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("starts with an open weapon directly, without fetching its image or repeating detail and name searches", async () => {
+    const f = setup();
+    const trigger = entryLookupButton(f.api, base, detail(weapon), f.controller.signal)!;
+    document.body.append(trigger);
+    expect(f.read).not.toHaveBeenCalled();
+    trigger.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("自带战技"));
+    expect(f.read.mock.calls.map(([, , filter]) => filter.direction)).toEqual(["out", "out"]);
+    expect(f.load).not.toHaveBeenCalled();
+    expect(f.suggestions).not.toHaveBeenCalled();
+    expect(f.image).not.toHaveBeenCalled();
+    expect(entryLookupButton(f.api, overlay, detail(), f.controller.signal)).toBeNull();
+    expect(entryLookupButton(f.api, { ...base, capabilities: {} }, detail(), f.controller.signal)).toBeNull();
+    f.controller.abort();
+    expect(document.querySelector("dialog")).toBeNull();
+  });
+
+  it("refuses a stale visual match and a foreign link group without losing the selection or the verified group", async () => {
+    const f = setup();
+    f.load.mockResolvedValueOnce({ ...detail(), build_id: "obsolete" });
+    f.read.mockResolvedValueOnce(links(skill.id, "built_in", mod));
+    const { lookup, cards } = f.picker();
+    cards.querySelectorAll<HTMLButtonElement>(".icon-lookup-confirm")[1]!.click();
+    await vi.waitFor(() => expect(lookup.panel.textContent).toContain("未能核对"));
+    expect(f.read).not.toHaveBeenCalled();
+    lookup.panel.querySelector<HTMLButtonElement>("[role=status] button")!.click();
+    await vi.waitFor(() => expect(lookup.panel.textContent).toContain("可安装此战灰"));
+    expect(lookup.panel.textContent).not.toContain("自带此战技");
+    expect(lookup.panel.textContent).toContain("重试");
+    expect(cards.querySelectorAll(".icon-lookup-confirm")).toHaveLength(2);
+  });
+
+  it("retains previous candidates after failure, allows reporting an unknown object, and ignores a late response", async () => {
+    const f = setup();
+    let finish!: (data: EntrySuggestions) => void;
+    f.suggestions.mockResolvedValueOnce({ items: [{ ...skill, dataset: owner }], unavailable: [] })
+      .mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ items: [], unavailable: [] })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { find, dialog } = f.home([base]);
+    find("测试");
+    await vi.waitFor(() => expect(dialog.querySelector(".icon-lookup__option")).not.toBeNull());
+    find("重试");
+    await vi.waitFor(() => expect(dialog.textContent).toContain("已保留上次候选"));
+    expect(dialog.textContent).toContain(skill.name);
+    find("未入库");
+    await vi.waitFor(() => expect(dialog.querySelector("a[href='#/feedback']")).not.toBeNull());
+    find("待返回");
+    f.controller.abort();
+    expect(f.suggestions.mock.calls.at(-1)?.[2].aborted).toBe(true);
+    finish({ items: [{ ...ash, dataset: owner }], unavailable: [] });
+    await Promise.resolve();
+    expect(dialog.textContent).not.toContain(ash.name);
+    expect(f.read).not.toHaveBeenCalled();
+  });
+
+  it("offers a name fallback but never triggers a link query for an unknown icon or a library without links", async () => {
+    const f = setup();
+    const choices = [base, { ...overlay, capabilities: {} }];
+    let selected = [owner];
+    const lookup = createIconLookup({
+      root: f.api, choices, ids: [owner, mod], client: () => f.api, href: (_, id) => entryHash(id), selectedIds: () => selected,
+    });
+    document.body.append(lookup.panel, lookup.recovery!);
+    lookup.recovery!.querySelector("button")!.click();
+    const input = lookup.panel.querySelector("input")!;
+    expect(document.activeElement).toBe(input);
+    f.suggestions.mockResolvedValue({ items: [owner, mod].map(dataset => ({ ...skill, dataset })), unavailable: [] });
+    input.value = "示例";
+    const submit = lookup.panel.querySelector<HTMLButtonElement>(".icon-lookup__line button")!;
+    submit.click();
+    await vi.waitFor(() => expect(lookup.panel.querySelector(".icon-lookup__option button")).not.toBeNull());
+    expect(f.suggestions.mock.calls[0]?.[1]).toEqual([owner]);
+    selected = [mod];
+    lookup.resetScope();
+    expect(input.value).toBe("示例");
+    expect(lookup.panel.querySelector(".icon-lookup__option")).toBeNull();
+    submit.click();
+    await vi.waitFor(() => expect(lookup.panel.querySelector(".icon-lookup__option")).not.toBeNull());
+    expect(f.suggestions.mock.calls[1]?.[1]).toEqual([mod]);
+    expect(lookup.panel.querySelector(".icon-lookup__option button")).toBeNull();
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.load).not.toHaveBeenCalled();
+    lookup.dispose();
+  });
+
+  it("keeps earlier verified pages when a cursor fails and distinguishes missing data from zero matches", async () => {
+    const f = setup();
+    const { lookup, cards } = f.picker();
+    f.read.mockImplementationOnce(async () => ({
+      ...links(skill.id, "built_in"), availability: "no_data", total: 0, items: [],
+    }));
+    cards.querySelectorAll<HTMLButtonElement>(".icon-lookup-confirm")[1]!.click();
+    await vi.waitFor(() => expect(lookup.panel.textContent).toContain("当前资料不足"));
+    expect(lookup.panel.textContent).not.toContain("自带此战技 · 0");
+    f.read.mockRejectedValueOnce(new Error("offline"));
+    const next = lookup.panel.querySelector<HTMLButtonElement>(".icon-lookup__more button")!;
+    next.click();
+    await vi.waitFor(() => expect(next.textContent).toContain("加载失败"));
+    expect(lookup.panel.querySelectorAll(".icon-lookup__group li")).toHaveLength(1);
+    next.click();
+    await vi.waitFor(() => expect(lookup.panel.querySelectorAll(".icon-lookup__group li")).toHaveLength(2));
+    expect(f.read.mock.calls.at(-1)?.[2].cursor).toBe("next");
+  });
+});

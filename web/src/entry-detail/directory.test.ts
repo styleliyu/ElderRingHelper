@@ -10,6 +10,24 @@ afterEach(() => {
 });
 
 describe("entry section navigation", () => {
+  it("keeps late lists between the article and the evidence on both directory layouts", () => {
+    const view = entryDirectory(vi.fn());
+    const skill = document.createElement("section");
+    const links = document.createElement("section");
+    const evidence = document.createElement("section");
+    document.body.append(view.nav, skill, evidence);
+    view.add(skill, "skill", "战技");
+    view.add(evidence, "evidence", "来源");
+    view.reveal("section-evidence");
+    evidence.before(links);
+    view.add(links, "skill_links", "关联装备");
+    const picker = view.nav.querySelector("select")!;
+    expect([...picker.options].map(o => o.textContent)).toEqual(["3 / 3 · 来源", "1 · 战技", "2 · 关联装备", "3 · 来源"]);
+    expect(view.nav.querySelector(".detail-directory__links")?.textContent).toBe("战技关联装备来源");
+    view.nav.querySelector<HTMLButtonElement>(".detail-directory__step")!.click();
+    expect(document.activeElement).toBe(links);
+  });
+
   it("only mounts a directory for multiple targets and keeps late crafting links reachable", () => {
     const onJump = vi.fn();
     const view = entryDirectory(onJump);

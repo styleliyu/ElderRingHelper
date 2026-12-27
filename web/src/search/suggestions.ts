@@ -20,9 +20,10 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
 /** A name jump is deliberately separate from submitting a full, filtered search. */
 export function attachSuggestions(
   host: HTMLElement, client: Pick<ApiClient, "suggestions">, ids: string[], choices: () => DatasetChoice[],
+  destination?: (item: EntrySuggestions["items"][number]) => string | undefined,
 ): () => void {
-  const input = host.querySelector<HTMLInputElement>(".search-bar [name=query]");
-  const bar = input?.closest<HTMLElement>(".search-bar");
+  const input = host.querySelector<HTMLInputElement>(":is(.search-bar,.map-search) [name=query]");
+  const bar = input?.closest<HTMLElement>(".search-bar,.map-search");
   const form = input?.form;
   if (!input || !bar || !form || !client.suggestions || !ids.length) return () => {};
 
@@ -30,12 +31,12 @@ export function attachSuggestions(
   const list = element("div", "suggestions__list");
   list.id = "entry-suggestions-" + ++nextMenu;
   list.setAttribute("role", "listbox");
-  list.setAttribute("aria-label", t("直接打开词条", "Open an entry"));
+  list.setAttribute("aria-label", destination ? t("在地图查找", "Find on map") : t("直接打开词条", "Open an entry"));
   const menu = element("div", "suggestions");
   menu.hidden = true;
   const label = element("div", "suggestions__label");
   const status = element("span", "suggestions__status");
-  label.append(element("strong", "", t("直接打开", "Open an entry")), status);
+  label.append(element("strong", "", destination ? t("在地图查找", "Find on map") : t("直接打开", "Open an entry")), status);
   menu.append(label, list);
   bar.append(menu);
   input.setAttribute("role", "combobox");
@@ -85,11 +86,13 @@ export function attachSuggestions(
       const library = registry.get(item.dataset);
       if (!ids.includes(item.dataset) || unavailable.has(item.dataset) || seen.has(unique)
           || !item.id?.trim() || !item.name?.trim() || !item.type?.trim()) continue;
+      const href = destination ? destination(item) : selectionHref(item.dataset, ids, entryHash(item.id));
+      if (!href) continue;
       seen.add(unique);
       const option = element("a", "suggestions__option");
       option.id = list.id + "-" + links.length;
       option.tabIndex = -1;
-      option.href = selectionHref(item.dataset, ids, entryHash(item.id));
+      option.href = href;
       option.setAttribute("role", "option");
       option.setAttribute("aria-selected", "false");
       const { primary, secondary } = displayEntryNames(playerName(item.name), playerName(item.name_en));

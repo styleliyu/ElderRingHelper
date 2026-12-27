@@ -8,6 +8,7 @@ from elden_rag.retrieval.base import SearchRequest, normalize_query
 from elden_rag.retrieval.conditions import QueryConditions
 from elden_rag.retrieval.condition_targets import ARMOR_TARGETS, WEAPON_TARGETS
 from elden_rag.retrieval.condition_vocabulary import condition_residue
+from elden_rag.retrieval.equipment_language import has_upgrade_request, weapon_title_frame
 from elden_rag.retrieval.mention import MentionMatch, MentionResolution, MentionResolver
 
 
@@ -19,7 +20,7 @@ _SHORT = r"(?:[\u3400-\u9fff]{2}|[a-z]{2,3})"
 _SHORT_TITLE = re.compile(_SHORT)
 _PLUS = r"\+\s*\d{1,3}(?![\d.])"
 _LEVEL_TITLE = re.compile(
-    rf"^(?:(?:请问|请查|查询|看看)\s*)?(?:(?P<before>{_SHORT})\s*(?:at\s+|在)?{_PLUS}"
+    rf"^\s*(?:(?:请问|请查|查询|看看)\s*)?(?:(?P<before>{_SHORT})\s*(?:at\s+|在)?{_PLUS}"
     rf"|{_PLUS}\s*的?\s*(?P<after>{_SHORT})(?=\s|$))"
 )
 _JOIN = re.compile(r"(?:[，,、;；:：和与及]|以及|并且|且|\band\b)")
@@ -53,15 +54,19 @@ def _category(value: str) -> bool:
 
 def framed_classes(text: str, mentions: tuple[MentionMatch, ...]) -> tuple[tuple[int, int], ...]:
     """Singular titles like 'Dagger' may be class nouns in explicit list requests."""
+    configuration = has_upgrade_request(text)
     return tuple((m.start, m.end) for m in mentions
-                 if _LIST_PREFIX.search(text[:m.start]) and _category(m.normalized_text))
+                 if (configuration or _LIST_PREFIX.search(text[:m.start])) and _category(m.normalized_text))
 
 
 def _equipment_names(
     matches: tuple[MentionMatch, ...], resolver: MentionResolver, kinds: frozenset[str],
+    *, allow_ambiguous: bool = False,
 ) -> tuple[str, ...]:
-    if not matches or any(m.kind == "ambiguous" or not m.entity_ids or _category(m.normalized_text)
-                          for m in matches):
+    if not matches or any(
+        (m.kind == "ambiguous" and not allow_ambiguous) or not m.entity_ids or _category(m.normalized_text)
+        for m in matches
+    ):
         return ()
     ids = tuple(dict.fromkeys(eid for m in matches for eid in m.entity_ids))
     entities = resolver.entities_for_ids(ids)
@@ -83,17 +88,24 @@ def weapon_context(
 ) -> tuple[MentionResolution, tuple[str, ...]]:
     """Supply the target removed by name masking for +N and English status syntax."""
     text = resolution.query
-    if not re.search(r"\+\s*\d|\b(?:innate|native|intrinsic|inherent|naturally|without|exclude|excluding|do not)\b", text):
+    upgrade = has_upgrade_request(text)
+    if not upgrade and not re.search(
+        r"\b(?:innate|native|intrinsic|inherent|naturally|without|exclude|excluding|do not)\b", text,
+    ):
         return resolution, ()
-    if not resolution.mentions and (slot := _LEVEL_TITLE.match(text)):
+    frame = weapon_title_frame(text, {m.start for m in resolution.mentions})
+    if frame is None:
+        return resolution, ()
+    if not resolution.mentions and (slot := _LEVEL_TITLE.match(frame) or _LEVEL_TITLE.match(text)):
         title = slot["before"] or slot["after"]
         named = resolver.resolve(title)
         if (len(named.mentions) == 1 and named.mentions[0].text == title
-                and (names := _equipment_names(named.mentions, resolver, _WEAPONS))):
+                and (names := _equipment_names(named.mentions, resolver, _WEAPONS, allow_ambiguous=upgrade))):
             start = slot.start("before" if slot["before"] else "after")
             mention = replace(named.mentions[0], start=start, end=start + len(title))
             return replace(named, query=text, mentions=(mention,)), names
-    return resolution, _equipment_names(resolution.mentions, resolver, _WEAPONS)
+    # A collision between two weapon titles is still an upgrade request. It cannot supply an owner.
+    return resolution, _equipment_names(resolution.mentions, resolver, _WEAPONS, allow_ambiguous=upgrade)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +167,10 @@ def condition_subjects(
         return ConditionSubjects()
     if request.automatic_conditions and _NEGATIVE.search(conditions.description):
         return ConditionSubjects(issue="暂不支持按名称排除装备，请撤销排除要求或分别查询。")
+    if weapon_names and any(m.kind == "ambiguous" for m in resolution.mentions):
+        if conditions.equipment and "equipment:subject" not in request.ignored_conditions:
+            return ConditionSubjects(issue="这个名称对应多件装备，请用更明确的名称或英文名指定要核对的武器。")
+        return ConditionSubjects()
     matches = _complete_titles(resolution.query, conditions.description, resolution.mentions, resolver)
     if weapon_names and matches == resolution.mentions:
         return ConditionSubjects(matches, weapon_names)

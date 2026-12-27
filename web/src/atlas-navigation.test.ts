@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeSearchScope, datasetContext, entryOwner, restoreAddress, scopedEntryHash } from "./atlas-navigation";
+import { changeSearchScope, datasetContext, entryOwner, restoreAddress } from "./atlas-navigation";
 import { resolveRoute } from "./router";
 
 const entry = (hash: string) => {
@@ -22,12 +22,11 @@ describe("atlas navigation", () => {
     expect(url.hash).toBe("#/search?q=sword&page.convergence=3");
   });
 
-  it("protects foreign entry IDs on reload and reverses the marker on return", () => {
+  it("rejects a mismatched origin instead of looking up a foreign entry ID", () => {
     const original = entry("#/entry/weapon%3A1?upgrade=4");
-    const blocked = entry(scopedEntryHash(original, "convergence", "eldenring"));
+    const blocked = entry("#/entry/weapon%3A1?entry_for=convergence");
     expect(entryOwner(blocked, null, "eldenring")).toBe("convergence");
     expect(entryOwner(blocked, { p10EntryDataset: "eldenring" }, "eldenring")).toBe("convergence");
-    expect(scopedEntryHash(blocked, "convergence", "convergence")).toBe("#/entry/weapon%3A1?upgrade=4");
     expect(entryOwner(original, { p10EntryDataset: "base" }, "convergence")).toBe("eldenring");
   });
 

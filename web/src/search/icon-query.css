@@ -1,0 +1,30 @@
+.icon-query:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: .4rem;
+  margin-block: .8rem;
+}
+.icon-query small {
+  grid-column: 1 / -1;
+  color: var(--color-accent-strong);
+  overflow-wrap: anywhere;
+}
+.icon-dialog .icon-query input {
+  min-width: 0;
+  font-size: 1rem;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  padding-inline: .6rem;
+  border-radius: var(--radius-sm);
+}
+.icon-dialog .icon-query .button {
+  width: auto;
+  margin: 0;
+  padding: .3rem .7rem;
+}
+.icon-dialog .icon-query > :is(input, button) { min-height: 2.75rem; }
+@media (max-width: 34rem) {
+  .icon-query:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .icon-dialog .icon-query input { grid-column: 1 / -1; }
+}

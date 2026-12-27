@@ -25,7 +25,7 @@ from unicodedata import normalize
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from elden_rag.application.catalog_binding import matches_catalog_binding
-from elden_rag.application.catalog_builder import CatalogBuilder, PROJECTION_FIELDS
+from elden_rag.application.catalog_builder import CatalogBuilder, PROJECTION_FIELDS, REGION_ALIASES
 from elden_rag.application.catalog_conditions import NumericCondition, STAT_FIELDS, numeric_sql
 from elden_rag.application.guide_title_search import matches_guide_title
 from elden_rag.application.mod_replacements import verified_replacements
@@ -33,6 +33,8 @@ from elden_rag.domain.item_categories import ITEM_CATEGORY_LABELS
 from elden_rag.retrieval.acquisition_language import canonical_catalog_regions
 from elden_rag.retrieval.base import normalize_query
 from elden_rag.retrieval.conditions import FIELD_LABELS, NumericPredicate
+from elden_rag.storage.local_repairs import active_repairs, repair_revision
+from elden_rag.storage.map_routes import acquisition_evidence
 
 if TYPE_CHECKING:
     from elden_rag.application.mod_item_traits import ModItemTraits
@@ -198,8 +200,6 @@ class CatalogService:
             for kind, buckets in inv_facet.items()
         }
 
-        self._index_acquisitions(self.db.execute('SELECT entity_id, region, method FROM acquisition'))
-
         base_ids: set[str] = set()
         dlc_ids: set[str] = set()
         sorted_rows: list[dict[str, Any]] = []
@@ -253,12 +253,27 @@ class CatalogService:
             for cid, members in self.member_ids.items()
             for member_id in members
         }
+        offers = getattr(self.repository, "exchange_offers", None)
+        self._corrected_exchanges = bool(offers and offers.excluded)
+        rows = self.db.execute('SELECT entity_id, region, method FROM acquisition')
+        if self._corrected_exchanges:
+            # The prepared catalog stores article and region, without the acquisition ID.
+            visible = {(self.article_for_member(member), REGION_ALIASES.get(region, region) or '')
+                       for member, region in offers.offered}
+            rows = (row for row in rows if row[2] != "remembrance_exchange" or (row[0], row[1]) in visible)
+        self._index_acquisitions(rows)
         self._member_dlc = {
             row[0]: row[1]
             for row in self.db.execute('SELECT id, dlc FROM member')
         }
         if getattr(self.repository, "is_mod_guide", False) and callable(reader := getattr(self.repository, "guide_links", None)):
             self._index_guide_roles(reader())
+
+    def article_for_member(self, member: str) -> str | None:
+        article = self._canonical_by_member.get(member)
+        if article is not None and article in self.article_names and article in self._all_entity_ids:
+            return article
+        return None
 
     def replacements_for(self, dataset: str, items: Mapping[str, ModItem]) -> dict[str, str]:
         return verified_replacements(
@@ -442,13 +457,17 @@ class CatalogService:
 
     def summary(self) -> dict[str, Any]:
         """The full inventory for registry discovery, independent of any current filter."""
-        if self._summary is None:
+        cacheable = active_repairs(self.repository) is None
+        summary = self._summary if cacheable else None
+        if summary is None:
             result = self.browse(CatalogQuery(limit=1))
-            self._summary = {key: result[key] for key in (
+            summary = {key: result[key] for key in (
                 "total", "category_counts", "type_counts", "numeric_fields", "mod_diff_applicable",
                 "facets", "category_labels",
             )}
-        return {**self._summary, "illustrated": len(self._illustrated)}
+            if cacheable:
+                self._summary = summary
+        return {**summary, "illustrated": len(self._illustrated)}
 
     def _conn_context(self):
         """Cache a read-only connection per thread and register it before shutdown."""
@@ -474,7 +493,8 @@ class CatalogService:
 
     def resolve_regions(self, values: list[str]) -> list[str]:
         """Only acquisition regions are filter keys. Place labels also include unrelated locations."""
-        labels = {region: self.region_labels.get(region, region) for region in self._inv_acq_region}
+        regions, _ = self._acquisition_buckets(by_region=True)
+        labels = {region: self.region_labels.get(region, region) for region in regions}
         return canonical_catalog_regions(values, labels)
 
     def _projection_path(self) -> Path | None:
@@ -813,7 +833,8 @@ class CatalogService:
         regions = request.regions if skip_dim != "regions" else []
         methods = request.acquisition_types if skip_dim != "acquisition_types" else []
         if regions or methods:
-            if self._guide_acquisitions:
+            if (self._guide_acquisitions or (self._corrected_exchanges and 'remembrance_exchange' in methods)
+                    or ((not methods or "boss_reward" in methods) and active_repairs(self.repository) is not None)):
                 matches = self._acquisition_matches(regions, methods)
                 clauses.append('e.id IN (SELECT value FROM json_each(?))')
                 args.append(json.dumps(sorted(matches)))
@@ -970,17 +991,46 @@ class CatalogService:
             cur.intersection_update(self._acquisition_matches(regs, mets))
         return cur
 
+    def _acquisition_buckets(
+        self, *, by_region: bool,
+    ) -> tuple[dict[str, frozenset[str]], dict[str, dict[str, frozenset[str]]]]:
+        flat, paired = ((self._inv_acq_region, self._inv_acq_by_region) if by_region
+                        else (self._inv_acq_method, self._inv_acq_by_method))
+        plan = active_repairs(self.repository)
+        if plan is None:
+            return flat, paired
+
+        # The catalogue stores distinct article/region/method memberships. Each
+        # displaced owner still has an independent reward in the same region.
+        # Extend only this read's buckets, preserving every original membership.
+        flat, paired = flat.copy(), paired.copy()
+        for key, row in plan.by_id.items():
+            region, method = row.get("region"), row.get("acquisition_type")
+            if (row.get("build_id") != self.build_id or row.get("acquisition_id") != key
+                    or method != "boss_reward" or not region or not acquisition_evidence(row)):
+                continue
+            owner = self.article_for_member(row.get("entity_id", ""))
+            if owner is None:
+                continue
+            region = REGION_ALIASES.get(region, region)
+            first, second = (region, method) if by_region else (method, region)
+            flat[first] = flat.get(first, frozenset()) | {owner}
+            links = paired.get(first, {})
+            paired[first] = {**links, second: links.get(second, frozenset()) | {owner}}
+        return flat, paired
+
     def _acquisition_matches(self, regions: Collection[str], methods: Collection[str]) -> set[str]:
+        index, paired = self._acquisition_buckets(by_region=bool(regions))
         if regions and methods:
-            return set().union(*(self._inv_acq_by_region.get(region, {}).get(method, ())
-                                 for region in regions for method in methods))
-        index = self._inv_acq_region if regions else self._inv_acq_method
+            return set().union(*(paired.get(region, {}).get(method, ()) for region in regions for method in methods))
         return set().union(*(index.get(key, ()) for key in regions or methods))
 
     def _facet_cache_key(self, request: CatalogQuery, base_canonical_ids: frozenset[str] | None) -> str | None:
         if base_canonical_ids is not None:
             return None
         payload = request.model_dump(exclude={'offset', 'limit', 'sort'})
+        if revision := repair_revision(self.repository):
+            payload['acquisition_repairs'] = revision
         return json.dumps(payload, sort_keys=True, separators=(',', ':'))
 
     def _aggregate_dim_from_ids(
@@ -1020,9 +1070,9 @@ class CatalogService:
     ) -> list[dict[str, Any]]:
         selected_set = set(selected_values)
         items: list[dict[str, Any]] = []
+        buckets, paired = self._acquisition_buckets(by_region=target == 'region')
         if target == 'region':
             if not constrained_methods:
-                buckets = self._inv_acq_region
                 keys = sorted(buckets.keys() | selected_set) if selected_set else buckets.keys()
                 for val in keys:
                     bucket = buckets.get(val)
@@ -1031,9 +1081,9 @@ class CatalogService:
                         items.append({'value': val, 'count': cnt})
             else:
                 # Union of matching method buckets per region (same-route constraint)
-                keys = sorted(self._inv_acq_by_region.keys() | selected_set)
+                keys = sorted(paired.keys() | selected_set)
                 for reg in keys:
-                    m_map = self._inv_acq_by_region.get(reg)
+                    m_map = paired.get(reg)
                     cnt = 0
                     if m_map and entity_ids:
                         if len(constrained_methods) == 1:
@@ -1051,7 +1101,6 @@ class CatalogService:
                         items.append({'value': reg, 'count': cnt})
         else:
             if not constrained_regions:
-                buckets = self._inv_acq_method
                 keys = sorted(buckets.keys() | selected_set) if selected_set else buckets.keys()
                 for val in keys:
                     bucket = buckets.get(val)
@@ -1059,9 +1108,9 @@ class CatalogService:
                     if cnt > 0 or val in selected_set:
                         items.append({'value': val, 'count': cnt})
             else:
-                keys = sorted(self._inv_acq_by_method.keys() | selected_set)
+                keys = sorted(paired.keys() | selected_set)
                 for met in keys:
-                    r_map = self._inv_acq_by_method.get(met)
+                    r_map = paired.get(met)
                     cnt = 0
                     if r_map and entity_ids:
                         if len(constrained_regions) == 1:

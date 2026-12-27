@@ -10,7 +10,16 @@ from elden_rag.domain.mod_items import ModItemPreview
 from elden_rag.domain.p0 import StrictModel
 
 
+class PlayerQuestStage(StrictModel):
+    stage_id: str = Field(pattern=r"^er:quest:[a-z0-9][a-z0-9._-]*:stage:[a-z0-9][a-z0-9._-]*$")
+    display_order: int = Field(gt=0, le=1000)
+
+
 class PlayerSearchResult(StrictModel):
+    intent_quest_stage: PlayerQuestStage | None = Field(default=None, exclude_if=lambda value: value is None)
+    intent_section: Literal["acquisition", "questline", "relationship_summary"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     group_id: str
     entity_id: str
     entity_type: str

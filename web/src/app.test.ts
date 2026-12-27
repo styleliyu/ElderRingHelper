@@ -38,14 +38,22 @@ describe("application shell", () => {
     await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")).not.toBeNull());
     const calls = detail.mock.calls.length;
     const selector = root.querySelector<HTMLSelectElement>('[aria-label="选择资料集"]')!;
+    const heading = root.querySelector(".entry-heading");
+    const address = location.href;
+    const length = history.length;
+    const preferences = localStorage.getItem("elden-rag:datasets:v1");
     selector.value = "convergence"; selector.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(window.location.hash).toContain("#/entry/");
-    expect(root.textContent).toContain("此数据集没有对应词条");
+    await vi.waitFor(() => expect(root.querySelector(".entry-switch")?.textContent).toContain("暂无可靠的对应词条"));
+    expect(location.href).toBe(address);
+    expect(history.length).toBe(length);
+    expect(localStorage.getItem("elden-rag:datasets:v1")).toBe(preferences);
+    expect(api.datasetId).toBe("eldenring");
     expect(detail).toHaveBeenCalledTimes(calls);
-    expect(root.querySelector(".entry-heading")).toBeNull();
-    [...root.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "切回原数据集")!.click();
-    await vi.waitFor(() => expect(root.querySelector(".entry-heading h1")).not.toBeNull());
-    dispose(); window.history.replaceState(null, "", "#/search");
+    expect(root.querySelector(".entry-heading")).toBe(heading);
+    root.querySelector<HTMLButtonElement>(".entry-switch__close")!.click();
+    expect(root.querySelector(".entry-switch")).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector(".dataset-picker__trigger"));
+    dispose(); root.remove(); window.history.replaceState(null, "", "#/search");
   });
   it("offers random exploration directly on the homepage and opens the returned entry", async () => {
     window.history.replaceState(null, "", "#/search");

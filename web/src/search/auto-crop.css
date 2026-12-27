@@ -1,0 +1,8 @@
+.icon-dialog .icon-crop-auto:not([hidden]) {
+  max-height: min(28dvh, 11rem);
+  overflow: auto;
+  padding: .25rem;
+  gap: .35rem;
+}
+.icon-dialog .icon-crop-auto .button { padding: .22rem .38rem; gap: .25rem; }
+.icon-dialog .icon-crop-auto .button[aria-pressed="true"] { outline: 2px solid var(--color-accent); }

@@ -60,7 +60,8 @@ afterEach(() => {
 describe("cross-dataset comparison", () => {
   it.each([
     { affinity: "cold", level: 3, expected: "?upgrade=3&affinity=cold" },
-    { affinity: "standard", level: 10, expected: "?upgrade=10" },
+    { affinity: "standard", level: 10, expected: "?upgrade=10&affinity=standard" },
+    { affinity: "standard", level: 0, expected: "?upgrade=0&affinity=standard" },
   ])("links from the canonical detail using confirmed $affinity +$level without prefetching a comparison", async ({
     affinity, level, expected,
   }) => {
@@ -100,9 +101,41 @@ describe("cross-dataset comparison", () => {
     expect(root.textContent).toContain("力气需求");
     expect(root.textContent).toContain("未收录");
     expect(root.textContent).toContain("tht-3");
+    expect(root.textContent).toContain("较原版 +3.5");
+    expect(root.querySelector("tr[data-comparison=uncompared]")?.textContent).not.toContain("较原版");
+    const hash = root.querySelector<HTMLAnchorElement>(".version-pair__link")!.hash;
+    const query = new URLSearchParams(hash.split("?")[1]);
+    expect(query.get("l_upgrade")).toBe("3");
+    expect(query.get("l_affinity")).toBe("cold");
+    expect(query.has("r_upgrade")).toBe(false);
+    expect(query.has("r_affinity")).toBe(false);
     expect([...root.querySelectorAll("tbody td")].map(cell => cell.textContent)).toEqual(
       expect.arrayContaining(["0", "3.5", "12"]),
     );
+  });
+
+  it("keeps only the originating Mod configuration and excludes unverified differences", async () => {
+    const suffix = "?context=shared&upgrade=0&affinity=heavy";
+    const { root, load } = start("?dataset=convergence&lang=en#/dataset-comparisons/er%3Aweapon%3A2" + suffix);
+    load.mockResolvedValue({ dataset_id: target.dataset_id, entity_id: target.entity_id, items: [
+      { original, target, status: "matched", fields: [
+        field, { ...field, original_state: "unknown" },
+        { ...field, slot: { ...field.slot, unit: "unknown" } },
+        { ...field, comparison: "uncompared" },
+      ] },
+    ] });
+    await vi.waitFor(() => expect(root.querySelector(".version-pair__link")).not.toBeNull());
+    const sources = [...root.querySelectorAll<HTMLAnchorElement>("thead a")];
+    expect(sources[0]!.hash).toBe(detail);
+    expect(sources[1]!.hash).toBe("#/entry/er%3Aweapon%3A2" + suffix);
+    const link = root.querySelector<HTMLAnchorElement>(".version-pair__link")!;
+    const query = new URLSearchParams(link.hash.split("?")[1]);
+    expect(Object.fromEntries(query)).toEqual({
+      l_ds: "eldenring", l: id, r_ds: "convergence", r: target.entity_id, r_context: "shared", r_upgrade: "0", r_affinity: "heavy",
+    });
+    const notes = [...root.querySelectorAll("tbody th small")].map(cell => cell.textContent);
+    expect(notes.filter(note => note?.includes("vs. base"))).toEqual(["Changed · vs. base +3.5"]);
+    expect(root.textContent).toContain("Unknown");
   });
 
   it("keeps the original on the left from a Mod and shares a clean English link", async () => {

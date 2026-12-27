@@ -1,11 +1,10 @@
 """Build human-readable version labels and the corresponding public structured data."""
 from __future__ import annotations
 
-import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from elden_rag.domain.guide import public_guide_url
+from elden_rag.application.entry_chapters import GuideSource
 from elden_rag.interfaces.seo_urls import PublicCatalog, _catalog_path
 
 
@@ -41,37 +40,27 @@ def catalog_node(edition: PublicCatalog, base_url: str, lang: str) -> dict[str, 
 
 def directory_schema(
     edition: PublicCatalog, *, base_url: str, lang: str, canonical: str, title: str,
-    description: str, entries: list[tuple[str, str]], offset: int, total: int,
+    description: str, entries: list[tuple[str, str | None]], offset: int, total: int | None,
 ) -> dict[str, Any]:
     catalog = catalog_node(edition, base_url, lang)
     items = [
-        {"@type": "ListItem", "position": offset + index, "name": label, "url": base_url + path}
+        {"@type": "ListItem", "position": offset + index, "name": label,
+         **({"url": base_url + path} if path else {})}
         for index, (label, path) in enumerate(entries, start=1)
     ]
     return {
         "@context": "https://schema.org",
         **catalog, "@id": canonical, "url": canonical, "name": title, "description": description,
         **({"isPartOf": catalog} if canonical != catalog["url"] else {}),
-        "mainEntity": {"@type": "ItemList", "numberOfItems": total, "itemListElement": items},
+        "mainEntity": {"@type": "ItemList", "itemListElement": items,
+                       **({"numberOfItems": total} if total is not None else {})},
     }
 
 
-def guide_citations(sections: list[Any]) -> list[dict[str, str]]:
+def guide_citations(sources: tuple[GuideSource, ...]) -> list[dict[str, str]]:
     """Publish the same reviewed overview links in HTML and structured data."""
-    citations: dict[str, dict[str, str]] = {}
-    for section in sections:
-        if not isinstance(section, dict) or section.get("kind") != "overview":
-            continue
-        for ref in section.get("source_refs") or ():
-            if not isinstance(ref, dict):
-                continue
-            url = ref.get("url")
-            if not isinstance(url, str) or not public_guide_url(url) or url in citations:
-                continue
-            citation = {"@type": "CreativeWork", "url": url, "name": urlsplit(url).netloc}
-            revision = ref.get("revision")
-            if (isinstance(revision, str) and re.fullmatch(r"[\w .’'·()+（）–-]{1,96}", revision)
-                    and ".." not in revision and not re.search(r"[0-9a-f]{16,}", revision, re.I)):
-                citation["version"] = revision
-            citations[url] = citation
-    return list(citations.values())
+    return [
+        {"@type": "CreativeWork", "url": ref.url, "name": urlsplit(ref.url).netloc,
+         **({"version": ref.revision} if ref.revision else {})}
+        for ref in sources
+    ]

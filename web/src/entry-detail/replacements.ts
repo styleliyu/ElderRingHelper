@@ -86,10 +86,8 @@ function destination(
   return row;
 }
 
-export function replacementLinks(
-  detail: EntryDetailResponse, owner: string, ids: readonly string[], shownEdition?: string | null,
-): HTMLElement | undefined {
-  if (!Array.isArray(detail.replacements) || !detail.replacements.length || !belongsTo(owner, detail.entry?.entity_id)) return;
+export function verifiedReplacements(detail: EntryDetailResponse, owner: string, ids: readonly string[]) {
+  if (!Array.isArray(detail.replacements) || !detail.replacements.length || !belongsTo(owner, detail.entry?.entity_id)) return [];
   const selected = datasetIds(ids);
   if (!selected.includes(owner)) selected.unshift(owner);
   const fromBase = owner === BASE;
@@ -108,11 +106,21 @@ export function replacementLinks(
     else if (previous && (previous.item.version !== item.version || previous.item.name !== item.name
       || previous.item.name_en !== item.name_en)) entries.set(key, null);
   }
+  return [...entries.values()].filter(record => record !== null);
+}
+
+export function replacementLinks(
+  detail: EntryDetailResponse, owner: string, ids: readonly string[], shownEdition?: string | null,
+): HTMLElement | undefined {
+  const selected = datasetIds(ids);
+  if (!selected.includes(owner)) selected.unshift(owner);
+  const entries = verifiedReplacements(detail, owner, selected);
+  if (!entries.length) return;
   const nav = document.createElement("nav");
   nav.className = "entry-replacements";
   nav.setAttribute("aria-label", t("原版与 Mod 替换关系", "Base game and mod replacements"));
-  for (const record of entries.values()) {
-    if (record) nav.append(destination(detail.entry, record.item, owner, selected, record.version, shownEdition));
+  for (const record of entries) {
+    nav.append(destination(detail.entry, record.item, owner, selected, record.version, shownEdition));
   }
   return nav.childElementCount ? nav : undefined;
 }

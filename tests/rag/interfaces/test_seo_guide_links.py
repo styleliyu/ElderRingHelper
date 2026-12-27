@@ -29,13 +29,14 @@ def _detail(key, *, incoming=False, kind="default_skill", witness="weapon"):
     entry, target = (other, weapon) if incoming else (weapon, other)
     evidence = weapon if witness == "weapon" else other
     zh, en = _QUOTE if entry == evidence else ("另一个条目。", "Other article.")
+    refs = [{"source_id": "guide-proof", "url": _CITATION, "revision": "v3.1"}]
     return {
         "profile": "local-full", "build_id": "p5-" + "a" * 16,
         "entry": dict(entry, subcategory="mod_guide", description=zh),
         "sections": [
-            {"kind": "overview", "source_refs": [{"url": _CITATION, "revision": "v3.1"}]},
-            {"kind": "evidence", "data": {"items": [
-                {"language": "en", "text": en, "owner_entity_id": entry["entity_id"]},
+            {"kind": "overview", "availability": "available", "source_refs": refs, "data": {"description": zh}},
+            {"kind": "evidence", "availability": "available", "source_refs": refs, "data": {"items": [
+                {"language": "en", "text": en, "owner_entity_id": entry["entity_id"], "source_refs": refs},
             ]}},
         ],
         "guide_links": [dict(
@@ -171,6 +172,7 @@ def test_skill_records_still_render_for_game_equipment_in_excerpt_catalogs(key, 
     detail["entry"].update(entity_id="er:weapon:1", subcategory="sword")
     detail["sections"].append({
         "kind": "skill", "availability": "available",
+        "source_refs": [{"source_id": "skill-proof"}],
         "data": {"records": [{"entity_id": "er:skill:1", "name_zh": "岚", "name_en": "Gale"}]},
     })
     page = _render(key, detail, en)
@@ -189,3 +191,63 @@ def test_legacy_or_restricted_guide_does_not_gain_relationships():
     del detail["guide_links"]
     assert "guide-links" not in _render(key, detail)
     assert "guide-excerpt" not in _render(key, detail)
+
+
+@pytest.mark.parametrize("part", ("overview", "source", "evidence", "item", "revision", "unbound", "ambiguous"))
+def test_withdrawal_removes_text_links_citations_and_all_their_navigation_targets(part):
+    key = _GUIDES[0]
+    detail = _detail(key)
+    overview, evidence = detail["sections"]
+    item, = evidence["data"]["items"]
+    if part == "overview":
+        overview["availability"] = "restricted"
+    elif part == "source":
+        overview["source_refs"] = [{"source_id": "withdrawn", "url": _CITATION, "revision": "v3.1", "reviewed": False}]
+    elif part == "evidence":
+        evidence["availability"] = "unsupported_version"
+    elif part == "item":
+        item["visibility"] = "local_only"
+    elif part == "ambiguous":
+        evidence["data"]["items"].append(dict(item, text="Conflicting article."))
+    else:
+        changes = {"revision": "v2.0"} if part == "revision" else {"url": "https://example.test/other"}
+        evidence["source_refs"] = item["source_refs"] = [dict(item["source_refs"][0], **changes)]
+    english = _render(key, detail, True)
+    for marker in (*_QUOTE, _CITATION, "section-overview", "section-evidence", "guide-links", "guide-excerpt",
+                   "Conflicting article.", '"citation":'):
+        assert marker not in english
+    chinese = _render(key, detail)
+    assert (_QUOTE[0] in chinese) == (part not in ("overview", "source"))
+
+
+@pytest.mark.parametrize("code", ["v3.2", "private/file", "a" * 64])
+def test_reused_url_does_not_invent_one_revision_or_expose_private_version_data(code):
+    key = _GUIDES[1]
+    detail = _detail(key)
+    detail["sections"][0]["source_refs"].append({"source_id": "other", "url": _CITATION, "revision": code})
+    detail["image"] = {"detail": {"url": "/unreviewed-atlas.webp"}}
+    for en in (False, True):
+        page = _render(key, detail, en)
+        assert _QUOTE[en] in page and page.count(_CITATION) == 2
+        assert code not in page and "v3.1" not in page and "unreviewed-atlas.webp" not in page
+        for anchor in ("section-overview", "section-guide-links", "section-evidence"):
+            assert page.count(f'id="{anchor}"') == 1 and page.count(f'#{anchor}"') == 1
+            assert ('?lang=en#' + anchor in page) == en
+
+
+def test_local_guide_link_has_no_preview_heading_or_jump_target():
+    key = _GUIDES[0]
+    detail = _detail(key)
+    detail["guide_links"][0]["visibility"] = "local_only"
+    page = _render(key, detail)
+    assert _QUOTE[0] in page and _CITATION in page and "guide-links" not in page
+
+
+def test_removed_guide_target_cannot_republish_its_quoted_text_in_the_other_article():
+    key = _GUIDES[0]
+    detail = _detail(key, witness="other")
+    edition = PublicCatalog(key, "r4", "excerpt", entry_visible=lambda target: target == detail["entry"]["entity_id"])
+    for english in (True, False):
+        page = _render(key, detail, english, catalogs=(edition,))
+        assert _CITATION in page and _QUOTE[english] not in page
+        assert "guide-links" not in page and "#guide-excerpt" not in page

@@ -15,6 +15,13 @@ _UNAVAILABLE = (ImportError, OSError, ValueError, TypeError, AttributeError, EOF
 _LOG = logging.getLogger(__name__)
 
 
+def release_visual_services(app: FastAPI) -> None:
+    """Detach local and peer indexes so Windows can release private memory-mapped files."""
+    app.state.indexed_icon_sources = {}
+    app.state.icon_search = None
+    app.state.visual_search = None
+
+
 def install_visual_services(app: FastAPI, encoders: VisualEncoderPool | None = None, *,
                             icon_files: MountedIconFiles | None = None) -> None:
     state = app.state

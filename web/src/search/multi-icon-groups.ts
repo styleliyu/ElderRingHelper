@@ -4,13 +4,15 @@ import { datasetShortName, datasetVersion } from "../datasets";
 import { t } from "../i18n";
 import { resolveRoute } from "../router";
 import { toCatalogRequest } from "./catalog";
+import type { ChooseObject } from "./icon-lookup";
+import { noIconQueryMatches } from "./icon-query";
 import type { MultiIconOptions } from "./multi-icon";
 import { iconMethod, ownedIconPath, ownsEntry, type DisplayedIcon, type IconMethod } from "./multi-icon-source";
 import { DatasetQueries } from "./multi-query";
 import { button, node } from "./multi-results";
 import { iconCount, selectedRegions, unsupportedFilter } from "./multi-state";
 import { parseSearchState, type SearchState } from "./state";
-import { renderVisualResults, type VisualResponse } from "./visual";
+import { renderVisualResults, withoutSource, type VisualResponse } from "./visual";
 
 type Target = { request?: Record<string, unknown>; note?: string };
 
@@ -64,14 +66,15 @@ function validCards(data: VisualResponse, owner: string, source?: DisplayedIcon)
   });
 }
 
-function renderCards(body: HTMLElement, data: VisualResponse, options: MultiIconOptions, labelId: string): number {
+function renderCards(body: HTMLElement, data: VisualResponse, options: MultiIconOptions, labelId: string, query: string,
+  choose?: ChooseObject): number {
   const id = data.dataset_id;
   if (!data.cards.length) {
-    body.replaceChildren(node("p", "muted", t("未找到足够相似的图标。", "No close matches.")));
+    body.replaceChildren(node("p", "muted", query ? noIconQueryMatches() : t("未找到足够相似的图标。", "No close matches.")));
     return 0;
   }
   const content = document.createElement("div");
-  renderVisualResults(content, data, options.resultActions(id), true);
+  renderVisualResults(content, data, options.resultActions(id), true, choose);
   const grid = content.querySelector<HTMLElement>(".visual-grid");
   if (!grid?.childElementCount) throw new Error();
   grid.id = `multi-icon-grid-${id}`;
@@ -102,6 +105,7 @@ function renderCards(body: HTMLElement, data: VisualResponse, options: MultiIcon
 
 export function createIconGroup(
   options: MultiIconOptions, choice: DatasetChoice, changed: () => void, source?: DisplayedIcon,
+  choose?: ChooseObject,
 ) {
   const id = choice.id;
   const method = iconMethod(choice, source);
@@ -139,9 +143,11 @@ export function createIconGroup(
   let target: Target = {};
   let enabled = true;
   let controller: AbortController | undefined;
+  let original: VisualResponse | undefined;
 
-  function clear(): void {
+  function clear(reset = true): void {
     controller?.abort();
+    if (reset) original = undefined;
     controller = undefined;
     section.hidden = true;
     section.removeAttribute("aria-busy");
@@ -164,9 +170,9 @@ export function createIconGroup(
     changed();
   };
 
-  async function search(readPixels: () => string): Promise<void> {
+  async function search(readPixels: () => string, query: string): Promise<void> {
     if (!check.checked || !target.request || !method) return;
-    clear();
+    clear(false);
     section.hidden = false;
     section.dataset.status = "pending";
     section.setAttribute("aria-busy", "true");
@@ -181,13 +187,14 @@ export function createIconGroup(
       const input = method === "reference" && source ? { reference: source.reference }
         : method === "entity" && source ? { entity_id: source.id }
         : { rgb: readPixels() };
-      const data = await client.iconSearch<VisualResponse>({ ...target.request, ...input }, active.signal);
+      const data = !query && original ? original
+        : await client.iconSearch<VisualResponse>({ ...target.request, ...input, query }, active.signal);
       if (!current()) return;
       if (client.datasetId !== id || !validCards(data, id, source) || (source && !source.current())) throw new Error();
-      const matches = source?.owner === id
-        ? { ...data, cards: data.cards.filter(card => !card.entries.some(entry => entry.id === source.id)) }
-        : data;
-      const n = renderCards(body, matches, options, title.id);
+      const matches = source?.owner === id ? withoutSource(data, source.id) : data;
+      const n = renderCards(body, matches, options, title.id, query, choose);
+      if (!query) original = data;
+      else if (original?.build_id !== data.build_id) original = undefined;
       section.dataset.status = "ready";
       status.textContent = t(`${n} 个图标`, n === 1 ? "1 icon" : `${n} icons`);
     } catch (error) {
@@ -207,7 +214,7 @@ export function createIconGroup(
         if (!current()) return;
         title.tabIndex = -1;
         title.focus({ preventScroll: true });
-        void search(readPixels);
+        void search(readPixels, query);
         changed();
       });
       retry.setAttribute("aria-label", t(`重试${name}`, `Retry ${name}`));
