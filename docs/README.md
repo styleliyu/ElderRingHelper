@@ -1,10 +1,11 @@
 # ElderRingHelper 文档与交接
 
-从[项目交接](HANDOFF.md)开始。查阅 [Web 手册](guides/WEB.md)了解 v0.8.0 多库检索与分享。参阅[当前状态](project/CURRENT-STATE.md)和 [v0.7.0 七库发布记录](releases/v0.7.0/EXECUTION.md)了解数据与出处。
+先看 [v0.9.0 发布记录](releases/v0.9.0/EXECUTION.md)了解 Wiki 的公开范围、本机功能和复验结果。[当前状态](project/CURRENT-STATE.md)列出十库内容与限制。[项目交接](HANDOFF.md)说明源码更新与整包切换。[Web 手册](guides/WEB.md)介绍检索与分享。
 
 | 要做什么 | 入口 |
 |---|---|
 | 核对候选版本、数据绑定、验证分支与部署触发条件 | [项目交接](HANDOFF.md) |
+| 接手 Wiki 规划、资料补全与多窗口协作 | [设计总纲](project/wiki/README.md) · [任务与验收](project/wiki/DELIVERY.md) · [来源许可](project/wiki/SOURCES.md) · [协作约定](project/wiki/COLLABORATION.md) |
 | 了解玩家使用路径、系统分工和协作约定 | [项目总指导](PROJECT.md) |
 | 查最新交付状态、版本路线与剩余待办 | [当前状态](project/CURRENT-STATE.md) · [版本路线](ROADMAP.md) · [项目待办](project/BACKLOG.md) |
 | 查询游戏版本、Mod 收录范围与来源 | [Mod 版本核对](guides/MOD-VERSIONS.md) · [独立玩法指南](guides/MOD-GUIDES.md) |

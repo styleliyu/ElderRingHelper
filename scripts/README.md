@@ -1,6 +1,15 @@
 # `scripts/` 工具脚本目录说明
 
-本目录包含数据构建、七库验收、检索评测与部署恢复脚本。已结束且不再被代码、测试或 CI 引用的早期脚本归入 `scripts/legacy/`。请勿按修改时间批量删除脚本。
+本目录包含数据构建、十库验收、检索评测与部署恢复脚本。当前十库用 `verify_catalog_release.py --current-atlas --deep`。`--player-v5` 单独使用时核对历史七库。早期工具归入 `scripts/legacy/`。
+
+| Wiki 复验 | 入口与输入说明 |
+|---|---|
+| 阅读与跨库切换 | `smoke_wiki_browser.py`、`smoke_wiki_switches.py` 和[浏览器验收](../docs/project/wiki/PROGRESS.md#如何复核) |
+| 目录、身份与图鉴 | `audit_wiki_inventory.py`、`audit_wiki_identity.py`、`prepare_wiki_identity_review.py`、`audit_wiki_guide_gaps.py` 和[离线复核](../docs/project/wiki/REVIEW.md) |
+| 地图与获取 | [本机底图和点位](../docs/project/wiki/POINTS.md)、[拾取复核](../docs/project/wiki/PICKUP-PROJECTION.md)、[商人和首领](../docs/project/wiki/PROVIDERS.md) |
+| 搜索和性能 | `evaluate_wiki_search.py` 和[样本口径](../docs/project/wiki/SEARCH-CHECKS.md)、`benchmark_wiki_reads.py` 和[测量范围](../docs/project/wiki/PERFORMANCE.md) |
+
+保留核验记录、素材和输入摘要在本机忽略目录。审查脚本不签发公开许可。
 
 ## 一、游戏数据库与可选指南的发布检查
 

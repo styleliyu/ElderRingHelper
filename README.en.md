@@ -2,7 +2,7 @@
 
 # ElderRingHelper · Lands Between Compendium
 
-**Look up gear, locations and questlines in Elden Ring. Check how a mod changes an item at a specific upgrade level or affinity.**
+**Browse Elden Ring and mod entries by edition. Follow links between gear, places, characters and reading collections.**
 
 [Open the app](https://rag.still-fantasy.com/ui/?lang=en) · [Browse entries](https://rag.still-fantasy.com/entries/?lang=en) · [MCP setup](docs/guides/MCP.md) · [简体中文](README.md)
 
@@ -23,13 +23,17 @@ A weapon can keep its name while its stats, skill or location change. Pick the v
 | The Convergence | [Search](https://rag.still-fantasy.com/ui/?dataset=convergence&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/convergence/entries/?lang=en) | 5,772 |
 | The Hollow Throne, standard mode | [Search](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne&lang=en) · [Directory](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/?lang=en) | 4,301 |
 
-**The ten libraries in v0.8.0 contain 17,608 entries.** The three game databases cover 14,034 entries and seven bilingual mod guides add 3,574. Check the [live registry](https://rag.still-fantasy.com/v1/datasets) for active editions.
+**The ten libraries in v0.9.0 contain 17,608 entries.** The three game databases cover 14,034 entries and seven bilingual mod guides add 3,574. Check the [live registry](https://rag.still-fantasy.com/v1/datasets) for active editions.
+
+**On the public site**, explore [four legendary collections and eight themed guides](https://rag.still-fantasy.com/ui/?dataset=eldenring&lang=en#/topic/collections) linking 144 distinct entries. If a library lacks a verified match, you can keep reading the original page. Where descriptions are unavailable, use catalog filters and related entries.
+
+**With verified local data**, the reader also supports weapon and shield tables, interactive maps, boss phase comparisons and quest lookups. The examples below depend on the active library and its permissions. Game data and map tiles are excluded from the repository. See the [v0.9.0 release notes](docs/releases/v0.9.0/EXECUTION.md).
 
 ### Search across seven mod guides
 
 Select one or more libraries in the header and choose **Apply**. Try [looking up the Dark Moon Greatsword in the base game and The Convergence](https://rag.still-fantasy.com/ui/?dataset=eldenring&datasets=eldenring,convergence&lang=en#/search?q=Dark%20Moon%20Greatsword). Each library keeps its own results. You can save or share entries separately, even when their names match. Leave the search box empty to browse.
 
-| Guide | Bilingual entries | Entries with icons |
+| Guide | Bilingual entries | Entries with local icons |
 |---|---:|---:|
 | [ELDEN RING Reforged](https://rag.still-fantasy.com/ui/?dataset=reforged-guide&lang=en) | 2,233 | 610 |
 | [Graceborne](https://rag.still-fantasy.com/ui/?dataset=graceborne-guide&lang=en) | 253 | 0 |
@@ -39,7 +43,7 @@ Select one or more libraries in the header and choose **Apply**. Try [looking up
 | [Elden Ring Tainted Edition](https://rag.still-fantasy.com/ui/?dataset=erte-guide&lang=en) | 126 | 0 |
 | [The Age of Night](https://rag.still-fantasy.com/ui/?dataset=age-of-night-guide&lang=en) | 178 | 32 |
 
-The [mod guides](docs/guides/MOD-GUIDES.md) are selective. They cite mod authors and community wikis. Reviewed icons come from mod menus or individual wiki files. A missing image or field indicates a gap in coverage.
+The [mod guides](docs/guides/MOD-GUIDES.md) cite mod authors and community wikis. All seven public guides use text only. The 922 illustrated entries in the table refer to local checks. Their icons stay outside the source release.
 
 ## What can I look up?
 

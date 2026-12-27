@@ -2,7 +2,9 @@
 
 ## 线上版本与隔离复验
 
-v0.8.0 为十库整包更新。三个游戏库沿用原有数据，七份独立图鉴逐库绑定检索索引、详情、图标和适用的视觉索引。使用隔离目录和本机端口验证候选，保留原七库快照供回退。普通源码推送沿用当前挂载。详见[交接步骤](HANDOFF.md)和[当前状态](project/CURRENT-STATE.md)。
+[v0.9.0](releases/v0.9.0/EXECUTION.md) 通过源码更新沿用 v0.8.0 的十库挂载、运行环境与反馈目录。先保存当前十库组合的恢复点，核对检索和详情版本、功能开关、模型及图像挂载。回退应恢复切换前的组合。七库命令仅供历史复验。
+
+对外服务设置 `ELDEN_RAG_PUBLIC_BASE_URL`。核对 `/v1/datasets` 与 `/v1/datasets?include_unavailable=true` 的图鉴策略一致。`guide_text_only_v1` 的 `mounted` 仅用于核实私有挂载，访客可用功能以 `capabilities` 为准。部署助手核对七份图鉴各自的目录、名称、正文和来源，拒绝丢失已有策略、挂载变化或样本漂移。原版出现 `reading_collections` 时，另查 `/v1/reading/collections`。原版地图、私人索引和审批文件均不进源码包。详见[交接步骤](HANDOFF.md)和[当前状态](project/CURRENT-STATE.md)。
 
 ### v0.7.0 七库基线的复验
 

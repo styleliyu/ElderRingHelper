@@ -2,7 +2,7 @@
 
 # ElderRingHelper · 交界地手记
 
-**查《艾尔登法环》装备数值、获取地点和任务线，按资料库版本核对原版与 Mod 的差异。**
+**按游戏版本查《艾尔登法环》与 Mod 词条，沿关联阅读装备、地点与人物专题。**
 
 [打开网站](https://rag.still-fantasy.com/ui/) · [浏览词条](https://rag.still-fantasy.com/entries/) · [接入 MCP](docs/guides/MCP.md) · [English](README.en.md)
 
@@ -23,13 +23,17 @@
 | 法魂 The Convergence | [搜索](https://rag.still-fantasy.com/ui/?dataset=convergence) · [目录](https://rag.still-fantasy.com/datasets/convergence/entries/) | 5,772 |
 | 重回巅峰 The Hollow Throne 标准模式 | [搜索](https://rag.still-fantasy.com/ui/?dataset=the-hollow-throne) · [目录](https://rag.still-fantasy.com/datasets/the-hollow-throne/entries/) | 4,301 |
 
-**v0.8.0 十库共 17,608 个目录主条。** 上表三个游戏库共 14,034 条，七份双语 Mod 图鉴共 3,574 条。可在[资料库清单](https://rag.still-fantasy.com/v1/datasets)核对实际启用的版本。
+**v0.9.0 十库共 17,608 个目录主条。** 上表三个游戏库共 14,034 条，七份双语 Mod 图鉴共 3,574 条。可在[资料库清单](https://rag.still-fantasy.com/v1/datasets)核对实际启用的版本。
+
+**公开站点**可从[原版专题](https://rag.still-fantasy.com/ui/?dataset=eldenring#/topic/collections)开始。四份传说收集清单和八篇主题导读串起 144 个词条。找不到跨库对应时可以留在原文。部分词条缺可公开的概述，页面提供分类筛选与同类阅读。
+
+**本机完整资料**另支持武器与盾牌矩阵、地图定位、Boss 阶段比较和支线反查。下方查阅示例按资料库和权限开放。程序仓库不含游戏数据或地图底图。详见 [v0.9.0 范围和验证](docs/releases/v0.9.0/EXECUTION.md)。
 
 ### 七份可复选的 Mod 图鉴
 
 在顶栏打开资料库选择器，勾选一个或多个库后点“应用”。试试[同时查原版与法魂中的暗月大剑](https://rag.still-fantasy.com/ui/?dataset=eldenring&datasets=eldenring,convergence#/search?q=暗月大剑)。每个库单独标明来源和结果，同名条目可分别打开、收藏和分享。空关键词可以翻阅图鉴。
 
-| 图鉴 | 双语词条 | 带图标的词条 |
+| 图鉴 | 双语词条 | 本机带图标的词条 |
 |---|---:|---:|
 | [法环重铸](https://rag.still-fantasy.com/ui/?dataset=reforged-guide) | 2,233 | 610 |
 | [Graceborne](https://rag.still-fantasy.com/ui/?dataset=graceborne-guide) | 253 | 0 |
@@ -39,7 +43,7 @@
 | [法环污染版（ERTE）](https://rag.still-fantasy.com/ui/?dataset=erte-guide) | 126 | 0 |
 | [黑夜时代](https://rag.still-fantasy.com/ui/?dataset=age-of-night-guide) | 178 | 32 |
 
-[Mod 图鉴](docs/guides/MOD-GUIDES.md)按词条标注作者资料与社区 Wiki 等来源。图标来自菜单图集或独立图标文件。无图或缺少参数表示本站尚未核对该项。
+[Mod 图鉴](docs/guides/MOD-GUIDES.md)按词条标注作者资料与社区 Wiki 等来源。七份图鉴在公开站点按文字版提供。表中 922 个带图词条来自本机核验，图标未随源码发布。
 
 ## 从一个问题开始
 
@@ -94,6 +98,7 @@ uv run --group onnx elden-rag serve --config config/rag/local-full.toml --host 1
 ## 开发与维护
 
 - [版本路线](docs/ROADMAP.md) · [当前状态](docs/project/CURRENT-STATE.md) · [架构与依赖边界](docs/architecture/OVERVIEW.md)
+- [Wiki 本地进度与体验入口](docs/project/wiki/PROGRESS.md) · [设计总纲](docs/project/wiki/README.md) · [资料补全与使用边界](docs/project/wiki/SOURCES.md) · [开发任务与验收](docs/project/wiki/DELIVERY.md)
 - [维护目录](docs/guides/CATALOG.md) · [脚本索引](scripts/README.md) · [服务器准备](docs/deployment-linux.md)
 - [检索实测](docs/METRICS.md) · [问答与引用评测](docs/guides/ANSWER-QUALITY.md)
 

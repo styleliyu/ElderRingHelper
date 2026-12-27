@@ -1,8 +1,10 @@
 # ElderRingHelper 项目交接
 
-**v0.8.0 配套十库和已审核图标。** [线上服务](https://rag.still-fantasy.com/ui/)支持复选、分库检索和分享。详见[逐库范围](project/CURRENT-STATE.md)。完整回退点是 [v0.7.0 七库](releases/v0.7.0/EXECUTION.md)。
+**[v0.9.0 发布记录](releases/v0.9.0/EXECUTION.md)** 区分公开站点、本机完整资料和待审核内容。本版沿用 v0.8.0 十库。线上状态以[服务清单](https://rag.still-fantasy.com/v1/datasets?include_unavailable=true)及实际部署记录为准。优先用本次切换前的十库快照回退，旧七库只用于历史复验。
 
 ## 接手步骤
+
+接手 Wiki 工作，先读[本地进度与复验入口](project/wiki/PROGRESS.md)、[设计总纲](project/wiki/README.md)与[任务依赖](project/wiki/DELIVERY.md)。按[资料使用范围](project/wiki/SOURCES.md)核对每个新增字段，按[协作约定](project/wiki/COLLABORATION.md)分派 Orca 原生聊天。下列步骤和整包检查针对已有版本。工作树中的点位、同物对照和图鉴审核均有独立状态，开发完成不自动改变公开权限。
 
 1. 按[项目总指导](PROJECT.md)确认用户流程，按[系统架构](architecture/OVERVIEW.md)和[跨层依赖配置](../config/rag/architecture-boundaries.json)核对改动范围。[版本路线](ROADMAP.md)区分功能里程碑与整包发布。
 2. 对照[当前状态](project/CURRENT-STATE.md)核对三个游戏库、重回巅峰的原版基线和七份图鉴。确认索引、图片和登记的版本逐库一致。
@@ -10,7 +12,7 @@
 
 ## 整包验收
 
-本地十库服务可用后，执行 `uv run python scripts/verify_catalog_release.py --port 8768 --deep --extra-guide golden-age-guide --extra-guide erte-guide --extra-guide age-of-night-guide`。核对十库 17,608 条与 11,100 条配图。逐条检查图鉴详情与图标，抽查双语检索。回退原七库时另用 `uv run python scripts/verify_catalog_release.py --port 8769 --player-v5 --deep`，端口按实际调整。该模式锁定原七库版次、数量和配图数。
+本地十库服务可用后，执行 `uv run python scripts/verify_catalog_release.py --port 8768 --current-atlas --deep`。核对十库 17,608 条与 11,100 条配图。逐条检查图鉴详情与图标，抽查双语检索。公开图鉴只显示文字，线上复核按[部署手册](deployment-linux.md)进行。历史七库另用 `--player-v5 --deep`，端口按实际调整。
 
 ## 发布与回退
 

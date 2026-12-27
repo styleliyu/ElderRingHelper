@@ -34,4 +34,4 @@ npm --prefix web run dev
 npm --prefix web run verify
 ```
 
-该命令运行 TypeScript、单测、生产构建、直接依赖许可证检查、Cytoscape 导入探针和 gzip 体积门禁。`dist/` 与 `node_modules/` 是生成物，不提交。Vite 构建额外生成 `dist/third-party-licenses.json`。
+该命令运行 TypeScript、单测、生产构建、直接依赖许可证检查、运行时依赖导入检查和 gzip 体积门禁。人物星图使用原生 SVG，发布检查会阻止再次引入 Cytoscape。单个 JS 压缩后上限为 250 kB，整站 HTML、JS 与 CSS 合计上限为 500 kB。`dist/` 与 `node_modules/` 是生成物，不提交。Vite 构建额外生成 `dist/third-party-licenses.json`。
