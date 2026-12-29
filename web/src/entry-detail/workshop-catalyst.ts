@@ -6,7 +6,6 @@ import { button, element, textLink } from "../dom";
 import { displayEntryNames } from "../i18n";
 import type { PlayerStats } from "../player-stats";
 import type { CatalogResponse } from "../search/catalog";
-import { floorDisplayedStat } from "../stat-display";
 import { mechanicLabel } from "./entry-summary";
 import { weaponHref } from "./mechanic-configuration";
 import { sameEdition } from "./mechanic-connections";
@@ -86,36 +85,27 @@ function requirementHint(right: DetailStat, left: DetailStat, spell: EffectLink,
     const casting = key === "strength" || key === "dexterity" ? 0 : cost.requirements[key];
     const need = Math.max(casting, weapon[key]!, tool[key]!);
     const value = points?.[key];
-    if (value !== undefined && (!Number.isSafeInteger(value) || value < 1 || value > 99)) return "请核对「我的属性」";
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 1 || value > 99)) return "请检查属性点数";
     if ((value ?? 0) < need) {
       missing.push(mechanicLabel(key) + (value ? "差 " + (need - value) : "需 " + need));
     }
   }
-  return missing.length ? "「我的属性」" + missing.join("、") : "";
+  return missing.join("、");
 }
 
 function estimate(right: DetailStat, left: Catalyst, spell: EffectLink, points: PlayerStats | null,
-  twoHanded: boolean, uncoatedTotal?: number) {
-  if (twoHanded) return "取消双手共持后可用左手触媒估算附魔";
+  twoHanded: boolean) {
+  if (twoHanded) return "改为单手持武器后，可用左手触媒试算附魔";
   const hint = requirementHint(right, left.stat, spell, points);
   if (hint) return hint;
   const scaling = castingAttributes(left.stat, left.row);
   const attribute = spell.spell_bonus?.attribute;
-  if (attribute && scaling.length > 1) return "这件触媒有多项施法补正，暂不估算附魔";
+  if (attribute && scaling.length > 1) return "多属性触媒暂不支持附魔试算";
   if (attribute && scaling.length && scaling[0] !== attribute) return "触媒的补正属性与法术不符，暂不估算";
-  if (attribute && !points?.[attribute]) return "请在「我的属性」填写" + mechanicLabel(attribute);
+  if (attribute && !points?.[attribute]) return "请填写" + mechanicLabel(attribute);
   const bonus = castingBonus(left.stat, left.row, points, spell);
   if (!bonus) return "暂时无法估算这项附魔";
-  const { field, key, amount } = bonus;
-  const label = mechanicLabel(field) + (key === "attack_power" ? "攻击" : "累积");
-  const base = right[key]?.[field];
-  const extra = label + "估算 +" + amount;
-  if (key === "attack_power" && uncoatedTotal != null) {
-    return extra + " · 右手攻击合计 " + uncoatedTotal + " → " + (uncoatedTotal + amount);
-  }
-  if (right.not_applicable_fields?.some(name => name === key || name === key + "." + field)
-    || typeof base !== "number" || !Number.isFinite(base) || base < 0 || base > Number.MAX_SAFE_INTEGER - amount) return extra;
-  return extra + " · 右手基础合计 " + (floorDisplayedStat(base) + amount);
+  return bonus;
 }
 
 export function workshopCatalyst(
@@ -142,7 +132,6 @@ export function workshopCatalyst(
   let choices: Choice[] = [];
   let rows: MatrixRow[] = [];
   let current: Catalyst | undefined;
-  let uncoatedTotal: number | undefined;
   let pending: AbortController | undefined;
   const active = () => !signal.aborted && api.datasetId === "eldenring" && local.datasetId === "eldenring";
   signal.addEventListener("abort", () => {
@@ -153,7 +142,11 @@ export function workshopCatalyst(
   function render() {
     if (!active() || !current) return;
     const href = weaponHref({ id: tool.value, affinity: "standard", level: Number(level.value) });
-    result.replaceChildren(estimate(stat, current, spell, points, twoHanded, uncoatedTotal), textLink(href, "触媒词条"));
+    const bonus = estimate(stat, current, spell, points, twoHanded);
+    const text = typeof bonus === "string" ? bonus : bonus.key === "attack_power"
+      ? mechanicLabel(bonus.field) + "附伤估算 +" + bonus.amount : "满足施法需求";
+    result.replaceChildren(text, textLink(href, "触媒词条"));
+    if (typeof bonus !== "string" && bonus.key === "attack_power") return bonus.amount;
   }
 
   const choose = async (reload: boolean, prior?: number): Promise<void> => {
@@ -212,7 +205,8 @@ export function workshopCatalyst(
       if (!active()) return;
       if (!options.length) throw new Error();
       choices = options;
-      tool.replaceChildren(new Option(school === "sorcery" ? "选择法杖" : "选择圣印记或兼用法杖", ""),
+      const label = school === "sorcery" ? "选择法杖" : "选择圣印记或兼用法杖";
+      tool.replaceChildren(new Option(label + (spell.spell_bonus?.attribute ? "试算附伤" : "核对需求"), ""),
         ...choices.map(item => new Option(displayEntryNames(item.name, item.name_en).primary
           + (item.id === dual ? "（魔法与祷告）" : ""), item.id)));
       tool.disabled = false;
@@ -232,11 +226,10 @@ export function workshopCatalyst(
   void load();
   return {
     panel,
-    update(next: PlayerStats | null, bothHands: boolean, total?: number) {
-      uncoatedTotal = total;
+    update(next: PlayerStats | null, bothHands: boolean) {
       points = next;
       twoHanded = bothHands;
-      render();
+      return render();
     },
   };
 }

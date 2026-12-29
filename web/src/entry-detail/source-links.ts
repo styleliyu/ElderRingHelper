@@ -130,7 +130,7 @@ export function appendGuideSources(
     row.append(anchor);
     if (hidden) {
       const note = element("p", "muted");
-      note.textContent = t("此来源登记了多个不同的修订，部分标识已隐藏，无法逐一区分。",
+      note.textContent = t("此来源有多个版本，部分版本信息已隐藏。",
         "Multiple distinct revisions are registered. Details needed to tell them apart are hidden.");
       row.append(note);
     }

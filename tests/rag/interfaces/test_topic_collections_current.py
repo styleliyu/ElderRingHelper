@@ -31,9 +31,9 @@ def test_collections_reference_only_current_articles_and_resolvable_cards(curren
     expected = [asdict(card) for card in (*LEGENDARIES, *MOTIFS, *PLAYSTYLES)]
     assert len(expected) == 95 and payload["items"] == json.loads(json.dumps(expected))
     chapters = [chapter["entries"] for card in payload["items"] for chapter in card["chapters"]]
-    assert len(chapters) == 1910 and sum(map(len, chapters)) == 10256
+    assert len(chapters) == 1909 and sum(map(len, chapters)) == 10253
     pairs = {pair for entries in chapters for pair in permutations(entries, 2)}
-    assert len(pairs) == 31186 and all(source != target for source, target in pairs)
+    assert len(pairs) == 31182 and all(source != target for source, target in pairs)
     keys = sorted({eid for entries in chapters for eid in entries})
     assert len(keys) == 2814
     assert all(catalog.article_for_member(eid) == eid for eid in keys)

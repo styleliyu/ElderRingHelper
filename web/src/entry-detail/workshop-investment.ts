@@ -13,6 +13,7 @@ export interface InvestmentSource {
   estimate: AttackEstimate;
   points: PlayerStats;
   coating?: EffectLink;
+  spellAttack?: number;
   twoHanded?: boolean;
 }
 
@@ -24,7 +25,7 @@ function totals(state: InvestmentSource, result: AttackEstimate) {
 }
 
 export function estimatedAttackTotal(state: InvestmentSource) {
-  return totals(state, state.estimate).total;
+  return totals(state, state.estimate).total + (state.spellAttack ?? 0);
 }
 
 function room(state: InvestmentSource, key: Attribute) {
@@ -164,7 +165,7 @@ export function workshopInvestment(editor: HTMLElement, apply: (points: PlayerSt
     if (undo && (!next || next.stat !== undo.source.stat || next.coating !== undo.source.coating || next.twoHanded !== undo.source.twoHanded
       || !attributes.every(key => next.points[key] === undo?.applied[key]))) undo = undefined;
     state = next;
-    hint.textContent = "按" + (state?.twoHanded ? "双手" : "单手") + "面板合计排序，未计法术附魔和目标防御。试填不会自动保存。";
+    hint.textContent = "按" + (state?.twoHanded ? "双手" : "单手") + "面板攻击力排序，不计法术附魔和敌方防御。试填不会自动保存。";
     panel.hidden = !state || (!undo && !attributes.some(key => room(next!, key) > 0));
     if (panel.hidden) {
       panel.open = false;

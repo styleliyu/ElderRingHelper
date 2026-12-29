@@ -3,7 +3,7 @@
 }
 
 .world-reading__body tbody td {
-  line-height: 1.6;
+  line-height: 1.75;
   min-inline-size: 0;
 }
 
@@ -36,6 +36,8 @@
 
 .world-reading__body .world-reading__lines p {
   white-space: pre-line;
+  font-size: .94rem;
+  line-height: 1.75;
 }
 
 .world-reading__body details > summary {
@@ -105,6 +107,7 @@
   }
 
   .world-reading__body details > summary {
-    padding-block: .35rem;
+    min-height: 2.75rem;
+    align-content: center;
   }
 }

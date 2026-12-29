@@ -101,7 +101,7 @@ export async function loadReadingPairs(
     if (history.state?.homeView?.key === key) returnRow = row;
     open.href = selectionHref(pair[0].dataset, ids, detailHash(pair[0].id, parseDetailState(new URLSearchParams(pair[0].query))));
     const names = [first, second].map(label => Array.from(label.children, part => part.textContent).join(" · ")).join(" / ");
-    open.setAttribute("aria-label", t("重开并读", "Reopen pair") + " · " + names);
+    open.setAttribute("aria-label", t("继续并读", "Reopen pair") + " · " + names);
     open.append(first, second);
     const remove = button(t("移除", "Remove"));
     remove.setAttribute("aria-label", t("移除常用并读", "Remove saved pair") + " · " + names);

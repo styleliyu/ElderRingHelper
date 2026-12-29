@@ -283,8 +283,8 @@ export async function loadModMechanics(
       list.append(li);
       const note = await read(row);
       if (!current() || !list.contains(li) || !note) return;
-      link.append(el("span", "mod-mechanics__source", note.source), el("p", undefined, note.summary));
-      if (note.condition) link.append(el("p", "mod-mechanics__condition", note.condition));
+      link.append(el("p", undefined, note.summary), el("small", "muted",
+        [note.condition, note.source].filter(Boolean).join(" · ")));
     }));
   }
 

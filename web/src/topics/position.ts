@@ -17,6 +17,12 @@ export function markCurrent(host: HTMLElement, target: Element) {
 const keyed = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>("[data-topic-key]")];
 const headerHeight = (host: HTMLElement) => parseFloat(getComputedStyle(host).getPropertyValue("--atlas-header-height")) || 0;
 
+// A selection in the sticky index can replace a long list while its heading is off screen.
+export function revealStart(host: HTMLElement) {
+  const delta = host.getBoundingClientRect().top - headerHeight(host);
+  if (delta < 0) scrollBy({ top: delta, behavior: "instant" });
+}
+
 function restoreTopicFocus(host: HTMLElement, options: TopicOptions, build: string, selected: string, list?: HTMLElement) {
   const view = options.read();
   // Keyboard navigation parks focus on main before the linked collection arrives.

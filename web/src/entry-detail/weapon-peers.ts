@@ -124,7 +124,7 @@ async function checkSelection(options: PeerOptions, candidate: Row, state: Detai
     selected.append(compare);
   }
   if (isGuideDataset(book)) {
-    selected.append(node("p", "muted", t("按图鉴各自的收录条件阅读，未匹配强化档位。", "Read the guide records as written. Upgrade levels are not matched.")));
+    selected.append(node("p", "muted", t("两件装备的强化等级可能不同。", "Read the guide records as written. Upgrade levels are not matched.")));
     compare.textContent = t("对照图鉴", "Compare guides");
     compare.href = selectionHref(dataset, ids, compareHash([{ dataset, id: current.entity_id }, { dataset, id: candidate.id }]));
     selected.append(compare);
@@ -149,12 +149,12 @@ async function checkSelection(options: PeerOptions, candidate: Row, state: Detai
   const levels = [weaponData(a)?.available_upgrade_levels ?? [], weaponData(b)?.available_upgrade_levels ?? []] as const;
   let reason: string | undefined;
   if (!x || !y || !matchesSettings(left, x) || !matchesSettings(right, y)) {
-    reason = t("未找到两件装备在当前档位下的记录。", "Missing records for these settings.");
+    reason = t("缺少当前配置的数值。", "Missing records for these settings.");
   } else if (distinctUpgradeCaps(levels)) {
     const limits = levels.map(items => "+" + Math.max(...items)).join(" / ");
     reason = t("强化上限不同（" + limits + "），请分别选档。", "Upgrade limits differ (" + limits + "). Choose levels separately.");
   } else if (!levels.every(items => items.length) || x.projection_version !== y.projection_version) {
-    reason = t("强化范围或数值依据未对齐。", "Upgrade ranges or stat sources could not be verified.");
+    reason = t("无法确认强化等级或数值来源。", "Upgrade ranges or stat sources could not be verified.");
   } else reason = comparisonBlocker("weapon", [left, right], [a, b])?.message;
   if (reason || !x || !y) {
     selected.append(node("p", "muted", reason));
@@ -166,7 +166,7 @@ async function checkSelection(options: PeerOptions, candidate: Row, state: Detai
   const table = quickStats(currentName, name, x, y);
   if (table) selected.append(table);
   const footer = node("div", "weapon-peers__links");
-  const read = node("a", "text-link", t("按此档位阅读", "Read with these settings"));
+  const read = node("a", "text-link", t("查看此配置", "Read with these settings"));
   read.href = selectionHref(dataset, ids, detailHash(candidate.id, state));
   link(t("完整对比", "Full comparison"), right);
   footer.append(read, compare);
@@ -227,7 +227,7 @@ export function weaponPeers(options: PeerOptions): HTMLElement | undefined {
       if (close) return;
       selectedButton = pick;
       pick.setAttribute("aria-expanded", "true");
-      const output = node("div", "weapon-peers__selection", t("核对档位中…", "Checking settings…"));
+      const output = node("div", "weapon-peers__selection", t("正在核对配置…", "Checking settings…"));
       output.setAttribute("role", "status");
       card.append(output);
       const controller = new AbortController();
@@ -241,7 +241,7 @@ export function weaponPeers(options: PeerOptions): HTMLElement | undefined {
         output.replaceWith(view);
       } catch {
         if (controller.signal.aborted) return;
-        output.textContent = t("未能核对当前版本和档位。", "Could not verify the edition and settings.");
+        output.textContent = t("无法确认版本和配置。", "Could not verify the edition and settings.");
         const retry = action(t("重试", "Retry"));
         retry.onclick = () => { refresh(); pick.click(); pick.focus({ preventScroll: true }); };
         output.append(retry);
@@ -260,7 +260,7 @@ export function weaponPeers(options: PeerOptions): HTMLElement | undefined {
       type ??= await resolveType(options, controller.signal);
       if (controller.signal.aborted) return;
       if (type == null) {
-        footer.textContent = t("未能从当前版本确认武器类型。", "Weapon type unconfirmed for this edition.");
+        footer.textContent = t("无法确认装备类型。", "Weapon type unconfirmed for this edition.");
         return;
       }
       const page = await catalog(options, { weapon_types: [String(type)], offset, limit: PAGE_SIZE,
@@ -299,7 +299,7 @@ export function weaponPeers(options: PeerOptions): HTMLElement | undefined {
       if (controller.signal.aborted) return;
       const retry = action(t("重试", "Retry"));
       retry.onclick = () => void load();
-      footer.replaceChildren(node("span", "muted", t("未能核对同版目录。", "Could not verify this catalog edition.")), retry);
+      footer.replaceChildren(node("span", "muted", t("未能核对同类装备。", "Could not verify this catalog edition.")), retry);
     } finally { if (loading === controller) loading = undefined; }
   }
 

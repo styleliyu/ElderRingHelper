@@ -91,7 +91,7 @@ it.each([{ choices: [] }, { choices: [{ ...base, available: false }] }])("does n
   expect(foreign).not.toHaveBeenCalled();
 });
 
-it.each([[404, "当前服务仅支持同库对比"], [503, "暂时无法读取资料库列表"]] as const)(
+it.each([[404, "只能对比同一资料库中的词条。"], [503, "暂时无法读取资料库列表"]] as const)(
   "keeps current-dataset comparison available for a registry HTTP %i response", async (status, message) => {
     const api = new ApiClient({ mode: "fixture" });
     vi.spyOn(api, "datasets").mockRejectedValue(new ApiClientError("failure", "http", status));

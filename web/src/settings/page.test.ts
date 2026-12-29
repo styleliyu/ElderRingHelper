@@ -98,13 +98,19 @@ describe("answering settings page", () => {
     const dispose = mountSettingsPage(container, { api: new ApiClient({ fetcher }) });
 
     await vi.waitFor(() => expect(container.textContent).toContain("DeepSeek Flash（默认）"));
+    expect(container.querySelectorAll(".settings-actions button:not([hidden])")).toHaveLength(1);
+    expect(container.querySelector("input[readonly]")).toBeNull();
+    expect(container.textContent).toContain("密钥仅暂存于本机内存");
+    expect(container.querySelector(".settings-consent")?.textContent).toContain("问题及相关本地资料片段发给 DeepSeek");
     const input = container.querySelector<HTMLInputElement>('input[type="password"]');
     if (input) input.value = "test-session-value";
     container.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
 
     await vi.waitFor(() => expect(container.textContent).toContain("DeepSeek 已启用"));
     expect(input?.value).toBe("");
+    expect(container.querySelectorAll(".settings-actions button:not([hidden])")).toHaveLength(3);
     expect(container.textContent).not.toContain("test-session-value");
+    expect(container.textContent).not.toContain("deepseek-flash");
     [...container.querySelectorAll<HTMLButtonElement>("button")]
       .find((button) => button.textContent === "测试连接")
       ?.click();
@@ -117,7 +123,7 @@ describe("answering settings page", () => {
     const container = document.createElement("section");
     const dispose = mountSettingsPage(container, { api: new ApiClient({ fetcher }) });
 
-    await vi.waitFor(() => expect(container.textContent).toContain("当前模式不能修改问答设置"));
+    await vi.waitFor(() => expect(container.textContent).toContain("请在本机助手中修改问答设置"));
     expect(container.querySelector('input[type="password"]')).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(1);
     dispose();
@@ -139,7 +145,9 @@ describe("answering settings page", () => {
     const container = document.createElement("section");
     const dispose = mountSettingsPage(container, { api: new ApiClient({ fetcher }) });
 
-    await vi.waitFor(() => expect(container.textContent).toContain("本地知识库尚未就绪"));
+    await vi.waitFor(() => expect(container.textContent).toContain("本机资料库尚未就绪"));
+    expect(container.querySelector("details")?.open).toBe(false);
+    expect(container.querySelector("details summary")?.textContent).toBe("查看重启步骤");
     expect(container.textContent).toContain("ELDEN_RAG_DATA_ROOT");
     expect(container.textContent).toContain("local-full.toml");
     expect(container.querySelector('input[type="password"]')).toBeNull();

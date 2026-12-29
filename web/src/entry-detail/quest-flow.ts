@@ -168,6 +168,29 @@ function sharedWarning(step: Step) {
   for (const note of warnings.slice(1)) note?.remove();
 }
 
+// Keep a warning that doubles as the instruction in the main text.
+function stepDetails(step: Step) {
+  const content = step.article.querySelector(".quest-step__content");
+  if (!content) return;
+  const action = content.querySelector(":scope > p:not(.quest-step__warning)");
+  const warning = content.querySelector(":scope > .quest-step__warning");
+  if (warning && action) {
+    const note = node("details", "quest-caution");
+    note.open = true;
+    note.append(node("summary", "", t("注意事项", "Caution")), warning);
+    action.after(note);
+  }
+  const conditions = content.querySelector(".quest-conditions");
+  const title = conditions?.querySelector("h4");
+  if (conditions && title) {
+    const panel = node("details", "quest-conditions");
+    const summary = node("summary", "questline-block");
+    summary.append(title);
+    panel.append(summary, ...conditions.children);
+    conditions.replaceWith(panel);
+  }
+}
+
 // A failure ending may follow a complete, separate route in reading order.
 function terminalForks(steps: Step[]) {
   const starts = new Map<Step, Step>();
@@ -275,16 +298,39 @@ export function mountQuestFlow(shell: HTMLElement, entry: EntryIdentity, data: Q
   if (!steps.length) return;
   shell.dataset.questId = data.quest_id;
   const stages = new Map(steps.map(step => [step.data.stage_id, step]));
+  const choices = steps.filter(step => step.routes.some(({ target, edge }) =>
+    target && target !== step && risk(edge.transition_type)));
+  if (choices.length) {
+    const heading = t("关键分歧", "Decisions");
+    const jumps = node("nav", "quest-decisions-nav", heading);
+    jumps.setAttribute("aria-label", heading);
+    for (const step of choices) {
+      const n = step.data.display_order;
+      const link = stepLink(entry, step.article, t(`第 ${n} 步`, `Step ${n}`));
+      const title = step.article.querySelector(".quest-step__title")?.textContent;
+      if (title) link.setAttribute("aria-label", link.textContent + " · " + title);
+      jumps.append(link);
+    }
+    shell.querySelector(".questline-heading")?.append(jumps);
+  }
   for (const [index, step] of steps.entries()) {
     if (index && !step.sources.size) {
       step.article.classList.add("questline-stage--aside");
       step.article.querySelector(".questline-stage__heading")?.append(
         node("small", "quest-step__separate", t("补充", "Separate record")),
       );
+    } else if (step.data.script_verification_status !== "conflicted" && step.sources.size) {
+      const end = step.routes.length === 1 && step.routes[0]?.edge.transition_type === "terminal"
+        && !step.article.querySelector(".quest-branches");
+      const join = step.sources.size > 1 && [...step.sources].every(s => s.data.display_order < step.data.display_order);
+      if (end || join) step.article.querySelector(".questline-stage__heading")?.append(
+        node("small", "quest-step__landmark", end ? t("结束", "End") : t("汇合", "Rejoin")),
+      );
     }
     sharedWarning(step);
     describeQuestChoices(step.article, step.data, stages);
     appendItemChecks(step, entry);
   }
+  for (const step of steps) stepDetails(step);
   arrangeBranches(steps, entry);
 }

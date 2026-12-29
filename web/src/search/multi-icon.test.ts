@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClientError, type ApiClient } from "../api/client";
 import type { DatasetChoice } from "../api/types";
 import { setLocale } from "../i18n";
@@ -60,7 +60,7 @@ function client(datasetId: string) {
 }
 
 const pages: AbortController[] = [];
-function open(query = "", choices = [base, mod, unsupported, offline]) {
+function open(query = "", choices = [base, mod, unsupported, offline], catalogue = choices) {
   const page = new AbortController();
   pages.push(page);
   const root = document.createElement("div");
@@ -75,7 +75,7 @@ function open(query = "", choices = [base, mod, unsupported, offline]) {
     throw new Error();
   });
   const options: MultiIconOptions = {
-    api: { forDataset, suggestions } as unknown as ApiClient, choices,
+    api: { forDataset, suggestions } as unknown as ApiClient, choices, iconChoices: () => catalogue,
     entryHref: (owner, entityId) => selectionHref(owner, ids, entryHash(entityId)),
     resultActions: owner => id => {
       const button = document.createElement("button");
@@ -126,6 +126,9 @@ async function savedCrops() {
   return { ...view, a: slots[0]!, b: slots[1]!, pixels, next: dialog.querySelector<HTMLButtonElement>(".icon-crop-review button")! };
 }
 
+// Load the lazy view once, outside the time measured for crop interactions.
+beforeAll(async () => { await import("./multi-icon-dialog"); });
+
 beforeEach(() => {
   vi.clearAllMocks();
   crop.realControls = false;
@@ -139,6 +142,30 @@ afterEach(() => {
 });
 
 describe("multi-dataset image search", () => {
+  it("offers the other image libraries locally and only searches them after confirmation", async () => {
+    const scope = [base];
+    const { ready, checkbox, send, dialog, vanilla, other, section } = open("", scope, [base, mod, unsupported, offline]);
+    await ready();
+    expect(checkbox(base.id).checked).toBe(true);
+    expect(checkbox(mod.id).checked).toBe(false);
+    expect(checkbox(unsupported.id).disabled).toBe(true);
+    send();
+    await tick();
+    expect(vanilla.iconSearch).toHaveBeenCalledOnce();
+    expect(other.iconSearch).not.toHaveBeenCalled();
+    dialog().querySelector<HTMLButtonElement>(".multi-icon-sources > button")!.click();
+    expect(checkbox(mod.id).checked).toBe(true);
+    expect(other.iconSearch).not.toHaveBeenCalled();
+    expect(checkbox(unsupported.id).checked).toBe(false);
+    send();
+    await tick();
+    expect(vanilla.iconSearch).toHaveBeenCalledOnce();
+    expect(other.iconSearch).toHaveBeenCalledOnce();
+    const link = section(mod.id).querySelector<HTMLAnchorElement>("a.result-link")!;
+    expect(new URL(link.href).searchParams.get("dataset")).toBe(mod.id);
+    expect(scope).toEqual([base]);
+  });
+
   it("restores only searched datasets, including an explicit pick, and leaves newly checked ones unsent", async () => {
     setLocale("en", false);
     const { a, b, dialog, checkbox, send, section, vanilla, other, next, pixels } = await savedCrops();

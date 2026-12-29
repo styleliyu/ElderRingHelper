@@ -1,3 +1,4 @@
+import { foldRepeatedLines } from "./description-lines";
 import { element, textLink } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { ReadingMention, ReadingMentions } from "../api/reading-mentions";
@@ -53,7 +54,7 @@ function revealMention(body: HTMLElement, options: Options) {
 export function linkDescription(
   body: HTMLElement, outgoing: ReadingMention[], highlight: string | null, origin?: MentionOrigin,
 ): void {
-  if (body.childElementCount || !outgoing.length) return;
+  if (!outgoing.length || body.querySelector(":scope > :not(.description-repeat)")) return;
   const original = body.textContent ?? "";
   const text = original.trim();
   const leading = original.length - original.trimStart().length;
@@ -81,6 +82,7 @@ export function linkDescription(
   if (end) {
     fragment.append(original.slice(end));
     body.replaceChildren(fragment);
+    if (body.dataset.itemTitle) foldRepeatedLines(body, body.dataset.itemTitle);
   }
   const alternate = outgoing.find(item => item.id === highlight && item.language !== (isEn() ? "en" : "zh"));
   if (!highlighted && alternate) {

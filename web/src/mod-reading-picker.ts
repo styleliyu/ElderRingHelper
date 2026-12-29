@@ -67,7 +67,7 @@ export function modReadingPicker(
     requestHomeReadingPair(api, [pair[0].side, pair[1].side], open.href, check);
   };
   if (!fixed) bar.append(left, right);
-  bar.append(open, element("small", "muted", t("同题手选，未确认对应关系。", "Manual pick · identity unconfirmed.")));
+  bar.append(open, element("small", "muted", t("主题相同，机制未必一一对应。", "Manual pick · identity unconfirmed.")));
   update();
   return bar;
 }

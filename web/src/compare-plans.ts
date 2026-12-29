@@ -108,12 +108,12 @@ export function writeComparisonPlan(plan: ComparisonPlan, previous?: ComparisonP
     const storage = window.localStorage;
     const saved = storage.getItem(key);
     if (saved !== (previous ? JSON.stringify(previous) : null)) {
-      return t("本机记录已变化，请重新打开方案列表。", "Local data changed. Reopen the plan list.");
+      return t("方案已变更，请重新打开列表。", "Local data changed. Reopen the plan list.");
     }
     storage.setItem(key, JSON.stringify(plan));
     return "";
   } catch {
-    return t("本机保存失败。请检查存储权限或剩余空间，亦可复制对比链接。", "Could not save. Check browser storage and free space, or copy the comparison link.");
+    return t("本机保存失败。请检查权限和剩余空间，或复制对比链接。", "Could not save. Check browser storage and free space, or copy the comparison link.");
   }
 }
 
@@ -122,7 +122,7 @@ export function removeComparisonPlan(plan: ComparisonPlan): string {
   try {
     const storage = window.localStorage;
     if (storage.getItem(key) !== JSON.stringify(plan)) {
-      return t("本机记录已变化，请重新打开方案列表。", "Local data changed. Reopen the plan list.");
+      return t("方案已变更，请重新打开列表。", "Local data changed. Reopen the plan list.");
     }
     storage.removeItem(key);
     return "";
@@ -159,11 +159,11 @@ export function currentComparisonPlan(
   slots: Slots, details: Pair<EntryDetailResponse | undefined>, registry: Registry, failed: boolean,
 ): PlanCandidate {
   if (!slots[0] || !slots[1]) return { issue: t("选好左右两个词条后即可保存。", "Choose both entries to save a plan.") };
-  if (failed) return { issue: t("请先重试读取失败的词条。", "Retry the unavailable entry before saving.") };
+  if (failed) return { issue: t("请先重试未能打开的词条。", "Retry the unavailable entry before saving.") };
   if (!details[0] || !details[1]) return { issue: t("正在读取配置…", "Loading settings…") };
   const group = compareGroupForType(entryType(details[0]));
   if (!group || group !== compareGroupForType(entryType(details[1]))) {
-    return { issue: t("仅支持保存同类词条的对比。", "Choose two entries of a comparable type.") };
+    return { issue: t("只能保存同类词条的对比。", "Choose two entries of a comparable type.") };
   }
   const pair: Pair<CompareSlot> = [{ ...slots[0] }, { ...slots[1] }];
   const sources: PlanSource[] = [];
@@ -203,7 +203,7 @@ export function currentComparisonPlan(
     });
   }
   if (JSON.stringify(slotKey(pair[0], sources[0]!)) === JSON.stringify(slotKey(pair[1], sources[1]!))) {
-    return { issue: t("两侧为相同词条和配置，请更换其中一侧。", "Both entries and settings are identical. Change one side.") };
+    return { issue: t("两侧为相同词条且配置一致，请更换一侧。", "Both entries and settings are identical. Change one side.") };
   }
   return { plan: {
     name: titles.map(title => title.length > 48 ? title.slice(0, 47) + "…" : title).join(" ⇄ "),
@@ -221,14 +221,14 @@ export async function readPlanDetails(
   try {
     details = await Promise.all([read(slots[0]), read(slots[1])]);
   } catch {
-    return { issue: t("无法读取方案中的词条。请重试，或检查该版本是否仍收录该词条。",
+    return { issue: t("无法打开方案中的词条。请重试，或确认当前版本是否收录。",
       "Could not load a saved entry. Retry or check whether it is still available in this release.") };
   }
   for (const side of [0, 1] as const) {
     const source = saved.sources[side];
     const detail = details[side];
     if (!Array.isArray(detail?.sections) || detail.entry?.entity_id !== source.canonicalId || entryType(detail) !== slots[side].type) {
-      return { issue: t("词条身份或类型已变更，请重新选择。", "The entry identity or type changed. Choose the entries again.") };
+      return { issue: t("词条或类型已变更，请重新选择。", "The entry identity or type changed. Choose the entries again.") };
     }
     if (source.variant) {
       const phase = enemyStats(detail).findIndex(stat => stat.variant_id === source.variant);

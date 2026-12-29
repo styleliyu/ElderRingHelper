@@ -126,7 +126,7 @@ describe("curated mod entries", () => {
     expect(outcome("right").textContent).toContain("至少还需 20 点");
     expect(outcome("both").textContent).toContain("至少还需 32 点");
     expect(outcome("both").textContent).toContain("完整总数未知");
-    expect(outcome("both").textContent).toContain("门槛未知 · 智力、信仰、感应");
+    expect(outcome("both").textContent).toContain("需求未知 · 智力、信仰、感应");
   });
 
   it("keeps all spell guide totals as lower bounds without changing the ordinary side", () => {
@@ -234,7 +234,7 @@ describe("curated mod entries", () => {
     b.mod_item!.facts = [{ label_zh: "资料版本", label_en: "Source version", value_zh: "1.2", value_en: "1.2" }];
     renderComparisonData(host, [a, b], guidePair, ["A", "B"], "weapon", true);
     expect(host.querySelector(".comparison-baseline")).toBeNull();
-    expect(host.textContent).toContain("同库版本未对齐");
+    expect(host.textContent).toContain("同一资料库的两个词条版本不同，已隐藏差值。");
     expect(host.querySelector(".comparison-table--facts")?.textContent).toContain("1.2");
   });
 });

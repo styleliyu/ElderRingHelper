@@ -1,7 +1,7 @@
+.guide-profile > .merchant-button { justify-self: start; }
 .guide-stock {
   container: shop / inline-size;
   min-width: 0;
-  margin-block: .75rem;
   border-block: 1px solid var(--color-line);
   color: var(--color-ink);
   font-size: .92rem;
@@ -9,7 +9,8 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.guide-stock__summary {
+.entry-detail-content .guide-stock > .guide-stock__summary {
+  width: 100%;
   padding-block: .8rem;
   color: var(--color-accent-strong);
   cursor: pointer;
@@ -44,7 +45,7 @@
 .guide-stock__action {
   max-width: 100%;
   padding: .46rem .72rem;
-  min-height: 2.4rem;
+  min-height: 2.75rem;
   border: none;
   border-radius: var(--radius-sm);
   background: var(--color-accent-soft);
@@ -75,7 +76,7 @@
 .guide-stock__quantity {
   min-width: 0;
   width: 100%;
-  min-height: 2.55rem;
+  min-height: 2.75rem;
   padding: .4rem;
   font-size: 1rem;
   text-align: center;
@@ -94,9 +95,8 @@
 @container shop (max-width: 26rem) {
   .guide-stock__info { display: block; margin: .28rem 0 0; }
   .guide-stock__preview { display: block; margin-inline-start: 0; }
-  .guide-stock__row { grid-template-columns: 5.8rem minmax(0, 1fr); }
-  .guide-stock__product { grid-column: 1 / -1; }
-  .guide-stock__header { display: block; }
-  .guide-stock__qty, .guide-stock__amount { display: none; }
-  .guide-stock__action, .guide-stock__quantity { min-height: 2.75rem; }
+  .guide-stock__row, .guide-stock__header {
+    grid-template-columns: minmax(0, 1fr) 4rem minmax(4.5rem, 25%);
+    column-gap: .45rem;
+  }
 }

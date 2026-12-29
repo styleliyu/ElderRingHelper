@@ -29,6 +29,7 @@ import "./multi.css";
 export interface MultiSearchOptions {
   api: ApiClient;
   choices: DatasetChoice[];
+  iconChoices?: () => DatasetChoice[];
   query: URLSearchParams;
   navigate: (hash: string) => void;
   replaceNavigate: (hash: string) => void;
@@ -60,6 +61,7 @@ interface LoadOptions {
   paging?: boolean;
   activate?: boolean;
   foreground?: boolean;
+  arrive?: (group?: Group) => Promise<void> | void;
 }
 
 interface RunOptions {
@@ -193,6 +195,13 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     panels.append(group.section);
     return group;
   });
+  let staleTouch = false;
+  panels.addEventListener("touchstart", event => {
+    staleTouch = groups.some(group => group.section === event.target && group.body.hasAttribute("inert"));
+  }, { passive: true });
+  panels.ontouchend = event => {
+    if (staleTouch && event.cancelable) event.preventDefault();
+  };
   const switcher = compactSwitcher(groups, show);
   const index = createResultIndex(groups, show, groupOverview(panels, groups, show));
   enableGroupNavigation(tabs, panels);
@@ -334,7 +343,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
         const retained = noticeFocus.id ? document.getElementById(noticeFocus.id) : null;
         (retained ?? notice.querySelector("summary") ?? progress).focus({ preventScroll: true });
       }
-      filters(view.state, groups);
+      if (ready.length || !groups.some(group => group.body.hasAttribute("inert"))) filters(view.state, groups);
       restorePosition();
     });
   }
@@ -342,6 +351,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
   async function load(group: Group, page: number, optionsForLoad: LoadOptions = {}): Promise<void> {
     if (!currentPage()) return;
     const { refresh = false, paging = false, activate = paging } = optionsForLoad;
+    let { arrive } = optionsForLoad;
     // A focused pager can lose focus as soon as it becomes inert.
     const origin = paging && activate ? readAnchor() : undefined;
     group.retry = undefined;
@@ -357,7 +367,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     group.notice.replaceChildren();
     if (!paging) {
       group.total = undefined;
-      group.body.replaceChildren();
+      if (group.body.childElementCount) group.body.setAttribute("inert", "");
       group.catalog = group.inventory;
       group.facets = isInventory(state) ? group.inventory?.facets : undefined;
     }
@@ -371,6 +381,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     update();
     try {
       if (!choice.available) {
+        group.body.replaceChildren();
         groupStatus(group, "unavailable", t("不可用", "Offline"));
         return;
       }
@@ -395,6 +406,9 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
         }
       }
       const payload = await queries.request(state, page, signal, refresh, view.per);
+      const wait = arrive?.(group);
+      arrive = undefined;
+      if (wait) await wait;
       if (!current()) return;
       const changingPage = paging && page !== (view.pages.get(choice.id) ?? 1);
       const previous = changingPage ? (pendingFocus === signal && origin ? origin : readAnchor()) : undefined;
@@ -438,6 +452,7 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
       if (!current()) return;
       group.total = undefined;
       group.facets = undefined;
+      if (!paging) group.body.replaceChildren();
       if (error instanceof ScopeUnavailable) return skip(group, t("无法区分本体与 DLC", "Base game and DLC cannot be separated"));
       const retry = (individual: boolean) => void load(group, page, {
         refresh: true, paging, activate: individual && paging, foreground: individual,
@@ -445,8 +460,10 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
       if (temporaryFailure(error)) group.retry = () => retry(false);
       renderFailure(group, error, () => retry(true), () => void load(group, 1, { refresh: true, paging: true }));
     } finally {
+      arrive?.();
       if (pendingFocus === signal) pendingFocus = undefined;
       if (current()) {
+        group.body.removeAttribute("inert");
         if (pagination) pagination.inert = false;
         update();
       }
@@ -475,10 +492,30 @@ export function mountMultiSearchPage(container: HTMLElement, options: MultiSearc
     reading.reset();
     index.reset();
     for (const group of groups) group.controller?.abort();
-    visibility();
+    if (initial) visibility();
     const selected = groups.find(group => group.choice.id === view.show)
       ?? groups.find(group => restored?.focus?.startsWith(`search-result-${group.choice.id}:`));
-    const start = (group: Group) => void load(group, view.pages.get(group.choice.id) ?? 1, { refresh });
+    // Release nearby responses together, without blocking first paint or waiting on a slow library.
+    let remaining = groups.length;
+    let first = initial;
+    let timer: number | undefined;
+    const waiting: (() => void)[] = [];
+    function flush() {
+      window.clearTimeout(timer);
+      for (const resume of waiting.splice(0)) resume();
+    }
+    function arrive(group?: Group) {
+      remaining--;
+      if (!remaining) return flush();
+      if (!group) return;
+      if (first || group === selected || group.choice.id === view.show) {
+        first = false;
+        return;
+      }
+      if (!waiting.length) timer = window.setTimeout(flush, 75);
+      return new Promise<void>(resume => waiting.push(resume));
+    }
+    const start = (group: Group) => void load(group, view.pages.get(group.choice.id) ?? 1, { refresh, arrive });
     if (selected) start(selected);
     for (const group of groups) if (group !== selected) start(group);
   }

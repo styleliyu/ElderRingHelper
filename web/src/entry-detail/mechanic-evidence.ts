@@ -70,7 +70,7 @@ function progression(detail: EntryDetailResponse): Evidence | undefined {
       const material = exchangeMaterial(record.source_refs, record.requirements);
       if (material && material !== id) return {
         anchor: "section-acquisition", material,
-        note: t("这条兑换记录需要追忆。额外费用见获取条件。",
+        note: t("需用追忆兑换，额外费用见获取条件。",
           "This exchange requires a Remembrance. Check acquisition for any extra costs."),
       };
     }
@@ -79,11 +79,11 @@ function progression(detail: EntryDetailResponse): Evidence | undefined {
   if (type === "consumable" && category === "items.remembrances" && Array.isArray(detail.remembrance_rewards)
     && detail.remembrance_rewards.some(row => reward.test(row?.entity_id) && row.entity_id !== id
       && exchangeMaterial(row.source_refs, row.requirements, true) === id)) {
-    return { ...overview(t("兑换记录将这份追忆列为材料。可对照兑换和复制规则。",
+    return { ...overview(t("这份追忆可用于兑换。",
       "This Remembrance is an exchange material. See the exchange and duplication rules.")), material: id };
   }
   if (type === "material" && ["items.reinforcement.smithing", "items.reinforcement.somber"].includes(category)) {
-    return overview(t("锻造材料。具体武器所需的种类与数量请查看强化条件。",
+    return overview(t("所需种类与数量因武器而异。",
       "Smithing material. Check the weapon’s reinforcement requirements for the type and amount."));
   }
   if (type === "consumable" && category === "items.growth.rebirth") {
@@ -101,7 +101,7 @@ function summoning(detail: EntryDetailResponse) {
     if (confirmsDescription(detail, descriptionCues.noFpCost)) {
       return overview("召唤这种灵魂不消耗专注值。");
     }
-    return overview(t("骨灰类物品。召唤前先确认所在区域允许召唤。", "Spirit Ash. Check that summoning is allowed in the area."));
+    return overview(t("仅限允许召唤的区域。", "Spirit Ash. Check that summoning is allowed in the area."));
   }
   if (type === "item" && category === "items.multiplayer" && id === "er:goods:8158") {
     return overview(t("召唤骨灰时使用的道具。", "The bell used to summon spirits."));
@@ -198,7 +198,7 @@ function guarding(detail: EntryDetailResponse, current?: DetailStat) {
   const boost = stat?.guard_boost;
   if (typeof boost === "number" && Number.isFinite(boost) && boost > 0 && !stat?.not_applicable_fields?.includes("guard_boost")) {
     const shown = Number(boost.toFixed(5));
-    return { anchor: "section-weapon", note: t(`盾牌参数列出防御强度 ${shown}，可对照防御与反击规则。`,
+    return { anchor: "section-weapon", note: t(`防御强度 ${shown}`,
       `This shield has ${shown} Guard Boost. See the rules for guarding and guard counters.`) };
   }
 }

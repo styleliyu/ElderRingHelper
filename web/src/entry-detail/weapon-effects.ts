@@ -6,8 +6,6 @@ import { entryHash } from "../router";
 import { element } from "./matrix-table";
 import { configLabel, currentConfig, ruleQuery, sharedEquipmentContext, type Config } from "./mechanic-configuration";
 import { castingAttributes, castingEstimate, castingPanel, type CastingConditions } from "./workshop-casting";
-import { matrixFields } from "../api/weapon-matrix";
-import { floorDisplayedStat } from "../stat-display";
 import { workshopCatalyst } from "./workshop-catalyst";
 import { sameEdition, type MechanicOptions } from "./mechanic-connections";
 import { hasItemDescription, renderMechanicBody } from "./registry";
@@ -290,34 +288,54 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
       views?.write("coating", "");
     }
   };
-  const clear = () => {
+  const clearSummary = () => {
+    for (const text of host.querySelectorAll(".workshop-ash, .workshop-coating")) text.textContent = "";
+  };
+  const clear = (hold = false) => {
+    const keep = hold && area.closest(".weapon-workshop");
+    if (keep && !area.inert) {
+      area.style.minBlockSize = area.getBoundingClientRect().height + "px";
+      area.inert = true;
+      area.setAttribute("aria-busy", "true");
+      area.dataset.enchant = "pending";
+      for (const picker of area.querySelectorAll("details")) picker.open = false;
+    }
     ready = undefined;
     refresh = undefined;
     pending?.abort();
     if (live()) {
-      resetPreview?.();
+      if (!keep) resetPreview?.();
       if (pending) options.onPlan?.();
     }
-    resetPreview = undefined;
+    if (!keep) resetPreview = undefined;
     options.gains?.();
     options.affinities?.();
     options.bossLinks?.();
     options.requirements?.();
-    area.remove();
+    if (!keep) area.remove();
     notice.remove();
     notice.replaceChildren();
-    info?.remove();
+    if (keep && info?.isConnected) {
+      info.style.minBlockSize = info.getBoundingClientRect().height + "px";
+      info.inert = true;
+    } else info?.remove();
     casting?.remove();
     casting = undefined;
-    for (const text of host.querySelectorAll(".workshop-ash, .workshop-coating")) text.textContent = "";
+    if (!keep) clearSummary();
   };
-  signal.addEventListener("abort", clear, { once: true });
+  signal.addEventListener("abort", () => clear(), { once: true });
 
   const verify = async (next: EntryDetailResponse, restore?: WorkshopPlan, cached?: ConditionsResult) => {
-    clear();
+    const selection = selected(next, detail);
+    clear(!!selection && live());
+    if (next !== latest) {
+      for (const note of area.querySelectorAll(".coating-note, .ash-note")) note.replaceChildren();
+      info?.replaceChildren();
+    }
+    resetPreview?.();
+    resetPreview = undefined;
     latest = next;
     latestResult = undefined;
-    const selection = selected(next, detail);
     if (!live() || !selection) return;
     const { config, stat, section } = selection;
     const request = pending = new AbortController();
@@ -343,6 +361,11 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
     const workshop = host.querySelector(".weapon-workshop .stat-toolbar");
     const summary = host.querySelector(".workshop-coating");
     const stats = () => host.querySelector(":scope > .mechanic-list");
+    info?.remove();
+    area.inert = false;
+    area.removeAttribute("aria-busy");
+    clearSummary();
+    area.style.minBlockSize = "";
     area.replaceChildren();
     area.setAttribute("aria-label", configLabel(config));
     area.dataset.enchant = !row ? "unknown" : row.can_enchant ? "allowed" : "blocked";
@@ -374,12 +397,12 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
       else area.append(notice);
       if (removedAsh || removedMedium) {
         notice.append(element("span", removedAsh && removedMedium
-          ? t("这档不能用所选战灰和附魔，已撤下。", "Removed the incompatible Ash of War and enchantment.")
-          : removedAsh ? t("这档不能用所选战灰，已撤下。", "Removed the incompatible Ash of War.")
-            : t("这档不能用所选附魔，已撤下。", "Removed the incompatible enchantment.")));
+          ? t("战灰和附魔与当前配置不符，已撤下。", "Removed the incompatible Ash of War and enchantment.")
+          : removedAsh ? t("战灰与当前配置不符，已撤下。", "Removed the incompatible Ash of War.")
+            : t("附魔与当前配置不符，已撤下。", "Removed the incompatible enchantment.")));
       }
       if (!row || waiting) {
-        const reason = result.failed ? t("试配条件加载失败。", "Could not load compatibility data.")
+        const reason = result.failed ? t("无法确认这套搭配。", "Could not load compatibility data.")
           : t("当前配置资料不足。", "Incomplete data for this configuration.");
         const held = waitAsh && waitMedium ? t("战灰和附魔", "Ash of War and enchantment")
           : waitAsh ? t("战灰", "Ash of War") : t("附魔", "Enchantment");
@@ -388,7 +411,7 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
         notice.append(button(t("重试", "Retry"), () => {
           if (active()) void verify(next);
         }, "text-link"));
-        if (waiting) notice.append(button(t("撤下待核项", "Clear pending items"), () => {
+        if (waiting) notice.append(button(t("撤下" + held, "Clear pending items"), () => {
           if (!active()) return;
           removeItems(waitAsh, waitMedium);
           void verify(next, undefined, result);
@@ -423,7 +446,8 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
       const twoHanded = !!eligible && useBothHands;
       const estimate = attackEstimate(stat, row?.attack_scaling, points, twoHanded);
       const uncoated = estimate ? { ...stat, attack_power: estimate.attack } : stat;
-      const overlay = projectCoating(uncoated, coating);
+      const spellAttack = catalyst?.update(points, twoHanded);
+      const overlay = projectCoating(uncoated, coating, spellAttack);
       const current = overlay?.adjusted ?? uncoated;
       const status = estimateStatus(stat, row?.status_scaling, points, twoHanded);
       const spell = spellCost(coating);
@@ -437,7 +461,7 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
       const spellPower = castingEstimate(stat, row, points, twoHanded);
       if (spellPower) options.gains?.(spellPower.gains, spellPower.increases, undefined, spellPower.value);
       else options.gains?.(estimate?.nextPoint, estimate?.nextIncrease, estimate && points && row?.attack_scaling
-        ? { stat, scaling: row.attack_scaling, estimate, points, coating, twoHanded } : undefined);
+        ? { stat, scaling: row.attack_scaling, estimate, points, coating, twoHanded, spellAttack: overlay && spellAttack } : undefined);
       const plan = read();
       const grip = info?.querySelector<HTMLAnchorElement>("[data-grip-rule]");
       if (grip) grip.href = entryHash(combat) + "?" + ruleQuery(config.id, detail.build_id, config, plan);
@@ -445,15 +469,14 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
       casting?.remove();
       casting = nextCasting;
       if (casting) (stats() ?? area).before(casting);
-      catalyst?.update(points, twoHanded, estimate && matrixFields.attack_power.reduce(
-        (sum, key) => sum + floorDisplayedStat(estimate.attack[key]), 0));
       if (plan && (!sentPlan || plan.ash !== sentPlan.ash || plan.coating !== sentPlan.coating)) {
         sentPlan = plan;
         options.onPlan?.(plan);
       }
       options.bossLinks?.(row && !waiting ? { config, stat, revision: row.source_revision } : undefined, plan);
       options.affinities?.(row && !waiting ? {
-        config, stat, revision: row.source_revision, points, coating, twoHanded, displayed: estimate && current.attack_power,
+        config, stat, revision: row.source_revision, points, coating, twoHanded,
+        displayed: estimate && (spellAttack ? uncoated : current).attack_power,
         ash: ash ? row.ashes?.find(item => item.id === ash) : undefined,
       } : undefined);
       if (painted || overlay || estimate || status || twoHanded) {
@@ -512,7 +535,7 @@ export function mountWeaponEffects(root: HTMLElement, options: Options) {
   };
   const update = (next: EntryDetailResponse, restore?: WorkshopPlan) => verify(next, restore);
   const suspend = () => {
-    clear();
+    clear(true);
     const pause = pending = new AbortController();
     return () => {
       if (!pause.signal.aborted && live()) void verify(latest, undefined, latestResult);

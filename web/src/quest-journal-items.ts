@@ -202,7 +202,7 @@ function itemStep(view: Review, step: JournalStep, group: Group, link: HTMLAncho
   for (const [prior, labels] of group.earlier) {
     if (routeConflict(prior, view.done, view.plan) || view.plan.other.has(prior.id)
       || view.plan.unresolved.has(prior.id)) labels.add(stepAlert(prior, view.done, view.plan));
-    const order = t(`前序第 ${prior.order} 步`, `Earlier step ${prior.order}`);
+    const order = t(`回看第 ${prior.order} 步`, `Earlier step ${prior.order}`);
     const back = textLink(view.stepHref(prior), [order, ...labels].join(" · "));
     back.ariaLabel = [view.name, prior.name, back.textContent].filter(Boolean).join(" · ");
     block.append(back);
@@ -243,7 +243,7 @@ export function showJournalItems(view: Review, groups: Groups) {
   addFilter("all", t("全部记录", "All records"), new Set(view.steps));
   addFilter("branches", "分支回看", others);
   if (itemSteps.size > pendingItems.size) addFilter("items", "物品线索", itemSteps);
-  addFilter("unchecked", "未勾的物品步骤", pendingItems);
+  addFilter("unchecked", "物品线索（未勾）", pendingItems);
   if (previous && filters.has(previous.value)) filter.value = previous.value;
   else if (view.unchecked.size === rows.size) filter.value = "all";
   const apply = () => {
@@ -254,7 +254,7 @@ export function showJournalItems(view: Review, groups: Groups) {
   apply();
   if (filter.length > 1) tools.append(filter);
   if (groups.size) tools.append(element("small", "muted", t(
-    "勾选只记步骤，物品是否到手请在游戏内确认。", "Checks track steps only. Confirm items in game.",
+    "勾选只记进度，物品请在游戏内确认。", "Checks track steps only. Confirm items in game.",
   )));
   const parts = [];
   if (view.unchecked.size) parts.push(t(`未勾 ${view.unchecked.size} 步`, `${view.unchecked.size} unchecked`));

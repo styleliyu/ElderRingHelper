@@ -633,10 +633,11 @@ export function renderPublicAcquisitionSection(
   }
   if (section.availability !== "available" && section.availability !== "partial") {
     const restrictedCopy = section.availability === "restricted_by_profile"
-      ? [t("当前资料范围未开放", "Unavailable in Current Scope"), t("此部分未包含在当前可用的数据范围中。", "This section is not included in the active data scope.")]
-      : [t("暂不可用", "Temporarily Unavailable"), t("这部分资料目前无法展示。", "This section cannot be displayed right now.")];
+      ? [t("当前资料范围未开放", "Unavailable in Current Scope"), t("", "This section is not included in the active data scope.")]
+      : [t("暂不可用", "Temporarily Unavailable"), t("", "This section cannot be displayed right now.")];
     const panel = el("div", `detail-availability detail-availability--${section.availability}`);
-    panel.append(el("strong", undefined, restrictedCopy[0]), el("p", undefined, restrictedCopy[1]));
+    panel.append(el("strong", undefined, restrictedCopy[0]));
+    if (restrictedCopy[1]) panel.append(el("p", undefined, restrictedCopy[1]));
     shell.append(panel);
     return shell;
   }

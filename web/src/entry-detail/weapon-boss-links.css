@@ -13,8 +13,7 @@
   min-height: 2.5rem;
 }
 
-.weapon-boss-links > select[hidden],
-[data-section-kind="weapon"][aria-busy="true"] > .weapon-boss-links {
+.weapon-boss-links > select[hidden] {
   display: none;
 }
 

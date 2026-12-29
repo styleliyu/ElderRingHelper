@@ -482,6 +482,56 @@ it("keeps Silverfang's merchant and starting class together without mistaking gu
   expect(texts(overview, ".mod-fact--version dd")).toEqual(["整包 26.2，动作参照独立版。"]);
 });
 
+it("pairs short acquisition and gear facts, then keeps the entire moveset in author order", () => {
+  const moves = ["单手", "双手共持", "连段", "佯攻", "绕背", "格挡与腾跃", "掷镖后换刀", "烟雾弹"];
+  const facts = [
+    fact("招式类型", "Type", "手里剑与大刀"), fact("获取方式", "Acquisition", "购入"),
+    ...moves.map((name, i) => fact(name, "Move " + i, "按 RB 后接轻击")),
+    fact("商人位置", "Location", "教堂"), fact("适用版本", "Version", "动作参照独立版"),
+    fact("同版参数表", "Stats", "26.2 · 仅限能力需求与重量"),
+    fact("能力需求", "Requirements", "力气 16"), fact("重量", "Weight", "7.5"),
+  ];
+  const { overview } = guideProfile(sample("clever-guide", facts), "clever-guide");
+  expect(overview.querySelector(".mod-fact-book--wide")).not.toBeNull();
+  expect(texts(overview, ".mod-fact-pair h3")).toEqual(["获取与位置", "基础属性"]);
+  expect(texts(overview, "[data-group=gear] dt")).toEqual(["能力需求", "招式类型", "重量"]);
+  expect(texts(overview, "[data-group=moves] dt")).toEqual(moves);
+  expect(overview.querySelectorAll("[data-group=moves] .guide-input")).toHaveLength(moves.length);
+  expect(overview.querySelectorAll("dd")).toHaveLength(facts.length);
+});
+
+it("gives ungrouped controls enough width without expanding compact guide entries", () => {
+  const facts = [
+    fact("获取", "Acquisition", "商店"), fact("要求", "Requirements", "灵巧 16"),
+    fact("消耗", "Cost", "10"), fact("伤害", "Damage", "物理"),
+    fact("战技", "Skill", "双手持握后按 LT 接 RB 或 RT"), fact("操作", "Controls", "跑动轻击"),
+    fact("连招", "Combo", "重击、轻击、轻击、重击"), fact("版本", "Version", "Alpha 0.2"),
+  ];
+  const render = (rows: ModItemFact[]) => guideProfile(sample("graceborne-guide", rows), "graceborne-guide").overview;
+  const long = render(facts);
+  expect(long.querySelector(".mod-fact-book--wide")).not.toBeNull();
+  expect(long.querySelectorAll(".mod-fact-group")).toHaveLength(1);
+  expect(long.querySelectorAll("dd")).toHaveLength(facts.length);
+  expect(render(facts.slice(0, 4)).querySelector(".mod-fact-book--wide")).toBeNull();
+});
+
+it("keeps a remembrance exchange together and separates past fixes from current controls", () => {
+  const facts = [
+    fact("追忆来源", "Boss", "首领"), fact("兑换方式", "Trade", "向恩雅兑换"),
+    fact("所需追忆", "Required", "追忆"), fact("战技", "Skill", "炽焰爪"),
+    fact("普通攻击", "Normal attack", "1.3.2 已修复挥击时无法命中的问题。", "Fixed in 1.3.2."),
+    fact("武器类型", "Weapon type", "特大剑"), fact("交易修复", "Exchange fix", "1.5.0 已修复无法兑换的问题。"),
+    fact("适用版本", "Version", "1.5.0"),
+  ];
+  const detail = sample("age-of-night-guide", facts);
+  const { overview } = guideProfile(detail, "age-of-night-guide");
+  expect(texts(overview, "[data-group=route] dt")).toEqual(["追忆来源", "兑换方式", "所需追忆"]);
+  expect(texts(overview, "[data-group=version] dt")).toEqual(["普通攻击", "交易修复", "适用版本"]);
+  setLocale("en", false);
+  expect(texts(guideProfile(detail, "age-of-night-guide").overview, "[data-group=version] dt"))
+    .toEqual(["Normal attack", "Exchange fix", "Version"]);
+});
+
 it("keeps quest choices in source order and outside combat details", () => {
   const detail = sample("onimusha-guide", [
     fact("佩戴效果", "Effect", "提升祷告威力"), fact("重量", "Weight", "1.0"),

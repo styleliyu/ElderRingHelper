@@ -125,18 +125,18 @@ export function guideStock(
     node("span", "info", t("库存版本 ", "Inventory ") + version), preview, notice);
   element.append(summary);
   if (partial) element.append(node("p", "notice", t(
-    "仅列可核对的库存，其他商品见条目原文。",
+    "仅列已确认的库存，其他商品见原文。",
     "Only verified stock is included. See the entry text for the remaining goods.",
   )));
   const hasPack = finite.some(row => row.pack);
   if (pledge) {
-    const threshold = t("从零买齐所需限量商品共需 " + runes(pledge) + "，可领取供货誓约。",
+    const threshold = t("从零买齐指定限量商品需 " + runes(pledge) + "，可领取供货誓约。",
       "Buying the required limited stock from scratch costs " + runes(pledge) + " and unlocks the Supply Pledge.");
     const pack = hasPack ? t("扩展专属商品不计入。", " Tarnished Pack goods are exempt.") : "";
     element.append(node("p", "pledge", threshold + pack));
   }
   if (rows.some(row => row.discount)) element.append(node("p", "notice", t(
-    "按本店原价合计。咖列折后价仅供持有该商人誓约时参考。",
+    "合计按本店原价。持有该商人的誓约后，可参考咖列折后价。",
     "Totals use this shop’s prices. Prices at Kalé require this merchant’s pledge and are shown for reference.",
   )));
   const targets = stockItemLinks(detail, dataset, shop);
@@ -190,7 +190,7 @@ export function guideStock(
     for (const control of controls) total += control.update() ?? NaN;
     const valid = Number.isSafeInteger(total);
     status.textContent = valid ? t("合计 ", "Total ") + runes(total) : t(
-      "请按限购量填写非负整数。", "Enter whole quantities within the stock limits.",
+      "请输入 0 或正整数，且不超过限购量。", "Enter whole quantities within the stock limits.",
     );
     preview.textContent = total === 0 ? "" : status.textContent;
     clear.disabled = valid && total === 0;

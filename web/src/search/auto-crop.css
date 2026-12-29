@@ -49,17 +49,48 @@
   line-height: 1.5;
   text-align: center;
 }
-.icon-dialog:has(> header.icon-lookup__header) { padding: 0 1rem 1rem; scroll-padding-top: 4.25rem; }
-.icon-dialog > header.icon-lookup__header {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  margin-inline: -1rem;
-  padding: .5rem 1rem;
-  border-bottom: 1px solid var(--color-line);
-  background: var(--color-surface);
-  overflow-wrap: anywhere;
+.icon-source {
+  position: relative;
+  display: grid;
+  place-items: center;
+  gap: .25rem;
+  margin-block: 1rem;
+  padding: 1.5rem .5rem;
+  text-align: center;
+  background: var(--color-canvas);
+  color: var(--color-muted);
+  font-size: .875rem;
 }
+.icon-source strong {
+  padding: .5rem 1.5rem;
+  color: var(--color-accent-strong);
+  font-size: 1rem;
+  border-bottom: 1px solid;
+  margin-bottom: .5rem;
+}
+.icon-source input[type=file] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.icon-source small { font-size: inherit; }
+.icon-source:focus-within { outline: 2px solid var(--color-focus); }
+.icon-source:hover strong { background: var(--color-accent-soft); }
+.icon-source:has(~ canvas:not([hidden])) { margin: 0; padding: 0; background: none; }
+.icon-source:has(~ canvas:not([hidden])) strong { margin: 0; border: 0; }
+.icon-source:has(~ canvas:not([hidden])) span,
+.icon-source-hint:has(~ canvas[hidden]), .icon-dialog canvas[hidden] + .button { display: none; }
+.icon-dialog > :is(p, section):empty:not([aria-busy=true]) { margin: 0; }
+.icon-dialog .icon-source-hint { margin: .25rem 0; color: var(--color-muted); font-size: .875rem; text-align: center; }
+.icon-dialog .icon-crop-tools .button, .icon-dialog .icon-crop-saved button {
+  border-color: transparent;
+  background: none;
+  min-height: 2.75rem;
+}
+.icon-dialog .icon-crop-tools .button:hover, .icon-dialog .icon-crop-saved button:hover { background: var(--color-accent-soft); }
 /* Leave space for the first matches so the dialog only scrolls on confirmation. */
 .icon-dialog > .icon-query { scroll-margin-top: 1rem; }
 .icon-dialog > section[aria-busy="true"]:empty { min-height: min(52dvh, 26rem); }

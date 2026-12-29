@@ -1,3 +1,4 @@
+import "./drawer.css";
 import { element, button as makeButton } from "../dom";
 import type { ApiClient } from "../api/client";
 import type { AnsweringSettingsResponse } from "../api/types";
@@ -22,16 +23,11 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
   close: (restoreFocus?: boolean) => void;
   dispose: () => void;
 } {
-  const trigger = makeButton("", undefined, "settings-orb");
+  const trigger = makeButton(t("设置", "Settings"), undefined, "settings-orb");
   trigger.setAttribute("aria-label", t("打开设置", "Open settings"));
   trigger.setAttribute("aria-haspopup", "dialog");
   trigger.setAttribute("aria-expanded", "false");
   trigger.setAttribute("aria-controls", "site-settings");
-  const icon = element("span", "settings-orb__icon");
-  icon.setAttribute("aria-hidden", "true");
-  icon.textContent = "⚙";
-  const label = element("span", undefined, t("设置", "Settings"));
-  trigger.append(icon, label);
   container.append(trigger);
   let overlay: HTMLElement | null = null;
   let panel: HTMLElement | null = null;
@@ -60,7 +56,16 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
     document.body.style.overflow = previousOverflow;
     trigger.inert = false;
     trigger.setAttribute("aria-expanded", "false");
-    if (restoreFocus) (restoreTarget?.isConnected ? restoreTarget : trigger).focus({ preventScroll: true });
+    if (restoreFocus) {
+      const target = restoreTarget?.isConnected && !restoreTarget.hidden
+        ? restoreTarget
+        : document.querySelector<HTMLElement>('[aria-controls="site-settings"]:not([hidden],.settings-orb)') ?? trigger;
+      target.focus({ preventScroll: target === restoreTarget });
+      // The tools menu may have closed while the drawer was open.
+      if (document.activeElement !== target) {
+        target.closest("details")?.querySelector("summary")?.focus({ preventScroll: true });
+      }
+    }
   }
 
   function open(tab: SettingsTab = "general"): void {
@@ -98,10 +103,10 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
     const content = element("div");
     content.id = "settings-tab-content";
     content.className = "settings-drawer__content";
-    content.setAttribute("role", "tabpanel");
+    if (showApiTab) content.setAttribute("role", "tabpanel");
     const buttons = new Map<SettingsTab, HTMLButtonElement>();
     const tabEntries: readonly (readonly [SettingsTab, string])[] = showApiTab
-      ? [["general", t("常规", "General")], ["api", t("API 与模型", "API & Models")]]
+      ? [["general", t("常规", "General")], ["api", t("问答服务", "Q&A Service")]]
       : [["general", t("常规", "General")]];
     for (const [key, text] of tabEntries) {
       const button = element("button");
@@ -132,7 +137,7 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
         button.setAttribute("aria-selected", String(key === resolved));
         button.tabIndex = key === resolved ? 0 : -1;
       }
-      content.setAttribute("aria-labelledby", `settings-tab-${resolved}`);
+      if (showApiTab) content.setAttribute("aria-labelledby", `settings-tab-${resolved}`);
       disposeTab = resolved === "general"
         ? mountGeneralSettings(content, options.preferences, {
           showSendShortcut: showApiTab,
@@ -146,10 +151,9 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
         });
     };
     panel.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") { event.preventDefault(); close(); return; }
       if (event.key !== "Tab" || !panel) return;
       const focusable = [...panel.querySelectorAll<HTMLElement>(
-        'button:not([disabled]):not([tabindex="-1"]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
+        'button:not([disabled],[hidden],[tabindex="-1"]), a[href]:not([hidden]), summary, input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
       )];
       const first = focusable[0];
       const last = focusable.at(-1);
@@ -157,8 +161,9 @@ export function mountFloatingSettings(container: HTMLElement, options: FloatingS
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     });
     onDocumentKeydown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape" && overlay) {
+      if (event.key === "Escape" && overlay && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
+        event.stopPropagation();
         close();
       }
     };

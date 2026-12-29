@@ -231,7 +231,7 @@ function listControls(
   function describe() {
     if (!panel.open) icons?.abort();
     if (panel.open) {
-      hint.textContent = t("每次只能选一种，未按质变筛选", "One at a time, across all affinities");
+      hint.textContent = t("限选一种，未按质变筛选", "One at a time, across all affinities");
     } else if (filter.value.trim()) {
       hint.textContent = t("保留上次筛选", "Filter retained");
     } else if (rows.length) {
@@ -280,6 +280,7 @@ function listControls(
     const count = results.length;
     const last = Math.max(1, Math.ceil(count / PAGE_SIZE));
     const searching = !!filter.value.trim();
+    status.hidden = !searching && last === 1 && count > 0;
     if (searching && ashState === "pending" && (!count || page > last)) {
       // Keep the restored page until all searchable names are available.
       showCards([]);
@@ -296,7 +297,7 @@ function listControls(
     next.disabled = page >= last;
     pageLabel.textContent = page + " / " + last;
     status.textContent = count ? t(
-      "第 " + (start + 1) + "–" + Math.min(start + PAGE_SIZE, count) + " 项，共 " + count + " 项",
+      "第 " + (start + 1) + "–" + Math.min(start + PAGE_SIZE, count) + " 项" + (searching ? "，共 " + count + " 项" : ""),
       (start + 1) + "–" + Math.min(start + PAGE_SIZE, count) + " of " + count,
     ) : t("没有匹配的战技。", "No matching skills.");
     if (searching && ashState === "partial") status.append(element("span", "", t("部分战灰名称缺失。", "Some Ash names are unavailable.")));
@@ -341,8 +342,8 @@ function listControls(
     body.removeAttribute("aria-busy");
     rows = [];
     title.textContent = t("可替换战技", "Compatible skills");
-    hint.textContent = t("暂时无法核对", "Not available");
-    status.replaceChildren(t("列表未能完整读取。", "The list could not be verified."), button(t("重试", "Retry"), retry));
+    hint.textContent = "";
+    status.replaceChildren(t("战技列表不完整。", "The list could not be verified."), button(t("重试", "Retry"), retry));
   }
   return { panel, cards, remember, describe, waiting, show, failed };
 }
@@ -378,8 +379,8 @@ function mountCandidates(slot: WeaponSkillSlot, controls: ReturnType<typeof list
         if (result.availability !== "available") {
           if (total !== undefined || result.total || result.items.length) throw new Error();
           controls.panel.replaceWith(element("p", "muted", result.availability === "empty"
-            ? t("这份资料未列出可装的战灰。", "No compatible Ashes are listed in this edition.")
-            : t("暂时无法核对可装战灰。", "Compatible Ashes are unavailable.")));
+            ? t("未收录可用战灰。", "No compatible Ashes are listed in this edition.")
+            : t("无法确认可用战灰。", "Compatible Ashes are unavailable.")));
           return;
         }
         total ??= result.total;
@@ -451,7 +452,7 @@ export function mountWeaponSkillList(root: HTMLElement, options: Options): void 
     if (list) body?.append(list);
     if (allowed !== true) return;
     if (!slot) {
-      group?.replaceWith(element("p", "muted", t("战技槽未能核实，暂不列出替换项。", "The skill slot is unconfirmed.")));
+      group?.replaceWith(element("p", "muted", t("暂时无法确认可替换的战技。", "The skill slot is unconfirmed.")));
       return;
     }
     if (section.querySelector(".skill-slot .skill-card__heading a")) {

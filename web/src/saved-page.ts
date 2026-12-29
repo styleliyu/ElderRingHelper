@@ -23,10 +23,12 @@ type SavedApi = SummaryApi & { forDataset?: (datasetId: string) => SummaryApi };
 function savedSection(kind: "entry" | "search", title: string) {
   const section = element("section", "saved-section");
   section.dataset.kind = kind;
-  const heading = element("h2", "saved-section__heading", title);
+  const heading = element("header", "saved-section__heading");
+  const label = element("h2", "", title);
+  heading.append(label);
   const list = element("ul", "saved-items");
   section.append(heading, list);
-  return { section, list, heading };
+  return { section, list, heading, label };
 }
 
 function reuseKey(owner: string, item: SavedItem): string {
@@ -79,9 +81,9 @@ function filters(onChange: () => void, onReset: () => void, initial?: SavedView)
     setNotesOnly(!notesOnly);
     onChange();
     keyword.focus();
-  }, "saved-notes-only");
+  }, "button button--quiet saved-notes-only");
   notes.setAttribute("aria-label", notesLabel);
-  notes.title = t("仅查笔记内容，可叠加完成状态和资料库", "Search note text only, within the selected progress and library");
+  notes.title = t("只搜笔记，也可按状态和资料库筛选", "Search note text only, within the selected progress and library");
   const annotated = element("span", "saved-notes-count");
   notes.append(annotated);
   search.append(keyword, notes);
@@ -100,7 +102,7 @@ function filters(onChange: () => void, onReset: () => void, initial?: SavedView)
   type.setAttribute("aria-label", t("按类别筛选", "Filter by type"));
   const progress = element("select", "saved-status");
   progress.setAttribute("aria-label", t("按完成状态或笔记筛选", "Filter by progress or notes"));
-  progress.title = t("已获得的物品计入已完成，想要的物品计入待完成", "Obtained items count as completed. Wanted items count as pending.");
+  progress.title = t("「已获得」算作已完成，「想要」算作待完成", "Obtained items count as completed. Wanted items count as pending.");
   progress.append(option(t("所有状态", "All states"), ""), option(t("待完成", "Pending"), "pending"),
     option(t("已完成", "Completed"), "completed"), option(t("有笔记", "With notes"), "notes"),
     option(t("待完成且有笔记", "Pending with notes"), "pending-notes"),
@@ -111,7 +113,7 @@ function filters(onChange: () => void, onReset: () => void, initial?: SavedView)
     onReset();
     keyword.focus();
   };
-  const reset = button(t("清除筛选", "Clear filters"), clear, "button button--quiet saved-reset");
+  const reset = button(t("清除筛选", "Clear filters"), clear, "text-link saved-reset");
   form.onsubmit = event => event.preventDefault();
   keyword.oninput = event => {
     event.stopPropagation();
@@ -233,16 +235,15 @@ export function renderSavedPage(
   grid.append(sections.entry.section, sections.search.section);
   const progress = element("span", "saved-section__count");
   progress.setAttribute("role", "status");
-  sections.entry.heading.append(progress);
+  sections.entry.label.append(progress);
   const maps = [
     textLink("#/map?saved=all", t("地图看收藏", "Saved on map")),
     textLink("#/map?saved=pending", t("地图看待收集", "Wanted on map")),
   ];
   for (const map of maps) {
     map.dataset.saved = map.hash;
-    map.className = "button button--quiet";
     if (selected.length > 1) map.prepend(t("原版 · ", "Base · "));
-    map.title = t("按原版收藏查看，不沿用列表筛选", "Uses base game saves without list filters");
+    map.title = t("显示原版收藏，忽略列表筛选", "Uses base game saves without list filters");
   }
   const announcement = element("div", "saved-changes");
   announcement.setAttribute("role", "status");
@@ -273,7 +274,13 @@ export function renderSavedPage(
       timer = window.setTimeout(commit, 200);
     }
   }
-  const filtersBar = filters(() => { applyFilters(); remember(); }, () => { refreshControls(); remember(); }, view);
+  const pending = new Set(view && api && view.type !== "search" && (view.type || (!view.notesOnly && view.keyword.trim()))
+    ? selected.filter(owner => !view.source || owner === view.source) : []);
+  const filtersBar = filters(
+    () => { pending.clear(); applyFilters(); remember(); },
+    () => { pending.clear(); refreshControls(); remember(); },
+    view,
+  );
   const empty = element("div", "saved-empty");
   empty.setAttribute("role", "status");
   const records: SavedRow[] = [];
@@ -309,16 +316,20 @@ export function renderSavedPage(
     reading.refresh();
     if (empty.hidden) return;
     empty.replaceChildren();
+    if (records.length && pending.size) {
+      empty.textContent = t("正在查找收藏…", "Finding saved items…");
+      return;
+    }
     if (records.length) {
       const reset = button(t("显示全部收藏", "Show all saved items"), filtersBar.clear, "button button--secondary");
       empty.append(element("h2", "", t("没有匹配的收藏", "No matching saved items")), reset);
     } else {
       empty.append(element("h2", "", t("这里还没有收藏", "Nothing saved here yet")));
       if (!anyAvailable) return;
-      const browse = element("a", "button button--secondary saved-empty-cta", t("浏览图鉴", "Browse entries"));
+      const browse = element("a", "button button--primary saved-empty-cta", t("浏览图鉴", "Browse entries"));
       browse.href = "#/search";
       empty.append(element("p", "muted", t(
-        "在图鉴中收藏词条，或保存常用的搜索条件。", "Save entries in the catalog or keep a search you use often.",
+        "可收藏词条和常用筛选。进度与笔记只保存在本机。", "Save entries and filters in the catalog. Progress and notes stay on this device.",
       )), browse);
     }
   }
@@ -484,7 +495,7 @@ export function renderSavedPage(
       if (signal.aborted || !records.some(row => row.owner === owner && row.item.kind === "entry")) return;
       const name = savedSource(owner, choices).short;
       const notice = element("p", "saved-failure", t(
-        `${name} 摘要加载失败，仍可查看本地收藏。`,
+        `${name}的词条简介暂不可用，仍可查看本机收藏。`,
         `Could not load summaries for ${name}. Your saved items are still available.`,
       ));
       notice.setAttribute("role", "status");
@@ -509,7 +520,9 @@ export function renderSavedPage(
       removed?.setSources(registry);
     }
     refreshContext();
-    for (const owner of selected) void load(owner);
+    for (const owner of selected) void load(owner).then(() => {
+      if (pending.delete(owner) && !pending.size && !signal.aborted && grid.hidden) applyFilters();
+    });
     if (restore) queueMicrotask(() => restore?.());
   }
   const registry = options.datasets;

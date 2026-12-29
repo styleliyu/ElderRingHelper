@@ -355,7 +355,7 @@ export function createIconLookup(options: LookupOptions) {
   if (root.suggestions) {
     const picker = node("details", "icon-lookup__picker");
     picker.open = Boolean(direct);
-    const defaultTitle = t("按名称选择已有词条", "Choose a known entry by name");
+    const defaultTitle = direct ? t("选择词条", "Choose an entry") : t("按名称查关联", "Find links by name");
     const title = node("summary", "", defaultTitle);
     const input = node("input");
     input.type = "search";
@@ -409,7 +409,7 @@ export function createIconLookup(options: LookupOptions) {
     };
     if (!direct) {
       recovery = node("div", "icon-lookup__recovery");
-      recovery.append(button(t("改用名称查找", "Try a name instead"), () => {
+      recovery.append(button(t("按名称查找", "Try a name instead"), () => {
         clear();
         picker.open = true;
         input.focus({ preventScroll: true });
@@ -472,7 +472,7 @@ export function createIconLookup(options: LookupOptions) {
         if (!multiple) clear();
         if (rows.length) {
           live.textContent = first ? t("选中后自动核对整组。", "Pick one to include it in the search.")
-            : t("请核对资料库和词条后手动选择。", "Choose a library and an entry.");
+            : t(`找到 ${rows.length} 条，请核对后选择。`, `Found ${rows.length}. Choose an entry.`);
         } else {
           live.textContent = duplicate ? t("该词条已选，请换个名称。", "Already selected. Try another name.")
             : t("没有找到候选，可换个名称。", "No candidates. Try another name.");
@@ -499,7 +499,9 @@ export function createIconLookup(options: LookupOptions) {
       live.textContent = items.childElementCount
         ? t("下方仍是上次查找的候选。", "Still showing candidates from your last search.") : "";
     };
-    line.append(input, button(t("找词条", "Find entry"), () => void find()));
+    const findEntry = button(t("找词条", "Find entry"), () => void find());
+    if (direct) findEntry.className = "button button--primary";
+    line.append(input, findEntry);
     picker.append(title, line, live, items);
     panel.append(picker);
   }
@@ -557,7 +559,7 @@ function lookupTrigger(api: ApiClient, choices: DatasetChoice[], signal: AbortSi
     const header = node("div", "icon-lookup__header");
     header.append(node("h2", "", title), button(t("关闭", "Close"), close));
     dialog.append(header);
-    if (!source) dialog.append(node("p", "muted", t("手选词条查获取与用途，或从人物、敌人和地点找物品。选多种材料查共同配方，选多个战技查适配武器。",
+    if (!source) dialog.append(node("p", "muted", t("查物品的来源与用途，或从人物、敌人和地点找物品。多选材料可查共同配方，多选战技可查适配武器。",
       "Find sources and uses for an item, items from people, enemies or places, or weapons compatible with a skill.")));
     dialog.append(lookup.panel);
     const unbind = bindIconDialog(dialog, signal, close);

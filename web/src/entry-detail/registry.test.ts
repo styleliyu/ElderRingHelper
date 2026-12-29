@@ -379,6 +379,20 @@ describe("drop relation detail section", () => {
     expect(node.querySelector("a")?.getAttribute("href")).toContain("er%3Aweapon%3A20");
   });
 
+  it.each([
+    ["战技：裂风\n向前挥剑。", "向前挥剑。"],
+    ["专用战技：裂风\r\n向前挥剑。", "向前挥剑。"],
+    ["战技：风暴\n向前挥剑。", "战技：风暴\n向前挥剑。"],
+    ["战技：裂风", "战技：裂风"],
+  ])("only removes a duplicate skill heading with a body (%s)", (description, expected) => {
+    const node = renderDetailSection(section({ records: [{
+      entity_id: "er:skill:11", name_zh: "裂风", description,
+      classification: "dedicated", binding_kind: "built_in", is_primary: true,
+      canonical_target: "er:weapon:1#skill-11", linked_weapons: [], reference_values: [],
+    }] }, "skill"), entry);
+    expect(node.querySelector(".skill-card .detail-description")?.textContent).toBe(expected);
+  });
+
   it("keeps player reference values collapsed and visibly qualified", () => {
     const node = renderDetailSection(section({
       records: [{

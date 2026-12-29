@@ -68,7 +68,7 @@ function errorMessage(error: unknown): string {
     if (error.kind === "network") return t("暂时无法连接资料库。", "Unable to reach the library.");
     if (error.status === 404) return t("没有找到这位人物。", "Character not found.");
   }
-  return t("暂时无法读取这一版的人物关系。", "Relationships unavailable for this edition.");
+  return t("此版本的人物关系暂时无法加载。", "Relationships unavailable for this edition.");
 }
 
 export function mountRelationView(container: HTMLElement, options: RelationViewOptions): () => void {
@@ -185,7 +185,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     }
     const previous = trail.at(-1);
     if (previous) {
-      const back = button(t("← 上个中心", "← Previous center"), () => void load(previous, "back"));
+      const back = button(t("← 上一位人物", "← Previous center"), () => void load(previous, "back"));
       back.classList.add("relation-back");
       heading.append(back);
     }
@@ -195,7 +195,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     if (position.mode === "list" || position.depth === 2 || all.edges.length) {
       for (const value of [1, 2] as const) {
         if (position.mode === "graph" && value === position.depth) continue;
-        const label = value === 1 ? t("一跳关系", "1-hop") : t("扩展到二跳", "Expand to 2-hop");
+        const label = value === 1 ? t("仅直接关联", "1-hop") : t("含间接关联", "Expand to 2-hop");
         const control = button(label, () => {
           if (value !== position.depth) void load({
             ...position, depth: value, page: 0, namePage: 0, choice: undefined,
@@ -291,7 +291,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
       }
       for (const [person, control] of controls) {
         const open = person === id;
-        const label = open ? t("收起路径", "Hide path") : t("看路径", "Show path");
+        const label = open ? t("收起关联", "Hide path") : t("查看关联", "Show path");
         control.textContent = label;
         control.setAttribute("aria-label", label + " · " + personName(people.get(person)!));
         control.setAttribute("aria-expanded", String(open));
@@ -303,7 +303,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
       const node = people.get(candidate.entity_id)!;
       const actions = personActions(node, entityId, position.center, recenter);
       if (paths.has(node.entity_id)) {
-        const control = button(t("看路径", "Show path"), () => {
+        const control = button(t("查看关联", "Show path"), () => {
           if (!active() || signal.aborted) return;
           cancelVisit();
           const id = control.getAttribute("aria-expanded") === "true" ? undefined : node.entity_id;
@@ -331,7 +331,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     if (position.depth === 2 && (position.name || position.type) && nodes.some(node =>
       node.distance === 2 && endpoints.has(node.entity_id) && !paths.has(node.entity_id))) {
       cards.prepend(element("p", "muted relation-path-missing", t(
-        "当前筛选下部分人物缺少完整路径，只列可见关系。",
+        "部分人物关系显示不全，可放宽筛选条件。",
         "Some paths have only one visible step. Adjust the filters to look for both steps.")));
     }
     list.append(related, cards);
@@ -363,7 +363,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     const star = filterRelations({ ...shown, nodes: [...people.values()], edges: shown.edges.filter(edge =>
       edge.depth === 1 && [edge.source_entity_id, edge.target_entity_id].includes(position.center)) }, "");
     if (!star.edges.length) {
-      results.append(element("p", "muted", t("当前筛选未保留完整路径，可切换到关系列表查看单段依据。",
+      results.append(element("p", "muted", t("未找到直接关联。可在关系列表查看其他关系。",
         "No complete paths match these filters. Open the list to inspect individual relationships.")));
       return;
     }
@@ -378,12 +378,12 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     canvas.style.setProperty("--relation-height", Math.max(320, rows * 80 + 88) + "px");
     const status = element("p", "muted relation-graph-status", t("正在准备人物星图…", "Preparing the star map…"));
     status.setAttribute("role", "status");
-    const legend = element("p", "graph-legend", t("实线表示直接事实，虚线表示剧情推断，箭头表示关系方向。",
+    const legend = element("p", "graph-legend", t("实线为直接事实，虚线为剧情推断，箭头表示关系方向。",
       "Solid lines show direct facts. Dashed lines show inferences. Arrows show direction."));
     const keys = element("div", "relation-graph-keys");
     keys.setAttribute("role", "group");
     keys.setAttribute("aria-label", t("选择图中人物或关系", "Select a character or relationship"));
-    const inspector = element("div", "graph-selection", t("选人物预览或换中心，选关系查看依据。",
+    const inspector = element("div", "graph-selection", t("选择人物查看详情，选择关系查看依据。",
       "Select a character to recenter or preview their entry. Select a relationship to read the evidence."));
     inspector.tabIndex = -1;
     const select = ({ kind, id }: GraphSelection, source: "initial" | "pointer" | "key") => {
@@ -445,12 +445,12 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
     }
     if (paths.size) {
       const indirect = element("div", "relation-path-keys");
-      indirect.append(element("strong", undefined, t("二跳人物", "Two hops away")));
+      indirect.append(element("strong", undefined, t("间接关联的人物", "Two hops away")));
       for (const id of paths.keys()) {
         addKey({ kind: "node", id }, personName(people.get(id)!), "graph-key--node", indirect);
       }
       keys.prepend(indirect);
-      legend.append(t(" 星图只画一跳关系，选择下方二跳人物查看路径。", " Only direct neighbors appear on the map. Select a two-hop character below to see the path."));
+      legend.append(t(" 星图仅显示直接关联。间接关联可在下方查看。", " Only direct neighbors appear on the map. Select a two-hop character below to see the path."));
     }
     panel.append(status, canvas, legend, inspector, keys);
     results.append(panel);
@@ -461,7 +461,7 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
       position = { ...position, mode: "list" };
       updateQuery({ relation_view: "list" });
       render();
-      message.textContent = t("星图暂时无法显示，仍可查看关系列表。", "Star map unavailable. Relationships are listed below.");
+      message.textContent = t("星图暂时无法显示，已切换到列表。", "Star map unavailable. Relationships are listed below.");
     };
     const start = () => {
       if (signal.aborted || started || (disclosure && !disclosure.open)) return;
@@ -511,8 +511,8 @@ export function mountRelationView(container: HTMLElement, options: RelationViewO
       if (position.mode === "graph") graphView(shown, people, paths, display.signal);
       else listView(shown, people, paths, display.signal);
     } else {
-      const empty = element("p", "muted", name ? t("当前范围内没有匹配的人物", "No matching characters")
-        : t("暂无可展示的审核关系", "No reviewed relationships available"));
+      const empty = element("p", "muted", name ? t("未找到符合条件的人物", "No matching characters")
+        : t("暂无人物关系记录", "No reviewed relationships available"));
       empty.setAttribute("role", "status");
       results.append(empty);
     }

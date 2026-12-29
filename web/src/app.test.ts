@@ -142,14 +142,13 @@ describe("application shell", () => {
     document.body.append(root);
     const dispose = createApp(root, { api });
     const check = (both = false) => {
-      for (const nav of [".site-nav", ".auxiliary-tools"]) {
-        const link = root.querySelector<HTMLAnchorElement>(nav + ' a[href^="#/compare"]')!;
-        const query = new URLSearchParams(link.hash.split("?")[1]);
-        expect(query.get("r")).toBe(right);
-        expect(query.get("r_upgrade")).toBe("10");
-        expect(query.get("l")).toBe(both ? left : null);
-        if (nav === ".site-nav") expect(link.textContent).toContain(both ? "2/2" : "1/2");
-      }
+      expect(root.querySelectorAll('.site-header a[href^="#/compare"]')).toHaveLength(1);
+      const link = root.querySelector<HTMLAnchorElement>('.site-nav a[href^="#/compare"]')!;
+      const query = new URLSearchParams(link.hash.split("?")[1]);
+      expect(query.get("r")).toBe(right);
+      expect(query.get("r_upgrade")).toBe("10");
+      expect(query.get("l")).toBe(both ? left : null);
+      expect(link.textContent).toContain(both ? "2/2" : "1/2");
     };
     try {
       await vi.dynamicImportSettled();
@@ -168,7 +167,7 @@ describe("application shell", () => {
     } finally { dispose(); root.remove(); history.replaceState(null, "", "/ui/#/search"); }
   });
 
-  it("keeps the selected shield's confirmed affinity, upgrade and context in both comparison links", async () => {
+  it("keeps the selected shield's confirmed affinity, upgrade and context in the primary comparison link", async () => {
     const mount = vi.spyOn(entries, "mountEntryDetailPage");
     const id = "er:weapon:30030000";
     history.replaceState(null, "", `/ui/?dataset=eldenring#/entry/${encodeURIComponent(id)}?context=shared&upgrade=25&affinity=heavy`);
@@ -192,12 +191,11 @@ describe("application shell", () => {
     const root = document.createElement("div"); document.body.append(root);
     const dispose = createApp(root, { api });
     const links = (affinity: string, upgrade: number) => {
-      for (const nav of [".site-nav", ".auxiliary-tools"]) {
-        const link = root.querySelector<HTMLAnchorElement>(`${nav} a[href^="#/compare"]`)!;
-        expect(Object.fromEntries(new URLSearchParams(link.hash.split("?")[1]))).toEqual({
-          l_ds: "eldenring", l: id, l_affinity: affinity, l_upgrade: String(upgrade), l_context: "shared",
-        });
-      }
+      expect(root.querySelectorAll('.site-header a[href^="#/compare"]')).toHaveLength(1);
+      const link = root.querySelector<HTMLAnchorElement>('.site-nav a[href^="#/compare"]')!;
+      expect(Object.fromEntries(new URLSearchParams(link.hash.split("?")[1]))).toEqual({
+        l_ds: "eldenring", l: id, l_affinity: affinity, l_upgrade: String(upgrade), l_context: "shared",
+      });
     };
     try {
       await vi.dynamicImportSettled();
@@ -243,7 +241,8 @@ describe("application shell", () => {
     try {
       await vi.waitFor(() => expect(root.querySelector(".result-link")).not.toBeNull());
       visit("/ui/?dataset=bad%20name#/search?q=blade");
-      expect(root.textContent).toContain("链接里的资料库不可用，请重新选择");
+      expect(root.querySelector(".state-panel h2")?.textContent).toBe("资料库不可用");
+      expect(root.textContent).toContain("请选择其他资料库。");
       visit("/ui/#/search?q=blade");
       expect(root.querySelector(".app-shell")).not.toBeNull();
       root.querySelector<HTMLButtonElement>(".settings-orb")!.click();
@@ -401,7 +400,7 @@ describe("application shell", () => {
     vi.spyOn(api, "clearAnsweringSettings").mockResolvedValue(state);
     [...root.querySelectorAll("button")].find((button) => button.textContent === "问答设置")!.click();
     await vi.waitFor(() => expect(root.querySelector('input[type="password"]')).not.toBeNull());
-    [...root.querySelectorAll("button")].find((button) => button.textContent === "清除本次网页配置")!.click();
+    [...root.querySelectorAll("button")].find((button) => button.textContent === "清除本次密钥")!.click();
     await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(true));
     expect(root.querySelector(".chat-thread")).toBe(thread);
     expect(thread.textContent).toContain("已开启问答，现在可以提问");
@@ -494,8 +493,8 @@ describe("application shell", () => {
   });
 
   it.each([
-    ["zh", "未知路由", "链接可能已过期，或页面尚未发布。", "返回检索"],
-    ["en", "Unknown Route", "This link may be outdated or unavailable.", "Back to Search"],
+    ["zh", "无法打开这个链接", "链接可能已过期，或页面尚未发布。", "返回检索"],
+    ["en", "Could not open this link", "This link may be outdated or unavailable.", "Back to Search"],
   ])("renders an explicit unknown-route state in %s", (locale, title, message, label) => {
     history.replaceState(null, "", `/ui/?lang=${locale}#/not-a-page`);
     const root = document.createElement("div");

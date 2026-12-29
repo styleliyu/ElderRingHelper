@@ -76,7 +76,8 @@ describe("map route detail", () => {
       },
     }]));
     const panel = mount();
-    expect(panel.textContent).toContain("查看取得条件与路线");
+    expect(panel.querySelector("summary")?.textContent).toBe("条件与路线");
+    expect(panel.querySelector("summary")?.getAttribute("aria-label")).toContain("查看取得条件与路线");
     expect(request).not.toHaveBeenCalled();
     await toggle(panel);
     expect(request).toHaveBeenCalledWith(member, new URLSearchParams(), controller.signal);
@@ -179,7 +180,7 @@ describe("map route detail", () => {
     await toggle(panel);
     expect(panel.querySelector(".acquisition-card, a")).toBeNull();
     expect(panel.textContent).not.toMatch(/试验武器|信物|另一条路/);
-    expect(panel.textContent).toMatch(/未找到唯一|版本不一致/);
+    expect(panel.textContent).toMatch(/暂时无法确认这条线索对应的获取方式|版本不一致/);
   });
 
   it("does not offer a disclosure for place-level clues or incomplete identities", () => {

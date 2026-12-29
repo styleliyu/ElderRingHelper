@@ -84,12 +84,12 @@ export function loadEvidence(
     : item.type === "talisman" ? t("护符", "Talisman") : t("武器", "Weapon");
   if (item.type === "talisman" && /^er:accessory:103[012]$/.test(detail.entry.entity_id)
     && confirmsDescription(detail, "提升装备重量的上限")) {
-    return { anchor: item.anchor, note: t(`护符重 ${item.weight}，也能提高装备重量上限。换上后要一起看总重量和上限。`,
+    return { anchor: item.anchor, note: t(`护符重 ${item.weight}，可提高装备重量上限。`,
       `Weighs ${item.weight} and raises max equip load. Check the new total and maximum together.`) };
   }
   return {
     anchor: item.anchor,
-    note: t(`${type}参数所列重量为 ${item.weight}，装备后计入总重量。`,
+    note: t(`${type}重量 ${item.weight}`,
       `${type} stats list a weight of ${item.weight}. It counts toward equip load when equipped.`),
   };
 }

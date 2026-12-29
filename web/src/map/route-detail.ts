@@ -84,7 +84,7 @@ function renderRoute(container: HTMLElement, result: Result, member: string, id:
     container.textContent = t("地图与词条的版本不一致，请刷新地图。", "The map and entry versions differ. Refresh the map.");
     return;
   }
-  const unavailable = t("词条中暂未找到唯一对应的取得记录。", "No unique acquisition record is available for this clue.");
+  const unavailable = t("暂时无法确认这条线索对应的获取方式。", "No unique acquisition record is available for this clue.");
   if (result === "unavailable") {
     container.textContent = unavailable;
     return;
@@ -120,8 +120,9 @@ export function mountRouteDetail(
     || !member?.trim() || !id || !/^[A-Za-z0-9._:-]{1,192}$/.test(id)) return;
   const owner = api.datasetId;
   const panel = element("details", "map-route-detail");
-  const summary = element("summary", undefined, row.guide_source ? t("展开词条原文", "Show entry text") : t("查看取得条件与路线", "View conditions and route"));
-  summary.setAttribute("aria-label", `${summary.textContent} · ${displayEntryNames(row.name, row.name_en).primary}`);
+  const label = row.guide_source ? t("展开词条原文", "Show entry text") : t("查看取得条件与路线", "View conditions and route");
+  const summary = element("summary", undefined, row.guide_source ? label : t("条件与路线", "Conditions & route"));
+  summary.setAttribute("aria-label", `${label} · ${displayEntryNames(row.name, row.name_en).primary}`);
   const body = element("div", "map-route-detail__body");
   body.setAttribute("aria-live", "polite");
   panel.append(summary, body);

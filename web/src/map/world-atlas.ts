@@ -822,7 +822,8 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
     view = { x: state.x, y: state.y, scale, width, height };
     tiles.dataset.layer = sheet.id;
     tiles.dataset.center = [state.x, state.y, scale].join(",");
-    renderer.draw(sheet.id, view);
+    // While the world opens, a single overview tile covers the whole sheet.
+    renderer.draw(sheet.id, view, options.loading && state.zoom === 1);
     const areas = byLayer.get(state.layer)!;
 
     const inside = new Map<string, Area>();
@@ -848,11 +849,15 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
     }
     detail = !!options.bookmarks?.view || !!points.length && (state.zoom >= 2.5 || !!options.filtered || !!exact || !!state.point
       || (state.mode && state.mode !== "all") || !areas.length);
-    const spots = cluster(candidates, view, state.point);
-    if (detail) spotPins(spots);
-    else pins(placeLabels(visible, state, width, height, scale));
+    if (detail) {
+      const spots = cluster(candidates, view, state.point);
+      spotPins(spots);
+      inView = spots.flatMap(p => p.rows);
+    } else {
+      pins(placeLabels(visible, state, width, height, scale));
+      inView = [];
+    }
     commitPins();
-    inView = spots.flatMap(p => p.rows);
     nearest = undefined;
     if (showList || !pointers.size && !wheelTimer) orderVisible(showList);
     local.hidden = !options.onView || !detail || !inView.length;
@@ -1106,7 +1111,7 @@ export function mountWorldAtlas(root: HTMLElement, options: WorldAtlasOptions): 
   }
   controls.ontoggle = placeTools;
   const resize = () => {
-    draw();
+    if (!observer || width !== viewport.clientWidth || height !== viewport.clientHeight) draw();
     if (controls.open) placeTools();
   };
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resize);

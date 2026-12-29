@@ -46,7 +46,7 @@
 .market-controls input, .market-controls select {
   min-width: 0;
   width: 100%;
-  height: 2.5rem;
+  height: 2.75rem;
   font-size: 1rem;
   padding-inline: .55rem;
   text-overflow: ellipsis;
@@ -54,6 +54,7 @@
 .market-controls select { padding-right: 1.6rem; }
 .market-amount { display: flex; align-items: center; gap: .4rem; font-size: .87rem; }
 .market-amount .market-quantity { width: 4.45rem; text-align: center; }
+.market-quantity[aria-invalid=true] { border-color: var(--color-error); }
 .market-results { margin-top: .85rem; }
 .market-total {
   display: flex;
@@ -70,9 +71,9 @@
 .market-lot {
   list-style: none;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: .3rem .65rem;
+  grid-template-columns: minmax(0, 1fr) fit-content(42%);
+  align-items: baseline;
+  gap: .25rem .65rem;
   padding-block: .78rem;
 }
 .market-lot + .market-lot { border-top: 1px solid var(--color-line); }
@@ -85,7 +86,7 @@
 .market-other summary, .market-pick, .market-back {
   width: fit-content;
   max-width: 100%;
-  min-height: 2.35rem;
+  min-height: 2.75rem;
   padding: .45rem 0;
   border: 0;
   background: transparent;
@@ -97,16 +98,11 @@
   scroll-margin-block: 4.5rem 1rem;
 }
 .market-other summary:hover, .market-pick:hover, .market-back:hover { text-decoration: underline; }
-.market-other :focus-visible, .market-back:focus-visible {
-  outline: 2px solid var(--color-accent-strong);
-  outline-offset: 2px;
-}
 .market-shelf {
   margin: 0;
   padding: .15rem .7rem;
   list-style: none;
   border-inline-start: 2px solid var(--color-line-strong);
-  background: var(--color-canvas);
 }
 .market-shelf li {
   display: grid;
@@ -118,13 +114,9 @@
 .market-shelf li + li { border-top: 1px solid var(--color-line); }
 .market-tiers { display: grid; gap: .22rem; text-align: end; color: var(--color-muted); font-size: .85rem; }
 @media (max-width: 32rem) {
-  .market-lot { grid-template-columns: minmax(0, 1fr); gap: .18rem; }
-  .market-price, .market-take { text-align: start; }
   .market-lot .market-seller { padding-block: .24rem; }
   .market-controls { column-gap: .45rem; }
-  .market-controls select { grid-column: 1 / -1; }
-  .market-amount { grid-column: 1 / -1; }
-  .market-total { flex-direction: column; }
+  .market-controls select { padding-right: .2rem; }
   .market-shelf li { grid-template-columns: minmax(0, 1fr); padding-bottom: .45rem; }
   .market-tiers { text-align: start; }
   .market-pick { padding-bottom: .15rem; }

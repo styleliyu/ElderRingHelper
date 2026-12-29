@@ -130,7 +130,7 @@ describe("relation view", () => {
       expect(root.querySelector("[data-star-edge]")).toBeNull();
       findName(root, "守卫");
       filter(root, "hostile_to");
-      expect(root.textContent).toContain("当前范围内没有匹配的人物");
+      expect(root.textContent).toContain("未找到符合条件的人物");
       expect(root.querySelector<HTMLInputElement>(".relation-name")?.value).toBe("守卫");
       findName(root, "");
       expect(root.querySelectorAll("[data-star-edge]")).toHaveLength(1);
@@ -152,7 +152,7 @@ describe("relation view", () => {
       filter(root, "hostile_to");
       findName(root, "半狼");
       root.querySelector<HTMLButtonElement>(".explorer-controls button:last-child")!.click();
-      expect(root.textContent).toContain("当前范围内没有匹配的人物");
+      expect(root.textContent).toContain("未找到符合条件的人物");
       root.querySelectorAll<HTMLButtonElement>(".depth-controls button")[1]!.click();
       outside.focus();
       await vi.waitFor(() => expect(root.querySelector(".relation-card")).not.toBeNull());
@@ -161,7 +161,7 @@ describe("relation view", () => {
       expect(root.querySelector<HTMLSelectElement>(".relation-type")?.value).toBe("hostile_to");
       expect(root.querySelector(".relation-direction")?.textContent).toBe("半狼布莱泽 → 猎犬骑士达瑞威尔");
       root.querySelector<HTMLButtonElement>(".explorer-controls button")!.click();
-      await vi.waitFor(() => expect(root.textContent).toContain("当前范围内没有匹配的人物"));
+      await vi.waitFor(() => expect(root.textContent).toContain("未找到符合条件的人物"));
       expect(root.querySelector<HTMLInputElement>(".relation-name")?.value).toBe("半狼");
       expect(root.querySelector("[data-star-edge]")).toBeNull();
       filter(root, "");
@@ -227,7 +227,7 @@ describe("relation view", () => {
       const input = findName(view.container, "达瑞威尔");
       expect(cards()).toEqual(["fixture-rel-blaidd-darriwil"]);
       expect(view.container.querySelector(".relation-direction")?.textContent).toBe("半狼布莱泽 → 猎犬骑士达瑞威尔");
-      expect(view.container.querySelector(".detail-tag")?.textContent).toBe("二跳关系");
+      expect(view.container.querySelector(".detail-tag")?.textContent).toBe("间接关联");
       expect(view.container.querySelector(".relation-center")?.textContent).toContain("菈妮");
       expect(view.container.querySelector(".relation-pagination")).toBeNull();
       (input.nextElementSibling as HTMLButtonElement).click();
@@ -487,14 +487,15 @@ describe("relation view", () => {
 
   it("requests two hops and follows the build-bound next cursor", async () => {
     const view = mount();
-    await vi.waitFor(() => expect(view.container.textContent).toContain("扩展到二跳"));
-    const twoHop = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "扩展到二跳")!;
+    await vi.waitFor(() => expect(view.container.textContent).toContain("含间接关联"));
+    const twoHop = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "含间接关联")!;
     twoHop.click();
     await vi.waitFor(() => expect(view.container.querySelector(".relation-pagination span")?.textContent).toBe("1 / 2"));
     expect(view.container.querySelectorAll(".relation-card")).toHaveLength(3);
     expect(view.container.querySelector(".relation-count")).toBeNull();
     expect(view.container.querySelector(".relation-evidence summary")?.textContent).toBe("查看依据");
     expect(view.container.textContent).not.toContain("条人物关系");
+    expect(view.container.textContent).not.toMatch(/一跳|二跳|审核关系/);
     expect(view.updateQuery).toHaveBeenCalledWith({ relation_depth: "2", relation_cursor: null });
     const next = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "查看下一页")!;
     next.click();

@@ -1,3 +1,4 @@
+import { foldRepeatedLines } from "./description-lines";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import { matchesReadingMentions, type ReadingMention, type ReadingMentions } from "../api/reading-mentions";
@@ -49,6 +50,28 @@ function guidePage(lang: "zh" | "en"): ReadingMentions {
 beforeEach(() => { setLocale("zh", false); });
 
 describe("in-text mentions", () => {
+  it("hides repeated catalog lines without shifting the source of an inline link", () => {
+    const { body } = context();
+    const text = "能召唤灵魂\n\n能召唤灵魂。\n去圆桌厅堂。\n\n手记";
+    body.textContent = text;
+    foldRepeatedLines(body, "手记");
+    linkDescription(body, [{ ...link, start: text.indexOf(link.text) }], target);
+    expect(body.textContent).toBe(text);
+    expect(body.querySelector("a")?.textContent).toBe(link.text);
+    expect(body.querySelectorAll("span[hidden]")).toHaveLength(2);
+    expect(body.querySelector("a")?.closest("[hidden]")).toBeNull();
+  });
+
+  it("preserves a unique lead and a linked caption", () => {
+    const { body } = context();
+    const text = "一句独立的说明\n\n文字\n\n圆桌厅堂";
+    body.textContent = text;
+    foldRepeatedLines(body, link.text);
+    linkDescription(body, [{ ...link, start: text.indexOf(link.text) }], target);
+    expect(body.querySelector("[hidden]")).toBeNull();
+    expect(body.querySelector("a")?.textContent).toBe(link.text);
+  });
+
   it("preserves every character including leading whitespace and links the exact UTF-16 span only once", () => {
     const { body } = context();
     const original = body.textContent;

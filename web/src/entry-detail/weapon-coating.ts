@@ -58,9 +58,21 @@ export function fixedBonus(item: EffectLink) {
   if (key) return { key, field, amount } as const;
 }
 
+function spellBuildup(item: EffectLink) {
+  const bonus = item.spell_bonus;
+  if (!bonus || bonus.attribute !== undefined || !Number.isSafeInteger(bonus.amount) || bonus.amount <= 0
+    || !spellCost(item)) return;
+  if ((item.id === "er:goods:4490" && bonus.field === "frost")
+    || (item.id === "er:goods:7230" && bonus.field === "poison")) {
+    return { key: "status_buildup", field: bonus.field, amount: bonus.amount } as const;
+  }
+}
+
 // Start from the confirmed uncoated stat each time, never from a previous preview.
-export function projectCoating(stat: DetailStat, item?: EffectLink) {
-  const bonus = item && fixedBonus(item);
+export function projectCoating(stat: DetailStat, item?: EffectLink, spellAttack?: number) {
+  const bonus = item && (fixedBonus(item) ?? spellBuildup(item) ??
+    (item.spell_bonus?.attribute && spellAttack && Number.isSafeInteger(spellAttack) && spellAttack > 0
+      ? { key: "attack_power" as const, field: item.spell_bonus.field, amount: spellAttack } : undefined));
   if (!bonus || stat.game_version !== "1.17.1" || stat.context !== "shared") return;
   const { key, field, amount } = bonus;
   if (stat.not_applicable_fields?.some(name => name === key || name === key + "." + field)) return;
@@ -75,13 +87,14 @@ export function coatingPicker(host: HTMLElement, links: EffectLink[], selected: 
   const choices = Object.entries(kinds).flatMap(([kind, title]) => links
     .filter(item => enchantmentGroup(item.id) === kind)
     .map((item, index) => {
-      const fixed = fixedBonus(item);
+      const buildup = spellBuildup(item);
+      const fixed = buildup ?? fixedBonus(item);
       const time = item.coating?.seconds;
       const effect = item.coating?.effect;
       const cost = spellCost(item);
       const note = [
-        fixed ? fieldName(fixed.field) + " +" + fixed.amount : "",
-        !isEn() && typeof effect === "string" ? effect : "",
+        fixed ? fieldName(fixed.field) + (buildup ? t("累积", " buildup") : "") + " +" + fixed.amount : "",
+        !buildup && !isEn() && typeof effect === "string" ? effect : "",
         time && Number.isFinite(time) && time > 0 ? time + t(" 秒", " s") : "",
         ...(cost ? casting.filter(key => cost.requirements[key]).map(key => fieldName(key) + " " + cost.requirements[key]) : []),
         cost && cost.fp + " FP", cost && cost.slots + " 个记忆格",

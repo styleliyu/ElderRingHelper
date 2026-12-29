@@ -132,7 +132,7 @@ export function guideOutfit(detail: EntryDetailResponse, dataset: string): HTMLE
   };
   footer.append(costs, reset);
   const note = node("p", "note", t(
-    "按各装备页列出的圆桌厅堂鬼武者商店单件原价估算。合计不代表可整套购买或享有套装折扣。",
+    "按圆桌厅堂鬼武者商店单件原价合计，不代表可整套购买或享有套装折扣。",
     "Based on each item’s listed price at the Onimusha Shop in Roundtable Hold. No bundle or discount is assumed.",
   ));
   const notice = node("span", "notice");

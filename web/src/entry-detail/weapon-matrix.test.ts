@@ -146,8 +146,9 @@ describe("shield guard matrices", () => {
     const data = shieldMatrix();
     const { section, click, open, select, state, fetcher } = setup(data, true, shieldStat);
     expect(fetcher).not.toHaveBeenCalled();
+    expect(section.querySelector(".weapon-matrix summary")?.textContent).toBe("各质变与强化等级数值表");
     await open();
-    expect(section.querySelector(".weapon-matrix summary")?.textContent).toBe("质变矩阵与强化表");
+    expect(section.querySelector(".weapon-matrix summary")?.textContent).toBe("各质变与强化等级数值表");
     expect(section.querySelector('select, [data-axis="growth"], .matrix-chart')).toBeNull();
     expect([...section.querySelectorAll("thead th")].map(th => th.textContent))
       .toEqual(["质变", "物理", "魔力", "火焰", "雷电", "圣", "防御强度"]);
@@ -157,7 +158,9 @@ describe("shield guard matrices", () => {
     expect(section.querySelector<HTMLElement>(".matrix-selected")?.dataset).toMatchObject({
       member: id, fact: data.rows[0]!.fact_id,
     });
-    expect(section.textContent).toContain("实战减伤尚未核实");
+    expect(section.textContent).toContain("表中减伤率可能超过 100%，实战减伤尚未核实。");
+    expect(section.querySelectorAll(".matrix-note")).toHaveLength(1);
+    expect(section.textContent).not.toMatch(/这些组合在游戏中|1\.17\.1/);
     const pin = section.querySelector<HTMLButtonElement>(".matrix-pin[data-key=standard]")!;
     pin.focus();
     pin.click();
@@ -237,7 +240,7 @@ describe("shield guard matrices", () => {
     for (const change of [{ guard_boost: 60 }, { guard_absorption: { ...guard, holy: 100 } }, { upgrade_level: 1 }]) {
       state.update(initial, { ...shieldStat, ...change });
       expect(section.querySelector("table")).toBeNull();
-      expect(section.textContent).toContain("配置与正文不一致");
+      expect(section.textContent).toContain("数值与装备详情不符，无法对照。");
       state.update(initial, shieldStat);
       expect(section.querySelector("table")).toBeTruthy();
     }
@@ -447,6 +450,21 @@ describe("single-stat affinity comparisons", () => {
 });
 
 describe("weapon matrices", () => {
+  it("keeps the latest upgrade in the workshop and matrix after an older request completes", async () => {
+    const { root, panel, read, complete, data, onConfiguration } = await pendingArticle();
+    read.mockResolvedValueOnce(article(data, data.rows[2]!));
+    const increase = root.querySelector<HTMLButtonElement>('.upgrade-control [aria-label="提高强化等级"]')!;
+    increase.click();
+    increase.click();
+    await vi.waitFor(() => expect(location.hash).toContain("upgrade=2"));
+    await complete(1);
+    expect(read.mock.calls[0]?.[2]?.aborted).toBe(true);
+    expect(onConfiguration).toHaveBeenCalledOnce();
+    expect(root.querySelector(".weapon-workshop > summary strong")?.textContent).toBe("普通 +2");
+    expect(panel.querySelector(".matrix-selected td")?.textContent).toBe("103");
+    expect(location.hash).toContain("upgrade=2");
+  });
+
   it("keeps the same upgrade pinned between the table and curve, but never as an affinity", async () => {
     const { section, click, open, fetcher } = setup();
     await open();
@@ -685,7 +703,8 @@ describe("weapon matrices", () => {
     const cells = section.querySelectorAll<HTMLTableCellElement>(".matrix-selected td");
     expect(cells[0]?.title).toBe("113");
     expect(cells[2]?.title).toBe("112.9992");
-    expect(section.textContent).toContain("向下取整");
+    expect(section.textContent).toContain("基础攻击力不含属性补正。表中保留小数，装备详情中的基础攻击力和防御强度向下取整。");
+    expect(section.querySelectorAll(".matrix-note")).toHaveLength(1);
     click("[data-axis=growth]");
     expect(section.querySelector("circle.is-current title")?.textContent).toBe("+0 · 0.3");
   });
@@ -766,7 +785,7 @@ describe("weapon matrices", () => {
     await open();
     const values = [...section.querySelectorAll(".matrix-selected td")].map(cell => cell.textContent);
     expect(values).toEqual(["101", "0", "未收录", "0", "不适用"]);
-    expect(section.textContent).toContain("成员待核对");
+    expect(section.textContent).toContain("无法确定对应装备");
     expect(section.querySelectorAll(".matrix-select")).toHaveLength(1);
     expect(section.querySelectorAll("[data-fact]")).toHaveLength(1);
     expect(section.querySelectorAll("td small")).toHaveLength(0);

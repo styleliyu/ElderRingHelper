@@ -2,26 +2,37 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: .5rem 1.4rem;
+  gap: .5rem 1.5rem;
 }
-.quest-tabs > * { padding-block: .35rem; border-bottom: 2px solid transparent; }
+.quest-tabs > * { padding-block: .5rem; border-bottom: 2px solid transparent; }
+.quest-tabs .text-link { color: var(--color-muted); }
 .quest-tabs [aria-current] { color: var(--color-accent-strong); border-color: var(--color-accent); font-weight: 650; }
-.topic-index .topic-move[hidden] { display: none; }
-.quest-directory-title > h2 { flex: auto; }
-.quest-directory-stages { padding: 0; margin: 0; list-style: none; }
-.quest-directory-stages li {
-  --step-number: 4.6rem;
-  border-top: 1px solid var(--color-line);
-  padding-block: .75rem;
-  line-height: 1.65;
-  overflow-wrap: anywhere;
+.quest-directory-title h2 { flex: auto; }
+.topic-layout:has(.quest-directory-stages) .topic-row-text {
+  flex: 1;
+  grid-template-columns: 1fr auto;
+  gap: .5rem;
+  align-items: baseline;
 }
-.quest-directory-stages a { display: inline-grid; grid-template-columns: var(--step-number) minmax(0,1fr); align-items: baseline; }
-.quest-directory-stages a span { color: var(--color-muted); font-size: .86rem; font-weight: 400; }
+.quest-directory-stages { margin: 0; padding: 0; list-style: none; }
+.quest-directory-stages li {
+  --step-number: 4.5rem;
+  border-top: 1px solid var(--color-line);
+  line-height: 1.8;
+}
+.quest-directory-stages a {
+  display: inline-grid;
+  grid-template-columns: var(--step-number) minmax(0,1fr);
+  align-items: baseline;
+  gap: 0;
+  padding-block: .5rem;
+  color: var(--color-ink);
+}
+.quest-directory-stages a span { color: var(--color-muted); font-size: .875rem; font-weight: 400; }
 .quest-directory-stages small { margin-inline-start: .75rem; color: var(--color-accent); white-space: nowrap; }
-.quest-directory-stages p { margin: .3rem 0 0 var(--step-number); max-width: 48em; }
+.quest-directory-stages p { padding: 0 0 .75rem var(--step-number); color: var(--color-muted); }
 @container (max-width: 36rem) {
-  .quest-tabs { width: 100%; justify-content: space-between; gap: .3rem; }
+  .quest-tabs { width: 100%; justify-content: space-between; gap: .25rem; }
   .quest-directory-stages li { --step-number: 4rem; }
-  .quest-directory-stages p { margin-left: 0; }
+  .quest-directory-stages p { padding-left: 0; }
 }

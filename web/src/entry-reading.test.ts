@@ -318,6 +318,23 @@ describe("restoring the same reading session", () => {
     } finally { position.dispose(); }
   });
 
+  it.each([true, false])("keeps a visible map source on language switch without recalling one scrolled away (visible=%s)", async visible => {
+    history.replaceState({}, "", path + "?anchor=section-acquisition");
+    host.innerHTML = '<div class="detail-sections"><section id="section-acquisition"><div class="acquisition-card--target"></div></section></div>';
+    const card = host.querySelector<HTMLElement>(".acquisition-card--target")!;
+    const bounds = vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(0, visible ? 180 : -400, 320, 150));
+    const original = rememberReading(host, owner, detail, history, location);
+    original.save();
+    original.dispose();
+    bounds.mockReturnValue(new DOMRect(0, 600, 320, 150));
+    const translated = rememberReading(host, owner, detail, history, location, undefined, true);
+    try {
+      await Promise.resolve();
+      expect(document.activeElement).toBe(visible ? card : document.body);
+      if (visible) expect(window.scrollTo).toHaveBeenCalledWith({ top: 420, behavior: "instant" });
+    } finally { translated.dispose(); }
+  });
+
   it("scopes independent panels to owner, build and article without overwriting other history", () => {
     const panel = panelHistory(host, owner, "a", id, history, location);
     panel.write("matrix", view);

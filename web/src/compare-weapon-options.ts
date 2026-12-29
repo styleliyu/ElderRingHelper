@@ -66,7 +66,7 @@ export function weaponOptionPanel() {
       const ash = slot.setup?.ash ?? "", coating = slot.setup?.coating ?? "";
       if (!options || (ash && !options.ashes?.choices.some(item => item.id === ash))
         || (coating && !options.coatings.some(item => item.id === coating))) {
-        host.replaceChildren(element("span", "muted", "未能确认这档的可选项"), button("重试", () => {
+        host.replaceChildren(element("span", "muted", "无法确认可用的战灰或附魔"), button("重试", () => {
           if (active()) void render(side, host, signal);
         }, "text-link"));
         return;

@@ -30,28 +30,16 @@ function renderSettings(
   onReturnToChat?: () => void,
 ): void {
   let state = initial;
-  const shell = element("div", "settings-page");
-  const summary = element("section", "settings-summary");
-  const summaryText = element("div");
-  summaryText.append(
-    element("p", "eyebrow", "ANSWER PROVIDER"),
-    element("h2", undefined, t("问答模型", "Answering Model")),
-    element("p", "muted", t("先支持 DeepSeek。保存后无需重启服务，返回问答页即可使用。", "DeepSeek is supported. Changes take effect immediately without restarting.")),
+  const summary = element("div", "settings-summary");
+  const provider = element("div");
+  provider.append(
+    element("h3", undefined, state.display_name),
+    element("span", "settings-field__hint", state.base_url),
   );
   const activeStatus = element("span", "integration-status");
-  summary.append(summaryText, activeStatus);
+  summary.append(provider, activeStatus);
 
   const form = element("form", "settings-form");
-  const provider = element("input");
-  provider.value = state.display_name;
-  provider.readOnly = true;
-  provider.setAttribute("aria-readonly", "true");
-
-  const endpoint = element("input");
-  endpoint.value = state.base_url;
-  endpoint.readOnly = true;
-  endpoint.setAttribute("aria-readonly", "true");
-
   const model = element("select");
   model.name = "model";
   model.setAttribute("aria-label", t("DeepSeek 模型", "DeepSeek model"));
@@ -78,7 +66,7 @@ function renderSettings(
   const consentLabel = element("label", "settings-consent");
   consentLabel.append(
     consent,
-    element("span", undefined, t("允许把与问题相关的本地检索片段发送给 DeepSeek 生成回答。", "Allow sending relevant retrieved passages to DeepSeek to generate answers.")),
+    element("span", undefined, t("允许将问题及相关本地资料片段发给 DeepSeek 生成回答。", "Allow DeepSeek to receive your question and relevant local excerpts to answer it.")),
   );
 
   const feedback = element("p", "settings-feedback");
@@ -87,7 +75,7 @@ function renderSettings(
   const actions = element("div", "settings-actions");
   const save = element("button", "button button--primary", t("保存并启用", "Save & Enable"));
   save.type = "submit";
-  const clear = makeButton(t("清除本次网页配置", "Clear Session Key"));
+  const clear = makeButton(t("清除本次密钥", "Clear Session Key"));
   const test = makeButton(t("测试连接", "Test Connection"), undefined, "button button--secondary");
   const chat = textLink("#/integrations", t("返回问答", "Back to Q&A"), "button button--secondary");
   if (onReturnToChat) chat.addEventListener("click", (event) => {
@@ -96,31 +84,39 @@ function renderSettings(
   });
   actions.append(save, test, clear, chat);
 
+  let returnFocus: HTMLButtonElement | undefined;
+  const setBusy = (busy: boolean): void => {
+    const active = document.activeElement;
+    if (busy && active instanceof HTMLButtonElement && actions.contains(active)) returnFocus = active;
+    save.disabled = busy;
+    test.disabled = clear.disabled = busy || state.source !== "session";
+    if (!busy && returnFocus) {
+      if (active === document.body) (returnFocus.hidden ? save : returnFocus).focus();
+      returnFocus = undefined;
+    }
+  };
+
   const updateView = (next: AnsweringSettingsResponse, message = ""): void => {
     state = next;
-    activeStatus.textContent = state.configured
-      ? `${t("已启用", "Enabled")}${state.active_model ? ` · ${state.active_model}` : ""}`
-      : t("尚未配置", "Not Configured");
+    activeStatus.textContent = state.source === "startup"
+      ? t("使用默认服务", "Using default service")
+      : state.configured ? t("已启用", "Enabled") : t("未填写密钥", "No key");
     activeStatus.dataset.available = String(state.configured);
     model.value = state.selected_model;
-    clear.disabled = state.source !== "session";
-    test.disabled = state.source !== "session";
+    test.hidden = clear.hidden = state.source !== "session";
+    setBusy(false);
     feedback.textContent = message || (
       state.session_status === "idle_expired" || state.session_status === "absolute_expired"
-        ? t("本次问答会话已过期，请重新填写 DeepSeek 密钥。", "This answering session has expired; re-enter your DeepSeek key.")
-        : state.source === "session"
-        ? t("密钥只保存在当前本地服务的内存中；服务重启后需要重新填写。", "Key is stored only in local server memory and cleared on restart.")
+        ? t("问答授权已过期，请重新填写 DeepSeek 密钥。", "This answering session has expired; re-enter your DeepSeek key.")
         : state.source === "startup"
-          ? t("当前使用服务启动配置。你可以在这里临时切换为 DeepSeek。", "Using startup configuration. You can temporarily override with DeepSeek here.")
-          : t("填写密钥后即可启用问答。", "Enter your API key to enable Q&A.")
+          ? t("保存后将临时改用 DeepSeek。", "Saving overrides the startup provider with DeepSeek for this session.")
+          : ""
     );
   };
 
   form.append(
-    field(t("服务商", "Provider"), provider, t("首期固定为 DeepSeek，服务地址不可由网页修改。", "Fixed to DeepSeek; endpoint cannot be modified from the browser.")),
-    field(t("官方接口", "Endpoint"), endpoint),
     field(t("模型", "Model"), model),
-    field(t("API 密钥", "API Key"), credential, t("不会写入浏览器存储、配置文件或接口响应。", "Never persisted to browser storage, config files, or API responses.")),
+    field(t("API 密钥", "API Key"), credential, t("密钥仅暂存于本机内存，重启助手或授权过期后需重新填写。", "The key stays in local server memory. Enter it again after restart.")),
     consentLabel,
     feedback,
     actions,
@@ -131,8 +127,7 @@ function renderSettings(
     const value = credential.value;
     if (!value || !consent.checked || save.disabled) return;
     credential.value = "";
-    save.disabled = true;
-    clear.disabled = true;
+    setBusy(true);
     feedback.textContent = t("正在启用 DeepSeek…", "Enabling DeepSeek…");
     const controller = new AbortController();
     controllers.add(controller);
@@ -147,35 +142,32 @@ function renderSettings(
     }, controller.signal).then(
       (response) => {
         if (controller.signal.aborted) return;
-        updateView(response, t("DeepSeek 已启用，可以开始聊天或先测试连接。", "DeepSeek is enabled. Start chatting or test the connection."));
+        updateView(response, t("DeepSeek 已启用。", "DeepSeek is enabled. Start chatting or test the connection."));
         onChange?.(response);
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
         feedback.textContent = error instanceof ApiClientError
           ? error.message
-          : t("保存失败，请确认本地服务仍在运行。", "Save failed; make sure the local service is running.");
+          : t("保存失败，请确认本机助手正在运行。", "Save failed; make sure the local service is running.");
       },
     ).finally(() => {
       controllers.delete(controller);
       if (controller.signal.aborted) return;
-      save.disabled = false;
-      clear.disabled = state.source !== "session";
-      test.disabled = state.source !== "session";
+      setBusy(false);
     });
   });
 
   clear.addEventListener("click", () => {
     if (clear.disabled) return;
-    save.disabled = true;
-    clear.disabled = true;
-    feedback.textContent = t("正在清除本次网页配置…", "Clearing session configuration…");
+    setBusy(true);
+    feedback.textContent = t("正在清除本次密钥…", "Clearing session configuration…");
     const controller = new AbortController();
     controllers.add(controller);
     void api.clearAnsweringSettings(controller.signal).then(
       (response) => {
         if (controller.signal.aborted) return;
-        updateView(response, t("本次网页配置已清除。", "Session configuration cleared."));
+        updateView(response, t("本次密钥已清除。", "Session configuration cleared."));
         onChange?.(response);
       },
       (error: unknown) => {
@@ -187,20 +179,23 @@ function renderSettings(
     ).finally(() => {
       controllers.delete(controller);
       if (controller.signal.aborted) return;
-      save.disabled = false;
-      clear.disabled = state.source !== "session";
-      test.disabled = state.source !== "session";
+      setBusy(false);
     });
   });
 
   test.addEventListener("click", () => {
     if (test.disabled) return;
-    test.disabled = true;
-    feedback.textContent = t("正在测试 DeepSeek 连接…", "Testing DeepSeek connection…");
+    setBusy(true);
+    feedback.textContent = t("正在测试连接…", "Testing DeepSeek connection…");
     const controller = new AbortController();
     controllers.add(controller);
     void api.testAnsweringSettings(controller.signal).then(
-      (result) => { if (!controller.signal.aborted) feedback.textContent = result.message; },
+      (result) => {
+        if (controller.signal.aborted) return;
+        feedback.textContent = result.status === "reachable"
+          ? t("DeepSeek 连接测试通过。", "DeepSeek is reachable.")
+          : t("无法连接 DeepSeek，请检查密钥和网络，或稍后重试。", "Check your key and network, then try again.");
+      },
       (error: unknown) => {
         if (controller.signal.aborted) return;
         feedback.textContent = error instanceof ApiClientError
@@ -210,36 +205,32 @@ function renderSettings(
     ).finally(() => {
       controllers.delete(controller);
       if (controller.signal.aborted) return;
-      test.disabled = state.source !== "session";
+      setBusy(false);
     });
   });
 
   updateView(state);
-  shell.append(summary, form, element(
-    "p",
-    "settings-privacy",
-    t("设置对当前服务生效。", "Settings apply to the current local server instance."),
-  ));
-  target.replaceChildren(shell);
+  target.replaceChildren(summary, form);
 }
 
 function renderRecovery(target: HTMLElement, state: AnsweringSettingsResponse): void {
   const recovery = element("div", "settings-recovery");
   recovery.append(createStatePanel({
     kind: "error",
-    title: t("本地知识库尚未就绪", "Local Knowledge Base Not Ready"),
-    message: t("当前 local-full 没有加载检索索引。请在项目根目录停止服务后，按下面的方式重新启动。", "No search index is loaded in local-full mode. Stop the server and restart from the project root:"),
+    title: t("本机资料库尚未就绪", "Local Knowledge Base Not Ready"),
+    message: t("请重启本机助手，待资料库就绪后再填写密钥。", "Restart the local service and wait for the library to be ready before entering your key."),
   }));
   if (state.recovery_commands.length) {
     const command = element("pre", "integration-code");
     command.append(element("code", undefined, state.recovery_commands.join("\n")));
-    recovery.append(command);
+    const instructions = element("details");
+    instructions.append(
+      element("summary", undefined, t("查看重启步骤", "Restart instructions")),
+      element("p", "muted", t("关闭助手后，在项目目录运行以下命令。", "Stop the helper, then run these commands from the project folder.")),
+      command,
+    );
+    recovery.append(instructions);
   }
-  recovery.append(element(
-    "p",
-    "integration-safety",
-    t("看到“资料库已就绪”后，再回到这里填写 DeepSeek 密钥。", "Return here to enter your DeepSeek key once the status reads Ready."),
-  ));
   target.replaceChildren(recovery);
 }
 
@@ -248,11 +239,9 @@ export function mountSettingsPage(container: HTMLElement, options: SettingsPageO
   const controllers = new Set<AbortController>();
   const loading = element("div", "settings-page");
   loading.setAttribute("aria-busy", "true");
-  loading.append(createStatePanel({
-    kind: "loading",
-    title: t("正在读取设置", "Loading Settings"),
-    message: t("确认当前服务是否允许本机配置问答模型。", "Checking whether local model configuration is available."),
-  }));
+  const status = element("p", "muted", t("正在读取设置…", "Loading settings…"));
+  status.setAttribute("role", "status");
+  loading.append(status);
   container.append(loading);
 
   const diagnosticsController = new AbortController();
@@ -264,8 +253,8 @@ export function mountSettingsPage(container: HTMLElement, options: SettingsPageO
       loading.setAttribute("aria-busy", "false");
       loading.replaceChildren(createStatePanel({
         kind: "restricted",
-        title: t("当前模式不能修改问答设置", "Settings Restricted"),
-        message: t("DeepSeek 设置只在本机 local-full 测试模式开放，公开演示不会接收密钥。", "DeepSeek settings are available only in local-full mode."),
+        title: t("请在本机助手中修改问答设置", "Settings Restricted"),
+        message: t("公开页面不接收密钥。", "You can configure Q&A on this device only. Public pages do not accept keys."),
         action: { label: t("返回检索", "Back to Search"), href: "#/search" },
       }));
       return;
@@ -291,7 +280,7 @@ export function mountSettingsPage(container: HTMLElement, options: SettingsPageO
       loading.replaceChildren(createStatePanel({
         kind: "error",
         title: t("无法读取问答设置", "Failed to Load Settings"),
-        message: error instanceof ApiClientError ? error.message : t("请确认本地服务仍在运行。", "Please make sure the local service is running."),
+        message: error instanceof ApiClientError ? error.message : t("请确认本机助手正在运行。", "Please make sure the local service is running."),
       }));
     } finally {
       controllers.delete(settingsController);
@@ -302,8 +291,8 @@ export function mountSettingsPage(container: HTMLElement, options: SettingsPageO
     loading.setAttribute("aria-busy", "false");
     loading.replaceChildren(createStatePanel({
       kind: "error",
-      title: t("无法读取服务状态", "Service Status Unavailable"),
-      message: error instanceof ApiClientError ? error.message : t("请确认本地服务仍在运行。", "Please make sure the local service is running."),
+      title: t("无法连接本机助手", "Service Status Unavailable"),
+      message: error instanceof ApiClientError ? error.message : t("请确认本机助手正在运行。", "Please make sure the local service is running."),
     }));
   });
 

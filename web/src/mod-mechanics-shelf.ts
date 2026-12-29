@@ -125,7 +125,7 @@ export async function loadModMechanicsShelf(
   });
   const first = groups[0];
   const line = el("div", "wiki-home__line");
-  line.append(el("h2", undefined, t("Mod 机制联读", "Mod mechanics")));
+  line.append(el("h2", undefined, t("跨库机制并读", "Mod mechanics")));
   const list = el("ul");
   list.setAttribute("aria-live", "polite");
   let picker: HTMLElement | undefined;

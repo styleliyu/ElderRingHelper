@@ -64,7 +64,7 @@ describe("related quests on a location article", () => {
     expect(links.map(link => link.hash)).toEqual([actor, twin].map(character =>
       entryHash(character.member_id) + "?anchor=" + encodeURIComponent(questStageAnchor(step.stage_id))));
     expect(new Set(links.map(link => link.getAttribute("aria-label"))).size).toBe(2);
-    expect(reference.querySelector(".quest-places__note")?.textContent).toBe("攻略只提到地名，无法确定人物位置。");
+    expect(reference.querySelector(".quest-places__note")?.textContent).toBe("仅凭地名无法确定人物位置。");
     expect(reference.querySelector(".quest-places__basis")?.textContent).toBe("下一步 · 英文 · 攻略提及 · 触发条件不明");
     expect(reference.querySelector(".quest-places__warning")).toBeNull();
     expect(reference.querySelector("a")?.hash).toBe(entryHash(actor.member_id) + "?anchor=" +

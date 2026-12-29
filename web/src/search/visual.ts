@@ -100,11 +100,12 @@ export function renderVisualResults(host: HTMLElement, response: VisualResponse,
   const cards = visibleCards(response);
   if (!cards.length) {
     host.replaceChildren(node("h2", "", t("没有找到足够相似的图标", "No close matches")), node("p", "muted", image
-      ? t("试试框选单个完整图标，或放宽筛选条件。", "Crop to one whole icon or remove some filters.")
+      ? t("试试只框选图标，避开文字和背景。", "Crop to one whole icon or remove some filters.")
       : t("试试描述主体颜色、形状，或切回综合搜索查找名称。", "Try a colour and shape, or switch to standard search for names.")));
     return;
   }
-  host.replaceChildren(node("h2", "", t("相似图标", "Similar icons")), node("p", "muted", image
+  const heading = node("header", "results-header visual-heading");
+  heading.append(node("h2", "", t("相似图标", "Similar icons")), node("p", "muted", image
     ? t("按图标相似度排列，相似外观不代表相同效果。", "Ranked by appearance. Similar icons may have different effects.")
     : t("按外观和名称推荐。", "Ranked by appearance and name.")));
   const grid = node("div", "visual-grid");
@@ -132,5 +133,5 @@ export function renderVisualResults(host: HTMLElement, response: VisualResponse,
     } else appendEntry(tile, first, response, actions, choose, icon);
     grid.append(tile);
   }
-  host.append(grid);
+  host.replaceChildren(heading, grid);
 }

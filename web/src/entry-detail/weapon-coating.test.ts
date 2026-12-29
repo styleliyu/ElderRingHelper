@@ -10,6 +10,17 @@ const fire = { id: "er:goods:1400", name: "测试油脂", name_en: null,
   coating: { field: "fire", amount: 7, seconds: 20, effect: null } };
 const bleed = { id: "er:goods:1540", name: "测试附绳油脂", name_en: null,
   coating: { field: "bleed", amount: 4, seconds: 8, effect: null } };
+const frost: EffectLink = {
+  id: "er:goods:4490", name: "结冰武器", name_en: null,
+  coating: { field: null, amount: null, seconds: 60, effect: "累积冻伤" },
+  spell_cost: { fp: 20, slots: 1, requirements: { intelligence: 15, faith: 0, arcane: 0 } },
+  spell_bonus: { field: "frost", amount: 63 },
+};
+const poison: EffectLink = {
+  id: "er:goods:7230", name: "毒刃", name_en: null,
+  spell_cost: { fp: 15, slots: 1, requirements: { intelligence: 0, faith: 10, arcane: 0 } },
+  spell_bonus: { field: "poison", amount: 70 },
+};
 const source = { source_id: "local_regulation", kind: "fact" as const, game_version: "1.17.1",
   revision: "sha256:" + "a".repeat(64) };
 
@@ -22,6 +33,16 @@ function base(level = 0): DetailStat {
 }
 
 describe("附魔数值投影", () => {
+  it("只使用法术自身已确认的固定累积值，缺少基础值时不把未知当作零", () => {
+    const stat = base();
+    expect(projectCoating(stat, frost)).toBeUndefined();
+    expect(projectCoating(stat, { ...poison, spell_cost: null })).toBeUndefined();
+    expect(projectCoating(stat, { ...poison, id: frost.id })).toBeUndefined();
+    expect(projectCoating(stat, { ...poison, spell_bonus: { field: "poison", amount: -1 } })).toBeUndefined();
+    expect(projectCoating(stat, { ...poison, spell_bonus: { field: "poison", amount: 7 } })
+      ?.adjusted.status_buildup?.poison).toBe(9);
+  });
+
   it("只把固定加成计入对应的攻击力或异常累积，不改写原始配置", () => {
     const stat = base();
     expect(projectCoating(stat, fire)).toEqual({
@@ -87,6 +108,7 @@ const weapon = "er:weapon:900001";
 
 function detail(level: number): EntryDetailResponse {
   const stat = base(level);
+  stat.status_buildup = { ...stat.status_buildup, frost: 0 };
   return {
     schema_version: "entry-detail-v1", profile: "local-full", status: "found", build_id: "build", data_version: "v1",
     entry: { entity_id: weapon, entity_type: "weapon", subcategory: "weapon", detail_kind: "weapon",
@@ -107,7 +129,7 @@ function effects(level: number, links: EffectLink[] = [fire, bleed]) {
   };
 }
 
-async function workshop() {
+async function workshop(links?: EffectLink[]) {
   const root = document.createElement("main");
   document.body.append(root);
   const url = location.href;
@@ -120,7 +142,7 @@ async function workshop() {
     }
     return Response.json({}, { status: 404 });
   } });
-  const read = vi.spyOn(api, "weaponEffects").mockImplementation(async (_id, _affinity, level) => effects(level));
+  const read = vi.spyOn(api, "weaponEffects").mockImplementation(async (_id, _affinity, level) => effects(level, links));
   const dispose = mountEntryDetailPage(root, {
     api, initialDetail: detail(0), entityId: weapon, query: new URLSearchParams(), currentUrl: () => location.href,
     navigate: vi.fn(), matrixAvailable: Promise.resolve(true), linksAvailable: Promise.resolve(true),
@@ -155,6 +177,22 @@ async function workshop() {
 }
 
 describe("武器工坊附魔切换", () => {
+  it("结冰武器和毒刃切换时只更新相应的异常累积，撤下后恢复", async () => {
+    const { root, choose, coated, value } = await workshop([frost, poison]);
+    choose(frost);
+    choose(frost);
+    expect(coated()).toEqual([["冻伤", "63 点"]]);
+    expect(root.querySelector(".coating-note")?.textContent).toContain("冻伤累积 +63 · 60 秒");
+    expect(value("物理")).toBe("90");
+    choose(poison);
+    expect(coated()).toEqual([["中毒", "72 点"]]);
+    expect(value("冻伤")).toBe("0 点");
+    choose();
+    expect(coated()).toEqual([]);
+    expect(value("中毒")).toBe("2 点");
+    expect(root.querySelector(".workshop-catalyst")).toBeNull();
+  });
+
   it("重复选择不叠加，改用另一种油脂和撤销均从原数值恢复", async () => {
     const { root, read, choose, coated, value } = await workshop();
     choose(fire);
@@ -208,12 +246,19 @@ describe("武器工坊附魔切换", () => {
     read.mockReturnValueOnce(pending).mockResolvedValueOnce(effects(1));
     upgrade(1);
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    const area = root.querySelector<HTMLElement>(".weapon-effects")!;
+    expect(area.inert).toBe(true);
+    expect(area.getAttribute("aria-busy")).toBe("true");
+    expect(area.querySelector(".coating-picker summary")?.textContent).toBe(bleed.name);
+    expect(area.querySelector(".coating-note")?.textContent).not.toContain("+4");
     expect(coated()).toEqual([]);
     expect(value("出血")).toBe("12 点");
     const signal = read.mock.lastCall![3]!;
     upgrade(2);
     const state = () => root.querySelector<HTMLElement>(".weapon-effects")?.dataset.enchant;
     await vi.waitFor(() => expect(state()).toBe("unknown"));
+    expect(area.inert).toBe(false);
+    expect(area.hasAttribute("aria-busy")).toBe(false);
     expect(signal.aborted).toBe(true);
     release(effects(1));
     await pending;
@@ -226,7 +271,7 @@ describe("武器工坊附魔切换", () => {
     const notice = () => root.querySelector(".weapon-effects-notice")!;
     expect(notice().textContent).toContain("附魔已保留，待核实后生效");
     const action = (name: string) => [...notice().querySelectorAll("button")].find(button => button.textContent === name)!;
-    action("撤下待核项").click();
+    action("撤下附魔").click();
     await vi.waitFor(() => expect(notice().textContent).toContain("当前配置资料不足"));
     expect(notice().textContent).not.toContain("待核实后生效");
     expect(read).toHaveBeenCalledTimes(3);

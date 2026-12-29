@@ -274,7 +274,7 @@ it("never assigns a type from an exact-name result that does not contain the cur
   const { panel, catalog } = mount();
   catalog.mockReset().mockResolvedValueOnce(catalogRow({ ...source, id: other.id }));
   panel.open = true;
-  await vi.waitFor(() => expect(find(".weapon-peers__footer").textContent).toContain("未能从当前版本确认"));
+  await vi.waitFor(() => expect(find(".weapon-peers__footer").textContent).toBe("无法确认装备类型。"));
   expect(catalog).toHaveBeenCalledOnce();
   expect(find(item)).toBeNull();
 });

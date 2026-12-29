@@ -227,7 +227,7 @@ function wearableFilters(context: SlotContext | undefined, find: () => void) {
     fromSlot = slot;
     find();
   }, "text-link");
-  fill.title = "按空出当前部位后的余量填写，实际负重见试穿结果";
+  fill.title = "按卸下当前装备后的剩余负重填写，实际负重见试装结果";
   fill.hidden = true;
   cap.append(label, fill);
   row.append(sort, cap);
@@ -310,13 +310,20 @@ export function loadoutCatalog(
   let preview: Slot | undefined;
   let request: AbortController | undefined;
   let timer: number | undefined;
-  function clear() {
+  let composing = false;
+  function pause(paging = false) {
     window.clearTimeout(timer);
     request?.abort();
+    results.inert = true;
+    previous.disabled = next.disabled = true;
+    jump.disabled = !paging;
+    if (!paging) status.replaceChildren();
+  }
+  function clear() {
+    pause();
     results.replaceChildren();
     results.inert = false;
     footer.hidden = false;
-    status.replaceChildren();
     previous.hidden = next.hidden = jump.hidden = true;
   }
   function active() {
@@ -325,12 +332,8 @@ export function loadoutCatalog(
   }
   async function load(start: number) {
     if (!active() || !client) return clear();
-    const paging = start !== offset && results.childElementCount > 0;
-    if (paging) {
-      request?.abort();
-      results.inert = true;
-      previous.disabled = next.disabled = true;
-    } else clear();
+    if (composing) return;
+    pause(start !== offset && results.childElementCount > 0);
     const ctrl = request = new AbortController();
     const query = search.value.trim();
     const filter = type.value;
@@ -364,7 +367,7 @@ export function loadoutCatalog(
     const slot = armorPart(filter);
     const types = slot ? ["armor"] : filter ? [filter] : key ? ["armor", "talisman"] : [...equipment.keys()];
     const params = { query, types, armor_slots: slot ? [slot] : [], offset: start, limit: size };
-    if (!paging) status.textContent = "正在查找装备…";
+    if (!results.childElementCount) status.textContent = "正在查找装备…";
     try {
       if (key && (!benefit || !useWearables)) throw new Error();
       const criteria = { ...params, build_id: build, effect: key, sort: order, max_weight: maxWeight, match_traits: !!phrase };
@@ -377,7 +380,7 @@ export function loadoutCatalog(
       if (!valid) throw new Error();
       if (!page.total) {
         clear();
-        status.textContent = key && maxWeight == null && !query ? "没找到有这项常驻加成的装备" : "没找到符合条件的装备";
+        status.textContent = key && maxWeight == null && !query ? "未找到有此常驻加成的装备" : "没找到符合条件的装备";
         return;
       }
       const candidates = page.items.filter(item => !excludedLoadoutArmor(item.id));
@@ -419,6 +422,7 @@ export function loadoutCatalog(
       offset = start;
       results.replaceChildren(...rows);
       results.inert = false;
+      jump.disabled = false;
       previous.hidden = next.hidden = page.total <= size;
       previous.disabled = !start;
       next.disabled = start + size >= page.total;
@@ -434,7 +438,7 @@ export function loadoutCatalog(
         jump.value = String(start);
       }
       const incomplete = rows.length < candidates.length;
-      status.textContent = incomplete ? "部分装备暂时无法确认" : !rows.length ? "本页没有可装入的装备"
+      status.textContent = incomplete ? "部分装备信息不全" : !rows.length ? "本页没有可装入的装备"
         : pages > 1 && jump.hidden ? range(start) : "";
       footer.hidden = pages === 1 && rows.length > 0 && !incomplete;
     } catch {
@@ -454,23 +458,23 @@ export function loadoutCatalog(
   }
   type.onchange = () => { syncType(); find(); };
   effect.onchange = find;
-  search.oninput = wearable.weight.oninput = event => {
-    clear();
+  function schedule(event: Event) {
+    if (!active()) return clear();
+    pause();
     offset = 0;
-    if (!(event as InputEvent).isComposing) timer = window.setTimeout(find, 220);
-  };
-  search.addEventListener("compositionend", () => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(find, 220);
-  }, { signal });
+    if (!composing && !(event as InputEvent).isComposing) timer = window.setTimeout(find, 220);
+  }
+  search.oninput = wearable.weight.oninput = schedule;
+  search.addEventListener("compositionstart", () => { composing = true; pause(); }, { signal });
+  search.addEventListener("compositionend", event => { composing = false; schedule(event); }, { signal });
   search.onkeydown = wearable.weight.onkeydown = event => {
-    if (event.key === "Enter" && !event.isComposing) {
+    if (event.key === "Enter" && !composing && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       find();
     }
   };
   panel.ontoggle = () => {
-    if (!panel.open) return clear();
+    if (!panel.open) { composing = false; return clear(); }
     const slot = context?.()?.slot;
     if (slot && slot !== preview && parts.has(slot) && type.value !== slot) {
       type.value = slot;

@@ -130,8 +130,7 @@ export function renderCraftingGroup(
     const id = item.entity_id;
     const recipe = recipes.get(id);
     const name = recipe ? displayEntryNames(recipe.entry.name_zh, recipe.entry.name_en).primary
-      : dataset === "eldenring" ? "待核对成品 " + (products.childElementCount + 1)
-        : id.slice(id.indexOf(dataset + "-") + dataset.length + 1).replaceAll("-", " ");
+      : t("待核对成品 ", "Unverified item ") + (products.childElementCount + 1);
     const row = element("div", "crafting-product");
     row.dataset.entityId = id;
     const summary = element("div", "crafting-product__summary");
@@ -207,7 +206,7 @@ export function renderCraftingGroup(
     }
   });
   const actions = element("div", "crafting-list__actions");
-  actions.append(copy);
+  actions.append(message, copy);
   let needs: MarketContext["needs"] = [];
   const compare = market && merchantButton({
     ...market, detailBuild: list.products[0]!.build_id,

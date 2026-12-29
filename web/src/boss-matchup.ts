@@ -99,12 +99,12 @@ export function bossMatchup(rows: BossForm[], build: string, query: URLSearchPar
   function render() {
     const [left, right] = chosen;
     const names = chosen.flatMap(row => row ? [formLabel(row)] : []);
-    summary.replaceChildren(element("span", undefined, "抗性对照"));
-    if (names.length) summary.append(element("small", undefined, names.join("  /  ")));
+    summary.textContent = "抗性对照" + (names.length ? " · " + names.length + "/2" : "");
+    summary.title = names.join(" / ");
     if (left && right) {
       content.replaceChildren(comparison(left, right));
     } else {
-      const note = invalid ? "无法确认原对照的记录，请重新选择。" : "可从下方列表加入两条不同记录，包括同一敌人的不同形态。";
+      const note = invalid ? "无法确认原对照的记录，请重新选择。" : "从列表选两条记录，也可以比较同一敌人的不同形态。";
       content.replaceChildren(element("p", "boss-resistances__note", note));
     }
   }
@@ -149,7 +149,7 @@ export function bossMatchup(rows: BossForm[], build: string, query: URLSearchPar
       return;
     }
     const add = index < 0;
-    const pick = button(add ? "＋ 加入" : labels[index] + " ×", () =>
+    const pick = button(add ? "加入" : labels[index] + " ×", () =>
       choose(add ? (chosen[0] ? 1 : 0) : index, add ? row : undefined, row), "text-link boss-matchup__pick");
     pick.setAttribute("aria-label", (add ? "加入对照" : "移除" + labels[index]) + " · " + label);
     pick.setAttribute("aria-pressed", String(!add));

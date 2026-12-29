@@ -142,7 +142,7 @@ describe("quest rewards from an item", () => {
     expect(section.textContent).toContain("支线名 × 5");
     expect(section.querySelector(".quest-rewards__basis")?.textContent).toBe("支线奖励 · 人物 · 据线索推测 · 触发条件说法不一");
     expect(section.querySelector(".quest-rewards__branch")?.textContent).toBe("互斥选择 · 攻略提及 伸出援手");
-    expect(section.querySelector(".quest-rewards__warning")?.textContent).toBe("请先看这一步的注意事项。");
+    expect(section.querySelector(".quest-rewards__warning")?.textContent).toBe("请先查看本步提醒。");
     expect(section.querySelector(".quest-rewards__step")?.textContent).toBe("第 2 步 · 收取奖励 →");
     const prefix = "#/entry/" + encodeURIComponent(actor) + "?anchor=";
     expect(section.querySelector(".quest-rewards__step")?.getAttribute("href")).toBe(

@@ -19,7 +19,7 @@ export function bindCitationLinks(
 ): void {
   const { datasetId } = api;
   const note = element("p", "chat-evidence__notice", t(
-    "仅展示引用片段，没有可以核对的词条链接。",
+    "暂无可核对的词条链接。",
     "Excerpts only. No verified entry links are available.",
   ));
   note.setAttribute("role", "status");
@@ -71,10 +71,10 @@ export function bindCitationLinks(
       }
       note.textContent = linked
         ? t(`${scope.name} · 词条在新标签页打开`, `${scope.name} · Entries open in a new tab`)
-        : t("未找到对应词条，仍可阅读引用片段。", "No matching entries. Excerpts are still available.");
+        : t("未找到对应词条。", "No matching entries. Excerpts are still available.");
     }, () => {
       if (signal.aborted || api.datasetId !== datasetId) return;
-      note.textContent = t("词条暂时无法加载，收起后重新展开可重试。", "Could not load entries. Close and reopen sources to retry.");
+      note.textContent = t("加载失败，请收起后重新展开。", "Could not load entries. Close and reopen sources to retry.");
       disclosure.addEventListener("toggle", hydrate);
     });
   };

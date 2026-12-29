@@ -115,9 +115,9 @@ function verdict(title: string, goal: Goal, result: ReturnType<typeof checkRequi
   card.dataset.result = !exact ? "unknown" : minimum ? "short" : "met";
   const count = minimum === 1 ? "1 point" : minimum + " points";
   const text = exact
-    ? minimum ? t((goal === "both" ? "合计" : "") + "还需 " + minimum + " 点", count + " needed") : t("已满足门槛", "Requirements met")
+    ? minimum ? t((goal === "both" ? "合计" : "") + "还需 " + minimum + " 点", count + " needed") : t("已达标", "Requirements met")
     : minimum ? t("至少还需 " + minimum + " 点", "At least " + count + " needed")
-      : guide && !unanswered.length ? t("已满足列出的门槛", "Listed requirements met") : t("总数未知", "Total unknown");
+      : guide && !unanswered.length ? t("已满足已知需求", "Listed requirements met") : t("总数未知", "Total unknown");
   if (goal === "both" && exact && !minimum) card.append(node("strong", undefined, t("两侧均已达标", "Both requirements met")));
   else card.append(node("h3", undefined, title), node("strong", undefined, text));
   if (gaps.length) {
@@ -127,14 +127,14 @@ function verdict(title: string, goal: Goal, result: ReturnType<typeof checkRequi
   }
   const labels = (fields: Attribute[]) => fields.map(label).join(t("、", ", "));
   if (!exact && (minimum || (guide && !unanswered.length))) card.append(node("small", undefined, t("完整总数未知", "Exact total unknown")));
-  if (missing.length) card.append(node("small", undefined, t("门槛未知 · ", "Unknown requirements · ") + labels(missing)));
+  if (missing.length) card.append(node("small", undefined, t("需求未知 · ", "Unknown requirements · ") + labels(missing)));
   if (unanswered.length) card.append(node("small", undefined, t("待填写 · ", "Enter your stats · ") + labels(unanswered)));
   return card;
 }
 
 function playerPanel(inputs: ReadonlyMap<Attribute, HTMLInputElement>, apply: (value: PlayerStats) => void) {
   const panel = node("details", "requirement-player");
-  const summary = node("summary", undefined, t("原版角色 · 本机属性", "Base game · Local attributes"));
+  const summary = node("summary", undefined, t("原版角色属性（本机）", "Base game · Local attributes"));
   const preview = node("small");
   const status = node("small");
   status.setAttribute("role", "status");
@@ -154,7 +154,7 @@ function playerPanel(inputs: ReadonlyMap<Attribute, HTMLInputElement>, apply: (v
     else status.textContent = t("无法保存到本机", "Could not save");
   });
   const remove = button(t("清除本机属性", "Delete saved stats"), () => {
-    if (clearPlayerStats()) show(null, t("已清除本机记录，当前输入保留。", "Saved stats deleted. Inputs kept."));
+    if (clearPlayerStats()) show(null, t("已清除本机属性，保留当前输入。", "Saved stats deleted. Inputs kept."));
     else status.textContent = t("无法清除本机记录", "Could not delete saved stats");
   });
   function show(saved: PlayerStats | null, message = "") {
@@ -235,7 +235,7 @@ export function attributeChecker() {
     const active = rows.filter(row => [row.left, row.right].some(value => points(value) && value > 0));
     if (!active.length) return null;
 
-    const summary = node("summary", undefined, t("按我的属性检查需求", "Check my attributes"));
+    const summary = node("summary", undefined, t("属性需求与加点", "Check my attributes"));
     const guide = active.some(row => row.leftGuide || row.rightGuide);
     const editions = responses.map((detail, index) => JSON.stringify([
       pair[index]!.dataset, detail.build_id, detail.data_version, Boolean(detail.mod_item),
@@ -251,13 +251,13 @@ export function attributeChecker() {
       panel.open = true;
     }
     const intro = node("p", "muted", (guide
-      ? t("图鉴只计已核实的非零门槛，所需点数为下限。", "Guide entries include only verified nonzero requirements. Their totals are lower bounds. ")
+      ? t("图鉴只计已确认的非零需求，所需点数为下限。", "Guide entries include only verified nonzero requirements. Their totals are lower bounds. ")
       : "") + t(
-      "逐项取较高门槛，不计双持或增益。",
+      "每项取两侧较高的需求，不计双持或增益。",
       "For both entries, use the higher value per attribute. Two-handing and buffs are excluded.",
     ));
     const fields = node("fieldset", "requirement-fields");
-    const legend = node("legend", undefined, t("我的当前属性", "My current attributes"));
+    const legend = node("legend", undefined, t("当前属性", "My current attributes"));
     const grid = node("div", "requirement-inputs");
     fields.append(legend, grid);
     const inputs = new Map<Attribute, HTMLInputElement>();
@@ -270,7 +270,7 @@ export function attributeChecker() {
     const common = !guide && rows.every(row => points(row.left) && row.left === row.right);
     const error = node("p", "requirement-error", original
       ? t("请填写 1 至 99 的整数，留空表示未知。", "Enter whole numbers from 1 to 99. Blank entries remain unknown.")
-      : t("请填写非负整数。无效或空白的属性不会按零计算。",
+      : t("请填 0 或正整数。留空或填错时按未知处理。",
       "Use whole numbers of zero or more. Blank or invalid entries remain unknown."));
     error.id = id + "-error";
 
@@ -306,7 +306,7 @@ export function attributeChecker() {
       const table = error.hidden && attack?.render(scores, names);
       if (table) estimate.append(table);
       else if (attack && [...inputs.keys()].some(key => !scores[key] || scores[key]! > 99)) {
-        estimate.append(node("small", undefined, "填写 1 至 99 的属性值并满足两侧门槛后，可查看单手攻击力和加点收益。"));
+        estimate.append(node("small", undefined, "填入 1 至 99 的属性值并满足两侧需求后，可看单手攻击力和加点收益。"));
       }
     }
 

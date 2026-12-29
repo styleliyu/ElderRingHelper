@@ -53,9 +53,7 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
   const dataset = api.datasetId;
   const active = () => !signal.aborted && api.datasetId === dataset;
   const panel = element("details", undefined, "weapon-matrix");
-  const summary = element("summary", shield
-    ? t("盾牌防御参数 · 质变与强化", "Shield guard stats · Affinities and upgrades")
-    : t("质变与强化数据", "Affinities and upgrades"));
+  const summary = element("summary", t("各质变与强化等级数值表", "Affinities and upgrades"));
   const body = element("div", undefined, "weapon-matrix__body");
   const status = element("p", undefined, "weapon-matrix__status");
   status.setAttribute("role", "status");
@@ -87,9 +85,9 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
     const controls = element("div", undefined, "matrix-controls");
     const switcher = element("div", undefined, "matrix-views");
     switcher.setAttribute("role", "group");
-    switcher.setAttribute("aria-label", t("数据视图", "Data view"));
+    switcher.setAttribute("aria-label", t("对照方式", "Data view"));
     const views = [
-      ["affinity", t("质变矩阵", "Affinities")], ["level", t("强化表", "Upgrades")], ["growth", t("补正曲线", "Scaling")],
+      ["affinity", t("质变表", "Affinities")], ["level", t("强化表", "Upgrades")], ["growth", t("补正曲线", "Scaling")],
     ] as const;
     for (const [axis, title] of views) {
       if (axis === "affinity" && data.affinities.length <= 1) continue;
@@ -116,7 +114,7 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
       for (const [key, title] of groups) metric.append(new Option(title, key));
       if (view.axis === "affinity") {
         const targets = element("optgroup");
-        targets.label = t("单项对照 · 查看已知最高值", "Compare affinities by stat");
+        targets.label = t("单项已知最高值", "Compare affinities by stat");
         for (const [key, title] of groups) {
           if (key === "requirements") continue;
           for (const field of matrixFields[key as Measure]) {
@@ -153,7 +151,7 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
       frame = undefined;
       body.replaceChildren();
       label.nextSibling?.remove();
-      status.textContent = t("配置与正文不一致，已停止对照。", "Stats differ from the article. Comparison paused.");
+      status.textContent = t("数值与装备详情不符，无法对照。", "Stats differ from the article. Comparison paused.");
       return;
     }
     status.textContent = "";
@@ -217,24 +215,19 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
       }
     }
     if (control && !target) focus(next);
-    const note = element("p", [
-      data.game_version, t("通用参数", "Shared stats"),
-      data.availability === "partial" && t("仅部分数据", "Partial data"),
-      t("已收录组合的实机可用性待核实。", "In-game availability unverified."),
-    ].filter(Boolean).join(" · "), "matrix-note");
     let help: string | undefined;
     if (shield) {
-      help = t("减伤参数可超过 100%，实战减伤尚未核实。",
+      help = t("表中减伤率可能超过 100%，实战减伤尚未核实。",
         "Guard values can exceed 100%. Actual damage reduction unverified.");
     } else if (view.axis === "growth" || view.metric === "scaling_coefficients") {
-      help = t("字母为档位，数字为原始系数。「-」档也可有正系数。",
+      help = t("字母表示补正等级，数字表示系数。标为「-」时，系数也可能大于 0。",
         "Letter grades and raw coefficients. A dash can have a positive coefficient.");
     } else if (view.metric === "attack_power") {
-      help = t("基础攻击力不含属性加成。表中保留小数，正文的基础攻击力与武器防御强度向下取整。",
+      help = t("基础攻击力不含属性补正。表中保留小数，装备详情中的基础攻击力和防御强度向下取整。",
         "Base attack excludes scaling. This table keeps decimals. Articles round down base attack and weapon Guard Boost.");
     }
     if (help) body.append(element("p", help, "matrix-note"));
-    body.append(note);
+    if (data.availability === "partial") body.append(element("p", t("仅部分数据", "Partial data"), "matrix-note"));
     save();
   }
 
@@ -263,9 +256,7 @@ export function mountWeaponMatrix(section: HTMLElement, options: MatrixOptions) 
           && matrixFields[view.metric].some(field => field === target)) view.target = target;
         if (view.axis === prior.axis && typeof prior.pinned === "string") view.pinned = prior.pinned;
       }
-      summary.textContent = count > 1
-        ? t("质变矩阵与强化表", "Affinities and upgrades")
-        : t("强化表", "Upgrades");
+      if (count <= 1) summary.textContent = t("强化表", "Upgrades");
       paint();
     } catch {
       if (!active()) return;

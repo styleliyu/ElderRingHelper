@@ -28,7 +28,7 @@ export function scopeBanner({ name, details, ids }: QuestionScope): HTMLElement 
   if (details) banner.append(element("span", "chat-scope__details", details));
   if (ids.length > 1) {
     banner.append(element("p", undefined, t(
-      `已选 ${ids.length} 个资料库。跨库请用图鉴检索，切换问答库请在顶栏单选。`,
+      `已选 ${ids.length} 个资料库，可一起检索。切换问答资料库请在顶栏单选。`,
       `${ids.length} libraries selected. Use the catalog to search across them, or select one library in the header to switch Q&A.`,
     )));
   }
@@ -49,7 +49,7 @@ export function localSearch(scope: QuestionScope, question?: HTMLTextAreaElement
   input.placeholder = t("物品、人物或地点", "Item, character or place");
   input.setAttribute("aria-label", t("图鉴关键词", "Catalog keywords"));
   input.setAttribute("aria-describedby", "chat-local-hint");
-  const link = element("a", "button button--secondary chat-local__link");
+  const link = element("a", "text-link chat-local__link");
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   const refreshLink = (): void => {
@@ -85,11 +85,11 @@ export function localSearch(scope: QuestionScope, question?: HTMLTextAreaElement
   });
   updateTransfer();
   const hint = element("p", "chat-local__hint", t(
-    "本地查找无需密钥，也不会把关键词发给外部问答服务。打开检索页后，关键词会出现在新标签页的网址中。",
-    "Local lookup needs no key and does not share keywords with the external Q&A service. Opening search puts keywords in the new tab’s address.",
+    "本地检索无需密钥，不向外部服务发送关键词。按 Enter 打开新标签页，网址会包含关键词。",
+    "No key needed. Local lookup keeps keywords out of external Q&A. Enter opens search with keywords in the new tab’s address.",
   ));
   hint.id = "chat-local-hint";
-  panel.append(element("h3", undefined, title), input, transfer, link, hint);
+  panel.append(element("h2", undefined, title), input, transfer, link, hint);
   return {
     panel, input, link,
     remember(value: string) {

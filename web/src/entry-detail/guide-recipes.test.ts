@@ -4,6 +4,7 @@ import { fixtureEntryDetail } from "../api/fixtures";
 import type { DatasetChoice, GuideLink } from "../api/types";
 import { setLocale } from "../i18n";
 import { entryHash } from "../router";
+import { guideProfile } from "./guide-profile";
 import { guideLinks } from "./guide-links";
 import { mountEntryDetailPage } from "./page";
 
@@ -91,6 +92,21 @@ it("rounds up from a target, preserves the order in the citation and links to th
   expect(showExcerpt).toHaveBeenCalledOnce();
 });
 
+it("omits only the exact recipe row covered by a complete calculator", () => {
+  const detail = detailFor([first, second]);
+  const fact = { label_zh: "制作配方", label_en: "Recipe", value_zh: first.evidence_zh, value_en: first.evidence_en };
+  detail.mod_item = {
+    ...detail.mod_item, facts: [fact], summary_zh: "说明", summary_en: "Notes", sources: [],
+  };
+  const row = () => guideProfile(detail, dataset.id).overview.querySelector(".mod-facts dd")?.textContent;
+  expect(row()).toBeUndefined();
+  fact.value_zh += "。";
+  expect(row()).toBe(fact.value_zh);
+  fact.value_zh = first.evidence_zh;
+  detail.guide_links = [first];
+  expect(row()).toBe(fact.value_zh);
+});
+
 it("copies a localized shopping list and explains a denied clipboard", async () => {
   const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -168,7 +184,7 @@ it("exposes cited targets without computing from missing, conflicting or partial
   ];
   for (const links of cases) {
     const { section } = render(links);
-    expect(section.querySelector(".guide-recipes__incomplete")).not.toBeNull();
+    expect(section.querySelector(".guide-recipes__incomplete")?.textContent).toBe("材料或数量待确认，暂不估算。");
     expect(section.querySelector("table, input, button")).toBeNull();
     expect(section.querySelector("blockquote")?.textContent).toBe(first.evidence_zh);
     expect(section.querySelector(".guide-recipe__link")?.textContent).toBe(branch.name_zh);

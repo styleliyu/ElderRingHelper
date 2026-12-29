@@ -1,4 +1,10 @@
 .weapon-skills [hidden] { display: none; }
+#section-skill .skill-slot .entry-name-en { font: .875rem/1.5 var(--font-body); color: var(--color-muted); margin: 0; }
+#section-skill .skill-slot .detail-tag { background: none; border: 0; padding: 0; color: var(--color-muted); font-size: .875rem; }
+#section-skill .skill-slot .entry-thumbnail { width: 2.75rem; height: 2.75rem; flex-basis: 2.75rem; background: none; border: 0; padding: 0; }
+#section-skill .skill-slot .skill-card__heading h3 { font-size: 1.125rem; }
+#section-skill .skill-slot .skill-card__heading a { color: var(--color-ink); gap: .75rem; }
+#section-skill .skill-slot .skill-card__heading a:hover { color: var(--color-accent-strong); }
 .weapon-skills .skill-candidates-summary { min-height: 2.5rem; align-items: center; }
 .weapon-skills .skill-candidates-body { gap: .55rem; }
 .weapon-skills .skill-list--compact {
@@ -21,7 +27,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: .25rem .65rem;
-  font-size: .86rem;
+  font-size: .875rem;
 }
 .weapon-skills__actions,
 .weapon-skills__actions a,
@@ -46,7 +52,7 @@
   background: transparent;
   color: var(--color-accent-strong);
   font: inherit;
-  font-size: .86rem;
+  font-size: .875rem;
   font-weight: 500;
   cursor: pointer;
 }

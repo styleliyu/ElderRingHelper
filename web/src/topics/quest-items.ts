@@ -174,7 +174,7 @@ function stepRow(matches: Match[], locale: Locale) {
   const warnings = structured && checks(structured);
   if (warnings) row.append(warnings);
   if (item.script_verification_status === "conflicted") {
-    row.append(node("p", "quest-items__conflict", t("资料有分歧，请核对支线说明。", "Sources disagree. Check the quest.")));
+    row.append(node("p", "quest-items__conflict", t("说法不一，请核对支线。", "Sources disagree. Check the quest.")));
   }
   return row;
 }
@@ -295,10 +295,10 @@ export function mountQuestItems(root: HTMLElement, options: Options, build: stri
       status.append(t("暂时无法读取" + missing + "。", "Cannot load " + missing + ". "),
         button(t("重试", "Retry"), () => void load(), "text-link"));
     } else if (!groups.length) {
-      status.append(t("没找到符合条件的支线物品。", "No matches. Try another name or source."));
+      status.append(t("未找到符合条件的物品。", "No matches. Try another name or source."));
     }
     if (groups.some(rows => rows.some(row => row.relation !== "reward"))) {
-      status.append(node("span", "", t("攻略关联和正文提及的物品，未必能在该步获得。", "These links may include purchases or drops.")));
+      status.append(node("span", "", t("攻略或正文提及的物品未必能在这一步获得。", "These links may include purchases or drops.")));
     }
     if (focus) {
       restoreLink(results, focus, prior?.expanded);

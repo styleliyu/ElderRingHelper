@@ -18,7 +18,7 @@ function library(id: string, choice?: DatasetChoice) {
   const name = choice ? datasetShortName(choice) : datasetDisplayLabel(id);
   const version = choice && datasetVersion(choice);
   const heading = element("h4", undefined, name);
-  heading.append(element("span", undefined, version || t("未标注版本", "Version unavailable")));
+  if (version) heading.append(element("span", undefined, version));
   const body = element("div", "chat-sources__body", t("等待检索", "Queued"));
   section.append(heading, body);
   return { section, body, id, choice };
@@ -51,10 +51,7 @@ export function localCatalog(
   const summary = element("summary");
   summary.setAttribute("aria-live", "polite");
   const groups = element("div", "chat-sources__groups");
-  disclosure.append(summary, element("p", "chat-local__hint", t(
-    "每个资料库最多显示两条与问题密切相关的摘录。点击名称查看完整词条。",
-    "See up to two closely related excerpts per library. Open a title for the full entry.",
-  )), groups);
+  disclosure.append(summary, groups);
   panel.append(disclosure);
 
   let current: AbortController | undefined;
@@ -87,7 +84,7 @@ export function localCatalog(
     disclosure.open = true;
     let next = 0, done = 0;
     const progress = () => {
-      summary.textContent = t(`来源摘录 · ${done}/${results.length} 库`, `Source excerpts · ${done}/${results.length} libraries`);
+      summary.textContent = t(`资料摘录 · ${done}/${results.length} 库，每库最多两条`, `Source excerpts · ${done}/${results.length} libraries, up to 2 per library`);
     };
     progress();
 
@@ -96,7 +93,7 @@ export function localCatalog(
         const { body, id, choice } = results[next++]!;
         try {
           if (choice?.available === false) {
-            body.textContent = t("本库暂不可用。", "This library is unavailable.");
+            body.textContent = t("资料库暂不可用。", "This library is unavailable.");
             continue;
           }
           body.textContent = t("正在检索…", "Searching…");
@@ -104,7 +101,7 @@ export function localCatalog(
           const { hits, build } = await localHits(client, query, signal);
           if (!valid()) return;
           if (!hits.length) {
-            body.textContent = t("未找到密切相关的资料，可试试完整名称。", "No close matches. Try the full name.");
+            body.textContent = t("未找到相关资料，请试试完整名称。", "No close matches. Try the full name.");
             continue;
           }
           body.replaceChildren();
@@ -120,7 +117,7 @@ export function localCatalog(
             text.textContent = excerpt || t("暂无可核对的摘录。", "No verified excerpt available.");
           }
         } catch {
-          if (valid()) body.textContent = t("本库查询未完成，请稍后重试。", "Could not search this library. Try again later.");
+          if (valid()) body.textContent = t("查询失败，请稍后重试。", "Could not search this library. Try again later.");
         } finally {
           done++;
           if (valid()) progress();
@@ -135,7 +132,7 @@ export function localCatalog(
   };
   lookup.addEventListener("click", lookupSources);
   return {
-    ...catalog,
+    ...catalog, lookup,
     dispose() {
       lookup.removeEventListener("click", lookupSources);
       input.removeEventListener("input", reset);

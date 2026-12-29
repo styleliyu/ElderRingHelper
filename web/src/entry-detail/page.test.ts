@@ -258,7 +258,7 @@ describe("entry detail page", () => {
         if (hero) expect(document.activeElement).toBe(summary);
         expect(main.querySelector(".guide-excerpt .reading-mention, .mod-facts .reading-mention")).toBeNull();
         expect(main.querySelector(".guide-excerpt .detail-description")?.textContent).toBe(detail.entry.description);
-        expect(main.querySelector('.entry-nav-bar .detail-directory button[aria-controls="section-mentions"]')).not.toBeNull();
+        expect(main.querySelector('.entry-detail-content > .detail-directory button[aria-controls="section-mentions"]')).not.toBeNull();
         expect(main.querySelector(".reading-mentions li a")?.getAttribute("href")).toContain(
           "?anchor=section-overview&mention=" + encodeURIComponent(detail.entry.entity_id));
         expect(api.readingMentions).toHaveBeenCalledTimes(1);
@@ -394,6 +394,38 @@ describe("entry detail page", () => {
       expect(updateQuestAnchor).toHaveBeenLastCalledWith("section-weapon", undefined);
       expect(document.activeElement).toBe(container.querySelector("#section-weapon"));
     } finally { dispose(); container.remove(); }
+  });
+
+  it("keeps weapon configuration separate from estimates and full tables", async () => {
+    const detail = structuredClone(fixtureEntryDetail("er:weapon:dark-moon-greatsword")!);
+    const api = new ApiClient({ datasetId: "eldenring", mode: "fixture" });
+    detail.profile = "local-full";
+    detail.sections = [{
+      kind: "weapon", availability: "available", source_refs: [], context: {},
+      data: {
+        available_affinities: ["standard", "heavy"], available_upgrade_levels: [0, 1],
+        stats: [{ affinity: "standard", upgrade_level: 0, projection_version: "p10-equipment-v1",
+          context: "shared", game_version: "1.17.1", requirements: { strength: 10 }, attack_power: { physical: 120 } }],
+      },
+    }];
+    const root = document.createElement("main");
+    document.body.append(root);
+    const dispose = mountEntryDetailPage(root, {
+      api, entityId: detail.entry.entity_id, query: new URLSearchParams(), initialDetail: detail,
+      matrixAvailable: Promise.resolve(true), navigate: vi.fn(), currentUrl: () => location.href,
+    });
+    try {
+      await vi.waitFor(() => expect(root.querySelector(".workshop-more")).not.toBeNull());
+      const panel = openWorkshop(root);
+      expect(panel.querySelector(":scope > .stat-toolbar .weapon-upgrade-selector")).not.toBeNull();
+      expect(panel.querySelector(".workshop-plans, .smithing, .elemental-weapons")).toBeNull();
+      const more = panel.querySelector<HTMLDetailsElement>(":scope > details.workshop-more")!;
+      expect(more.open).toBe(false);
+      more.querySelector("summary")!.click();
+      expect(more.open).toBe(true);
+      expect(more.querySelector(".workshop-attributes")).not.toBeNull();
+      expect(more.querySelector(".weapon-matrix")).not.toBeNull();
+    } finally { dispose(); root.remove(); }
   });
 
   it("restores the last loaded stats and selection on failed, stale or incomplete refreshes", async () => {
@@ -573,13 +605,14 @@ describe("entry detail page", () => {
     ["demo:creature:black-knife-assassin", "黑刀刺客", "人物关系"],
     ["er:location:moonlight-altar", "月光祭坛", "地点说明"],
     ["demo:material:smithing-stone", "锻造石", "物品用途"],
-    ["demo:consumable:flask", "红露滴圣杯瓶", "基本资料"],
-    ["demo:item:map", "地图：宁姆格福", "基本资料"],
+    ["demo:consumable:flask", "红露滴圣杯瓶", "用于恢复血量的圣杯瓶。"],
+    ["demo:item:map", "地图：宁姆格福", "描绘宁姆格福地形的地图。"],
   ])("renders the player-facing fixture for %s", async (entityId, name, sectionTitle) => {
     const { container, dispose } = mount(new ApiClient({ mode: "fixture" }), entityId);
     await rendered(container);
     expect(container.textContent).toContain(name);
     expect(container.textContent).toContain(sectionTitle);
+    expect(container.querySelector('[data-section-kind="generic"]')).toBeNull();
     expect(container.textContent).not.toContain("build_id");
     expect(container.textContent).not.toContain("schema_version");
     dispose();

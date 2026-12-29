@@ -53,6 +53,29 @@ afterEach(() => {
 });
 
 describe("quest flow", () => {
+  it("keeps the main action outside the fold and opens reminders before a decision", () => {
+    const first = stage(1, edge(1, 2, "exclusive"), edge(1, 3, "exclusive"));
+    first.warning_zh = "交出后无法取回。";
+    first.conditions.push({ condition_id: "ring", condition_type: "item", operator: "is_true",
+      summary_zh: "带着戒指", field_evidence: basis("summary_zh") });
+    const { shell, step } = show([first, stage(2, edge(2, 4)), stage(3, edge(3, 4)),
+      stage(4, edge(4, 5)), stage(5, edge(5, null, "terminal"))]);
+    const jump = shell.querySelector<HTMLAnchorElement>(".quest-decisions-nav a")!;
+    expect(jump.dataset.questAnchor).toBe(anchor(1));
+    expect(jump.getAttribute("aria-label")).toContain(first.title_zh);
+    expect(shell.querySelectorAll(".quest-decisions-nav a")).toHaveLength(1);
+    expect(step(1).querySelector<HTMLDetailsElement>(".quest-conditions")?.open).toBe(false);
+    expect(step(1).querySelector(".quest-conditions .questline-list")?.textContent).toBe("带着戒指");
+    const note = step(1).querySelector<HTMLDetailsElement>(".quest-step__next + .quest-caution")!;
+    expect(note.open).toBe(true);
+    expect(note.querySelector(".quest-step__warning")?.textContent).toBe(first.warning_zh);
+    note.querySelector("summary")!.click();
+    expect(note.open).toBe(false);
+    expect(step(1).querySelector(".quest-step__content > .quest-step__next")?.textContent).toBe(first.next_zh);
+    expect(step(4).querySelector(".quest-step__landmark")?.textContent).toBe("汇合");
+    expect(step(5).querySelector(".quest-step__landmark")?.textContent).toBe("结束");
+  });
+
   it.each(["zh", "en"] as const)("shows the localized instructions and choices beside their own steps (%s)", locale => {
     setLocale(locale, false);
     const zh = locale === "zh";

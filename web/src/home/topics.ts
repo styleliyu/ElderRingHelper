@@ -92,7 +92,7 @@ export async function loadTopics(
     const picks = topicPicks(topics, build, ids, readingOnly, () => host.isConnected && active(), (group, visible) => {
       const query = group.id ? new URLSearchParams({ group: group.id }) : undefined;
       directory.href = selectionHref("eldenring", ids, topicHash("collections", query));
-      const label = group.id ? t("本组目录", "View group") : t("全部专题", "All topics");
+      const label = group.id ? t("本类专题", "View group") : t("全部专题", "All topics");
       directory.textContent = label;
       directory.setAttribute("aria-label", group.id ? label + " · " + group.title : label);
       list.replaceChildren(...visible.map(item => {

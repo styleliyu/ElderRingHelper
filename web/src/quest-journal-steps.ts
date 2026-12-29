@@ -105,11 +105,11 @@ export function routeConflict(step: JournalStep, done: ReadonlyMap<string, numbe
 }
 
 export function stepAlert(step: JournalStep, done: ReadonlyMap<string, number>, plan?: JournalPlan): string {
-  if (checkedConflict(step, done)) return t("多个去向已勾，核对互斥选择", "Several destinations checked · Review choice");
+  if (checkedConflict(step, done)) return t("互斥路线同时勾选，请核对", "Several destinations checked · Review choice");
   if (plan?.other.has(step.id)) return done.has(step.id) ? "另一条路线已勾" : "另一条路线";
-  if (plan && routeConflict(step, done, plan)) return "勾选与所选路线不一致";
+  if (plan && routeConflict(step, done, plan)) return "已勾步骤与路线不符";
   if (plan?.unresolved.has(step.id)) return plan.selected.some(choice => choice.from === step)
-    ? "前面的分支待选" : "路线待选";
+    ? "需先选择前面的分支" : "路线待选";
   const kinds = new Set(step.routes.map(route => route.edge.transition_type));
   const alerts: string[] = [];
   const selected = plan?.selected.some(choice => choice.from === step);
@@ -169,7 +169,7 @@ export function questTargets(steps: JournalStep[], done: ReadonlyMap<string, num
         add(last, "选择路线");
       } else if (last.data.transitions?.length === 1 && route?.edge.transition_type === "normal"
         && !route.edge.condition_ids.length && !done.has(route.target.id) && !outside(route.target, plan)) {
-        add(route.target, t("下个未勾步骤", "Next unchecked"));
+        add(route.target, t("下一步", "Next unchecked"));
       }
     }
   }

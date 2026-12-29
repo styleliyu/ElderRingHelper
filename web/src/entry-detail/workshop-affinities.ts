@@ -94,7 +94,7 @@ function compatibility(option: AffinityOption, { ash, coating }: WorkshopSelecti
 
 function attackFor({ detail, option, row, fields }: Options[number], state: WorkshopSelection) {
   const { points, coating, twoHanded = false } = state;
-  if (twoHanded && option.two_hand_eligible !== true) return "双手数据待核实";
+  if (twoHanded && option.two_hand_eligible !== true) return "双手攻击力待确认";
   if (!fields) return "暂无攻击力估算";
   const limit = strengthLimit(detail, option.attack_scaling, twoHanded);
   if (twoHanded && fields.includes("strength") && (points?.strength ?? 0) > limit) {
@@ -102,7 +102,7 @@ function attackFor({ detail, option, row, fields }: Options[number], state: Work
   }
   const estimate = attackEstimate(detail, option.attack_scaling, points, twoHanded);
   if (!estimate) {
-    if (!points || !Object.keys(points).length) return "填写「我的属性」可对照攻击力";
+    if (!points || !Object.keys(points).length) return "填写属性后可比较攻击力";
     const missing = [];
     for (const key of matrixFields.requirements) {
       const required = row.requirements[key] ?? 0;
@@ -200,7 +200,7 @@ export function workshopAffinities(host: HTMLElement, api: ApiClient, build: str
     status.textContent = [
       "+" + state.config.level,
       selection ? choices.length + " 种可保留" + selection : "可选 " + choices.length + " 种",
-      ranked.length && grip + "攻击力估算" + (base ? "" : "（当前值未知，未计算差值）"),
+      ranked.length && grip + "攻击力估算" + (base ? "" : "（当前攻击力未知）"),
       ranked.length && state.coating && ["sorcery", "incantation"].includes(enchantmentGroup(state.coating.id) ?? "") && "未计法术增伤",
     ].filter(Boolean).join(" · ");
     for (const item of ranked.sort((a, b) => b.total - a.total)) {
@@ -239,7 +239,7 @@ export function workshopAffinities(host: HTMLElement, api: ApiClient, build: str
     if (rows) draw();
     else {
       onCompatibility?.(new Map());
-      status.textContent = "暂时无法核对同级质变。";
+      status.textContent = "同级质变暂不可用。";
       list.append(button("重试", open, "text-link"));
     }
   }

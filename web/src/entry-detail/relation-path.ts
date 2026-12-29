@@ -60,10 +60,10 @@ export function relationPaths(shown: CharacterRelations, people: People): Relati
 export function relationPath(target: RelationGraphNode, routes: Map<string, Via>, people: People) {
   const panel = element("section", "relation-path");
   panel.tabIndex = -1;
-  const title = t(`到${personName(target)}的两段关系`, `Paths to ${personName(target)}`);
+  const title = t(`与${personName(target)}的间接关联`, `Paths to ${personName(target)}`);
   panel.setAttribute("aria-label", title);
   panel.append(element("strong", "relation-path__title", title),
-    element("p", "muted", t("箭头沿用每段关系的方向。两段关系不能证明首尾人物直接相关。",
+    element("p", "muted", t("两人通过其他人物产生关联，直接关系尚未确认。",
       "Arrows show the recorded direction of each relationship. These steps do not establish a direct link.")));
   for (const { person, first, second } of routes.values()) {
     const group = element("section", "relation-path__route");

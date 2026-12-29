@@ -1,11 +1,10 @@
 .multi-reading {
   min-width: 0;
-  padding: .4rem 0;
   font: 500 .9rem/1.5 var(--font-body);
 }
 .multi-reading > summary {
   width: fit-content;
-  padding: .35rem 0;
+  padding: .625rem 0;
   color: var(--color-accent-strong);
   cursor: pointer;
 }

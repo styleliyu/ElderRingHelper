@@ -7,6 +7,7 @@ import { setLocale } from "../i18n";
 import { entryHash } from "../router";
 import { mechanics } from "./mechanic-evidence";
 import { mountMechanicLinks } from "./mechanic-links";
+import { renderDetailSection } from "./registry";
 
 const ruleId = "er:mechanic:vanilla-weapon-scaling";
 const first = "er:weapon:1000000";
@@ -106,6 +107,28 @@ afterEach(() => {
 });
 
 describe("base game weapon rules", () => {
+  it("keeps threshold labels distinct without duplicating full-width grades or empty related links", () => {
+    const source = mechanic();
+    const section = source.sections[0]!;
+    section.data!.thresholds = ["S (Ｓ)", "S+ (Ｓ+)", "A（A）", "B (C)", "-", "S++"].map(label => ({ label, range_display: "0" }));
+    section.data!.related_entities = [{ entity_id: "er:weapon:111" }];
+    const rendered = renderDetailSection(section, source.entry, source.sections, "eldenring");
+    expect([...rendered.querySelectorAll("tbody th")].map(item => item.textContent)).toEqual(["S", "S+", "A", "B (C)", "-", "S++"]);
+    expect(rendered.querySelector("tbody td")?.textContent).toBe("0");
+    expect(rendered.querySelector(".mechanic-related-list")).toBeNull();
+    expect(rendered.textContent).not.toContain("er:weapon:");
+  });
+
+  it("keeps all twenty grades in descending reading order across both halves", () => {
+    const source = mechanic();
+    const section = source.sections[0]!;
+    const grades = ["U", ...[..."SABCDE"].flatMap(letter => [letter + "+", letter, letter + "-"]), "-"];
+    section.data!.thresholds = grades.map((label, index) => ({ label, range_display: String(19 - index) }));
+    const rendered = renderDetailSection(section, source.entry, source.sections, "the-hollow-throne");
+    expect(rendered.querySelectorAll(".mechanic-grades table")).toHaveLength(2);
+    expect([...rendered.querySelectorAll("tbody th")].map(item => item.textContent)).toEqual(grades);
+  });
+
   it.each([first, second])("leaves weapon %s free of duplicate rules and slot requests", async id => {
     const { root, load, read } = mount(weapon(id), [mechanic()]);
     await settle();
@@ -132,6 +155,8 @@ describe("base game weapon rules", () => {
     expect(load.mock.calls.map(([id]) => id)).toEqual([loadRule.id]);
     expect(read).not.toHaveBeenCalled();
     expect(root.querySelector("details")).toBeNull();
+    expect(root.querySelector(".mechanic-links__reason")).toBeNull();
+    expect(root.textContent).not.toContain("武器参数");
     const link = root.querySelector<HTMLAnchorElement>(".mechanic-links--related a")!;
     expect(link.hash).toContain(entryHash(loadRule.id));
     expect(link.hash).toContain("from_affinity=heavy&from_upgrade=13");
@@ -146,7 +171,12 @@ describe("base game weapon rules", () => {
     await settle();
     expect(load.mock.calls.map(([id]) => id)).toEqual([first, second]);
     expect(read).toHaveBeenCalledTimes(4);
-    const examples = root.querySelectorAll(".mechanic-rule-list + .mechanic-links .mechanic-links__example");
+    const tools = root.querySelector<HTMLDetailsElement>(".mechanic-rule-list + div + details.mechanic-links:last-child")!;
+    expect(tools.open).toBe(false);
+    expect(tools.querySelector("summary")!.textContent).toBe("按补正查武器");
+    tools.querySelector("summary")!.click();
+    expect(tools.open).toBe(true);
+    const examples = tools.querySelectorAll(".mechanic-links__example");
     expect(examples).toHaveLength(2);
     expect(examples[0]!.querySelector("a")?.getAttribute("href"))
       .toBe(entryHash(first) + "?context=shared&upgrade=13&affinity=heavy&anchor=section-weapon");

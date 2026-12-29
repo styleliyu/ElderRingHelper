@@ -81,7 +81,7 @@ function selector(label: string, values: string[], titles: Record<string, string
   for (const value of values) {
     if (!Object.hasOwn(titles, value)) continue;
     const count = counts?.[value];
-    const option = count !== undefined && Number.isSafeInteger(count) && count >= 0
+    const option = value !== selected && count !== undefined && Number.isSafeInteger(count) && count >= 0
       ? titles[value] + " · " + count : titles[value];
     control.append(new Option(option, value, false, value === selected));
   }
@@ -89,7 +89,8 @@ function selector(label: string, values: string[], titles: Record<string, string
 }
 
 function controls(data: ModChanges, filters: Filters, totals?: Totals) {
-  const form = el("form", "mod-changes__filters");
+  const form = el("form");
+  form.setAttribute("role", "search");
   const kind = selector("改动类型", data.kinds, labels, filters.kind, totals?.kind_counts);
   const type = totals && selector(
     "词条类型", ["all", ...Object.keys(ENTRY_TYPE_LABELS_ZH).filter(key => totals.entity_types.includes(key))],
@@ -98,13 +99,13 @@ function controls(data: ModChanges, filters: Filters, totals?: Totals) {
   const name = el("input");
   name.type = "search";
   name.maxLength = 64;
-  name.placeholder = totals ? "查本库名或原版名" : "按词条名查找";
+  name.placeholder = totals ? "搜 Mod 或原版词条名" : "搜词条名";
   name.setAttribute("aria-label", name.placeholder);
   name.value = filters.q;
   const go = () => {
     location.hash = address({ kind: kind.value as Kind, entity_type: type?.value ?? "all", q: name.value.trim(), offset: 0 });
   };
-  const submit = button("查找");
+  const submit = button("查找", undefined, "button button--primary");
   submit.type = "submit";
   form.onsubmit = event => { event.preventDefault(); go(); };
   kind.onchange = go;
@@ -113,9 +114,7 @@ function controls(data: ModChanges, filters: Filters, totals?: Totals) {
     type.onchange = go;
     form.append(type);
   }
-  const search = el("div", "mod-changes__search");
-  search.append(name, submit);
-  form.append(kind, search);
+  form.append(kind, name, submit);
   return form;
 }
 
@@ -181,20 +180,21 @@ export function mountChanges(host: HTMLElement, api: ApiClient, build: unknown, 
   const source = location.href;
   const filters = readFilters(query);
   const request = params(filters);
-  const page = el("div", "mod-changes");
-  const reading = el("div", "mod-changes__reading");
+  const page = el("div", "mod-list mod-changes");
+  const reading = el("div");
   reading.append(textLink("#/home", t("返回首页", "Home")));
-  const heading = el("div", "mod-changes__heading");
-  const status = el("span", "muted", "正在读取改动…");
+  const heading = el("header");
+  const status = el("span", "muted", "正在查找改动…");
   status.setAttribute("role", "status");
   heading.append(el("h1", "page-title", datasetDisplayLabel(owner) + " · 浏览改动"), status);
-  if (request.size) heading.append(textLink(directory, "清除筛选"));
-  page.append(reading, heading);
+  if (filters.q || filters.kind !== "all" || filters.entity_type !== "all") reading.append(textLink(directory, "清除筛选"));
+  heading.append(reading);
+  page.append(heading);
   host.replaceChildren(page);
   request.set("limit", String(size));
   const active = () => !stop.signal.aborted && api.datasetId === owner && source === location.href;
   async function load() {
-    status.textContent = "正在读取改动…";
+    status.textContent = "正在查找改动…";
     try {
       const local = api.localReader?.();
       if (!local || local.datasetId !== owner || (owner !== "convergence" && owner !== "the-hollow-throne") || !build) throw new Error();
@@ -219,12 +219,12 @@ export function mountChanges(host: HTMLElement, api: ApiClient, build: unknown, 
       }
       const columns = el("div", "mod-changes__columns");
       if (list.querySelector(".mod-changes__example")) {
-        columns.append(el("span", "", "词条"), example("改动摘录", "改动前", "改动后", ""));
+        columns.append(el("span", "", "词条"), example("改动项", "改动前", "改动后", ""));
       }
       const paging = pages(filters, data.next_offset, totals?.total);
       page.append(controls(data, filters, totals), columns, list, paging);
-      reading.append(textLink(mechanicsDirectory(owner, ids), t("本库机制", "Library mechanics")));
-      status.textContent = !data.items.length ? totals?.total ? "本页没有改动。" : "没有找到匹配的改动。"
+      reading.prepend(textLink(mechanicsDirectory(owner, ids), t("本库机制", "Library mechanics")));
+      status.textContent = !data.items.length ? totals?.total ? "本页没有改动。" : "未找到相关改动。"
         : totals ? "共 " + totals.total + " 条" : "";
       if (spot) {
         const state = { ...history.state };
@@ -237,7 +237,7 @@ export function mountChanges(host: HTMLElement, api: ApiClient, build: unknown, 
         window.scrollBy?.({ top: target.getBoundingClientRect().top - spot.top, behavior: "instant" });
       }
     } catch {
-      if (active()) status.replaceChildren("暂时无法读取改动。", button("重试", load, "text-link"));
+      if (active()) status.replaceChildren("暂时无法查看改动。", button("重试", load, "text-link"));
     }
   }
   void load();

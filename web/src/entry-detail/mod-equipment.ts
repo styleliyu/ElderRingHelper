@@ -73,7 +73,7 @@ function gameEquipment(
     origin.replaceChildren();
     origin.hidden = true;
     if (paint && !result) {
-      body.textContent = "当前档位没有可对照的记录。";
+      body.textContent = "此强化等级或质变暂无对照。";
       paint = undefined;
     }
     const skill = result?.slot?.default;
@@ -88,14 +88,14 @@ function gameEquipment(
   async function load() {
     if (!current() || paint || loading) return;
     loading = true;
-    body.textContent = "正在读取装备记录…";
+    body.textContent = "正在查找装备…";
     try {
       const data = await api.modEquipment<ModEquipmentData>(detail.entry.entity_id, signal);
       if (!current()) return;
       if (data.dataset_id !== owner || data.entity_id !== detail.entry.entity_id || data.build_id !== detail.build_id
         || data.equipment_type !== detail.entry.entity_type || data.game_version !== release || data.context !== "shared"
         || !validRows(data, levels, affinities)) {
-        body.textContent = "当前版本没有可对照的记录。";
+        body.textContent = "此版本暂无装备对照。";
         return;
       }
       paint = modTable(body, data, scope, (affinity, level) => {
@@ -103,7 +103,7 @@ function gameEquipment(
       });
       show();
     } catch {
-      if (current()) body.replaceChildren("暂时无法读取。", button("重试", () => void load(), "text-link"));
+      if (current()) body.replaceChildren("暂时无法查看装备。", button("重试", () => void load(), "text-link"));
     } finally {
       loading = false;
     }

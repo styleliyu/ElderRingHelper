@@ -188,7 +188,7 @@ function sideControls(label: string, initial: MechanicLibrary, libraries: Mechan
   input.type = "search";
   input.autocomplete = "off";
   input.maxLength = 200;
-  input.placeholder = "查找机制名称";
+  input.placeholder = "搜机制名";
   input.setAttribute("aria-label", label + "机制名称");
   const entry = el("select");
   entry.setAttribute("aria-label", label + "机制");
@@ -214,7 +214,7 @@ function listTitles(side: Controls) {
   const previous = entry.value;
   const query = normalizedMechanicName(input.value);
   const matches = library.current() ? index.rows.filter(row => matchesMechanicName(row, query)) : [];
-  entry.replaceChildren(new Option(matches.length ? "选择机制（" + matches.length + "）" : "已载入范围内无匹配项", ""));
+  entry.replaceChildren(new Option(matches.length ? "选择机制（" + matches.length + "）" : "未找到匹配的机制", ""));
   for (const row of matches) entry.append(new Option(row.title, row.id, false, row.id === previous));
   entry.disabled = !matches.length;
   const partial = index.loaded < index.total;
@@ -264,7 +264,7 @@ export function mechanicPair(
     const picker = modReadingPicker(api, ids, [a, b], ready, confirmPair([a, b]));
     if (!picker) return;
     const note = picker.querySelector("small");
-    if (note) note.textContent = "两条机制分别选取，未确认对应关系。";
+    if (note) note.textContent = "手选机制，未确认对应关系。";
     action.append(picker);
   }
 

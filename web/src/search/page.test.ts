@@ -671,6 +671,7 @@ describe("search page", () => {
     await tick();
     expect(view.container.querySelector(".weak-results h2")?.textContent).toBe("你是否想找");
     expect(view.container.textContent).toContain("没有找到这个名称");
+    expect(view.container.querySelector(".state-panel--empty p")).toBeNull();
     expect(view.container.querySelector(".result-groups .result-link")).toBeNull();
     expect(view.container.querySelector(".weak-results .result-link")).not.toBeNull();
     view.dispose();

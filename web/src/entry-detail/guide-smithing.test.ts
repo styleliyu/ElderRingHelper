@@ -133,7 +133,7 @@ describe("Reforged upgrade budget", () => {
     for (const bad of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
       own(0, bad);
       expect(quantity(0).getAttribute("aria-invalid")).toBe("true");
-      expect(total()).toBe("已有数量请填非负整数。");
+      expect(total()).toBe("已有数量请填 0 或正整数。");
     }
     own(0, "");
     expect(quantity(0).getAttribute("aria-invalid")).toBe("false");

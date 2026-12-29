@@ -339,7 +339,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
         render();
       }
     };
-    card.append(header, selectedBox, picker.root);
+    card.append(header, picker.root, selectedBox);
     if (!legacy) slotBar.append(card);
     return { card, selectedBox, select, picker };
   }
@@ -386,9 +386,8 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
       picker.reset();
       if (document.activeElement === picker.input) picker.prefill(picker.input.value);
     }
-    picker.input.placeholder = constraint
-      ? t("搜索" + compareGroupLabel(constraint), "Search " + compareGroupLabel(constraint))
-      : t("输入名称，或点此浏览候选", "Type a name or browse entries");
+    picker.input.placeholder = constraint ? t("搜索同类", "Search similar") : t("搜索或浏览", "Search or browse");
+    picker.input.title = constraint ? compareGroupLabel(constraint) : "";
     // Keep the focused selection mounted when only the opposite request has settled.
     if (slot && settledSide != null && side !== settledSide) return;
     card.dataset.source = dataset;
@@ -397,9 +396,6 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     const focused = settledSide === side && selectedBox.querySelector(":focus");
     selectedBox.replaceChildren();
     if (!slot) {
-      const scope = constraint ? compareGroupLabel(constraint) : t("选择一件词条", "Choose an entry");
-      const prompt = node("span", "compare-slot-prompt", scope);
-      selectedBox.append(prompt);
       if (choice?.mod_collection) selectedBox.append(node("small", "muted", t("图鉴资料", "Curated notes")));
       return;
     }
@@ -410,7 +406,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     }
     const meta = node("div", "compare-slot-card__meta");
     if (failed) {
-      meta.append(node("strong", "compare-slot-problem", t("无法读取对应词条", "Entry unavailable")));
+      meta.append(node("strong", "compare-slot-problem", t("词条暂不可用", "Entry unavailable")));
       if (name) meta.append(node("small", "muted", name));
     } else if (checkingSetup(side)) {
       meta.append(node("span", "muted", t("正在核对工坊设置…", "Checking workshop settings…")));
@@ -444,7 +440,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
       const setupLabel = comparisonSetupLabel(slot, response);
       if (setupLabel) meta.append(node("small", "muted", setupLabel));
       if (loads[side].setupLost) meta.append(node("small", "compare-slot-problem",
-        "这档未能确认原" + loads[side].setupLost + "，已撤下。"));
+        "无法确认原有" + loads[side].setupLost + "是否适用，已卸下。"));
     }
     selectedBox.append(meta);
     const actions = node("div", "compare-slot-actions");
@@ -483,23 +479,20 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     const section = node("section", "compare-onboarding");
     const text = node("div");
     if (!first) {
-      text.append(node("h2", undefined, t("从两件同类词条开始", "Choose two entries of the same type")),
+      text.append(node("h2", undefined, t("选择两个同类词条", "Choose two entries of the same type")),
         node("p", "muted", t(
-          "分别指定资料库，再搜索名称。也可以在检索结果、详情或收藏中选择「对比」。",
+          "左右可选不同资料库，或从搜索、详情和收藏中添加。",
           "Choose a dataset and search each side, or add entries from search, details or Saved.",
         )));
       const saved = node("a", "text-link", t("打开收藏", "Open Saved"));
       saved.href = "#/saved";
       section.append(text, saved);
     } else {
-      text.append(node("h2", undefined, t("再选择一个同类词条", "Choose another entry of the same type")),
-        node("p", "muted", t(
-          "可以跨库查找同名词条。请核对候选的名称和类型后再加入。",
-          "Look up the name in another dataset and confirm the match before adding it.",
-        )));
+      const group = groupConstraint(vacant);
+      text.append(node("h2", undefined, group ? compareGroupLabel(group) : t("再选一个同类词条", "Choose another entry of the same type")));
       section.append(text);
       if (choicesById.get(first.dataset)?.capabilities?.dataset_comparison && !isGuide(first.dataset)) {
-        const verified = node("a", "text-link", t("查看已核验的版本差异", "Reviewed version changes"));
+        const verified = node("a", "text-link", t("查看版本差异", "Reviewed version changes"));
         const query = serializeDetailState(detailState(first, false));
         verified.href = datasetHref(first.dataset, datasetComparisonHash(first.id, query));
         section.append(verified);
@@ -518,7 +511,8 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
         section.append(find);
       }
     }
-    results.append(section);
+    if (first && !legacy) cards[vacant].selectedBox.append(section);
+    else results.append(section);
   }
 
   function render(settledSide?: Side | "wearables"): void {
@@ -554,7 +548,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     if (failed) {
       restoreControl = undefined;
       const message = node("p", "comparison-scope", t(
-        "部分资料读取失败。可在对应一侧重试、替换或移除，另一侧的选择会保留。",
+        "部分资料读取失败。重试或更换词条时，另一侧会保留。",
         "Some data could not be read. Retry, replace or remove the affected entry. The other side is preserved.",
       ));
       message.setAttribute("role", "status");
@@ -574,8 +568,8 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     }
     if (legacy && left.id === right.id && left.dataset === right.dataset) {
       results.append(createStatePanel({
-        kind: "empty", title: t("请选择两件不同的词条", "Select Two Different Entries"),
-        message: t("可从搜索结果或词条详情加入对比。", "Add entries from search results or detail pages to compare."),
+        kind: "empty", title: t("两侧选中了同一词条", "Select Two Different Entries"),
+        message: t("请从搜索或详情中另选一个同类词条。", "Add entries from search results or detail pages to compare."),
         action: { label: t("返回搜索", "Back to Search"), href: "#/search" },
       }));
       return;
@@ -591,8 +585,8 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
     const rightGroup = compareGroupForType(entryType(r));
     if (!group || !rightGroup || group !== rightGroup) {
       results.append(createStatePanel({
-        kind: "error", title: t("两项不属于同一可比类型", "Incompatible Entry Types"),
-        message: t("请替换其中一侧，选择同一类型的词条。", "Replace one side with a matching entry type."),
+        kind: "error", title: t("这两个词条无法对比", "Incompatible Entry Types"),
+        message: t("请将其中一个换成同类词条。", "Replace one side with a matching entry type."),
       }));
       return;
     }
@@ -661,7 +655,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
         if (local) workshop.show(pair, responses, vanilla, local, update, restoreControl, prior?.workshop === true);
       }
       if (group === "weapon" && responses.some(weaponStat)) {
-        const raw = button(t("原始参数", "Raw parameters"), () => {
+        const raw = button(t("取整前数值", "Raw parameters"), () => {
           statFilter.raw = !statFilter.raw;
           remember();
           restoreControl = "raw";
@@ -740,7 +734,7 @@ export function mountComparison(host: HTMLElement, api: ApiClient, input: string
         if (trial) {
           if (loads[side].setupLost && !pair[side].setup) {
             trial.textContent = "试装基础配置";
-            trial.setAttribute("aria-label", names[side] + " · 按当前档位试装，不带战灰或附魔");
+            trial.setAttribute("aria-label", names[side] + " · 按所选强化等级和质变试装，不含战灰或附魔");
           }
           const actions = node("span", "comparison-wearable-actions");
           trial.dataset.trialSide = String(side);

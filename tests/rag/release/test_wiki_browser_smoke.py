@@ -362,6 +362,7 @@ def test_configured_detail_must_load_the_requested_member_from_the_correct_libra
     ("GET", "/v1/entries/a%3Ab/detail"),
     ("POST", "/v1/catalog"),
     ("POST", "/v1/entries/summary"),
+    ("POST", "/v1/wearable-effects"),
     ("POST", "/datasets/some-library/v1/search?a=1"),
     ("POST", "/datasets/some-library/v1/entry-suggestions"),
 ])
@@ -380,6 +381,9 @@ def test_permits_same_origin_read_operations(method: str, path: str) -> None:
     ("POST", ORIGIN + "/v1/entry-feedback"),
     ("POST", ORIGIN + "/v1/site-feedback?path=/v1/catalog"),
     ("POST", ORIGIN + "/v1/answer"),
+    ("POST", ORIGIN + "/datasets/other/v1/wearable-effects"),
+    ("POST", ORIGIN + "/v1/wearable-effects?path=/v1/catalog"),
+    ("POST", ORIGIN + "/v1/wearable-effects/other"),
     ("POST", ORIGIN + "/v1/catalog/../site-feedback"),
     ("POST", ORIGIN + "/datasets/a%2Fb/v1/catalog"),
     ("DELETE", ORIGIN + "/v1/catalog"),

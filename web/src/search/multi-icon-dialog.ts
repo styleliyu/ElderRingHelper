@@ -11,10 +11,8 @@ import { button, node } from "./multi-results";
 import type { SearchState } from "./state";
 import "./multi-icon.css";
 
-function destination(): string {
-  const url = new URL(import.meta.env.VITE_API_BASE || location.href, location.href);
-  const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-  if (local) return t("原图留在本机。确认后只把选区发给本机服务。", "The original stays on this device. Only the crop goes to the local service after you confirm.");
+function destination(url: URL, local: boolean): string {
+  if (local) return t("原图留在本机，只提交确认的选区。", "The original stays on this device. Only the crop goes to the local service after you confirm.");
   return t(
     `原图留在本机。确认后只把选区发给 ${url.host}。`,
     `The original stays on this device. Confirm to send only the crop to ${url.host}.`,
@@ -29,17 +27,19 @@ export function openMultiIconDialog(
   dialog.id = "multi-icon-dialog";
   const top = node("header", "multi-icon-heading");
   const title = node("h2", "", source ? t("跨库找相似图标", "Find similar icons across datasets")
-    : t("跨库以图搜图", "Search datasets by image"));
+    : t("以图搜图", "Search by image"));
   title.id = "multi-icon-heading";
   dialog.setAttribute("aria-labelledby", title.id);
   const close = button("button button--quiet", source ? t("返回词条", "Back to entry") : t("关闭", "Close"), () => dismiss());
   top.append(title, close);
   const layout = node("div", "multi-icon-layout");
   const setup = node("div", "multi-icon-setup");
+  const url = new URL(import.meta.env.VITE_API_BASE || location.href, location.href);
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
   const privacy = node("p", "multi-icon-privacy", source ? t(
     "外观相似不代表同一物品。请打开词条核对名称和效果。",
     "Similar icons may represent different items. Open an entry to check its name and effects.",
-  ) : destination());
+  ) : destination(url, local));
   const sources = node("fieldset", "multi-icon-sources");
   const legend = node("legend", "");
   const apply = node("label", "multi-icon-apply");
@@ -60,9 +60,17 @@ export function openMultiIconDialog(
   if (source) sources.append(transport);
   sources.append(skipped);
   if (state.query) sources.append(node("small", "muted", t(
-    "不沿用搜索框里的文字，搜图后可单独筛选。", "The main search text stays separate. Refine the image results below.",
+    "搜图时不沿用搜索词。", "The main search text stays separate. Refine the image results below.",
   )));
-  const members = [...new Map(options.choices.map(choice => [choice.id, choice])).values()];
+  const catalogue = source ? [] : (options.iconChoices?.() ?? []).filter(choice => choice.available);
+  const members = [...new Map([...options.choices, ...catalogue].map(choice => [choice.id, choice])).values()];
+  const scope = node("details", "icon-libraries");
+  const summary = node("summary", "");
+  const selectAll = button("button button--quiet", t("全选可用库", "Select all available"), () => {
+    for (const group of groups) if (!group.check.disabled && !group.check.checked) group.check.click();
+  });
+  scope.append(summary, sources);
+  if (!source) sources.insertBefore(selectAll, skipped);
   let selectedIds = members.map(choice => choice.id);
   const lookup = members.some(canLookupInLibrary) ? createIconLookup({
     root: options.api, ids: members.map(choice => choice.id), choices: members,
@@ -90,12 +98,9 @@ export function openMultiIconDialog(
   results.hidden = true;
   const progress = node("h3", "multi-icon-progress");
   progress.setAttribute("aria-live", "polite");
-  const hint = node("p", "muted", source ? t(
+  const hint = node("p", "muted", t(
     "结果按各库内的相似度排列。打开词条后保留原本选中的资料库。",
     "Results are ranked within each dataset. Opening an entry keeps your original dataset selection.",
-  ) : t(
-    "按各库内的图标相似度排列。外观相似的词条可能有不同效果。",
-    "Icons are ranked within each dataset. Similar icons can have different effects.",
   ));
   const filter = createIconQuery(() => {
     if (!readPixels || pageSignal.aborted || !dialog.isConnected) return;
@@ -106,10 +111,11 @@ export function openMultiIconDialog(
       if (group.section.dataset.status) void group.search(readPixels, filter.value, true);
     }
     update();
-  });
-  results.append(progress, filter.panel, hint);
-  if (lookup?.recovery) results.append(lookup.recovery);
+  }, !source);
+  results.append(progress, filter.panel);
+  if (source) results.append(hint);
   results.append(...groups.map(group => group.section));
+  if (lookup?.recovery) results.append(lookup.recovery);
 
   function update(): void {
     const selected = groups.filter(group => group.check.checked);
@@ -132,14 +138,25 @@ export function openMultiIconDialog(
       transport.hidden = !n;
     }
     legend.textContent = t(`本次搜图 · 已选 ${n} 库`, `This search · ${n} selected`);
+    const available = groups.filter(group => !group.check.disabled).length;
+    const names = selected.map(group => group.selector.querySelector("span")!.textContent).join("、");
+    const label = n && n <= 2 ? names : t(`已选 ${n} 库`, `${n} selected`);
+    summary.textContent = n
+      ? t(`${label} · ${available} 库可选`, `${label} · ${available} available`)
+      : t("选择搜图库", "Choose libraries");
+    selectAll.hidden = available === n;
     crop.disabled = !n;
-    if (!n) legend.textContent = t("请至少选择一个可用库", "Select an available dataset");
+    if (!n) {
+      scope.open = true;
+      legend.textContent = t("请至少选择一个可用库", "Select an available dataset");
+    }
     const count = (status: string) => selected.filter(group => group.section.dataset.status === status).length;
     const ready = count("ready"), pending = count("pending"), failed = count("failed");
     if (lookup?.recovery) lookup.recovery.hidden = !!pending || !!results.querySelector('[data-match="strong"]');
     const waiting = count("waiting");
     results.hidden = !(ready + pending + failed + waiting);
     if (results.hidden) {
+      dialog.removeAttribute("data-review");
       filter.reset();
       if (!source) readPixels = undefined;
     } else filter.panel.hidden = false;
@@ -156,10 +173,15 @@ export function openMultiIconDialog(
       send.textContent = readPixels ? searchAdded : t("重试核对图标", "Retry icon check");
     } else if (send) {
       const canvas = crop.querySelector("canvas");
-      send.disabled = !!send.hidden || !added || !!canvas?.hidden || !!canvas?.inert || canvas?.ariaInvalid === "true";
-      if (!results.hidden) send.textContent = added ? searchAdded : t("用选区搜图", "Search selection");
+      send.toggleAttribute("data-view-only", !results.hidden && !added);
+      send.disabled = !!send.hidden || !n || !!canvas?.hidden || !!canvas?.inert || canvas?.ariaInvalid === "true";
+      if (!results.hidden) send.textContent = added ? searchAdded : t("查看结果", "View matches");
     }
-    progress.textContent = [
+    const complete = !source && ready === n && n > 0;
+    const noMatches = complete && !results.querySelector(".visual-grid");
+    results.toggleAttribute("data-complete", complete);
+    results.toggleAttribute("data-empty", noMatches && !filter.value);
+    progress.textContent = noMatches && !filter.value ? t("没有匹配的图标", "No matching icons") : [
       t(`已查 ${ready}/${n} 库`, `${ready}/${n} searched`),
       pending && t(`${pending} 库匹配中`, `${pending} matching`),
       failed && t(`${failed} 库未完成`, `${failed} failed`),
@@ -198,7 +220,7 @@ export function openMultiIconDialog(
       if (group.check.checked && group.section.hidden) void group.search(pixels, filter.value);
     }
     update();
-    if (reveal) revealIconMatches(progress);
+    if (reveal && !results.hidden) { scope.open = false; revealIconMatches(progress); }
   }
 
   filters.onchange = configure;
@@ -266,15 +288,15 @@ export function openMultiIconDialog(
     disposeCrop = mountCropControls(dialog, rgb => submit(() => rgb), reset, review, {
       library: options.library,
       topics: () => {
-        const vanilla = options.choices.filter(choice => choice.id === "eldenring");
+        const vanilla = members.filter(choice => choice.id === "eldenring");
         if (pageSignal.aborted || options.api.datasetId !== dataset || !selectedIds.includes("eldenring")
           || vanilla.length !== 1 || !vanilla[0]?.available || vanilla[0].capabilities?.wiki_topics !== true) return;
         return options.api.forDataset("eldenring");
       },
-      canCompare: owner => options.choices.some(choice => choice.id === owner && !isNameOnlyCatalog(choice)
+      canCompare: owner => members.some(choice => choice.id === owner && !isNameOnlyCatalog(choice)
         && choice.capabilities?.detail !== false && (!isGuideDataset(choice) || !!choice.mod_collection?.items)),
       current: owner => !pageSignal.aborted && options.api.datasetId === dataset
-        && options.choices.some(choice => choice.id === owner && choice.available && choice.capabilities?.icon_search)
+        && members.some(choice => choice.id === owner && choice.available && choice.capabilities?.icon_search)
         && groups.some(group => group.check.value === owner && group.check.checked && !group.check.disabled),
     }, lookup, {
       api: options.api,
@@ -285,12 +307,30 @@ export function openMultiIconDialog(
         return targets.length === selected.length ? targets : [];
       },
       scope: () => JSON.stringify([filters.checked, filter.value, iconFilters(state, filters.checked)]),
-    });
-    crop.append(node("legend", "", t("框选图标", "Crop one icon")), ...dialog.childNodes);
-    setup.append(privacy, sources, crop);
+    }, title);
+    const workspace = dialog.querySelector<HTMLElement>(".icon-workspace");
+    if (workspace) {
+      const pane = workspace.querySelector<HTMLElement>(".icon-matches")!;
+      workspace.remove();
+      crop.append(...dialog.childNodes, workspace.querySelector(".icon-editor")!);
+      workspace.prepend(crop);
+      const file = crop.querySelector("input")!;
+      file.title = privacy.textContent!;
+      pane.prepend(scope);
+      if (!local) scope.after(privacy);
+      file.addEventListener("change", () => { scope.open = false; });
+      pane.append(results);
+      if (lookup) pane.append(lookup.panel);
+      setup.append(workspace);
+    } else {
+      crop.append(...dialog.childNodes);
+      setup.append(privacy, sources, crop);
+    }
   }
-  if (lookup) setup.append(lookup.panel);
-  layout.append(setup, results);
+  if (!setup.contains(results)) {
+    if (lookup) setup.append(lookup.panel);
+    layout.append(setup, results);
+  } else layout.append(setup);
   dialog.append(top, layout);
 
   let disposed = false;
@@ -313,7 +353,9 @@ export function openMultiIconDialog(
   const unbind = bindIconDialog(dialog, pageSignal, dismiss);
   trigger.setAttribute("aria-expanded", "true");
   trigger.setAttribute("aria-controls", dialog.id);
-  (trigger.closest(".multi-search, .entry-detail-content") ?? trigger.parentElement)?.append(dialog);
+  const form = trigger.closest("form");
+  if (form) form.after(dialog);
+  else (trigger.closest(".multi-search, .entry-detail-content") ?? trigger.parentElement)?.append(dialog);
   if (typeof dialog.showModal === "function") dialog.showModal();
   else dialog.setAttribute("open", "");
   close.focus({ preventScroll: true });

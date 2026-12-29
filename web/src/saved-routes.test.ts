@@ -64,7 +64,7 @@ it("preserves ten identical IDs, their owners and releases in portable links wit
   expect(result.text).toContain("wiki.example.org · 2.1");
   expect(result.text.match(/^- \[x\]/gm)).toHaveLength(1);
   expect(result.text.match(/^- \[ \]/gm)).toHaveLength(9);
-  const links = [...result.text.matchAll(/\[查看原库词条\]\((.*?)\)/g)];
+  const links = [...result.text.matchAll(/\[查看词条\]\((.*?)\)/g)];
   expect(links).toHaveLength(10);
   for (const [index, link] of links.entries()) {
     const url = new URL(link[1]!, "http://127.0.0.1:9876");

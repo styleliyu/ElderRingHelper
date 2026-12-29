@@ -89,12 +89,15 @@ export function groupOverview(panels: HTMLElement, groups: Source[], show: (id: 
         section.dataset.cards = String(count);
         compact++;
         cards += count;
-      } else delete section.dataset.cards;
+      } else if (!body.hasAttribute("inert")) delete section.dataset.cards;
     });
     misses.hidden = empty === 0;
     label.hidden = empty === groups.length;
-    if (!selected && compact > 1) panels.dataset.columns = String(Math.min(cards, 4));
-    else delete panels.dataset.columns;
+    if (selected) delete panels.dataset.columns;
+    else if (!groups.some(group => group.body.hasAttribute("inert"))) {
+      if (compact > 1) panels.dataset.columns = String(Math.min(cards, 4));
+      else delete panels.dataset.columns;
+    }
     focus?.focus({ preventScroll: true });
   };
 }

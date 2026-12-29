@@ -104,14 +104,14 @@ export function guideEquipment(
     if (!panel.open || !panel.isConnected || !edge || !alive()) return;
     const request = pending = new AbortController();
     const current = () => !request.signal.aborted && panel.open && panel.isConnected && alive();
-    body.textContent = "正在读取…";
+    body.textContent = "正在查找装备…";
     try {
       const other = await local.entryDetail<EntryDetailResponse>(edge.entity_id, new URLSearchParams(), request.signal);
       if (!current()) return;
       if (reciprocal(other, detail, owner, edge)) body.replaceChildren(alongside(detail, other, edge));
-      else body.textContent = "当前版本没有可对照的说明。";
+      else body.textContent = "此版本暂无对照说明。";
     } catch {
-      if (current()) body.textContent = "暂时无法读取关联装备。";
+      if (current()) body.textContent = "暂时无法查看关联装备。";
     }
   }
   signal.addEventListener("abort", () => pending?.abort(), { once: true });

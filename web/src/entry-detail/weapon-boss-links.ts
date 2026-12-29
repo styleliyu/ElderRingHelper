@@ -95,7 +95,7 @@ export function mountWeaponBossLinks(root: HTMLElement, { api, detail, signal, s
   const select = element("select");
   select.setAttribute("aria-label", "按武器基础值选择首领抗性");
   const link = element("a", "text-link");
-  const note = element("small", undefined, "依据武器基础值，不含属性补正、附魔与法术效果。");
+  const note = element("small", undefined, "仅按武器基础值，不含补正、附魔和法术效果。");
   area.append(select, link, note);
   const clear = () => {
     area.remove();

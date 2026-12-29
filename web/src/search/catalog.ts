@@ -134,14 +134,8 @@ export function syncCatalogFilterVisibility(host: HTMLElement, types: string[], 
   }
 }
 
-export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, state: SearchState): void {
-  const previous = new Map([...host.querySelectorAll<HTMLDetailsElement>("details[data-facet-key]:not([hidden])")]
-    .map(group => [group.dataset.facetKey, { group, scrollTop: group.querySelector(".catalog-options")?.scrollTop ?? 0 }]));
-  const focus = document.activeElement;
-  const panel = host.closest<HTMLElement>(".search-filters");
-  const scrollTop = panel && host.childElementCount ? panel.scrollTop : 0;
-  host.replaceChildren();
-  for (const [key, title] of [
+export function catalogFacets() {
+  return [
     ["weapon_types", t("武器类型", "Weapon Type")],
     ["effects", t("武器固有效果", "Passive Effects")],
     ["factions", t("已知阵营", "Factions")],
@@ -150,7 +144,17 @@ export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, s
     ["guide_roles", t("攻略内容与用途", "Guide topics and uses")],
     ["acquisition_types", t("获取途径", "How to obtain")],
     ["regions", t("获取地区", "Acquisition area")],
-  ] as const) {
+  ] as const;
+}
+
+export function renderCatalogFilters(host: HTMLElement, data: CatalogResponse, state: SearchState): void {
+  const previous = new Map([...host.querySelectorAll<HTMLDetailsElement>("details[data-facet-key]:not([hidden])")]
+    .map(group => [group.dataset.facetKey, { group, scrollTop: group.querySelector(".catalog-options")?.scrollTop ?? 0 }]));
+  const focus = document.activeElement;
+  const panel = host.closest<HTMLElement>(".search-filters");
+  const scrollTop = panel && host.childElementCount ? panel.scrollTop : 0;
+  host.replaceChildren();
+  for (const [key, title] of catalogFacets()) {
     const selected = state.catalogFilters?.[key] ?? [];
     const available = [...(data.facets[key] ?? [])];
     // Selected conditions remain removable even if a later build lacks the facet.
@@ -475,7 +479,7 @@ export function renderCatalogResults(
     const panel = createStatePanel({
       kind: "empty",
       title: t("此页已超出收录范围", "This page is out of range"),
-      message: t("可以保留当前筛选条件，返回第一页继续浏览。", "Return to the first page with your filters intact."),
+      message: t("返回后保留筛选条件。", "Return to the first page with your filters intact."),
     });
     const first = makeButton(t("返回第一页", "First page"), undefined, "button button--secondary");
     first.onclick = () => page(0);
@@ -500,9 +504,9 @@ export function renderCatalogResults(
         title: isMechanics
           ? t("本资料库暂未收录机制", "No Mechanics Documented Yet")
           : t("本资料库暂未收录该分类词条", "No Entries in This Category"),
-        message: isMechanics
-          ? t("当前资料库暂未整理或导入经过核实的机制词条。", "No verified mechanic entries are available in this dataset yet.")
-          : t("当前分类下暂无已收录词条，可重置筛选查看当前资料库全部词条。", "There are no entries recorded in this category yet. Reset filters to browse all entries."),
+        message: t("", isMechanics
+          ? "No verified mechanic entries are available in this dataset yet."
+          : "There are no entries recorded in this category yet. Reset filters to browse all entries."),
       });
       if (emptyOptions?.onClearFilters) {
         const browseAll = makeButton(t("浏览全部词条", "Browse all entries"), undefined, "button button--secondary");
@@ -516,8 +520,8 @@ export function renderCatalogResults(
         kind: "empty",
         title: t("没有符合条件的词条", "No Matching Entries"),
         message: emptyOptions?.hasActiveFilters
-          ? t("当前筛选条件交集下暂无结果，可减少条件或清除筛选后查看全部。", "No entries match the active filters. Relax or clear filters to browse all entries.")
-          : t("没有符合条件的词条。", "No matching entries."),
+          ? t("试试减少筛选条件。", "No entries match the active filters. Relax or clear filters to browse all entries.")
+          : t("", "No matching entries."),
       });
       if (emptyOptions?.hasActiveFilters && emptyOptions.onClearFilters) {
         const clearBtn = makeButton(t("清除筛选", "Clear filters"), undefined, "button button--secondary");

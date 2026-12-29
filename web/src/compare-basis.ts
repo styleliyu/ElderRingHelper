@@ -65,7 +65,7 @@ export function comparisonBlocker(
   const [left, right] = details;
   const [a, b] = slots;
   if (entryType(left) !== entryType(right)) {
-    return { message: t("具体类型不同，仅并排展示。", "These entry types differ. Values are shown side by side only.") };
+    return { message: t("类型不同，仅并排展示。", "These entry types differ. Values are shown side by side only.") };
   }
   const kind = group === "talisman" ? "equipment" : group;
   const leftGuide = isGuideDetail(left, a);
@@ -77,11 +77,11 @@ export function comparisonBlocker(
     || (l && r && (l.game_version ?? null) !== (r.game_version ?? null))
     || sourceVersion(left.mod_item) !== sourceVersion(right.mod_item)
   )) {
-    return { message: t("同库版本未对齐，已隐藏差值。请核对两侧的资料版本。",
+    return { message: t("同一资料库的两个词条版本不同，已隐藏差值。",
       "These entries use different versions of the same dataset. Check the sources before comparing.") };
   }
 
-  const incompatible = { message: t("两侧的档位或适用条件不同，已隐藏差值。",
+  const incompatible = { message: t("两侧的设置或适用条件不同，已隐藏差值。",
     "Settings or conditions differ. Differences are hidden.") };
   if (group === "enemy") {
     const ls = enemyStats(left)[a.phase ?? 0];
@@ -96,20 +96,20 @@ export function comparisonBlocker(
     const native = leftGuide ? b : a;
     if (!basicSettings(native, leftGuide ? r : l)) {
       return {
-        message: t("图鉴只记录基础数值，需按普通、未强化的 PvE 档位对照。",
+        message: t("图鉴只列基础数值。请用普通质变、未强化的 PvE 数值对比。",
           "Guide entries list base values. Compare with unupgraded, standard PvE settings."),
         reset: !basicSettings(native),
       };
     }
   }
   if (group === "weapon" && (!hasWeaponEvidence(left, leftGuide) || !hasWeaponEvidence(right, rightGuide))) {
-    return { message: t("未能核实两侧的配置、来源或版本，仅并排展示。",
+    return { message: t("配置、来源或版本无法确认，仅并排展示。",
       "The settings, sources or versions could not be verified. Values are shown side by side only.") };
   }
   if (group === "weapon" && !leftGuide && !rightGuide) {
     const levels = [weaponData(left)?.available_upgrade_levels ?? [], weaponData(right)?.available_upgrade_levels ?? []] as const;
     if (distinctUpgradeCaps(levels) && (a.upgrade == null || b.upgrade == null)) {
-      return { message: t("强化上限不同。请选择双方都收录的同一等级，再查看差值。",
+      return { message: t("强化上限不同。两侧选同一强化等级后可查看差值。",
         "Upgrade limits differ. Choose a level recorded on both sides to see differences.") };
     }
     if (!commonWeaponContext(slots, details)) return incompatible;

@@ -21,7 +21,7 @@
 .skill-links__list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
-  gap: .5rem .85rem;
+  gap: 0 1.2rem;
   list-style: none;
   padding: 0;
   margin: 0;
@@ -31,12 +31,9 @@
   align-items: center;
   gap: .25rem;
   min-width: 0;
-  background: var(--color-canvas-deep);
-  border: 1px solid var(--color-line);
-  border-radius: .4rem;
-  padding-inline: .6rem .3rem;
+  border-top: 1px solid var(--color-line);
 }
-.skill-links__list li:focus-within, .skill-links__list li:hover { border-color: var(--color-accent); }
+.skill-links__list li:is(:focus-within, :hover) { background: var(--color-accent-soft); }
 .skill-links__entry {
   flex: 1;
   display: flex;
@@ -104,11 +101,12 @@
 @container detail-body (min-width: 58rem) {
   /* Mentions and equipment can arrive in either order. Keep the directory and DOM in sync. */
   .content-panel:not(:has(> .wiki-reader--side))
-  .detail-sections:has(> [data-section-kind="skill"]:first-child:not(.detail-section--collapsed)):has(
+  .detail-sections:has(> [data-section-kind="skill"]:first-child):has(
     > .skill-links:nth-child(2):not([hidden]) .skill-links__entry,
     > :is(.reading-mentions, [data-section-kind="generic"]):nth-child(2) + .skill-links:not([hidden]) .skill-links__entry
   ) {
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    column-gap: var(--page-gap);
     align-items: start;
     & > :first-child { grid-column: 1; }
     & > :first-child:has(+ .reading-mentions, + [data-section-kind="generic"], + .skill-links + .reading-mentions) {

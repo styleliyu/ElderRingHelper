@@ -33,7 +33,7 @@ export function personActions(
     group.append(preview);
   }
   if (node.entity_id !== center) {
-    const change = button(t("换为中心", "Recenter"), () => recenter(node.entity_id));
+    const change = button(t("设为中心", "Recenter"), () => recenter(node.entity_id));
     change.dataset.recenter = node.entity_id;
     change.setAttribute("aria-label", t("以" + name + "为中心", "Center on " + name));
     group.append(change);
@@ -60,7 +60,7 @@ function renderEvidence(edge: RelationGraphEdge) {
   for (const evidence of edge.evidence) {
     const item = element("article", "relation-evidence__item");
     item.dataset.evidenceId = evidence.document_id;
-    item.append(element("p", undefined, evidence.quote || t("当前资料未提供文字摘录。", "No excerpt provided.")));
+    item.append(element("p", undefined, evidence.quote || t("暂无原文摘录。", "No excerpt provided.")));
     const href = validSource(evidence.source_url) ?? validSource(evidence.source_ref?.url);
     if (href) {
       const source = textLink(href, t("查看来源", "View source"));
@@ -83,7 +83,7 @@ export function edgeCard(edge: RelationGraphEdge, nodes: People) {
   const badge = element("span", "relation-assertion relation-assertion--" + edge.assertion_type, assertion(edge));
   heading.append(title, badge);
   card.append(heading, element("p", "relation-direction", direction(edge, nodes)));
-  if (edge.depth === 2) card.append(element("span", "detail-tag", t("二跳关系", "2-hop")));
+  if (edge.depth === 2) card.append(element("span", "detail-tag", t("间接关联", "2-hop")));
   if (edge.event_name) card.append(element("p", "relation-event", t("相关事件 · ", "Event · ") + edge.event_name));
   if (edge.assertion_type === "plot_inference" && edge.inference_note) {
     card.append(element("p", "relation-inference", edge.inference_note));

@@ -10,7 +10,7 @@ export const noIconQueryMatches = () => t(
   "No entries match both the icon and text. Try another term or clear the text to see all image matches.",
 );
 
-export function createIconQuery(refresh: () => void) {
+export function createIconQuery(refresh: () => void, compact = false) {
   const panel = element("div", "icon-query");
   const label = element("small");
   const input = element("input");
@@ -19,11 +19,17 @@ export function createIconQuery(refresh: () => void) {
   input.spellcheck = false;
   input.maxLength = 200;
   input.placeholder = t("中英文名、别名或描述", "Name, alias or description");
-  const title = t("给本次搜图加文字条件", "Refine this image search");
+  const title = t("按名称或描述筛选", "Filter by name or description");
   input.setAttribute("aria-label", title);
   const apply = button(t("筛选", "Refine"), undefined, "button button--secondary");
   const clear = button(t("清空", "Clear"));
-  panel.append(label, input, apply, clear);
+  const fold = compact ? element("details", "icon-refine") : undefined;
+  if (fold) {
+    const summary = element("summary");
+    summary.append(label);
+    fold.append(summary, input, apply, clear);
+    panel.append(fold);
+  } else panel.append(label, input, apply, clear);
   let value = "";
   function update(): void {
     label.textContent = value ? t(`当前文字条件 · ${value}`, `Text filter · ${value}`) : title;
@@ -63,6 +69,7 @@ export function createIconQuery(refresh: () => void) {
   function reset(query?: string): void {
     panel.hidden = query === undefined;
     value = input.value = query ?? "";
+    if (fold) fold.open = !!query;
     update();
   }
   reset();

@@ -71,5 +71,5 @@ export function sourceText(item: AnswerEvidence): string {
   const fact = item.structured_fact;
   const brief = fact && (item.evidence_type === "stat" ? stats(fact)
     : item.evidence_type === "acquisition" ? acquisition(fact) : "");
-  return brief || t("此条记录没有可展示的原文。", "This record has no excerpt to display.");
+  return brief || t("暂无原文。", "This record has no excerpt to display.");
 }

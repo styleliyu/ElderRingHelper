@@ -45,7 +45,7 @@ function sameProjection(
   if (!basis || !left || !right) return false;
   if ((left.projection_version ?? null) === (right.projection_version ?? null)) return basis;
   host.append(node("p", "comparison-scope", t(
-    "两侧的数值计算方式未能核对一致，已隐藏差值。",
+    "无法确认两侧的计算方式一致，已隐藏差值。",
     "The stat calculation versions do not match. Differences are hidden.",
   )));
   return false;
@@ -80,6 +80,7 @@ export interface TextRowSpec extends FieldLabel {
   right: string;
   links?: [HTMLAnchorElement[], HTMLAnchorElement[]];
   identical?: boolean;
+  missing?: string;
 }
 
 const numbers = new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 });
@@ -221,8 +222,9 @@ function createComparisonTable(
     const same = trow.identical ?? (links ? links[0].length === links[1].length
       && links[0].every(link => links[1].some(other => link.href === other.href)) : trow.left === trow.right);
     const tr = addRow(trow, Boolean(trow.left), Boolean(trow.right), same ? "same" : "text");
-    const tdL = node("td", trow.left ? "cell-text" : "cell-missing", trow.left || t("暂无数据", "N/A"));
-    const tdR = node("td", trow.right ? "cell-text" : "cell-missing", trow.right || t("暂无数据", "N/A"));
+    const missing = trow.missing ?? t("暂无数据", "N/A");
+    const tdL = node("td", trow.left ? "cell-text" : "cell-missing", trow.left || missing);
+    const tdR = node("td", trow.right ? "cell-text" : "cell-missing", trow.right || missing);
     if (links?.[0].length) tdL.replaceChildren(...links[0]);
     if (links?.[1].length) tdR.replaceChildren(...links[1]);
     tr.append(tdL, tdR);
@@ -329,7 +331,7 @@ function renderWeaponComparison(
     const missing = !stats[0] && !stats[1] ? t("两侧", "Both entries")
       : !stats[0] ? t("左侧", "The left entry") : t("右侧", "The right entry");
     host.append(node("p", "comparison-scope", t(
-      missing + "缺少当前配置的数值。未收录的数值不计为零。",
+      missing + "缺少当前配置的数值，不能按零计算。",
       missing + " · No stats for these settings. Missing stats are excluded.",
     )));
     if (!stats[0] && !stats[1]) {
@@ -367,7 +369,7 @@ function renderWeaponComparison(
     textRows.push({ ...field(label, en, left, right), left, right,
       identical: slots[0].setup?.[key] === slots[1].setup?.[key] });
   }
-  const heading = raw ? t("武器与盾牌原始参数", "Weapon & Shield Parameters") : t("武器与盾牌数值对比", "Weapon & Shield Stats");
+  const heading = raw ? t("武器与盾牌数值（取整前）", "Weapon & Shield Parameters") : t("武器与盾牌数值对比", "Weapon & Shield Stats");
   host.append(createComparisonTable(heading, names, rows, showDiff, textRows, raw));
 }
 
@@ -541,7 +543,8 @@ function renderEnemyComparison(
     if (!ra && !rb) continue;
     const leftDisabled = !!a && enemyStatusDisabled(a, key);
     const rightDisabled = !!b && enemyStatusDisabled(b, key);
-    if (ra?.state === "known" && rb?.state === "known" && !leftDisabled && !rightDisabled) {
+    if (ra?.state === "known" && rb?.state === "known" && ra.threshold != null && rb.threshold != null
+      && !leftDisabled && !rightDisabled) {
       rows.push({
         ...statField(key, ["抗性阈值", " Resistance"]),
         left: ra.threshold,
@@ -551,8 +554,7 @@ function renderEnemyComparison(
     } else {
       const fmtRes = (r: EnemyStat["resistances"][string] | undefined, disabled: boolean): string => {
         if (!r) return "";
-        if (disabled) return (r.state === "known" && r.threshold != null ? formatNum(r.threshold) + " · " : "") + "停用";
-        if (r.state === "immune") return t("免疫待核实", "Immunity unverified");
+        if (!disabled && r.state === "immune") return t("免疫待核实", "Immunity unverified");
         const threshold = statValue(r.threshold);
         if (r.state === "known" && threshold !== null) return formatNum(threshold);
         return "";
@@ -561,6 +563,7 @@ function renderEnemyComparison(
         ...statField(key, ["抗性", " Resistance"]),
         left: fmtRes(ra, leftDisabled),
         right: fmtRes(rb, rightDisabled),
+        missing: "—",
       });
     }
   }
@@ -678,7 +681,7 @@ function fieldInput(initial: string, apply: () => void, close?: () => void): HTM
   input.type = "search";
   input.autocomplete = "off";
   input.value = initial;
-  input.placeholder = t("查找对比项，如重量、Guard", "Find a row, e.g. Weight or 力气");
+  input.placeholder = t("查找对比项，如重量、减伤", "Find a row, e.g. Weight or 力气");
   input.setAttribute("aria-label", t("按中英文名称查找对比项", "Find rows by Chinese or English name"));
   input.oninput = apply;
   input.onkeydown = event => {
@@ -709,7 +712,7 @@ function captionSearch(table: HTMLTableElement, state: ComparisonFilterState): v
     state[key] = input.value;
     const count = filter(input.value);
     status.textContent = count ? t("显示 " + count + " / " + rows.length + " 项", "Showing " + count + " of " + rows.length)
-      : t("没有匹配的对比项，清空可恢复全部。", "No matching rows. Clear the search to show all.");
+      : t("没有匹配项，请清空搜索。", "No matching rows. Clear the search to show all.");
   }
   function show(open: boolean, focus = true) {
     panel.hidden = !open;
@@ -752,8 +755,8 @@ function differencesToolbar(table: HTMLTableElement, state: ComparisonFilterStat
     }
     status.textContent = !visible ? t("没有匹配项。清空搜索或切换筛选。", "No matches. Clear the search or change the filter.")
       : state.query || state.mode !== "all" ? t(`显示 ${visible} / ${rows.length} 项`, `Showing ${visible} of ${rows.length}`)
-      : state.raw ? t("差值按原始参数计算，显示至小数点后五位。", "Differences use raw parameters, displayed to five decimal places.")
-      : t("差值按显示值计算，正负只代表增减。", "Differences use displayed values. Signs indicate direction only.");
+      : state.raw ? t("差值按取整前的数值计算，最多保留五位小数。", "Differences use raw parameters, displayed to five decimal places.")
+      : t("差值按显示值计算，正负只表示增减。", "Differences use displayed values. Signs indicate direction only.");
   }
   let selected = "all";
   for (const [filter, label] of [
@@ -793,7 +796,7 @@ export function renderComparisonData(
     const differentMode = (group === "armor" || group === "talisman")
       && (slots[0].context ?? "pve") !== (slots[1].context ?? "pve");
     if ((issue.reset || differentMode) && resetSettings) {
-      const reset = node("button", "button button--quiet", t("用基础档对比", "Use base settings"));
+      const reset = node("button", "button button--quiet", t("按基础数值对比", "Use base settings"));
       reset.type = "button";
       reset.dataset.action = "compare-base-settings";
       reset.onclick = resetSettings;
@@ -803,12 +806,12 @@ export function renderComparisonData(
   }
   if (guide || isTextGroup(group)) {
     if (guide) host.append(node("p", "comparison-scope", t(
-      "含 Mod 图鉴资料，优先展示两侧共有的项目。未收录的数值保留为未知。",
+      "Mod 图鉴未收录的数值不按零计算。",
       "Shared fields appear first. Missing values in mod guides remain unknown.",
     )));
     const numbers = guide && basis ? guideNumbers(responses, slots, group) : [];
     if (numbers.length) {
-      const stats = createComparisonTable(t("已收录的基础数值", "Recorded base values"), names, numbers, basis);
+      const stats = createComparisonTable(t("基础数值", "Recorded base values"), names, numbers, basis);
       const toolbar = differencesToolbar(stats, filter);
       if (toolbar) host.append(toolbar);
       host.append(stats);

@@ -232,12 +232,12 @@ describe("local catalog excerpts", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(calls).toHaveLength(4);
     expect(view.sources.textContent).toContain("成功命中");
-    expect(view.sources.textContent).toContain("未找到密切相关的资料");
+    expect(view.sources.textContent).toContain("未找到相关资料，请试试完整名称。");
     expect(view.sources.textContent).not.toMatch(/private server error|弱匹配/);
     await vi.advanceTimersByTimeAsync(7600);
     expect(calls[0]!.aborted).toBe(true);
     expect(view.sources.textContent).toContain("4/4");
-    expect(view.sources.textContent?.match(/本库查询未完成/g)).toHaveLength(2);
+    expect(view.sources.textContent?.match(/查询失败，请稍后重试。/g)).toHaveLength(2);
     view.dispose();
   });
 
@@ -273,7 +273,7 @@ describe("local catalog excerpts", () => {
     const view = await mount(new ApiClient({ baseUrl: "https://other.invalid", fetcher }));
     view.edit("private");
     view.button.click();
-    await vi.waitFor(() => expect(view.sources.textContent).toContain("本库查询未完成"));
+    await vi.waitFor(() => expect(view.sources.textContent).toContain("查询失败，请稍后重试。"));
     expect(fetcher).not.toHaveBeenCalled();
     view.dispose();
   });

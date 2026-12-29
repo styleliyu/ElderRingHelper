@@ -13,7 +13,7 @@ export function modPoints(scope: string, records: Needs[], change: () => void) {
   const summary = element("summary");
   const status = element("span", "muted");
   status.setAttribute("role", "status");
-  summary.append("核对我的属性", status);
+  summary.append("检查装备需求", status);
   const fields = element("div", "mod-points__fields");
   const controls = keys.map(key => {
     const field = element("label");
@@ -45,7 +45,7 @@ export function modPoints(scope: string, records: Needs[], change: () => void) {
     change();
   }, "text-link");
   const hint = element("div", "mod-points__hint");
-  hint.append("仅在本页和同版本词条间暂存，刷新即清空", reset);
+  hint.append("同版本装备共用，刷新后清空", reset);
   root.append(summary, fields, hint);
 
   function score(needs: Needs) {
@@ -65,17 +65,17 @@ export function modPoints(scope: string, records: Needs[], change: () => void) {
     for (const { key, input, note } of controls) {
       const need = needs[key];
       const value = points[key];
-      if (input.getAttribute("aria-invalid") === "true") note.textContent = "填整数";
+      if (input.getAttribute("aria-invalid") === "true") note.textContent = "填 0 至 9999 的整数";
       else if (need === undefined) note.textContent = "未列出";
       else if (value === undefined) note.textContent = need ? "需 " + need : "无需求";
       else note.textContent = value < need ? "差 " + (need - value) : "已满足";
       note.classList.toggle("mod-points__short", need !== undefined && value !== undefined && value < need);
     }
     const { entered, complete, gap } = score(needs);
-    status.textContent = !entered ? "" : !Object.keys(needs).length ? "未列需求"
+    status.textContent = !entered ? "" : !Object.keys(needs).length ? "需求未知"
       : gap ? (complete ? "还差 " : "至少差 ") + gap + " 点"
       : complete ? "满足需求" : controls.some(({ key }) => needs[key] && points[key] === undefined)
-        ? "还需填写" : "已列需求满足";
+        ? "请补全属性" : "已知需求均满足";
   }
   return { root, update, score };
 }

@@ -57,7 +57,7 @@ export function mountSavedWorkshops(host: HTMLElement, api: ApiClient, book: Dat
   const list = element("ul");
   const status = element("span", "muted");
   status.setAttribute("role", "status");
-  panel.append(element("summary", "", "武器试配方案"), status, list);
+  panel.append(element("summary", "", "工坊记录"), status, list);
   let pending: AbortController | undefined;
   async function load() {
     pending?.abort();
@@ -68,7 +68,7 @@ export function mountSavedWorkshops(host: HTMLElement, api: ApiClient, book: Dat
     const current = () => available() && panel.open && panel.isConnected && !request.signal.aborted;
     const groups = readPlans(build);
     const ids = [...groups.values()].flatMap(plans => plans.flatMap(plan => [plan.id, plan.ash, plan.coating].filter(Boolean)));
-    status.textContent = "正在读取试配方案…";
+    status.textContent = "正在读取工坊记录…";
     try {
       const names = await api.entrySummaries(ids, request.signal, build);
       if (!current()) return;
@@ -84,7 +84,7 @@ export function mountSavedWorkshops(host: HTMLElement, api: ApiClient, book: Dat
         }
         if (row.childElementCount > 1) list.append(row);
       }
-      status.textContent = list.childElementCount ? "" : "当前版本没有可打开的试配方案";
+      status.textContent = list.childElementCount ? "" : "当前版本没有可打开的记录";
     } catch {
       if (current()) status.textContent = "读取失败，重新展开可重试";
     }

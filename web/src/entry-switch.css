@@ -69,10 +69,6 @@
   }
   .same-name-lookup .world-reading__bar select { flex-basis: 100%; }
 }
-@media (max-width: 57.999rem) and (min-height: 36rem) {
-  .app-shell[data-page="entry"] { --atlas-header-height: 6.1rem; }
-  .app-shell[data-page="entry"] .site-header { position: sticky; height: var(--atlas-header-height); }
-}
 @media (max-width: 48rem) {
   .app-shell:has(.entry-switch) .site-header { backdrop-filter: none; }
   .entry-switch {

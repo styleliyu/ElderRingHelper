@@ -256,13 +256,13 @@ export function loadoutAttack(api: ApiClient, build: string, signal: AbortSignal
     const { before, after, player } = state;
     const hasCoating = [...before.hands, ...(after?.hands ?? [])].some(item => item.hand?.plan?.coating && source(item, build));
     if (!player && !hasCoating) {
-      content.append(element("p", "muted", "请先在「角色属性与手槽门槛」填写基础属性。"));
+      content.append(element("p", "muted", "请在「角色属性与装备需求」填写基础属性。"));
       return;
     }
     const table = element("table");
-    table.setAttribute("aria-label", "各手槽单手攻击力、施法补正、异常累积估算与附魔效果及需求");
+    table.setAttribute("aria-label", "单手攻击力、施法补正、异常累积估算与附魔效果及需求");
     const head = table.createTHead().insertRow();
-    for (const name of ["手槽与装备", "当前", ...(after ? ["换装后", "变化"] : [])]) {
+    for (const name of ["已装备", "当前", ...(after ? ["换装后", "变化"] : [])]) {
       const th = element("th", undefined, name);
       th.scope = "col";
       head.append(th);
@@ -312,7 +312,7 @@ export function loadoutAttack(api: ApiClient, build: string, signal: AbortSignal
         appendValues(coated, previous.coated ?? "—", next ? next.coated ?? "—" : undefined);
       }
     }
-    content.append(table, element("p", "muted", "武器默认按未附魔计算，计入防具与护符的常驻属性加成，不计伤害倍率与敌方防御。"));
+    content.append(table, element("p", "muted", "默认不附魔。计入防具与护符的常驻属性加成，不计伤害倍率和敌方防御。"));
   }
 
   async function request(hand: HandRequirements, detail: NonNullable<ReturnType<typeof handWeapon>>) {

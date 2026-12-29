@@ -18,7 +18,7 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
   const summary = el("summary");
   const message = el("span", "muted");
   message.setAttribute("role", "status");
-  summary.append(t("我的属性", "My attributes"), message);
+  summary.append(t("用我的属性试算", "My attributes"), message);
   const fields = el("div", "workshop-stats");
   const grip = el("label", "workshop-grip");
   const hands = el("input");
@@ -75,7 +75,7 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
   }, "text-link");
   const actions = el("div", "workshop-stats__actions");
   actions.append(fill, browse, save, clear, note);
-  const caption = el("small", "muted", "下排显示加 1 点的攻击力增量，或下次提升所需点数。");
+  const caption = el("small", "muted");
   caption.hidden = true;
   editor.append(summary, grip);
   if (gear) editor.append(gear.label);
@@ -132,13 +132,13 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
     const empty = !Object.keys(values).length;
     const beyond = dual && participating.includes("strength") && (values.strength ?? 0) > strengthCap;
     const strength = !Array.isArray(stat.requirements) && typeof stat.requirements?.strength === "number" ? stat.requirements.strength : undefined;
-    gripHint.textContent = dual && beyond ? "此档双手攻击力只估算到力气 " + strengthCap
+    gripHint.textContent = dual && beyond ? "双手攻击力仅估算至力气 " + strengthCap
       : dual && strength && requirement("strength") != null ? "力气需求 " + strength + " → " + requirement("strength")
       : dual ? "按 1.5 倍力气估算" : "";
     const feedback = invalid ? "请输入 1 至 99 的整数" : outside.length ? outside.join("、") + "装备后超出试算范围"
       : empty ? spell ? "含附魔需求" : "" : missing
       ? scope + (unknown ? "至少" : "") + "还差 " + missing + " 点" : unknown ? "部分属性待填"
-        : needed.length ? "已达门槛，估算需填" + needed.join("、") : "满足" + scope + "属性需求";
+        : needed.length ? "已满足需求，试算还需填写" + needed.join("、") : "满足" + scope + "属性需求";
     requirementsMet = !invalid && !outside.length && !empty && !missing && !unknown && !needed.length;
     message.textContent = [dual && "双手", feedback].filter(Boolean).join(" · ");
     browse.textContent = dual ? "按单手需求筛选武器" : t("用当前点数筛选武器", "Find weapons");
@@ -188,8 +188,8 @@ export function workshopAttributes(panel: HTMLElement, initial: DetailStat, prev
         message.textContent = (investment.twoHanded ? "双手" : "单手") + "攻击力估算 " + estimatedAttackTotal(investment);
       }
       previewInvestment(investment);
-      caption.textContent = casting != null ? "下排为加 1 点的施法补正变化，或下次提升所需点数。"
-        : "下排显示加 1 点的攻击力增量，或下次提升所需点数。";
+      caption.textContent = casting != null ? "每加 1 点的施法补正变化，或下次提升所需属性值。"
+        : "每加 1 点的攻击力变化，或下次提升所需属性值。";
       caption.hidden = !gains || !Object.keys(gains).length;
       for (const { key, gain } of inputs) {
         const diff = gains?.[key];

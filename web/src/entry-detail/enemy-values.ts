@@ -111,21 +111,15 @@ export function enemyValues(
       const value = typeof threshold === "number" ? threshold : null;
       if (enemyStatusDisabled(stat, key) && threshold !== "immune") {
         return { key, label: mechanicLabel(key)!, unit: "points" as const, value: null, excluded: true,
-          shown: value == null ? "停用" : value + " · 停用" };
+          shown: value == null ? "—" : String(value) };
       }
       const shown = threshold === "immune" ? t("免疫", "Immune")
         : threshold === "unverified" ? t("免疫待核实", "Immunity unverified")
-        : value == null ? missing : value + points;
+        : value == null ? "—" : value + points;
       return { key, label: mechanicLabel(key)!, unit: "points", value, shown, excluded: threshold === "immune" };
     }),
     notes: [],
   };
-  if (resistance.rows.some(row => enemyStatusDisabled(stat, row.key))) {
-    resistance.notes.push("标有「停用」的异常受敌人自带效果限制，数字仍是原始阈值。");
-  }
-  if (resistance.rows.some(row => row.value === 999)) resistance.notes.push(t(
-    "数值 999 保留为阈值。免疫状态需要单独依据。", "999 is a threshold. Immunity requires separate evidence.",
-  ));
   if (stat.limitations.includes("repeat_proc_unverified")) resistance.notes.push(t(
     "再次触发所需的累积值尚未核实。", "Thresholds for repeat triggers are unverified.",
   ));

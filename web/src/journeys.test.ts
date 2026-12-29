@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ApiClient } from "./api/client";
 import { createApp } from "./app";
+import "./entry-detail/page"; // Compile the article route before timing the multi-page interaction.
 
 function visit(hash: string): void {
   window.history.replaceState(null, "", hash);
@@ -21,6 +22,7 @@ describe("representative P6 journeys", () => {
     );
 
     visit("#/entry/er%3Aweapon%3Adark-moon-greatsword?context=pve&upgrade=10");
+    await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(root.querySelector(".content-panel")?.textContent).toContain("物品说明"), { timeout: 4000 });
     expect(root.textContent).toContain("240");
     expect(root.textContent).not.toContain("er:weapon:dark-moon-greatsword");
@@ -53,7 +55,7 @@ describe("representative P6 journeys", () => {
     next.click();
     await vi.waitFor(() => expect(page()).toBe("2 / 2"));
     expect(relations()).toEqual([["半狼布莱泽 → 猎犬骑士达瑞威尔", "敌对", "直接事实"]]);
-    expect(root.querySelector(".relation-card .detail-tag")?.textContent).toBe("二跳关系");
+    expect(root.querySelector(".relation-card .detail-tag")?.textContent).toBe("间接关联");
     const related = root.querySelector("nav[aria-label='相关人物']");
     expect(related).not.toBeNull();
     expect([...related!.querySelectorAll("a")].map(link => [link.textContent, link.hash])).toEqual([
@@ -62,8 +64,10 @@ describe("representative P6 journeys", () => {
     ]);
 
     visit("#/integrations");
-    await vi.waitFor(() => expect(root.textContent).toContain("询问交界地"));
-    expect(root.textContent).toContain("开启问答");
+    await vi.dynamicImportSettled();
+    await vi.waitFor(() => expect(root.querySelector(".chat-setup h2")?.textContent).toContain("图鉴问答未开启"));
+    expect(root.querySelector('.chat-setup button[aria-controls="site-settings"]')?.textContent).toBe("打开设置");
+    expect(root.querySelector<HTMLInputElement>('main [role="search"] input[type="search"]')?.disabled).toBe(false);
     expect(root.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
     expect(root.textContent).not.toContain("ELDEN_RAG_DATA_ROOT");
 

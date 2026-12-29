@@ -207,8 +207,8 @@ export function createSearchForm(
   const submit = node("button", "button button--primary", t("搜索", "Search")); submit.type = "submit";
   const all = node("label", "check-field search-all-terms");
   const allInput = node("input"); allInput.type = "checkbox"; allInput.name = "require_all_terms"; allInput.checked = state.requireAllTerms;
-  all.append(allInput, node("span", "", t("要求全部检索词命中", "Match all terms")));
-  const hint = node("p", "muted search-query-hint", t("关键词用空格分隔，留空浏览所选范围", "Separate terms with spaces. Leave blank to browse your selection."));
+  all.append(allInput, node("span", "", t("匹配全部关键词", "Match all terms")));
+  const hint = node("p", "muted search-query-hint", t("用空格分隔关键词，留空浏览所选范围", "Separate terms with spaces. Leave blank to browse your selection."));
   hint.id = "search-query-hint"; query.setAttribute("aria-describedby", hint.id);
   bar.append(queryLabel, submit);
   options.append(all, hint);
@@ -236,7 +236,7 @@ export function createSearchForm(
     all.hidden = allInput.disabled = visual || nameOnly;
     if (allInput.disabled) allInput.checked = false;
     hint.textContent = nameOnly ? nameHint : visual
-      ? t("可描述颜色、轮廓或材质，也可以加上系列名。仅搜索有图标的词条。", "Describe the colour, shape or material, or add a family name. Only entries with icons are included.")
+      ? t("描述颜色、轮廓或材质，仅查有图标的词条。", "Describe colour, shape or material. Entries with icons only.")
       : defaultHint;
     query.placeholder = titlesOnly ? t("中文或英文名称", "Chinese or English name")
       : nameOnly ? t("名称或别名", "Name or alias")
@@ -246,7 +246,7 @@ export function createSearchForm(
   }
   form.addEventListener("enablevisual", () => {
     if (titlesOnly) return;
-    if (!mode.querySelector("[value=visual]")) mode.add(new Option(t("按外观找图", "Find by appearance"), "visual"));
+    if (!mode.querySelector("[value=visual]")) mode.add(new Option(t("按外观", "Visual"), "visual"));
     if (restoreVisual && mode.value === "text") mode.value = "visual";
     restoreVisual = false;
     refreshMode();
@@ -269,7 +269,7 @@ export function createSearchForm(
   const artTitle = t("仅带图标", "With icons only");
   art.append(artInput, node("span", "", artTitle));
   let showIconFilter = artInput.checked;
-  const heading = node("div", "filter-heading"); heading.append(node("h2", "", t("筛选词条", "Filters")));
+  const heading = node("div", "filter-heading"); heading.append(node("h2", "", t("筛选", "Filters")));
   const close = makeButton(t("完成", "Done"), undefined, "button button--quiet filter-close"); heading.append(close);
   const scopeLabel = node("label", "field"); scopeLabel.append(node("span", "field__label", t("内容范围", "Scope")), select("content_scope", { all: t("本体 + DLC", "Base + DLC"), base: t("仅本体", "Base Game Only"), dlc: t("仅 DLC", "DLC Only") }, state.contentScope, t("内容范围", "Scope")));
   let modDiffSelect: HTMLSelectElement | null = null;
@@ -299,7 +299,7 @@ export function createSearchForm(
   const numeric = node("section", "numeric-filters");
   numeric.append(node("h3", "", t("数值条件", "Stat Filters")), node("p", "muted", t("同时满足以下条件", "Must satisfy all conditions")));
   if (guide || multi) numeric.append(node("p", "stat-source muted", t(
-    "按资料中明确标注的数值筛选，未标注项不参加匹配。",
+    "未标注项不参加匹配。",
     "Only documented values are matched. Entries missing a requested stat are excluded.",
   )));
   const shortcuts = node("div", "numeric-shortcuts"), rows = node("div", "numeric-rows");
@@ -313,7 +313,7 @@ export function createSearchForm(
   const notice = node("p", "filter-notice muted"); notice.setAttribute("role", "status"); notice.hidden = true;
   const validation = node("p", "form-error"); validation.id = "search-form-error"; validation.setAttribute("role", "alert"); validation.hidden = true;
   const actions = node("div", "search-actions");
-  const reset = node("button", "button button--quiet filter-reset", t("重置", "Reset")); reset.type = "reset";
+  const reset = node("button", "button button--quiet filter-reset", t("全部重置", "Reset all")); reset.type = "reset";
   reset.title = t("清除关键词和全部筛选条件", "Clear the query and all filters");
   const copy = makeButton(t("复制链接", "Copy link")); copy.dataset.action = "copy-url";
   const copyStatus = node("span", "copy-status"); copyStatus.setAttribute("role", "status");
@@ -351,12 +351,12 @@ export function createSearchForm(
     notice.hidden = false;
     if (kind === "suspended") {
       notice.textContent = t(
-        "当前分类暂无原版对照，已暂时停用差异筛选。切回支持的分类后会自动恢复。",
+        "此分类暂无原版对照，暂时停用差异筛选。切回后自动恢复。",
         "This category has no base-game comparison. Your filter will resume when you switch back.",
       );
     } else if (kind === "restored") {
       notice.textContent = t(
-        "已恢复此前的差异筛选条件。",
+        "已恢复差异筛选。",
         "Restored your base-game comparison filter.",
       );
     } else {
@@ -369,12 +369,14 @@ export function createSearchForm(
 
   function selectedFilter(label: string, clear: () => void, image = true): void {
     const chip = makeButton(label + " ×", clear, "filter-chip");
+    chip.setAttribute("aria-label", t(`移除筛选：${label}`, `Remove filter: ${label}`));
     if (image) chip.dataset.imageFilter = label;
     selected.append(chip);
   }
 
   function refreshSelected(): void {
     player?.sync();
+    const focusIndex = [...selected.children].findIndex(child => child === document.activeElement);
     selected.replaceChildren();
     const category = CATEGORIES.find(([id]) => id === form.dataset.category);
     if (category && category[0] !== "all") {
@@ -421,7 +423,7 @@ export function createSearchForm(
     }
     if (artInput.checked) selectedFilter(artTitle, () => artInput.click());
     if (allInput.checked) {
-      selectedFilter(t('全部检索词命中', 'Match all terms'), () => { allInput.checked = false; allInput.dispatchEvent(new Event('change', { bubbles: true })); }, false);
+      selectedFilter(all.textContent!, () => { allInput.checked = false; allInput.dispatchEvent(new Event('change', { bubbles: true })); }, false);
     }
     for (const input of form.querySelectorAll<HTMLInputElement>(".catalog-facets input:checked, [name=entity_type]:checked")) {
       if (category && input.name === "entity_type" && input.closest("label")?.textContent === coveredCategoryLabel(category, data.type_counts)) continue;
@@ -432,6 +434,12 @@ export function createSearchForm(
       if (caption) selectedFilter(caption, () => removeCondition(row), !row.hasAttribute("data-player-stat"));
     }
     selected.hidden = !selected.childElementCount;
+    if (focusIndex >= 0) {
+      const remaining = selected.querySelectorAll("button");
+      const fallback = selected.parentElement === primary ? primary.querySelector<HTMLButtonElement>(".filter-orb")
+        : aside.hasAttribute("aria-modal") ? close : reset;
+      (remaining[focusIndex] ?? remaining[remaining.length - 1] ?? fallback)?.focus({ preventScroll: true });
+    }
   }
   function checkNumbers(): boolean {
     const complete = validateNumbers(rows, numericMessage);

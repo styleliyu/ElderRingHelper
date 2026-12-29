@@ -13,10 +13,10 @@
 .mod-skill-origin { color: var(--color-accent); }
 .mod-skill-origin small { flex-basis: 100%; }
 .mod-table select, .mod-guide-equipment select, .mod-points input {
-  min-height: 2.4rem;
+  min-height: 2.75rem;
   min-width: 0;
   max-width: 100%;
-  font: inherit;
+  font-size: 1rem;
 }
 .mod-table__controls select { flex: 1 1 8em; }
 .mod-table__scroll { max-height: 19rem; overflow: auto; position: relative; margin-block: .4rem; }
@@ -41,8 +41,8 @@
   color: var(--color-muted);
   background: var(--color-surface);
 }
-.mod-table tr:has([aria-pressed=true]) { background: color-mix(in srgb, var(--color-accent) 10%, transparent); }
-.mod-table button.text-link { min-height: 2.05rem; padding: 0; font: inherit; color: var(--color-accent); }
+.mod-table tr:has([aria-pressed=true]) { background: var(--color-accent-soft); }
+.mod-table button.text-link { min-height: 2.75rem; padding: 0; font: inherit; color: var(--color-accent); }
 .mod-table button[aria-pressed=true] { font-weight: 700; }
 .mod-points__fields { display: grid; gap: .5rem; grid-template-columns: repeat(auto-fit, minmax(min(4.3rem, 100%), 1fr)); }
 .mod-points__fields label { display: grid; gap: .3rem; min-width: 0; }

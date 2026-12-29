@@ -133,7 +133,7 @@ export function mountSavedReading(heading: HTMLElement, options: SavedReadingOpt
   right.setAttribute("aria-label", t("右侧收藏词条", "Right saved entry"));
   const open = button(t("并读所选", "Read together"), undefined, "button button--secondary");
   open.disabled = true;
-  const hint = t("从不同资料库各选一条，仅本次并读。", "Choose one entry from each of two libraries for this reading.");
+  const hint = t("从两个资料库各选一条，仅本次并读。", "Choose one entry from each of two libraries for this reading.");
   const status = element("small", "muted", hint);
   status.setAttribute("role", "status");
   fields.append(left, right, open);
@@ -224,7 +224,7 @@ export function mountSavedReading(heading: HTMLElement, options: SavedReadingOpt
     const request = new AbortController();
     active = request;
     controls();
-    status.textContent = t("正在核对两库词条…", "Checking both entries…");
+    status.textContent = t("正在检查词条…", "Checking both entries…");
     const valid = () => {
       refresh();
       return active === request && root.open && chosen(left) === a && chosen(right) === b;
@@ -260,7 +260,7 @@ export function mountSavedReading(heading: HTMLElement, options: SavedReadingOpt
       if (active !== request || !root.open || !live()) return;
       failed = true;
       left.selectedIndex = right.selectedIndex = 0;
-      status.textContent = t("未能核对两端，请刷新收藏后重选。", "Could not verify both entries. Refresh and choose again.");
+      status.textContent = t("无法确认这两个词条，请刷新后重选。", "Could not verify both entries. Refresh and choose again.");
       refresh();
     } finally {
       request.abort();

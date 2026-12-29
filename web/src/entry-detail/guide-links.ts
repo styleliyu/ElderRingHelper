@@ -59,7 +59,8 @@ function citation(link: GuideLink, entry: EntryDetailResponse["entry"], showExce
   const current = displayEntryNames(entry.name_zh, entry.name_en).primary;
   const other = t(link.name_zh, link.name_en);
   const evidence = makeElement("details", "guide-link__evidence");
-  const summary = makeElement("summary", undefined, t("引文与出处", "Citation"));
+  const summary = makeElement("summary", undefined, t("引文", "Citation"));
+  summary.setAttribute("aria-label", summary.textContent + " · " + other);
   evidence.append(summary);
   if (link.kind === "related") {
     const direction = makeElement("p");

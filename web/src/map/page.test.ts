@@ -193,6 +193,53 @@ describe("map bookmarks", () => {
   }
   afterEach(() => localStorage.clear());
 
+  it("keeps the old page visible but inactive until a retry or an empty response replaces it", async () => {
+    const { mount, mock, library } = setup([], "");
+    mock.mockResolvedValueOnce(routes(21)).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(routes(0));
+    mount();
+    await expectRows(20);
+    const result = get(".map-results");
+    const detail = get(".map-route-detail");
+    detail.setAttribute("open", "");
+    const next = nextPage();
+    next.focus();
+    next.click();
+    expect(document.activeElement).toBe(result);
+    expect(result.getAttribute("aria-busy")).toBe("true");
+    expect(get(".map-route-detail[open]")).toBe(detail);
+    expect(row().closest("[inert]")).not.toBeNull();
+    row().click();
+    next.click();
+    expect(library.list("eldenring")).toHaveLength(0);
+    expect(mock).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(result.textContent).toContain("暂时无法读取"));
+    expect(result.querySelector("[inert], .map-clue")).toBeNull();
+    get(".map-results button").click();
+    await vi.waitFor(() => expect(result.textContent).toContain("没有匹配的线索"));
+    expect(result.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("keeps saved rows locked when another storage change supersedes their refresh", async () => {
+    const { mount, mock, library } = setup([pin], "saved=all");
+    library.set("eldenring", item, true);
+    mock.mockResolvedValue(routes(1));
+    mount();
+    await expectRows(1);
+    const old = row();
+    let release!: (data: MapRoutes) => void;
+    mock.mockImplementationOnce(() => new Promise<MapRoutes>(resolve => { release = resolve; }));
+    window.dispatchEvent(new StorageEvent("storage"));
+    const pending = mock.mock.calls.at(-1)![2]!;
+    localStorage.clear();
+    window.dispatchEvent(new StorageEvent("storage"));
+    expect(pending.aborted).toBe(true);
+    expect(row()).toBe(old);
+    expect(old.closest("[inert]")).not.toBeNull();
+    release(routes(1));
+    await vi.waitFor(() => expect(get(".map-results").textContent).toContain("暂无符合的收藏物品"));
+    expect(get(".map-results [inert], .map-results[aria-busy], .map-clue")).toBeNull();
+  });
+
   it("checks wanted clues by saved id outside the first global page without converting a named place to a pin", async () => {
     const cave = { ...other, kind: "place", entity_id: placeId, entity_type: "location" };
     const { mount, library, mock, api } = setup([pin, cave], "saved=pending");
@@ -503,6 +550,24 @@ describe("acquisition and place navigation", () => {
     data.items[0]!.grace_refs = [{ ...ref, source: "recorded_location", distances_m: [15] }];
     return data;
   };
+
+  it.each(["海岸附近", "海岸周边", "海岸附近（第 1 处）"])("links an exact grace caption once without losing qualifiers: %s", async location => {
+    const { mock, mount } = start("scope=base");
+    const data = near();
+    data.items[0]!.location_zh = location;
+    mock.mockResolvedValue(data);
+    mount();
+    await expectRows(1);
+    const where = document.querySelector(".map-clue__where")!;
+    const link = where.querySelector<HTMLAnchorElement>(".map-grace-link")!;
+    expect(link.hash).toBe("#/map?scope=base&grace_id=" + ref.id);
+    expect(where.textContent).toContain(location);
+    if (location.endsWith("）")) expect(where.querySelector("span")?.textContent).toBe(location);
+    else {
+      expect(link.textContent).toBe(location);
+      expect(where.textContent?.match(/海岸/g)).toHaveLength(1);
+    }
+  });
 
   it("paginates by item and keeps the same clue set, radius and filters for the full list", async () => {
     const { mock, mount, navigate } = start(`grace_id=${ref.id}&within_m=50&method=merchant&scope=base`);
@@ -1108,6 +1173,30 @@ describe("acquisition and place navigation", () => {
     expect(get(".world-zoom").textContent).toBe(action === "zoom" ? "4×" : "2×");
     expect(get(".world-atlas[aria-busy=true]")).toBeNull();
     expect(get(".world-region")).not.toBeNull();
+  });
+
+  it("starts the sheet and shows default clues before slow pins arrive, retaining focus", async () => {
+    const { mount, api } = start();
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    vi.spyOn(api, "worldData").mockImplementation(async end => end === "basemap" ? testMap : pending);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      mount();
+      await vi.advanceTimersByTimeAsync(0);
+      const tiles = document.querySelector(".world-atlas[aria-busy=true] .world-tiles");
+      expect(tiles).not.toBeNull();
+      const link = document.querySelector<HTMLAnchorElement>(".map-clues__item")!;
+      link.focus();
+      expect(document.querySelector(".world-pin")).toBeNull();
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.querySelector(".world-atlas[aria-busy=true]")).toBeNull();
+      expect(document.querySelector(".world-tiles")).toBe(tiles);
+      expect(document.activeElement).toBe(link);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lets the reader zoom before cold routes finish and retains their camera for matching data", async () => {

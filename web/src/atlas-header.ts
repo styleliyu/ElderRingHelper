@@ -3,9 +3,41 @@ import type { DatasetChoice } from "./api/types";
 import { datasetCoverageButton } from "./dataset-coverage";
 import { entrySigil } from "./components/sigil";
 import { datasetScopeLabel, datasetShortName, datasetVersion, guideScope, isGuideDataset } from "./datasets";
-import { datasetFullName } from "./dataset-selection";
+import { datasetFullName, isNameOnlyCatalog } from "./dataset-selection";
+import { replacementDataset, replacementVersions } from "./mod-replacement-intent";
+import { selectionHref } from "./router";
 import { t } from "./i18n";
 import type { BrowserPreferences } from "./settings/preferences";
+
+export function libraryDirectory(book?: DatasetChoice) {
+  if (book?.available && book.capabilities?.entry_links === true && book.capabilities.catalog === true
+    && book.capabilities.detail === true && !isNameOnlyCatalog(book)) {
+    if (book.id === "eldenring") return "boss-resistances";
+    if (book.id === "convergence" || book.id === "the-hollow-throne") return "mod-changes";
+  }
+}
+
+export function hasReplacementDirectory(books: DatasetChoice[], ids: string[]): boolean {
+  const sides = ["eldenring", replacementDataset];
+  if (ids.length === 1 ? !sides.includes(ids[0]!) : !sides.every(id => ids.includes(id))) return false;
+  return !!replacementVersions(books);
+}
+
+export function libraryTools(books: DatasetChoice[], ids: string[], local: boolean) {
+  const links: HTMLAnchorElement[] = [];
+  const book = books.find(item => item.id === (ids.length > 1 ? "eldenring" : ids[0]));
+  const directory = book && ids.includes(book.id) && libraryDirectory(book);
+  if (directory) {
+    const href = ids.length > 1 ? selectionHref("eldenring", ids, "#/" + directory) : "#/" + directory;
+    links.push(textLink(href, directory === "boss-resistances"
+      ? t("首领抗性", "Boss resistances") : t("浏览改动", "Browse changes"), "auxiliary-button"));
+  }
+  if (local && ids.includes(replacementDataset) && hasReplacementDirectory(books, ids)) {
+    links.push(textLink("#/mod-replacements", ids.length > 1
+      ? t("鬼武者替换对照", "Onimusha replacements") : t("原版替换对照", "Original items"), "auxiliary-button"));
+  }
+  return links;
+}
 
 export function themeButton(preferences: BrowserPreferences): HTMLButtonElement {
   const button = element("button");

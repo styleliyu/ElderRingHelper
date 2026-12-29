@@ -1,72 +1,42 @@
-.mechanics-directory {
-  min-width: 0;
-  border-block: 1px solid var(--color-line);
-}
+.mechanics-directory { border-block: 1px solid var(--color-line); }
 .mechanics-directory summary {
-  min-height: 2.65rem;
+  min-height: 2.75rem;
   padding-block: .6rem;
   cursor: pointer;
-  color: var(--color-accent-strong);
-  line-height: 1.5;
+  line-height: 1.55;
 }
+.mechanics-directory > summary, .mechanics-directory summary:hover,
+.mechanics-directory details[open] summary { color: var(--color-accent-strong); }
 .mechanics-directory > summary { font-size: .94rem; font-weight: 600; }
 .mechanics-directory summary::marker { color: var(--color-muted); }
-.mechanics-directory summary:is(:hover, :focus-visible) { background: var(--color-accent-soft); }
-.mechanics-directory__fields {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .45rem;
-  padding: .25rem 0 .5rem;
-}
-.mechanics-directory__fields input { flex: 1 1 12rem; }
-.mechanics-directory__fields select { flex: 1 0 auto; max-width: 100%; }
-.mechanics-directory__fields :is(input, select) { min-width: 0; font: inherit; font-size: .94rem; }
-.mechanics-directory__status {
+.mechanics-directory__fields, .mechanics-directory__status {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  justify-content: space-between;
-  gap: .4rem;
+  gap: .5rem;
   padding-bottom: .5rem;
+  font-size: .94rem;
 }
-.mechanics-directory__status p { flex: 1 1 9rem; margin: 0; font-size: .85rem; line-height: 1.55; }
-.mechanics-directory__status button { padding: .3rem .65rem; min-height: 2.5rem; }
-.mechanics-directory [hidden] { display: none; }
+.mechanics-directory__fields input { flex: 1 1 10rem; }
+.mechanics-directory__fields select { flex: 1 1 12rem; }
+.mechanics-directory__status p { flex: 1 1 9rem; font-size: .88rem; line-height: 1.55; }
 .mechanics-directory__list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
   max-height: min(55vh, 32rem);
   overflow-y: auto;
   scroll-padding-block: .5rem;
   scrollbar-gutter: stable;
-  border-top: 1px solid var(--color-line);
+  font-size: .94rem;
 }
+.mechanics-directory__list li { border-top: 1px solid var(--color-line); padding-inline: .25rem; }
 .mechanics-directory__hit {
   display: block;
   margin: .25rem 0 0 1rem;
   color: var(--color-muted);
   font-size: .88rem;
-  line-height: 1.6;
 }
-.mechanics-directory__hit mark {
-  background: var(--color-accent-soft);
-  color: var(--color-accent-strong);
-}
+.mechanics-directory__hit mark { background: var(--color-accent-soft); color: var(--color-accent-strong); }
 .mechanics-directory__list details[open] .mechanics-directory__hit { display: none; }
-.mechanics-directory__list li { font-size: .95rem; padding-inline: .25rem; }
-.mechanics-directory__list li a {
-  min-height: 2.65rem;
-  color: var(--color-accent-strong);
-  text-decoration: underline;
-  text-underline-offset: .22em;
-}
-.mechanics-directory__note {
-  padding-inline-start: 1rem;
-  font-size: .91rem;
-  line-height: 1.6;
-}
-.mechanics-directory__note p { display: grid; gap: .25rem; margin: 0; }
-.mechanics-directory__note small { font-size: .82rem; }
-.mechanics-directory__note a { width: fit-content; }
+.mechanics-directory__list li a { min-height: 2.75rem; color: var(--color-accent-strong); width: fit-content; }
+.mechanics-directory__note { padding-inline-start: 1rem; line-height: 1.8; }
+.mechanics-directory__note p { display: grid; gap: .35rem; }
 .mechanics-directory > button { margin-block: .5rem; }

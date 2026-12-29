@@ -80,5 +80,6 @@ export function renderSavedContext(
     others.append(item);
   }
   if (others.childElementCount) banner.append(others);
+  banner.hidden = active && selected.length === 1 && selected[0] === dataset && !others.childElementCount;
   return active;
 }

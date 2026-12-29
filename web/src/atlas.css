@@ -14,28 +14,11 @@
   grid-column: 1 / -1;
 }
 .scope-paused .button { min-height: 2rem; font-size: inherit; }
-.app-shell--search::before {
-  --landscape: url("./assets/eldenring-background.jpg");
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 0 0 auto;
-  height: 20rem;
-  pointer-events: none;
-  background:
-    linear-gradient(180deg, transparent 2.5rem, var(--color-canvas) 100%),
-    linear-gradient(94deg, var(--color-canvas) 0%, color-mix(in srgb, var(--color-canvas) 82%, transparent) 28%,
-      color-mix(in srgb, var(--color-canvas) 26%, transparent) 86%, var(--color-canvas) 115%),
-    var(--color-canvas) var(--landscape) center 18% / cover no-repeat;
+.app-shell:not([data-page="map"]) > .main-content {
+  padding-inline: var(--page-inset);
 }
-.app-shell--search[data-page="home"]::before {
-  position: fixed;
-  inset: 0;
-  height: auto;
-  background:
-    linear-gradient(180deg, #0d11121f, #0d11127a 32%, #0d1112a8 58%, #0d111245),
-    linear-gradient(95deg, transparent, #0d111268 33%, transparent 78%),
-    var(--landscape) 74% center / cover no-repeat;
+.app-shell {
+  --landscape: url("./assets/lands-at-dusk.webp");
 }
 .site-header {
   z-index: 40;
@@ -47,11 +30,11 @@
   grid-template-columns: auto minmax(max-content, 1fr) minmax(0, max-content);
   align-items: center;
   gap: clamp(1rem, 4vw, 4.5rem);
-  padding-inline: var(--atlas-gutter);
+  padding-inline: var(--page-inset);
   height: var(--atlas-header-height);
   background: var(--header-bg);
   border-bottom: 1px solid var(--color-line-strong);
-  backdrop-filter: blur(16px);
+
 }
 .brand {
   min-width: 0;
@@ -59,7 +42,7 @@
   align-items: center;
   width: fit-content;
   gap: .7rem;
-  color: var(--color-ink);
+  color: var(--color-accent-strong);
   text-decoration: none;
   white-space: nowrap;
 }
@@ -67,10 +50,11 @@
   flex: none;
   width: 2.42rem;
   height: 2.42rem;
-  background: center / contain no-repeat url("/favicon.svg");
+  background: center / 132% no-repeat url("/favicon.svg");
+  clip-path: circle(47%);
 }
 .brand-title {
-  font: 700 1.13rem/1.25 var(--font-display);
+  font: 700 1.25rem/1.25 var(--font-display);
   letter-spacing: .075em;
 }
 .brand-title:lang(en) { letter-spacing: .015em; }
@@ -100,8 +84,8 @@
   color: var(--color-muted);
   text-decoration: none;
   white-space: nowrap;
-  font-weight: 550;
-  font-size: .94rem;
+  font-weight: 500;
+  font-size: 1rem;
 }
 .site-nav [hidden] { display: none; }
 .auxiliary-tools .auxiliary-places { display: none; }
@@ -113,17 +97,7 @@
   left: 0;
   right: 0;
   height: 2px;
-  background: linear-gradient(90deg, transparent, var(--color-accent) 30% 70%, transparent);
-}
-.nav-link[aria-current]::after {
-  content: "";
-  position: absolute;
-  width: .35rem;
-  height: .35rem;
-  background: var(--color-accent-strong);
-  bottom: 0;
-  left: 50%;
-  transform: translate(-50%, 50%) rotate(45deg);
+  background: var(--color-accent);
 }
 .site-header :is(.nav-link, .theme-toggle, .header-menu > summary) .entry-sigil {
   display: inline-flex;
@@ -161,21 +135,13 @@
 .lang-toggle__opt--active { color: var(--color-accent-strong); }
 :root[data-theme="light"] .site-header .theme-toggle .entry-sigil:first-child,
 :root:not([data-theme="light"]) .site-header .theme-toggle .entry-sigil:last-child { display: none; }
-.header-menu .auxiliary-tools :is(.auxiliary-button,.settings-orb,.random-exploration button) {
-  justify-content: start;
-  background: transparent;
-  border-color: transparent;
-}
-.header-menu .auxiliary-tools :is(.auxiliary-button,.settings-orb,.random-exploration button):hover {
-  background: var(--color-accent-soft);
-}
 .atlas-heading {
-  min-height: 6.45rem;
+  min-height: 4.75rem;
   display: flex;
   gap: .45rem 2rem;
   align-items: center;
   justify-content: space-between;
-  padding: 1.2rem 0 1.1rem;
+  padding: 1rem 0;
   overflow-wrap: anywhere;
 }
 .atlas-heading__intro, .atlas-heading__meta {
@@ -191,9 +157,9 @@
   gap: .7rem;
   color: var(--color-ink);
   margin: 0;
-  font: 600 clamp(1.6rem, 2.4vw, 2.2rem)/1.18 var(--font-display);
+  font: 600 1.75rem/1.25 var(--font-display);
   letter-spacing: .065em;
-  text-shadow: 0 1px 12px var(--color-canvas);
+
 }
 .atlas-heading .page-title:lang(en) { letter-spacing: .006em; }
 .atlas-heading__meta {
@@ -221,15 +187,11 @@
   text-align: end;
   font-size: .78rem;
   line-height: 1.55;
-  text-shadow: 0 1px 4px var(--color-canvas), 0 1px 10px var(--color-canvas);
+
 }
-:root[data-theme="light"] .app-shell--search::before {
-  background-blend-mode: normal, normal, soft-light;
-}
-:root[data-theme="light"] .app-shell--search[data-page="home"]::before {
-  background-blend-mode: normal;
-  opacity: .2;
-}
+.app-shell[data-page="feedback"] > .main-content { --page-inset: max(var(--atlas-gutter), (100% - 48rem) / 2); }
+.app-shell[data-page="integrations"] > .main-content,
+.app-shell[data-page="entry"] > .main-content:has(.quest-reading) { --page-inset: max(var(--atlas-gutter), (100% - 72rem) / 2); }
 .app-shell--multiple .site-header { --color-line: rgb(203 184 137 / .25); }
 .app-shell--guide {
   --color-accent: var(--library-color, #d4b473);
@@ -276,7 +238,7 @@
     padding-top: .5rem;
     gap: .2rem .65rem;
   }
-  .site-header .site-nav { grid-column: 1/-1; grid-row: 2; height: 2.82rem; gap: .25rem; }
+  .site-header .site-nav { grid-column: 1/-1; grid-row: 2; height: 2.75rem; gap: .25rem; }
   .site-header .nav-link { flex: 1 1 auto; min-width: auto; justify-content: center; padding-inline: .12rem; }
   .site-header .nav-link .entry-sigil { display: inline-flex; }
   .site-header .dataset-picker__trigger { max-width: 35vw; }
@@ -284,7 +246,7 @@
     align-items: start;
     justify-content: center;
     flex-direction: column;
-    min-height: 5.3rem;
+    min-height: 4rem;
     gap: .35rem;
     padding-block: 1rem;
   }
@@ -292,6 +254,11 @@
   .atlas-heading__intro { gap: .4rem .8rem; }
   .atlas-heading__meta { font-size: .81rem; }
   .atlas-heading .page-title { font-size: 1.6rem; }
+}
+@media (14rem < width < 58rem) and (min-height: 36rem) {
+  /* Two 2.75rem rows, top padding, grid gap and the bottom rule. */
+  .app-shell[data-page="entry"] { --atlas-header-height: calc(6.2rem + 1px); }
+  .app-shell[data-page="entry"] > .site-header { position: sticky; }
 }
 @media (max-width: 44rem) {
   :root { --atlas-gutter: .85rem; }
@@ -305,9 +272,9 @@
   .lang-toggle__opt + .lang-toggle__opt { border: 0; }
   .atlas-heading__meta { gap: .08rem .5rem; }
   .atlas-heading__meta > span:not(:last-child)::after { margin-inline-start: .5rem; }
-  .atlas-heading { padding-block: .85rem; min-height: 4.35rem; }
+  .atlas-heading { padding-block: .55rem; min-height: 3.3rem; }
   .atlas-heading .page-title { font-size: 1.4rem; }
-  .app-shell--search::before { height: 22rem; background-position: top, top, 72% top; }
+
 }
 @media (max-width: 31rem) {
   .atlas-heading__intro .dataset-coverage__trigger {
@@ -350,4 +317,21 @@
   .auxiliary-tools .auxiliary-places:lang(en) { display: flex; }
   .app-shell--multiple .dataset-picker__trigger .entry-sigil { display: inline-flex; width: 1rem; }
   .app-shell--multiple .dataset-picker__label { display: none; }
+}
+
+/* Large browser text can leave less than fourteen em for the full header. */
+@media (max-width: 14em) {
+  :root { --atlas-gutter: 12px; }
+  .site-header { grid-template-columns: 44px minmax(0, 1fr); column-gap: 8px; }
+  .site-header .brand-mark { width: 44px; height: 44px; }
+  .site-header .brand-title { display: none; }
+  .site-header .header-controls { gap: 0; }
+  .site-header :is(.theme-toggle, .lang-toggle, .header-menu > summary.auxiliary-button) {
+    padding: 0;
+    min-width: 44px;
+  }
+  .site-header .dataset-control { margin: 0; }
+  .site-header .dataset-picker__trigger { padding-inline: 4px; gap: 4px; }
+  .site-header .site-nav { height: auto; flex-wrap: wrap; }
+  .site-header .nav-link { flex-basis: 26%; height: auto; min-height: 1.8rem; }
 }

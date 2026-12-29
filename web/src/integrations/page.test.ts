@@ -225,7 +225,7 @@ describe("answer chat page", () => {
     expect(question.value).toBe("暗月\n大剑");
     expect(answerRequest).not.toHaveBeenCalled();
     ask(container);
-    await vi.waitFor(() => expect(container.textContent).toContain("没有找到足够证据"));
+    await vi.waitFor(() => expect(container.textContent).toContain("没有找到足够资料。请补充具体名称或地点再试。"));
     expect(input.value).toBe("暗月 大剑");
     expect(transfer.textContent).toContain("上次提问");
     transfer.click();
@@ -526,7 +526,12 @@ describe("answer chat page", () => {
 
     await vi.waitFor(() => expect(container.textContent).toContain("问答未开启"));
     expect(container.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
+    expect(container.querySelector(".chat-workbench")?.firstElementChild).toBe(container.querySelector(".chat-local"));
+    expect(container.querySelectorAll('[aria-controls="site-settings"]:not([hidden])')).toHaveLength(1);
+    expect(container.querySelector<HTMLElement>(".chat-thread")?.hidden).toBe(true);
     expect(container.textContent).toContain("打开设置");
+    expect(container.querySelector(".chat-setup")?.textContent).toContain("请勿将密钥粘贴到问题或搜索框");
+    expect(container.querySelector(".chat-local__hint")?.textContent).toContain("网址会包含关键词");
     expect([...container.querySelectorAll("button")].some((button) => button.textContent === "打开设置")).toBe(true);
     expect(container.textContent).not.toMatch(/sk-[A-Za-z0-9]/);
     dispose();
@@ -551,7 +556,7 @@ describe("answer chat page", () => {
       ?.click();
 
     expect(container.textContent).not.toContain("可在菈妮支线后取得。");
-    expect(container.textContent).toContain("你好。你可以问我武器");
+    expect(container.textContent).toContain("想了解哪件装备、哪位人物或哪个地点？");
     dispose();
   });
 

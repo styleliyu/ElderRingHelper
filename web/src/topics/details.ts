@@ -96,11 +96,11 @@ function exchange(body: HTMLElement, group: RemembranceGroup, matches: boolean[]
         }
         costs.append(line);
       }
-      const link = node("a", "text-link topic-acquisition", t("查看兑换记录", "Exchange record"));
+      const link = node("a", "text-link topic-acquisition", t("兑换方式", "Exchange record"));
       link.href = acquisitionHash(acquisition.member_id, acquisition.acquisition_id, build);
       link.dataset.acquisitionId = acquisition.acquisition_id;
       link.dataset.build = build;
-      link.setAttribute("aria-label", t(`查看${label}的兑换记录`, `Exchange record for ${label}`));
+      link.setAttribute("aria-label", t(`查看${label}的兑换方式`, `Exchange record for ${label}`));
       block.append(costs, link);
     }
     block.append(preview(reward.entity_id, label));
@@ -108,7 +108,7 @@ function exchange(body: HTMLElement, group: RemembranceGroup, matches: boolean[]
   });
   body.append(options);
   if (group.pending_custom_rewards) body.append(node("p", "topic-caution", t(
-    "尚未核对到独立词条的定制组合未列入上面的奖励。",
+    "未核实的定制组合未列入兑换表。",
     "Custom combinations awaiting a separate entry are excluded from the rewards above.",
   )));
 }
@@ -149,7 +149,7 @@ function branching(body: HTMLElement, group: QuestChoiceGroup, matches: boolean[
   const context = action(source) || recap(source);
   if (context && !cautions.has(context)) {
     const setup = node("details", "topic-setup");
-    setup.append(node("summary", "", t("来到这一步的条件", "How to reach this step")), node("p", "topic-next", context));
+    setup.append(node("summary", "", t("前置条件", "How to reach this step")), node("p", "topic-next", context));
     current.append(setup);
   }
   current.append(stepLinks(group, source));
@@ -174,7 +174,7 @@ function branching(body: HTMLElement, group: QuestChoiceGroup, matches: boolean[
   body.append(list);
   const statuses = [source, ...choices.map(choice => choice.target)].map(stage => stage.script_verification_status);
   if (statuses.includes("conflicted")) body.append(node("p", "topic-caution", t(
-    "资料之间存在分歧，操作前请核对支线正文。", "Sources disagree. Check the quest steps before acting.",
+    "资料有分歧，请先核对支线说明。", "Sources disagree. Check the quest steps before acting.",
   )));
   else if (statuses.some(status => status !== "verified")) body.append(node("p", "topic-note", t(
     "部分选择可能还有其他条件。",

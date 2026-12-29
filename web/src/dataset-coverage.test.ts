@@ -84,7 +84,7 @@ describe("catalog coverage", () => {
     const { dialog } = mount([base, invalid, missing]);
     expect(dialog.querySelector(".dataset-coverage__summary, .dataset-coverage__partial, .dataset-coverage__cards")).toBeNull();
     expect(dialog.textContent).not.toMatch(/未提供|已统计|张资料卡|词条数/);
-    expect(dialog.querySelector('[data-dataset="eldenring"] a[href*="illustrated"]')?.textContent).toBe("浏览带图");
+    expect(dialog.querySelector('[data-dataset="eldenring"] a[href*="illustrated"]')?.textContent).toBe("带图词条");
     expect(dialog.querySelector('[data-dataset="unknown"] a[href*="illustrated"]')).toBeNull();
     expect(dialog.querySelector('[data-dataset="unknown"] a')?.textContent).toBe("全部词条");
     expect(dialog.querySelector('[data-dataset="clever-guide"] a')).toBeNull();
@@ -227,7 +227,7 @@ describe("catalog coverage", () => {
       "#/search?guide_roles=fixed_art", "#/search?category=weapons", "#/search?category=items",
     ]);
     expect(links.map(link => link.textContent)).toEqual([
-      "全部词条", "浏览带图", "制作配方", "制作笔记", "制作材料", "固定战技装备", "盾牌", "物品",
+      "全部词条", "带图词条", "制作配方", "制作笔记", "制作材料", "固定战技装备", "盾牌", "物品",
     ]);
     for (const link of links) expect(link.getAttribute("aria-label")).toBe(`游戏原版 · ${link.textContent}`);
     expect(dialog.querySelector(".dataset-coverage__value, .dataset-coverage__number, .dataset-coverage__note")).toBeNull();

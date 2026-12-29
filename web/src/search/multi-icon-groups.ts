@@ -1,5 +1,6 @@
 import { ApiClientError } from "../api/client";
 import type { DatasetChoice } from "../api/types";
+import { isNameOnlyCatalog } from "../dataset-selection";
 import { datasetShortName, datasetVersion } from "../datasets";
 import { t } from "../i18n";
 import { resolveRoute } from "../router";
@@ -20,6 +21,7 @@ function targetFor(
   options: MultiIconOptions, choice: DatasetChoice, state: SearchState, method?: IconMethod, source?: DisplayedIcon,
 ): Target {
   if (!choice.available) return { note: t("资料库不可用", "Offline") };
+  if (!source && isNameOnlyCatalog(choice)) return { note: t("仅收录名称", "Names only") };
   if (!method) {
     if (!source) return { note: t("未启用以图搜图", "Image search unavailable") };
     const supported = choice.capabilities?.indexed_icon_sources;
@@ -142,7 +144,7 @@ export function createIconGroup(
   section.append(heading, body);
   section.hidden = true;
   let target: Target = {};
-  let enabled = true;
+  let enabled = options.choices.some(item => item.id === id);
   let controller: AbortController | undefined;
   let original: VisualResponse | undefined;
 

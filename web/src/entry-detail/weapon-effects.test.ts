@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import type { EntryDetailResponse, SkillRecord } from "../api/types";
+import { attributes, matrixFields } from "../api/weapon-matrix";
 import { setLocale } from "../i18n";
 import { entryHash } from "../router";
 import { mountEntryDetailPage } from "./page";
@@ -62,6 +63,60 @@ function mount(owner = detail(), payload: unknown = response(), allowed = true, 
 afterEach(() => { vi.restoreAllMocks(); setLocale("zh", false); });
 
 describe("weapon effects within the recorded configuration", () => {
+  it("keeps elemental scaling out of the base weapon until a matching catalyst and sufficient stats are selected", async () => {
+    const tool = "er:weapon:33000000";
+    const spell = { ...scholar, spell_cost: { requirements: { intelligence: 12, faith: 0, arcane: 0 }, fp: 25, slots: 1 },
+      spell_bonus: { field: "magic", amount: 75, attribute: "intelligence" } };
+    const zeros = (fields: readonly string[]) => Object.fromEntries(fields.map(key => [key, 0]));
+    const requirements = zeros(attributes);
+    const attack_power = { ...zeros(matrixFields.attack_power), physical: 100 };
+    const scaling_coefficients = { ...requirements, intelligence: .5 };
+    const right = detail(), left = detail(tool);
+    Object.assign((right.sections[0]!.data!.stats as object[])[0]!, { requirements, attack_power });
+    Object.assign((left.sections[0]!.data!.stats as object[])[0]!, { requirements, scaling_coefficients });
+    const payload = response();
+    payload.conditions.links = [spell];
+    const { root, api, controller } = mount(right, payload);
+    root.querySelector("section")!.insertAdjacentHTML("afterbegin",
+      '<details class="weapon-workshop" open><div class="stat-toolbar"></div></details>');
+    const local = new ApiClient({ datasetId: "eldenring" });
+    vi.spyOn(api, "localReader").mockReturnValue(local);
+    vi.spyOn(local, "catalog").mockResolvedValue({ build_id: "build", offset: 0, limit: 50, total: 1,
+      items: [{ type: "weapon", types: ["weapon"], id: tool, name: left.entry.name_zh, name_en: left.entry.name_en }] });
+    vi.spyOn(local, "weaponMatrix").mockResolvedValue({
+      game_version: version, build_id: "build", entity_id: tool, dataset_id: "eldenring", context: "shared",
+      availability: "available", affinities: ["standard"], upgrade_levels: [0],
+      rows: [{ member_id: tool, fact_id: "matrix:" + "a".repeat(64), applicability: "recorded",
+        affinity: "standard", upgrade_level: 0, attack_power, requirements, scaling_coefficients,
+        scaling_grades: Object.fromEntries(attributes.map(key => [key, "-"])),
+        status_buildup: zeros(matrixFields.status_buildup), not_applicable_fields: [] }],
+    });
+    vi.spyOn(local, "entryDetail").mockResolvedValue(left);
+    const staff = response(tool, "standard", 0, false);
+    Object.assign(staff.conditions, { sorcery: true, casting_spells: [spell],
+      spell_scaling: { attributes: ["intelligence"], curve: Array.from({ length: 99 }, (_, i) => i / 98) } });
+    vi.spyOn(local, "weaponEffects").mockResolvedValue(staff);
+    const select = () => root.querySelector<HTMLSelectElement>(".workshop-catalyst select")!;
+    const coated = () => root.querySelector(".detail-stat.coated dd")?.textContent;
+    await vi.waitFor(() => expect(root.querySelector(".coating-picker")).toBeTruthy());
+    root.querySelector<HTMLButtonElement>('.coating-option[value="er:goods:4460"]')!.click();
+    await vi.waitFor(() => expect(select().options).toHaveLength(2));
+    expect(coated()).toBeUndefined();
+    select().value = tool;
+    select().dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(root.querySelector(".workshop-catalyst__result")?.textContent).toContain("智力需 12"));
+    expect(coated()).toBeUndefined();
+    controller!.setPlayer({ intelligence: 99 });
+    expect(coated()).toBe("112");
+    expect(root.querySelector(".workshop-catalyst__result")?.textContent).toContain("魔力附伤估算 +112");
+    controller!.setPlayer({ intelligence: 11 });
+    expect(coated()).toBeUndefined();
+    controller!.setPlayer({ intelligence: 99 });
+    select().value = "";
+    select().dispatchEvent(new Event("change"));
+    expect(coated()).toBeUndefined();
+  });
+
   it("tracks the live affinity and level controls through the client and restores effects only for confirmed stats", async () => {
     const root = document.createElement("main");
     document.body.append(root);

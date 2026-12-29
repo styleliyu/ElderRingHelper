@@ -951,6 +951,54 @@ describe("multi-dataset search", () => {
     expect(document.activeElement).toBe(link);
   });
 
+  it("keeps the compact grid inert until the filtered groups can replace it together", async () => {
+    const apis = clients();
+    apis.vanilla.search.mockResolvedValue(subset(base.id, 1));
+    apis.other.search.mockResolvedValue(subset(mod.id, 2));
+    const { container, group, click } = mount("q=blade", apis);
+    await tick();
+    const panels = container.querySelector<HTMLElement>(".multi-groups")!;
+    const old = group(base.id).querySelector(".result-link")!;
+    let settle!: (response: PlayerSearchResponse) => void;
+    apis.other.search.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+    click('[name=category][value=weapons]');
+    await tick();
+    expect(panels.dataset.columns).toBe("3");
+    expect(group(base.id).dataset.cards).toBe("1");
+    expect(group(base.id).querySelector(".result-link")).toBe(old);
+    expect(old.closest("[inert]")).toBe(group(base.id).querySelector(".multi-group__body"));
+    expect(group(mod.id).querySelector(".result-link")?.closest("[inert]")).toBeTruthy();
+    group(base.id).dispatchEvent(new Event("touchstart", { bubbles: true }));
+    settle(subset(mod.id, 0));
+    await tick();
+    expect(group(base.id).dispatchEvent(new Event("touchend", { bubbles: true, cancelable: true }))).toBe(false);
+    expect(old.isConnected).toBe(false);
+    expect(group(base.id).querySelector(".result-link")).not.toBeNull();
+    expect(panels.querySelector("[inert]")).toBeNull();
+    expect(panels.dataset.columns).toBeUndefined();
+    expect(group(mod.id).hidden).toBe(true);
+    expect(group(mod.id).querySelector(".result-link")).toBeNull();
+  });
+
+  it("lets a new search through while a peer is slow and drops outdated rows on failure", async () => {
+    const { container, group, other } = mount("q=old");
+    await tick();
+    let fail!: (error: Error) => void;
+    other.search.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    container.querySelector<HTMLInputElement>("[name=query]")!.value = "blue";
+    container.querySelector("form")!.requestSubmit();
+    await vi.waitFor(() => expect(group(base.id).querySelector(".result-link")?.textContent).toBe("青剑2"));
+    expect(group(base.id).querySelector("[inert]")).toBeNull();
+    expect(group(mod.id).querySelector("[inert]")?.textContent).toContain("旧剑");
+    fail(new ApiClientError("timeout", "timeout"));
+    await tick();
+    expect(group(mod.id).dataset.status).toBe("error");
+    expect(group(mod.id).querySelector(".result-link, [inert]")).toBeNull();
+    group(mod.id).querySelector<HTMLButtonElement>(".multi-group__notice button")!.click();
+    await tick();
+    expect(group(mod.id).querySelector(".result-link")?.textContent).toBe("青剑2");
+  });
+
   it("ranks within a dataset, never mixes retained cursors and replays shareable page numbers", async () => {
     const { group, vanilla, other, click, navigate, container, remove } = mount("q=blade");
     await tick();

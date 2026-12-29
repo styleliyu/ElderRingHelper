@@ -153,7 +153,7 @@ export function handSwapPreview(
   if (limits.length) {
     const partial = current.incomplete || next.incomplete;
     const group = element("span", "saved-loadout__changes");
-    group.append(element("span", "muted", partial ? "手槽门槛（部分未知）" : "手槽门槛"));
+    group.append(element("span", "muted", partial ? "装备需求（部分未知）" : "装备需求"));
     for (const text of limits) group.append(element("span", undefined, text));
     preview.append(group);
   }

@@ -42,11 +42,11 @@ describe("enemy details", () => {
     const select = node.querySelector("select")!;
     expect([...select.options].map(o => o.textContent)).toEqual(["守门人 · 本体 · 单独记录", "守门人 · DLC · 共用记录"]);
     expect(node.querySelector(".enemy-binding")?.textContent).toContain("本体 · 血条记录");
-    expect(node.textContent).not.toContain("多个实例");
+    expect(node.textContent).not.toContain("多场战斗共用");
     pick(select, 1);
     expect(node.textContent).toContain("500 HP");
     expect(node.querySelector(".enemy-binding")?.textContent).toContain("DLC · 血条记录");
-    expect(node.textContent).toContain("多个实例共用这组参数");
+    expect(node.textContent).toContain("多场战斗共用这组数值");
     expect(node.querySelector(".enemy-selection")?.textContent).not.toContain("本体");
     expect(node.outerHTML).not.toMatch(/er:npc|npc:123|m15_00|遭遇 2/);
   });
@@ -57,7 +57,7 @@ describe("enemy details", () => {
     expect(node.textContent).toContain("敌人数值与抗性");
     expect(node.textContent).not.toContain("Boss");
     expect(node.textContent).toContain("催眠免疫待核实");
-    expect(node.textContent).toContain("已核对血条事件、敌人实例与基础参数");
+    expect(node.textContent).toContain("已确认该敌人的血条和基础数值");
     const selector = node.querySelector("select")!;
     expect([...selector.options].map(o => o.textContent)).toEqual(["守门人", "第一阶段 · 仅基础值"]);
     pick(selector, 1);
@@ -101,9 +101,9 @@ describe("enemy details", () => {
     expect(node.textContent).toContain("999 点");
     expect(node.textContent).toContain("免疫");
     expect(node.textContent).toContain("火暂无数据");
-    expect(node.textContent).toContain("发狂暂无数据");
+    expect(node.textContent).toContain("发狂—");
     expect(node.querySelector(".enemy-resistance h4")?.firstChild?.textContent).toBe("异常抗性阈值");
-    expect(node.textContent).toContain("数值 999 保留为阈值");
+    expect(node.textContent).not.toContain("数值 999 保留为阈值");
     expect(node.textContent).not.toMatch(/npc:123|m15_00|boss_phase_1/);
     const labels = [...node.querySelectorAll("dt")].map(label => label.textContent);
     for (const removed of ["词条形态", "周目", "联机", "区域"]) expect(labels).not.toContain(removed);
@@ -159,7 +159,7 @@ describe("enemy details", () => {
     expect(statuses.textContent).toContain("出血0 点");
     expect(statuses.textContent).toContain("中毒999 点");
     expect(statuses.textContent).toContain("催眠免疫待核实");
-    expect(statuses.textContent).toContain("冻伤暂无数据");
+    expect(statuses.textContent).toContain("冻伤—");
   });
 
   it("changes encounter, phase, cycle and mode without mixing sources, values or options", () => {
@@ -231,7 +231,7 @@ describe("enemy details", () => {
     const reported = render([{ ...stat, limitations: [], source_refs: [{ source_id: "local_original_game" }],
       resistances: { poison: { state: "known", threshold: 999 }, madness: { state: "unknown", threshold: null } } }]);
     expect([...reported.querySelectorAll(".enemy-resistance dd")].map(el => el.textContent)).not.toContain("免疫");
-    expect(reported.textContent).toContain("发狂暂无数据");
+    expect(reported.textContent).toContain("发狂—");
   });
 
   it("keeps unresolved forms and unverified conditions readable in English without disclosing internal keys", () => {
@@ -490,7 +490,7 @@ describe("enemy record comparison", () => {
     expect(new Set(metrics).size).toBe(17);
     expect(keys(render([first]), single)).toEqual(metrics);
     expect(node.querySelector('[data-metric="bleed"] dd')?.textContent).toBe("0 点");
-    expect(node.querySelector('[data-metric="madness"] dd')?.textContent).toBe("暂无数据");
+    expect(node.querySelector('[data-metric="madness"] dd')?.textContent).toBe("—");
     const sources = ".enemy-card > details.enemy-sources";
     const baseline = node.querySelector(sources);
     expect(baseline).not.toBeNull();
@@ -823,7 +823,7 @@ describe("enemy record comparison", () => {
     expect(cell(node, "poison", "delta")).toBe("-250 点");
     expect(cell(node, "sleep", "baseline")).toBe("免疫");
     expect(cell(node, "sleep", "current")).toBe("999 点");
-    expect(cell(node, "madness", "baseline")).toBe("暂无数据");
+    expect(cell(node, "madness", "baseline")).toBe("—");
     expect(cell(node, "madness", "current")).toBe("0 点");
     for (const metric of ["sleep", "madness"]) {
       expect(cell(node, metric, "delta")).toBe("—");
@@ -839,8 +839,13 @@ describe("enemy record comparison", () => {
     const low = (node: HTMLElement) => [...node.querySelectorAll<HTMLElement>(".enemy-resistance .enemy-lowest")]
       .map(row => row.dataset.metric);
     const card = render([record]);
-    expect(card.querySelector('[data-metric="bleed"] dd')?.textContent).toBe("0 · 停用");
-    expect(card.querySelector('[data-metric="poison"] dd')?.textContent).toBe("999 · 停用");
+    expect(card.querySelector('[data-metric="bleed"] dd')?.textContent).toBe("0");
+    expect(card.querySelector('[data-metric="poison"] dd')?.textContent).toBe("999");
+    expect(card.textContent).not.toContain("停用");
+    const unknown = render([{ ...record, disabled_statuses: ["madness"], resistances: {
+      ...record.resistances, madness: { state: "unknown", threshold: null },
+    } }]);
+    expect(unknown.querySelector('[data-metric="madness"] dd')?.textContent).toBe("—");
     expect(low(card)).toEqual(["frost"]);
     expect(low(render([{ ...record, limitations: ["equipped_defences_unverified"] }]))).toEqual([]);
     const stale = render([{ ...record, source_refs: first.source_refs.slice(0, 1) }]);
@@ -848,7 +853,7 @@ describe("enemy record comparison", () => {
     expect(stale.querySelector('[data-metric="poison"] dd')?.textContent).toBe("999 点");
     expect(low(stale)).toEqual([]);
     const node = compare(record, { ...second, resistances: { ...second.resistances, frost: { state: "known", threshold: 20 } } });
-    expect(cell(node, "poison", "baseline")).toBe("999 · 停用");
+    expect(cell(node, "poison", "baseline")).toBe("999");
     expect(cell(node, "poison", "current")).toBe("749 点");
     expect(cell(node, "poison", "delta")).toBe("—");
     expect(cell(node, "bleed", "delta")).toBe("—");
@@ -875,7 +880,7 @@ describe("enemy record comparison", () => {
     expect(cell(node, "sleep", "baseline")).toBe("免疫");
     expect(cell(node, "sleep", "current")).toBe("免疫待核实");
     expect(cell(node, "sleep", "delta")).not.toMatch(/\d/);
-    expect(cell(node, "madness", "baseline")).toBe("暂无数据");
+    expect(cell(node, "madness", "baseline")).toBe("—");
     expect(node.outerHTML).not.toMatch(/er:npc|npc:123|m15_00/);
   });
 

@@ -171,7 +171,7 @@ function errorMessage(error: unknown): string {
     if (error.kind === "network") return t("无法连接资料库，制作资料暂不可用。", "Unable to reach the knowledge base; crafting data is unavailable.");
     if (error.status === 404) return t("没有找到这个词条的制作资料。", "No crafting data found for this entry.");
   }
-  return t("制作资料暂时无法加载，词条其他内容不受影响。", "Crafting data could not be loaded right now.");
+  return t("制作资料暂时无法加载。", "Crafting data could not be loaded right now.");
 }
 
 export function mountCraftingView(container: HTMLElement, options: CraftingViewOptions): () => void {

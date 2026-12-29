@@ -119,6 +119,8 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
   const base = element("input");
   const target = element("input");
   const mode = element("select");
+  const basis = element("label", undefined, "计算方式");
+  basis.append(mode);
   mode.setAttribute("aria-label", "负重上限计算方式");
   mode.append(new Option("填上限", "manual"), new Option("按耐力", "stat"));
   const manual = numericField("负重上限", limit);
@@ -130,7 +132,7 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
   const guide = loadBandGuide();
   guide.hidden = true;
   comparison.setAttribute("role", "status");
-  controls.append(mode, manual, endurance, goal);
+  controls.append(basis, manual, endurance, goal);
   panel.append(controls, hint, comparison, guide);
   let current: LoadState | undefined;
   let next: LoadState | undefined;
@@ -192,7 +194,7 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
     }
     const options = settings();
     const { useStat, input, threshold, validInput, validGoal, error, unconfirmed } = options;
-    mode.hidden = !curve && !useStat;
+    basis.hidden = mode.hidden = !curve && !useStat;
     manual.hidden = useStat;
     endurance.hidden = !useStat;
     guide.hidden = true;
@@ -200,7 +202,7 @@ export function loadoutWeight(limit: HTMLInputElement, initialEndurance?: number
     input.setAttribute("aria-invalid", String(!validInput));
     target.setAttribute("aria-invalid", String(!validGoal));
     hint.textContent = error || (useStat ? "" : unconfirmed
-      ? "请按当前耐力重新填上限，不含负重倍率" : "上限按装备后耐力填写，不含负重倍率");
+      ? "请按当前耐力重填上限，不计负重上限加成" : "按装备后的耐力填上限，不计负重上限加成");
     hint.hidden = !hint.textContent;
     if (new Set([...current.versions, ...(next?.versions ?? [])]).size > 1) {
       comparison.append(element("span", "muted", "装备版本不同，暂不合计"));

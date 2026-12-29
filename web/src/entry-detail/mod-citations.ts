@@ -40,13 +40,13 @@ export function modCitations(
   const local = api.localReader?.();
   if (!local || !mods.length) return;
   const fold = element("details", "world-reading__citations");
-  const toggle = element("summary", "", "查引用本词条的 Mod 改动");
+  const toggle = element("summary", "", "引用此词条的 Mod 改动");
   fold.append(toggle);
   const body = element("div");
   fold.append(body);
   let pending: AbortController | undefined;
   fold.ontoggle = () => {
-    toggle.textContent = fold.open ? "Mod 改动 · 返回全部候选" : "查引用本词条的 Mod 改动";
+    toggle.textContent = fold.open ? "收起改动，返回列表" : "引用此词条的 Mod 改动";
     pending?.abort();
     body.replaceChildren();
     if (signal.aborted || !fold.open || api.datasetId !== base) return;
@@ -90,7 +90,7 @@ export function modCitations(
         if (rows.childElementCount) result.replaceChildren(rows);
         else status.textContent = title + " · 未找到相关改动";
       }).catch(() => {
-        if (valid()) status.textContent = title + " · 暂时无法核对，收起后可重试";
+        if (valid()) status.textContent = title + " · 暂时无法查看，请收起后重试";
       });
     }
   };

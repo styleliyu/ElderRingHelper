@@ -147,7 +147,7 @@ export function comparisonPicker(options: PickerOptions) {
         list.append(result(item, dataset));
         if (seen.size >= 10) break;
       }
-      if (!seen.size) status(t("该库没有匹配的同类词条，可换个名字或资料库。", "No matching entries of this type. Try another name or dataset."));
+      if (!seen.size) status(t("没有匹配的同类词条，换个名字或资料库试试。", "No matching entries of this type. Try another name or dataset."));
     } catch {
       if (!current.signal.aborted) status(t("暂时无法查找，按回车重试。", "Search failed. Press Enter to retry."));
     }

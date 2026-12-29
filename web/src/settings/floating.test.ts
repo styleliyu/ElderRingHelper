@@ -46,7 +46,7 @@ describe("floating settings", () => {
     const preferences = new BrowserPreferences(null);
     const settings = mountFloatingSettings(host, { api, preferences, background: () => null, onAnsweringChange: vi.fn() });
     settings.open("api");
-    await vi.waitFor(() => expect(host.textContent).toContain("当前模式不能修改问答设置"));
+    await vi.waitFor(() => expect(host.textContent).toContain("请在本机助手中修改问答设置"));
     expect(requestSettings).not.toHaveBeenCalled();
     expect(host.querySelector('input[type="password"]')).toBeNull();
     const apiTab = host.querySelector<HTMLButtonElement>("#settings-tab-api")!;

@@ -1,18 +1,12 @@
 import type { CatalogSummary, DatasetChoice } from "../api/types";
 import { entrySigil } from "../components/sigil";
 import { element } from "../dom";
-import { ENTITY_TYPE_LABELS_EN, ENTRY_TYPE_LABELS_ZH, t } from "../i18n";
+import { t } from "../i18n";
 import { CATEGORIES, coveredCategoryLabel } from "../search/categories";
 import "./directory.css";
 
 type Category = typeof CATEGORIES[number];
 type Coverage = { count?: number; types?: Record<string, number> };
-
-const shortcuts: Record<string, string[]> = {
-  weapons: ["shield", "ammo"],
-  spells: ["sorcery", "incantation"],
-  items: ["material", "consumable"],
-};
 
 function coverage(summaries: (CatalogSummary | undefined)[], [key, , members]: Category): Coverage {
   if (!summaries.length) return {};
@@ -38,21 +32,6 @@ function coverage(summaries: (CatalogSummary | undefined)[], [key, , members]: C
   return { count, types: complete ? types : undefined };
 }
 
-function subtypeLinks(category: string, types: Record<string, number>) {
-  if (Object.values(types).filter(n => n > 0).length < 2) return;
-  const links = element("span", "wiki-directory__links");
-  for (const type of shortcuts[category] ?? []) {
-    const n = types[type];
-    if (!n) continue;
-    const name = t(ENTRY_TYPE_LABELS_ZH[type]!, ENTITY_TYPE_LABELS_EN[type]!);
-    const link = element("a", "", name);
-    link.href = "#/search?" + new URLSearchParams({ category, type });
-    link.title = t(`${name} · ${n} 条`, `${name} · ${n} entries`);
-    links.append(link);
-  }
-  if (links.childElementCount) return links;
-}
-
 export function categoryDirectory(books: DatasetChoice[], ids: string[]): HTMLElement {
   const list = element("ul", "wiki-directory");
   const selected = [...new Set(ids)];
@@ -61,7 +40,6 @@ export function categoryDirectory(books: DatasetChoice[], ids: string[]): HTMLEl
     const [book, duplicate] = books.filter(choice => choice.id === id);
     if (!duplicate && book?.available && book.capabilities?.catalog !== false) return book.catalog_summary;
   });
-  const vanilla = selected.length === 1 && selected[0] === "eldenring";
   for (const category of CATEGORIES) {
     const [id, , members] = category;
     if (id === "all") continue;
@@ -86,8 +64,6 @@ export function categoryDirectory(books: DatasetChoice[], ids: string[]): HTMLEl
       amount.setAttribute("aria-hidden", "true");
       line.append(amount);
     }
-    const links = vanilla && types && subtypeLinks(id, types);
-    if (links) line.append(links);
     row.append(line);
     list.append(row);
   }

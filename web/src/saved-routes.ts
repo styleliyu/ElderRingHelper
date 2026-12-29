@@ -27,10 +27,11 @@ export function mountRoutes(
   let job: AbortController | undefined;
   let visible = 0;
   function update(): void {
+    section.hidden = !rows.length;
     action.disabled = !visible || !datasets();
-    scope.textContent = !visible ? t("当前没有匹配的词条。", "No matching entries.")
-      : !datasets() ? t("等待原库信息，暂不能导出路线。", "Waiting for library information.")
-      : t(`点击后核对 ${visible} 个词条，含出处和站内链接，不含笔记。`,
+    scope.textContent = !visible ? t("没有匹配的词条。", "No matching entries.")
+      : !datasets() ? t("资料库尚未就绪，暂时无法导出。", "Waiting for library information.")
+      : t(`${visible} 个词条 · 含出处和站内链接，不含笔记。`,
         `Check entries on export (${visible}). Includes sources and local links. Notes excluded.`);
   }
   function stop(): void {
@@ -60,7 +61,7 @@ export function mountRoutes(
     const token = job.signal;
     action.textContent = t("取消路线导出", "Cancel route export");
     const report = (count: number) => {
-      if (!token.aborted) status.textContent = t(`正在核对原库 ${count} / ${targets.length}`,
+      if (!token.aborted) status.textContent = t(`正在查找获取方式 ${count} / ${targets.length}`,
         `Checking original libraries · ${count} / ${targets.length}`);
     };
     report(0);
@@ -71,7 +72,7 @@ export function mountRoutes(
       if (token.aborted) return;
       download(text, "routes");
       const unknown = targets.length - verified - unavailable;
-      status.textContent = t(`已导出路线 · 有获取依据 ${verified} · 未确认 ${unknown} · 暂不可用 ${unavailable}`,
+      status.textContent = t(`已导出路线 · 有获取说明 ${verified} · 未确认 ${unknown} · 暂不可用 ${unavailable}`,
         `Routes exported · With evidence ${verified} · Unconfirmed ${unknown} · Unavailable ${unavailable}`);
     } catch {
       if (!token.aborted) status.textContent = t("无法导出路线，请重试。", "Could not export routes. Try again.");

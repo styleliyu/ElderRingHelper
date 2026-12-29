@@ -216,7 +216,7 @@ export function mountLoadout(
   const planNote = element("small", "muted saved-loadout__plans");
   planNote.setAttribute("role", "status");
   body.append(form, planNote, note, list, total, defense, message);
-  const temporary = t("本机存储不可用，更改仅在本页保留。", "Storage unavailable. Changes last only on this page.");
+  const temporary = t("无法保存到本机，更改仅在本页有效。", "Storage unavailable. Changes last only on this page.");
   const missing = t("重量未知", "Weight unknown");
   const max = () => limit.validity.valid && Number.isSafeInteger(limit.valueAsNumber * 10) ? limit.valueAsNumber : undefined;
 
@@ -256,7 +256,7 @@ export function mountLoadout(
     if (signal.aborted) return;
     try {
       if (localStorage.getItem(key) !== stored) {
-        message.textContent = "另一页已更换装备。当前试配仅留在本页，刷新可读取最新搭配。";
+        message.textContent = "配装已在另一页更改，刷新可查看。本页试装不会保存。";
         return;
       }
       const next = JSON.stringify({
@@ -286,7 +286,7 @@ export function mountLoadout(
   const absent = (id: string) => gear && !id.includes("?") ? pending(id) ? "正在读取装备…" : "当前版本无法读取"
     : !id.includes("?") ? t("已不在当前收藏", "No longer saved")
     : resolving ? t("核对工坊方案中…", "Checking workshop plan…")
-    : t("当前版本无法核对这套工坊方案", "Plan unavailable in this edition");
+    : t("此版本无法确认工坊方案", "Plan unavailable in this edition");
 
   function equippedHands(gear: ReadonlyMap<string, string>): EquippedHand[] {
     const active: EquippedHand[] = [];
@@ -439,7 +439,7 @@ export function mountLoadout(
       editions.add(info.edition);
       seen.add(equipmentId(id));
       if (hands.includes(slot)) {
-        if (!info.hand || (row.plan && (!info.hand.plan || !readHandPlanKey(id, row.plan.build)))) return "手槽装备档位无法核对";
+        if (!info.hand || (row.plan && (!info.hand.plan || !readHandPlanKey(id, row.plan.build)))) return "无法核对武器或盾牌的质变和强化等级";
         continue;
       }
       const item = verified(id);
@@ -512,7 +512,7 @@ export function mountLoadout(
         bonusesLine.append(element("span", "", label + "上限 " + percent(a) + (a === b ? "" : " → " + percent(b))));
       }
     }
-    if (before.effects.conflict) note.append("已装入互斥护符，请先卸下一件。");
+    if (before.effects.conflict) note.append("这些护符不能同时佩戴，请卸下一件。");
     failure.hidden = !gear?.failed && ![...readings.values()].some(info => info.message && !info.pending);
     outfits?.refresh();
   }
@@ -616,7 +616,7 @@ export function mountLoadout(
         else if (candidate && old) note.append("将替换「" + (items.get(old)?.label ?? names.get(slot)) + "」");
         else if (candidate && info?.weight !== undefined) note.append("重量 " + info.weight);
         if (info?.hand?.plan) note.append(handLink(info.hand, "查看工坊"));
-      } else if (trial) note.append(pending(trial) ? "正在读取装备…" : "当前版本无法试配这件装备");
+      } else if (trial) note.append(pending(trial) ? "正在读取装备…" : "当前版本无法试装这件装备");
       overview(candidate, swap?.vacated);
       return;
     }
@@ -708,7 +708,7 @@ export function mountLoadout(
       || row.id.length > 256 || !/^[a-z][\w-]*(?::[\w@+.-]+)+$/i.test(row.id) || row.id.includes("..")
       || (registry !== undefined && !choice) || choice?.available === false || choice?.capabilities?.detail === false
       || (choice?.release && choice.release.dataset !== owner)) return;
-    const token = { type: row.filterType, message: row.plan ? t("正在核对方案档位…", "Checking settings…")
+    const token = { type: row.filterType, message: row.plan ? t("正在核对质变和强化等级…", "Checking settings…")
       : t("正在读取重量…", "Reading weight…"), pending: true };
     readings.set(key, token);
     const reading = readEquipment(api, owner, row, request.signal, canReadHands())
@@ -716,7 +716,7 @@ export function mountLoadout(
     void reading.then(info => {
       if (signal.aborted || readings.get(key) !== token || api.datasetId !== owner) return;
       if (row.plan && (!info.hand?.plan || !canReadPlans())) {
-        info = { message: t("方案版本或档位未核实", "Unverified edition or settings") };
+        info = { message: t("无法核对版本、质变或强化等级", "Unverified edition or settings") };
       }
       readings.set(key, { ...info, type: token.type });
       if (picker.value === key || [...selected.values(), ...(comparison?.values() ?? [])].includes(key)) render();
@@ -797,12 +797,12 @@ export function mountLoadout(
     if (!body.parentElement) panel.append(body);
     const previous = trial ?? picker.value;
     const source = savedSource(owner, datasets()).short;
-    const hint = gear ? "选择试配、收藏或工坊装备" : hasPlans ? t("从收藏或工坊方案中选择", "Choose saved gear or a workshop plan")
+    const hint = gear ? "武器、盾牌、防具或护符" : hasPlans ? t("从收藏或工坊方案中选择", "Choose saved gear or a workshop plan")
       : t(`从${source}收藏中选择`, `Pick from ${source}`);
     picker.replaceChildren(new Option(hint, ""));
     planNote.textContent = !hasPlans ? "" : resolving ? t("正在核对工坊方案…", "Checking workshop plans…")
-      : !workshopItems?.size ? t("未能核对方案，重新展开可重试。", "No verified plans. Reopen to retry.")
-      : gear ? "" : t("仅按武器档位计算门槛，不含附魔或方案加点。",
+      : !workshopItems?.size ? t("无法确认方案，请重新展开重试。", "No verified plans. Reopen to retry.")
+      : gear ? "" : t("只按质变和强化等级计算需求，不含附魔或工坊加点。",
         "Requirements use affinity and upgrade level. Review ashes and coatings in the workshop. Saved stats are not applied.");
     if (hasPlans && workshopItems?.size) {
       const options = element("optgroup");

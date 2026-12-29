@@ -218,6 +218,7 @@ describe("player repair v2 cross-category mod_diff and empty states", () => {
     });
     await flush();
     expect(host1.textContent).toContain("没有符合条件的词条");
+    expect(host1.querySelector(".state-panel--empty p")?.textContent).toBe("试试减少筛选条件。");
     const clearBtn = host1.querySelector<HTMLButtonElement>('[data-action="clear-empty-filters"]');
     expect(clearBtn).not.toBeNull();
     clearBtn!.click();
@@ -236,6 +237,8 @@ describe("player repair v2 cross-category mod_diff and empty states", () => {
     });
     await flush();
     expect(host2.textContent).toContain("本资料库暂未收录机制");
+    expect(host2.querySelector(".state-panel--empty p")).toBeNull();
+    expect(host2.querySelector('[data-action="browse-all-entries"]')).not.toBeNull();
     expect(host2.querySelector('[data-action="clear-empty-filters"]')).toBeNull();
     dispose2();
   });

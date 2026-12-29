@@ -12,7 +12,7 @@ import { collectionProgress } from "./collection-progress";
 import { directoryEntries } from "./directory-entries";
 import type { TopicOptions, TopicView } from "./page";
 import { playstyle, playstyles, topicTerms } from "./playstyles";
-import { topicActive, topicPosition } from "./position";
+import { revealStart, topicActive, topicPosition } from "./position";
 
 function directory(host: HTMLElement, library: TopicCollections | TopicDirectory, options: TopicOptions, indexes?: WikiTopics) {
   const live = library.build_id === indexes?.build_id
@@ -28,11 +28,14 @@ function directory(host: HTMLElement, library: TopicCollections | TopicDirectory
   const find = node("input");
   find.type = "search";
   find.maxLength = 96;
-  find.ariaLabel = find.placeholder = byEntry ? "搜玩法或词条名，多个词用空格分开" : t("找玩法、流派或专题", "Find a playstyle or topic");
+  find.placeholder = byEntry ? "玩法或词条，空格分隔" : t("玩法、流派或专题", "Find a playstyle or topic");
+  find.ariaLabel = byEntry ? "搜玩法或词条名，多个词用空格分开" : find.placeholder;
   const bar = node("div", "collection-filter");
   const choices = node("div");
   choices.role = "group";
   choices.ariaLabel = t("专题分类", "Topic categories");
+  const picker = node("select", "topic-picker");
+  picker.ariaLabel = choices.ariaLabel;
   const empty = node("p", "topic-note");
   empty.role = "status";
   const view = options.read();
@@ -40,17 +43,18 @@ function directory(host: HTMLElement, library: TopicCollections | TopicDirectory
   let selected = prior?.group ?? options.query.get("group") ?? "";
   find.value = prior?.term ?? "";
   const groups = new Map<string, HTMLElement>();
+  const choose = (id: string) => {
+    if (!id) find.value = "";
+    selected = id;
+    filter();
+  };
   const choice = (id: string, title: string) => {
-    const pick = button(t(id === "spells" ? "法术" : title.slice(0, 2), title), () => {
-      if (!id) find.value = "";
-      selected = id;
-      filter();
-    }, "text-link");
-    pick.ariaLabel = title;
+    const pick = button(title, () => choose(id), "text-link");
     pick.value = id;
     choices.append(pick);
+    picker.add(new Option(title, id));
   };
-  choice("", t("全部", "All"));
+  choice("", t("全部分类", "All topics"));
   const group = (id: string, heading: string, links: HTMLAnchorElement[]) => {
     if (!links.length) return;
     choice(id, heading);
@@ -61,7 +65,9 @@ function directory(host: HTMLElement, library: TopicCollections | TopicDirectory
     host.append(section);
   };
   function filter() {
+    if (host.isConnected) revealStart(host);
     const terms = find.value.trim().split(/\s+/).map(aliasKey).filter(Boolean);
+    picker.value = selected;
     for (const tab of choices.querySelectorAll("button")) tab.ariaPressed = String(tab.value === selected);
     let found = false;
     for (const [id, section] of groups) {
@@ -74,7 +80,7 @@ function directory(host: HTMLElement, library: TopicCollections | TopicDirectory
       section.hidden = !show || !!selected && selected !== id;
       if (!section.hidden) found = true;
     }
-    empty.textContent = found ? "" : t("没有匹配的专题。试试其他词，或选择全部。", "No matches. Try another word or choose All.");
+    empty.textContent = found ? "" : t("没有匹配的专题。", "No matches. Try another word or choose All.");
   }
   const links = (test: (item: Collection) => boolean) => library.items.filter(test).map(item => tiles.get(item)!);
   for (const style of playstyles) group(style[0], t(style[1], style[2]), links(item => playstyle(item.slug) === style));
@@ -86,9 +92,13 @@ function directory(host: HTMLElement, library: TopicCollections | TopicDirectory
   group("quests", t("支线查阅", "Quest reference"), live.filter(row => row.id === "quest-choices").map(indexTile));
   if (tiles.size > 4 || groups.has(selected)) {
     if (!groups.has(selected)) selected = "";
-    bar.append(find, choices);
-    host.prepend(bar, empty);
-    find.oninput = filter;
+    const results = node("div");
+    results.append(empty, ...groups.values());
+    bar.append(find, picker, choices);
+    host.append(bar, results);
+    picker.onchange = () => choose(picker.value);
+    find.oninput = event => { if (!(event instanceof InputEvent && event.isComposing)) filter(); };
+    find.addEventListener("compositionend", () => filter());
     filter();
     return () => ({ term: find.value, group: selected });
   }
@@ -121,7 +131,7 @@ function article(item: EntrySummaryItem | undefined, selected: boolean, build: s
   }
   function select(first?: CollectionRecord) {
     const summary = first ? [regionName(first), methodLabel(first.acquisition_type)].filter(Boolean).join(" · ")
-      : records ? t("获取方式待补", "Acquisition unknown") : entryTypeLabel(kind);
+      : records ? t("获取方式未知", "Acquisition unknown") : entryTypeLabel(kind);
     subtitle.textContent = item!.is_dlc ? "DLC · " + summary : summary;
     if (!first) return;
     const recipe = first.acquisition_type === "crafting";
@@ -141,7 +151,6 @@ function chapterList(
   host: HTMLElement, item: Collection, entries: Map<string, EntrySummaryItem>, pick: string | null,
   build: string, acquisitions?: CollectionAcquisitions, prior?: TopicView["filter"], local?: AbortSignal,
 ) {
-  host.append(node("p", "collection-lead", t(item.lead, item.lead_en)));
   const bar = node("div", "chapter-filter");
   const search = node("input");
   search.type = "search";
@@ -218,7 +227,7 @@ function chapterList(
       section.hidden = !visible || !!group.value && key !== group.value;
       if (!section.hidden) found = true;
     }
-    empty.textContent = found ? "" : t("没有匹配的词条，请更换关键词或筛选条件。", "No matches. Try another term or filter.");
+    empty.textContent = found ? "" : t("没有匹配的词条。", "No matches. Try another term or filter.");
   };
   if (local) {
     const rows = new Map(chapters.flatMap(chapter => chapter.rows.map(item => [item.id, item.row] as const)));
@@ -258,9 +267,12 @@ export async function renderCollections(
   } else {
     const item = library.items.find(entry => entry.slug === slug);
     if (!item) {
-      status.textContent = t("当前版本未收录这个专题。", "This topic is unavailable in this edition.");
+      status.textContent = t("此版本未收录该专题。", "This topic is unavailable in this edition.");
       return;
     }
+    title.textContent = t(item.title, item.title_en);
+    const lead = node("p", "collection-lead", t(item.lead, item.lead_en));
+    root.append(lead);
     const ids = item.chapters.flatMap(ch => ch.entries);
     const style = playstyle(slug);
     const [entries, acquisitions] = await Promise.all([
@@ -268,6 +280,7 @@ export async function renderCollections(
       hasItemRoutes(item) && !readingOnly ? api.collectionAcquisitions(item, build, signal).catch(() => undefined) : undefined,
     ]);
     if (!topicActive(api, signal)) return;
+    host.append(lead);
     const prior = options.read();
     filters = chapterList(host, item, entries, query.get("pick"), build, acquisitions,
       prior?.id === "collections" && prior.selected === slug && prior.build === build ? prior.filter : undefined,
@@ -285,7 +298,6 @@ export async function renderCollections(
         host.append(section);
       }
     }
-    title.textContent = t(item.title, item.title_en);
     if (item.target) status.textContent = t("本篇", "Base game");
     else status.remove();
   }

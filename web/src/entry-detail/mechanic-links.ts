@@ -86,7 +86,7 @@ function gradeSearch(grades: string[], config?: Config, selected?: Grade) {
     const q = t(`${stat}补正${grade.value}${scope}`, `weapons with ${grade.value} ${stat.toLowerCase()} scaling${scope}`);
     jump.href = selectionHref(OWNER, [OWNER], "#/search?" + new URLSearchParams({ type: "weapon", q }));
   }
-  bar.append(element("span", t("按补正筛选武器", "Filter weapons by scaling")), attribute, grade);
+  bar.append(attribute, grade);
   if (config) {
     const limit = element("label");
     limit.append(same, configLabel(config));
@@ -237,24 +237,18 @@ async function mountExamples(host: HTMLElement, options: Options, grades: string
   if (options.signal.aborted || options.api.datasetId !== OWNER) return;
   const group = element("div", undefined, "mechanic-links__examples");
   for (const item of examples) if (item) group.append(item.card);
-  if (group.childElementCount) {
-    const area = element("section", undefined, "mechanic-links");
-    area.append(element("h3", t("武器实例", "Weapon examples")), group);
-    const rules = host.querySelector(".mechanic-rule-list");
-    if (rules) rules.after(area);
-    else host.append(area);
-  }
-  if (grades.length === 6 && new Set(grades).size === 6) {
+  const search = grades.length === 6 && new Set(grades).size === 6;
+  if (!search && !group.childElementCount) return;
+  const area = element("details", undefined, "mechanic-links");
+  area.append(element("summary", search ? t("按补正查武器", "Find weapons by scaling") : t("查看相关武器", "Related weapons")));
+  if (search) {
     const active = origin ? examples[0] : undefined;
-    const bar = gradeSearch(grades, active?.config, active?.strongest);
-    const table = host.querySelector(".mechanic-threshold-table")?.parentElement;
-    if (table && table !== host) {
-      if (examples.some(item => item?.strongest)) {
-        table.before(element("p", "工坊显示的补正系数乘以 100 后，对照下表看等级。", "muted"));
-      }
-      table.after(bar);
-    } else host.append(bar);
+    area.append(gradeSearch(grades, active?.config, active?.strongest));
+    const range = host.querySelector(".mechanic-grades thead th:nth-child(2)");
+    if (range && examples.some(item => item?.strongest)) range.textContent = t("补正系数 × 100", "Scaling coefficient × 100");
   }
+  if (group.childElementCount) area.append(group);
+  host.append(area);
 }
 
 export function mountMechanicLinks(root: HTMLElement, options: Options) {

@@ -224,6 +224,9 @@ describe("Wiki quest reading", () => {
     try {
       await vi.waitFor(() => expect(root.querySelector("details[data-section-kind=questline]")).not.toBeNull());
       const section = root.querySelector<HTMLDetailsElement>("details[data-section-kind=questline]")!;
+      const summary = section.querySelector<HTMLElement>(":scope > summary")!;
+      const title = summary.textContent;
+      expect(summary.dataset.start).toBe("阅读支线");
       section.open = true;
       mountQuestProgress(section, dataset.id, data, dataset);
       const pins = section.querySelectorAll<HTMLButtonElement>(".quest-resume-here");
@@ -240,6 +243,8 @@ describe("Wiki quest reading", () => {
       pins[2]!.click();
       expect(pins[2]!.getAttribute("aria-pressed")).toBe("true");
       expect(resume().dataset.questAnchor).toBe(questStageAnchor(last.stage_id));
+      expect(summary.dataset.start).toBe("续读位置 · 第 8 步");
+      expect(summary.textContent).toBe(title);
       resume().click();
       current(last);
       pins[0]!.click();
@@ -259,6 +264,7 @@ describe("Wiki quest reading", () => {
       expect(pins[0]!.getAttribute("aria-pressed")).toBe("false");
       check.click();
       expect(pins[0]!.hidden).toBe(false);
+      expect(summary.dataset.start).toBe("阅读支线");
       expect(JSON.stringify(write.mock.calls)).not.toMatch(/第三座塔|测试地点/);
       expect(api.entryDetail).toHaveBeenCalledTimes(1);
     } finally {

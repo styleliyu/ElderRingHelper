@@ -161,6 +161,21 @@ it("focuses the crafting section after the saved page has been attached to the d
   const { host } = mount([arrow]);
   await Promise.resolve();
   expect(document.activeElement).toBe(host.querySelector(".crafting-list__title"));
+  expect(host.querySelector<HTMLDetailsElement>(".crafting-list-panel")?.open).toBe(true);
+});
+
+it("keeps the list folded on a regular saved visit and preserves the player’s choice on recheck", async () => {
+  const arrow = recipe("arrow");
+  add(arrow, "5");
+  history.replaceState(null, "", "/ui/?dataset=autumn-guide#/saved");
+  const { host } = mount([arrow]);
+  await vi.waitFor(() => expect(host.querySelector(".crafting-list__refresh")).not.toBeNull());
+  const panel = () => host.querySelector<HTMLDetailsElement>(".crafting-list-panel")!;
+  expect(panel().open).toBe(false);
+  panel().open = true;
+  click(host, ".crafting-list__refresh");
+  await vi.waitFor(() => expect(host.querySelector(".crafting-product__target")).not.toBeNull());
+  expect(panel().open).toBe(true);
 });
 
 it("stops when two individually safe material counts exceed the safe integer range together", async () => {
@@ -219,7 +234,7 @@ it("requires confirmation of the reloaded recipe after a build change and exclud
   const current = recipe("arrow", autumn, "second", 5);
   const detail = guideLinks(current, autumn, vi.fn())!;
   expect(detail.querySelector<HTMLButtonElement>(".guide-recipe__add")?.disabled).toBe(true);
-  expect(detail.querySelector(".guide-recipe__list")?.textContent).toContain("确认更新");
+  expect(detail.querySelector(".guide-recipe__list")?.textContent).toContain("配方有变，请到清单确认。");
   const { host, read } = mount([current]);
   await vi.waitFor(() => expect(host.querySelector(".crafting-product__notice")?.textContent).toContain("银枝 ×5"));
   expect(host.querySelector("table")).toBeNull();

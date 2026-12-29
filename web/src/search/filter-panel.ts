@@ -31,6 +31,16 @@ export function mountFilterPanel(
   observer.observe(selected, { childList: true });
   updateCount();
   primary.querySelector(".search-options")!.append(toggle);
+  function placeFilters(): void {
+    const inSheet = workspace.classList.contains("filters-open");
+    const showInline = !inSheet && window.matchMedia?.("(max-width: 57.999rem)").matches;
+    if (selected.parentElement === (showInline ? primary : panel)) return;
+    const focused = selected.querySelector<HTMLElement>(":focus");
+    if (showInline) primary.append(selected);
+    else close.parentElement!.after(selected);
+    focused?.focus({ preventScroll: true });
+  }
+  placeFilters();
   const backdrop = document.createElement("div");
   backdrop.className = "filter-backdrop";
   backdrop.hidden = true;
@@ -61,6 +71,7 @@ export function mountFilterPanel(
     document.body.style.overflow = previousOverflow;
     for (const node of background) node.inert = false;
     background.clear();
+    placeFilters();
     if (restoreFocus) toggle.focus({ preventScroll: true });
   }
   const invalidStat = () => panel.querySelector<HTMLElement>(".numeric-row [aria-invalid=true]");
@@ -69,6 +80,7 @@ export function mountFilterPanel(
     previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     workspace.classList.add("filters-open");
+    placeFilters();
     backdrop.hidden = false;
     toggle.setAttribute("aria-expanded", "true");
     panel.setAttribute("role", "dialog");
@@ -93,7 +105,8 @@ export function mountFilterPanel(
   }
   workspace.addEventListener("submit", onSubmit);
   const onResize = (): void => {
-    if (window.matchMedia("(min-width: 58rem)").matches) dismiss(false);
+    if (window.matchMedia?.("(min-width: 58rem)").matches) dismiss(false);
+    placeFilters();
   };
   const onKeydown = (event: KeyboardEvent): void => {
     if (event.isComposing || event.defaultPrevented) return;

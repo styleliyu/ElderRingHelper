@@ -16,15 +16,15 @@ export {
 export function guideScope(choice?: DatasetChoice): string {
   if (!choice) return t("可按名称查找或按分类浏览。", "Search by name or browse by category.");
   if (isNameOnlyCatalog(choice)) return t(
-    "此目录仅支持按中英文名称查找或按分类浏览。",
+    "仅支持中英文名称搜索和分类浏览。",
     "This catalog only supports searches by Chinese or English name and browsing by category.",
   );
   if (choice.mod_collection) return t(
-    "收录已核实的装备、物品和玩法说明，适用版本以词条为准。装备数值和战灰兼容信息尚不完整。",
+    "装备、物品和玩法以词条所列版本为准，装备数值和战灰兼容信息尚不完整。",
     "Curated equipment, items and mechanics. Check each entry for its version. Full stats and Ash of War compatibility tables are unavailable.",
   );
   return t(
-    "可查名称、别名和有来源的玩法说明。战技仅列已核实的关联，暂无完整的装备数值和战灰兼容表。",
+    "可查名称、别名和有出处的玩法说明。战技只列已确认的关联，装备数值和战灰兼容信息不全。",
     "Search names, aliases and sourced guides. Skill links are verified individually. Full item stats and Ash of War compatibility tables are unavailable.",
   );
 }
@@ -298,7 +298,7 @@ export function renderDatasetPicker(
   });
   const single = quick.querySelector("select");
   if (single) {
-    quick.prepend(node("span", "single-label", t("仅选一库", "Single")));
+    quick.prepend(node("span", "single-label", t("切换单库", "Single")));
     tools.append(quick);
   }
   const batch = node("div", "batch");
@@ -366,7 +366,7 @@ export function renderDatasetPicker(
     if (!filters.hidden) return refreshFilter();
     notice.textContent = !draft.size ? t("请至少选择一个可用资料库", "Choose at least one available dataset")
       : warning || articleHint() || (!searchable.length ? t("暂无可搜图库", "Image search unavailable")
-        : t("可勾选多个资料库一起检索", "Search across datasets"));
+        : t("勾选多库可跨库搜索", "Search across datasets"));
   }
   function reset(ids: string[]): void {
     draft.clear();

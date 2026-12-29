@@ -19,11 +19,11 @@ import { pageTransitions } from "./page-transition";
 import { mapLoading } from "./map/loading";
 import type { MapOptions } from "./map/page";
 import { entryLoading, parseDetailState, toDetailRequestQuery } from "./entry-detail/state";
-import { hasReplacementDirectory, libraryDirectory, mountHome } from "./home/page";
+import { mountHome } from "./home/page";
 import { rememberHome } from "./home/position";
 import { topicTitle } from "./home/topics";
 import { recordVisit, recordVisitSection } from "./home/reading";
-import { modCreator, renderSearchHeading, themeButton } from "./atlas-header";
+import { hasReplacementDirectory, libraryDirectory, libraryTools, modCreator, renderSearchHeading, themeButton } from "./atlas-header";
 import { attachSuggestions } from "./search/suggestions";
 import { entrySigil } from "./components/sigil";
 import { mountSearchPage } from "./search/page";
@@ -85,7 +85,7 @@ function routeTitle(route: Route): string {
 function notFoundState(_route: Extract<Route, { kind: "not-found" }>): ViewState {
   return {
     kind: "error",
-    title: t("未知路由", "Unknown Route"),
+    title: t("无法打开这个链接", "Could not open this link"),
     message: t("链接可能已过期，或页面尚未发布。", "This link may be outdated or unavailable."),
     action: { label: t("返回检索", "Back to Search"), href: "#/search" },
   };
@@ -389,8 +389,8 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         settings = makeSettings();
         root.replaceChildren(createStatePanel({
           kind: "error",
-          title: t("数据集不可用", "Dataset Unavailable"),
-          message: t("链接里的资料库不可用，请重新选择。", "Choose another library to open this link."),
+          title: t("资料库不可用", "Dataset Unavailable"),
+          message: t("请选择其他资料库。", "Choose another library to open this link."),
           action: { label: t("返回原版资料", "Return to Base Game"), href: `${location.pathname}#/search` },
         }));
         return;
@@ -467,7 +467,6 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       navLink("#/saved", t("收藏", "Saved"), route.kind === "saved"),
     );
     const comparison = navLink("#/compare", t("对比", "Compare"), route.kind === "compare");
-    let menuCompareLink: HTMLAnchorElement | null = null;
     const refreshComparison = (): void => {
       const href = compareSlotsHash(compareSelections);
       const count = compareSelections.filter(Boolean).length;
@@ -477,7 +476,6 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         ? `${t("对比", "Compare")} ${count}/2`
         : t("对比", "Compare");
       comparison.prepend(entrySigil("compare"));
-      if (menuCompareLink) menuCompareLink.href = href;
     };
     refreshComparison();
     if (canCompare) nav.append(comparison);
@@ -578,9 +576,6 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
     tools.setAttribute("aria-label", t("辅助功能", "Tools"));
     menu.append(menuSummary, tools);
     const exploration = element("div", "random-exploration");
-    const menuCompare = element("a", "auxiliary-button", t("词条对比", "Compare Entries"));
-    menuCompare.href = compareSlotsHash(compareSelections);
-    menuCompareLink = menuCompare;
     const feedback = element("a", "auxiliary-button", t("反馈", "Feedback"));
     feedback.href = "#/feedback";
     const aboutDisclosure = element("details", "auxiliary-about");
@@ -601,13 +596,16 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       ),
     );
     aboutDisclosure.append(aboutBody);
-    tools.append(exploration, ...(canCompare ? [menuCompare] : []), feedback, settingsHost, aboutDisclosure, service);
+    tools.append(exploration, feedback, settingsHost, aboutDisclosure, service);
 
     const closeHeaderMenu = (restoreFocus = false): void => {
       if (!menu.open) return;
       menu.open = false;
       if (restoreFocus) menuSummary.focus({ preventScroll: true });
     };
+    menu.addEventListener("focusout", event => {
+      if (event.relatedTarget instanceof Node && !menu.contains(event.relatedTarget)) closeHeaderMenu();
+    });
     const onMenuDocClick = (event: MouseEvent): void => {
       if (!menu.open) return;
       if (event.target instanceof Node && menu.contains(event.target)) return;
@@ -619,8 +617,14 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         closeHeaderMenu(true);
       }
     };
-    menuCompare.addEventListener("click", () => closeHeaderMenu(false));
-    feedback.addEventListener("click", () => closeHeaderMenu(false));
+    const addLibraryTools = () => {
+      feedback.before(...libraryTools(datasetChoices, ids, localHost && !!api.localReader?.()));
+    };
+    if (registryLoaded) addLibraryTools();
+    else void datasetRegistry.then(() => { if (root.contains(tools)) addLibraryTools(); });
+    tools.addEventListener("click", event => {
+      if (event.target instanceof Element && event.target.closest("a")) closeHeaderMenu();
+    });
     document.addEventListener("click", onMenuDocClick);
     document.addEventListener("keydown", onMenuDocKeydown);
     disposeHeaderMenu = () => {
@@ -771,7 +775,7 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
       render(top);
     };
     if (route.kind === "home") {
-      disposePage = mountHome(content, api, selected, ids, navigateFromIndex, { entryHref, resultActions, library }, datasetChoices);
+      disposePage = mountHome(content, api, selected, ids, navigateFromIndex, { entryHref, resultActions, library, iconChoices: () => datasetChoices });
     } else if (route.kind === "boss-resistances" || route.kind === "mod-changes" || route.kind === "mod-replacements") {
       const available = route.kind === "mod-replacements"
         ? localHost && !!api.localReader?.() && hasReplacementDirectory(datasetChoices, ids) && ids.includes(dataset)
@@ -879,9 +883,10 @@ export function createApp(root: HTMLElement, dependencies: AppDependencies = {})
         },
       };
       const close = multiple ? mountMultiSearchPage(resultsRoot, {
-        ...common, choices: selected, resultActions, entryHref,
+        ...common, choices: selected, resultActions, entryHref, iconChoices: () => datasetChoices,
       }) : mountSearchPage(resultsRoot, {
         ...common, guide: Boolean(guide), cache: searchCache,
+        iconLibraries: () => ({ api, choices: datasetChoices.filter(book => book.id === dataset), entryHref, resultActions, library, iconChoices: () => datasetChoices }),
         lookup: { api, book: datasetRegistry.then(registry => registry?.datasets.find(choice => choice.id === dataset)) },
         catalogSummary: activeChoice?.catalog_summary ?? datasetRegistry.then(registry =>
           registry?.datasets.find(choice => choice.id === dataset)?.catalog_summary),

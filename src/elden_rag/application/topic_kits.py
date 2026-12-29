@@ -166,15 +166,6 @@ KITS: tuple[Collection, ...] = (
                 ),
             ),
             Chapter(
-                "长剑能换战灰，石鞘剑战技固定", "Two Swords with Square Off",
-                "长剑和石鞘剑都自带准备架式。长剑能换成风暴刃，也能改质变。石鞘剑保留准备架式，只有标准属性。",
-                "The Longsword and Stone-Sheathed Sword both start with Square Off. The Longsword accepts new "
-                "Ashes and affinities. The Stone-Sheathed Sword has a fixed skill and stays Standard. Compare "
-                "affinities on a +25 Longsword below. Ashes are grouped by their own affinity. Check the weapon "
-                "type before fitting one.",
-                ("er:weapon:2000000", "er:weapon:2540000", "er:skill:115"),
-            ),
-            Chapter(
                 "铁制砥石刀与厚重、锋利、优质", "Iron Whetblade for Heavy, Keen and Quality",
                 "铁制砥石刀可在城墙塔附近找。长剑 +25 选厚重偏力气，锋利偏灵巧，优质让两项加成相等。碎星的传说补力气，义手剑士的传说补灵巧。",
                 "Look near Rampart Tower for the Iron Whetblade. Compared with a Standard Longsword, Heavy "

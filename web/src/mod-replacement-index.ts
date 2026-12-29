@@ -8,6 +8,7 @@ import {
   requestReplacementIntent, validReplacementPage, type ReplacementPage, type ReplacementSide,
 } from "./mod-replacement-intent";
 import { entryHash, selectionHref } from "./router";
+import "./mod-changes.css";
 import "./mod-replacement-index.css";
 
 const pageSize = 20;
@@ -128,16 +129,17 @@ export function mountModReplacementIndex(
   const selected = () => ids.includes(owner) && (ids.length === 1
     ? [originalDataset, replacementDataset].includes(owner)
     : ids.includes(originalDataset) && ids.includes(replacementDataset));
-  const root = element("div", "mod-replacements");
+  const root = element("div", "mod-list mod-replacements");
   const heading = element("header");
-  heading.append(element("h1", "page-title", "鬼武者替换对照"), textLink("#/home", "返回首页"));
-  const status = element("p", "muted");
+  const status = element("span", "muted");
+  const reading = element("div");
+  reading.append(textLink("#/home", "返回首页"));
+  heading.append(element("h1", "page-title", "鬼武者替换对照"), status, reading);
   status.setAttribute("role", "status");
   root.append(heading);
   host.replaceChildren(root);
   if (!local || !selected() || !versions) {
-    status.textContent = "当前资料库无法查看替换对照。";
-    root.append(status);
+    status.textContent = "当前无法查看替换对照。";
     return () => {};
   }
   const base = local.forDataset(originalDataset), guide = local.forDataset(replacementDataset);
@@ -160,9 +162,9 @@ export function mountModReplacementIndex(
   name.ariaLabel = name.placeholder;
   name.maxLength = 100;
   name.value = initial.q;
-  const submit = button("查找");
+  const submit = button("查找", undefined, "button button--primary");
   submit.type = "submit";
-  form.append(name, type, submit);
+  form.append(type, name, submit);
   const table = element("table");
   table.ariaLabel = "鬼武者对原版的替换";
   const head = table.createTHead().insertRow();
@@ -174,10 +176,15 @@ export function mountModReplacementIndex(
   table.hidden = true;
   const nav = element("nav");
   nav.ariaLabel = "替换对照翻页";
-  root.append(form, status, table, nav);
+  root.append(form, table, nav);
   let request: AbortController | undefined;
   let current = initial;
   const restore = readingIntent();
+  const reset = button("清除筛选", () => {
+    name.value = type.value = "";
+    name.focus();
+    search();
+  }, "text-link");
   const load = async (filters: Filters, jump = false): Promise<void> => {
     request?.abort();
     request = new AbortController();
@@ -189,12 +196,14 @@ export function mountModReplacementIndex(
     };
     if (!active()) return;
     current = filters;
+    if (filters.q || filters.type) reading.append(reset);
+    else reset.remove();
     if (jump) name.value = filters.q;
     replace(address(filters));
     table.hidden = true;
     table.tBodies[0]?.remove();
     nav.replaceChildren();
-    status.textContent = "正在读取替换对照…";
+    status.textContent = "正在查找替换…";
     const offset = (filters.page - 1) * pageSize;
     const params = new URLSearchParams({ dataset: replacementDataset, limit: String(pageSize), offset: String(offset) });
     if (filters.q) params.set("q", filters.q);
@@ -210,7 +219,7 @@ export function mountModReplacementIndex(
         return;
       }
       options(filters.type, page.counts);
-      status.textContent = page.total ? "已核替换 " + page.total + " 对" : "没有找到匹配的替换。";
+      status.textContent = page.total ? "共 " + page.total + " 对" : "未找到相关替换。";
       if (!page.total) return;
       const images = renderRows(table, api, ids, page, active, restore.signal);
       table.hidden = false;

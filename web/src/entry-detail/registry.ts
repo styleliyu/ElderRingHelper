@@ -1,3 +1,4 @@
+import { foldRepeatedLines } from "./description-lines";
 import type {
   DetailSection,
   DetailStat,
@@ -65,13 +66,13 @@ type SectionRenderer = (
 ) => HTMLElement;
 
 const AVAILABILITY_COPY: Record<string, readonly [string, string]> = {
-  empty: ["暂无支线资料", "当前词条没有关联的支线流程。"],
-  restricted: ["当前资料范围未开放", "此部分支线资料未包含在当前可用的数据范围中。"],
+  empty: ["暂无支线资料", ""],
+  restricted: ["当前资料范围未开放", ""],
   unavailable: ["支线资料不可用", "请稍后再试。"],
-  error: ["支线资料读取失败", "支线区块暂时无法读取，其他词条资料不受影响。"],
-  no_data: ["暂无资料", "资料库中还没有可靠内容；这里不会用 0 或猜测补齐。"],
-  not_applicable: ["不适用于此词条", "这类词条不需要这部分资料。"],
-  restricted_by_profile: ["当前资料范围未开放", "此部分未包含在当前可用的数据范围中。"],
+  error: ["支线资料读取失败", ""],
+  no_data: ["暂无资料", ""],
+  not_applicable: ["不适用于此词条", ""],
+  restricted_by_profile: ["当前资料范围未开放", ""],
   unsupported_version: ["所选版本不可用", "换一个游戏版本，或清除版本条件后再试。"],
 };
 
@@ -94,9 +95,10 @@ function unavailable(section: DetailSection): HTMLElement | null {
   if (readableSection(section)) return null;
   const copy = isEn()
     ? (AVAILABILITY_COPY_EN[section.availability] ?? ["Temporarily Unavailable", "This section cannot be displayed right now."])
-    : (AVAILABILITY_COPY[section.availability] ?? ["暂不可用", "这部分资料目前无法展示。"]);
+    : (AVAILABILITY_COPY[section.availability] ?? ["暂不可用", ""]);
   const panel = element("div", `detail-availability detail-availability--${section.availability}`);
-  panel.append(element("strong", undefined, copy[0]), element("p", undefined, copy[1]));
+  panel.append(element("strong", undefined, copy[0]));
+  if (copy[1]) panel.append(element("p", undefined, copy[1]));
   return panel;
 }
 
@@ -319,7 +321,11 @@ function overview(
   const description = isEn()
     ? (englishDescriptionFromSections(allSections, entry) ?? text(section.data?.description) ?? entry.description ?? null)
     : (text(section.data?.description) ?? entry.description ?? null);
-  if (description) shell.append(element("p", "detail-description", description));
+  if (description) {
+    const body = element("p", "detail-description", description);
+    if (isItemDescription && !isEn() && entry.name_zh) foldRepeatedLines(body, entry.name_zh);
+    shell.append(body);
+  }
   if (isItemDescription) {
     if (!description) shell.append(element("p", "muted", t("暂无说明文本。", "No description text available.")));
     return shell;
@@ -415,7 +421,7 @@ const EVIDENCE_KIND_EN: Record<string, string> = {
 };
 
 function localizeEvidenceTitle(item: EvidenceItem): string {
-  if (!isEn()) return item.title ?? (item.text ? "查看证据摘录" : "查看结构化依据");
+  if (!isEn()) return item.title ?? (item.text ? "查看原文" : "查看数值来源");
   const raw = item.title?.trim();
   const kindEn = item.evidence_kind ? (EVIDENCE_KIND_EN[item.evidence_kind] ?? null) : null;
   const primaryRelated = item.related_entities?.[0];
@@ -564,19 +570,8 @@ function evidence(section: DetailSection): HTMLElement {
   return shell;
 }
 
-function generic(section: DetailSection, entry: EntryIdentity): HTMLElement {
-  const shell = sectionShell(t("基本资料", "Basic Information"), section);
-  if (section.availability === "available") {
-    const label = localizedName(entry.name_zh, entry.name_en, "此词条", "This entry");
-    shell.append(element(
-      "p",
-      "muted",
-      isEn()
-        ? `${label} currently uses a generic layout; more details will be added as structured data becomes available.`
-        : `${label}目前以通用资料展示，更多细节会在有可靠数据时补充。`,
-    ));
-  }
-  return shell;
+function generic(section: DetailSection): HTMLElement {
+  return sectionShell(t("基本资料", "Basic Information"), section);
 }
 
 const SKILL_CLASSIFICATION_LABELS: Record<string, string> = {
@@ -615,27 +610,30 @@ function resolveSkillDescription(
 function renderSkillCard(
   item: SkillRecord,
   badge?: string,
-  options: { compact?: boolean; allSections?: DetailSection[] } = {},
+  options: { compact?: boolean; self?: boolean; allSections?: DetailSection[] } = {},
 ): HTMLElement {
   const card = element("article", options.compact ? "skill-card skill-card--compact" : "skill-card");
   card.id = `skill-${item.entity_id.split(":").at(-1) ?? "unknown"}`;
-  const heading = element("div", "skill-card__heading");
-  const title = element("h3");
   const names = displayEntryNames(item.name_zh, item.name_en);
-  const link = textLink(canonicalSkillHref(item.canonical_target), names.primary || t("查看战技", "View skill"), "");
-  title.append(link);
   const classLabel = isEn()
     ? (SKILL_CLASSIFICATION_LABELS_EN[item.classification] ?? "Skill")
     : (SKILL_CLASSIFICATION_LABELS[item.classification] ?? "战技");
-  heading.append(
-    title,
-    element("span", "detail-tag", badge ?? classLabel),
-  );
-  card.append(heading);
-  if (names.secondary) card.append(element("p", "entry-name-en", names.secondary));
+  if (options.self) {
+    card.append(element("small", "muted", classLabel));
+  } else {
+    const heading = element("div", "skill-card__heading");
+    const title = element("h3");
+    title.append(textLink(canonicalSkillHref(item.canonical_target), names.primary || t("查看战技", "View skill"), ""));
+    heading.append(title, element("span", "detail-tag", badge ?? classLabel));
+    card.append(heading);
+    if (names.secondary) card.append(element("p", "entry-name-en", names.secondary));
+  }
   const resolvedDesc = resolveSkillDescription(item, options.allSections);
   if (resolvedDesc) {
-    card.append(element("p", options.compact ? "detail-description skill-card__desc-compact" : "detail-description", resolvedDesc));
+    const headingLine = /^(?:专用)?战技[：:] *(.+?)\r?\n/.exec(resolvedDesc);
+    const body = headingLine && headingLine[1] === names.primary
+      ? resolvedDesc.slice(headingLine[0].length).trimStart() || resolvedDesc : resolvedDesc;
+    card.append(element("p", options.compact ? "detail-description skill-card__desc-compact" : "detail-description", body));
   }
   if (!options.compact
     && item.linked_weapons.length > 0
@@ -770,7 +768,7 @@ function skill(section: DetailSection, entry: EntryIdentity, allSections?: Detai
   if (!items.length) return shell;
   const list = element("div", "skill-list");
   for (const item of items) {
-    list.append(renderSkillCard(item, undefined, { allSections }));
+    list.append(renderSkillCard(item, undefined, { allSections, self: item.entity_id === entry.entity_id }));
   }
   shell.append(list);
   return shell;
@@ -859,7 +857,7 @@ function questSimpleList<T>(
   title: string,
   values: T[],
   render: (value: T) => HTMLElement | null,
-): void {
+): HTMLElement | undefined {
   const items = values.map(render).filter((value): value is HTMLElement => value !== null);
   if (!items.length) return;
   const block = element("div", "questline-block");
@@ -872,6 +870,7 @@ function questSimpleList<T>(
   }
   block.append(list);
   parent.append(block);
+  return block;
 }
 
 function questSummaryItem(text: string, path: string, mentions: QuestMention[] = []): HTMLElement {
@@ -1048,7 +1047,7 @@ export function renderQuestStage(
     if (condition.condition_type === "guide_instruction" && condText && condText.trim() === instruction?.trim()) return null;
     return questSummaryItem(condText ?? t("暂无触发条件说明", "No trigger condition details"),
       `conditions.${index}.summary_${language}`, stage.mentions);
-  });
+  })?.classList.add("quest-conditions");
   textBlock("warning");
   textBlock(primary);
   questSimpleList(card, questLocationHeading(stage), questLocations(stage), questLink);
@@ -1234,7 +1233,7 @@ function enemySources(stat: EnemyStat, section: DetailSection) {
     )));
   } else if (proof?.basis === "healthbar") {
     node.append(element("p", undefined, t(
-      "已核对血条事件、敌人实例与基础参数。具体地点及触发条件尚未核实。",
+      "已确认该敌人的血条和基础数值。具体地点及触发条件尚未核实。",
       "The health bar event, enemy instance and base stats are linked. The exact location and trigger are unverified.",
     )));
   } else if (!stat.regions.length) {
@@ -1267,7 +1266,7 @@ function enemyRecord(stat: EnemyStat, section: DetailSection, title: string) {
     notes.push("这里只列基础值，实际防护还取决于这场战斗的装备。");
   }
   if (proof?.instance_count && proof.instance_count > 1) notes.push(t(
-    "多个实例共用这组参数，尚不能区分具体场次。",
+    "多场战斗共用这组数值，尚不能区分具体场次。",
     "Multiple instances share these stats. Separate encounters are unconfirmed.",
   ));
   const scope = [name && !title.includes(name) ? name : null, badge, conditions].filter(Boolean).join(" · ");
@@ -1367,9 +1366,8 @@ function enemy(section: DetailSection, entry: EntryIdentity, requested?: string,
   });
   const caption = stats.every(row => enemyPhase(row)) ? t("阶段与形态", "Phase / Form") : t("敌人记录", "Enemy record");
   label.append(element("span", undefined, caption), select);
-  controls.append(label);
-  shell.append(controls);
-  shell.append(pin.bar, selected);
+  controls.append(label, pin.bar);
+  shell.append(controls, selected);
   return shell;
 }
 
@@ -1379,7 +1377,7 @@ function unknown(section: DetailSection): HTMLElement {
     shell.append(element(
       "p",
       "muted",
-      t("这部分资料暂不能在当前页面安全展示，其他内容不受影响。", "This section cannot be safely rendered here; other content is unaffected."),
+      t("这部分资料暂时无法显示。", "This section cannot be safely rendered here; other content is unaffected."),
     ));
   }
   return shell;
@@ -1823,25 +1821,22 @@ function mechanic(section: DetailSection): HTMLElement {
   const data = section.data;
   if (!data) return shell;
 
-  const metaBar = element("div", "mechanic-meta");
+  const meta: string[] = [];
   const mode = text(data.mode);
   if (mode && mode.toLowerCase() !== "standard") {
     const mapped = MECHANIC_MODE_LABELS[mode.toLowerCase()];
-    const modeLabel = mapped ? (isEn() ? mapped[1] : mapped[0]) : mode;
-    metaBar.append(element("span", "detail-tag", `${t("模式：", "Mode: ")}${modeLabel}`));
+    if (mapped) meta.push(isEn() ? mapped[1] : mapped[0]);
   }
   const evLevel = text(data.evidence_level);
   if (evLevel && MECHANIC_EVIDENCE_LABELS[evLevel]) {
     const [zh, en] = MECHANIC_EVIDENCE_LABELS[evLevel];
-    metaBar.append(element("span", "detail-tag", isEn() ? en : zh));
+    meta.push(isEn() ? en : zh);
   }
-  const appliesTo = Array.isArray(data.applies_to)
-    ? data.applies_to.map(text).filter((v): v is string => Boolean(v))
-    : [];
-  if (appliesTo.length) {
-    metaBar.append(element("span", "muted mechanic-scope", `${t("适用范围：", "Applies to: ")}${appliesTo.join(isEn() ? ", " : "、")}`));
-  }
-  if (metaBar.childElementCount) shell.append(metaBar);
+  const lines = (value: unknown): string[] => Array.isArray(value)
+    ? [...new Set(value.flatMap(item => typeof item === "string" && item.trim() ? [item.trim()] : []))] : [];
+  const scope = lines(data.applies_to);
+  if (scope.length) meta.push(t("适用于", "Applies to ") + scope.join(isEn() ? ", " : "、"));
+  if (meta.length) shell.append(element("p", "mechanic-meta muted", meta.join(" · ")));
 
   const summary = text(data.summary);
   if (summary) shell.append(element("p", "detail-description mechanic-summary", summary));
@@ -1855,96 +1850,94 @@ function mechanic(section: DetailSection): HTMLElement {
       const desc = text(rule.description);
       const trigger = text(rule.trigger);
       const effect = text(rule.effect);
-      if (title) li.append(element("strong", "mechanic-rule-title", title));
-      if (trigger) li.append(element("p", "mechanic-rule-trigger", `${t("触发条件：", "Trigger: ")}${trigger}`));
+      if (title) li.append(element("h3", "mechanic-rule-title", title));
+      if (trigger && trigger !== title && trigger !== desc) li.append(element("p", "mechanic-rule-trigger", `${t("条件 · ", "Trigger: ")}${trigger}`));
       if (desc) li.append(element("p", "mechanic-rule-desc", desc));
       if (effect) li.append(element("p", "mechanic-rule-effect", `${t("效果：", "Effect: ")}${effect}`));
-      if (Array.isArray(rule.exceptions)) {
-        const exceptions = element("ul", "mechanic-list mechanic-rule-exceptions");
-        for (const value of rule.exceptions) {
-          if (typeof value === "string" && value.trim()) exceptions.append(element("li", undefined, value.trim()));
-        }
-        if (exceptions.childElementCount) {
-          li.append(element("h4", "mechanic-rule-exceptions-title", t("例外", "Exceptions")), exceptions);
-        }
+      const exceptions = lines(rule.exceptions);
+      if (exceptions.length) {
+        const ul = element("ul", "mechanic-list mechanic-rule-exceptions");
+        for (const value of exceptions) ul.append(element("li", undefined, value));
+        li.append(element("h4", "mechanic-rule-exceptions-title", t("例外", "Exceptions")), ul);
       }
       if (li.childElementCount) list.append(li);
     }
-    if (list.childElementCount) {
-      shell.append(element("h3", "mechanic-subheading", t("规则与触发条件", "Rules & Triggers")), list);
-    }
+    if (list.childElementCount) shell.append(list);
   }
 
-  const thresholds = records(data.thresholds);
+  const fields = ["label", "range_display", "value_display", "note"];
+  const thresholds = records(data.thresholds).filter(row => fields.some(key => text(row[key])));
   if (thresholds.length) {
-    shell.append(element("h3", "mechanic-subheading", t("数值与分界表", "Thresholds & Tiers")));
-    const wrap = element("div", "dataset-diff-table-wrap");
-    const table = element("table", "dataset-diff-table mechanic-threshold-table");
-    const thead = element("thead");
-    const headRow = element("tr");
-    const columns = ([
-      ["label", t("档位", "Tier")],
-      ["range_display", t("区间 / 阈值", "Range / Threshold")],
-      ["value_display", t("效果 / 数值", "Value / Effect")],
-      ["note", t("说明", "Note")],
-    ] as const).filter(([key]) => thresholds.some(row => text(row[key])));
-    for (const [, title] of columns) headRow.append(element("th", undefined, title));
-    thead.append(headRow);
-    const tbody = element("tbody");
-    for (const row of thresholds) {
-      const tr = element("tr");
-      for (const [key] of columns) tr.append(element("td", undefined, text(row[key]) ?? "—"));
-      tbody.append(tr);
+    const columns = fields.filter(key => thresholds.some(row => text(row[key])));
+    function label(row: Record<string, unknown>) {
+      const raw = text(row.label) ?? "";
+      const match = /^([A-Z][+-]*|-)\s*\(\1\)$/.exec(raw.normalize("NFKC"));
+      return match?.[1] ?? raw;
     }
-    table.append(thead, tbody);
-    wrap.append(table);
-    shell.append(wrap);
-  }
-
-  const limitations = Array.isArray(data.limitations)
-    ? data.limitations.map(text).filter((v): v is string => Boolean(v))
-    : [];
-  if (limitations.length) {
-    shell.append(element("h3", "mechanic-subheading", t("限制与例外", "Limitations & Exceptions")));
-    const ul = element("ul", "mechanic-list");
-    for (const item of limitations) ul.append(element("li", undefined, item));
-    shell.append(ul);
-  }
-
-  const vanillaComparison = text(data.vanilla_comparison);
-  if (vanillaComparison) {
-    shell.append(element("h3", "mechanic-subheading", t("原版对比", "Comparison vs. Base Game")));
-    shell.append(element("p", "mechanic-comparison", vanillaComparison));
-  }
-
-  const globalImpacts = Array.isArray(data.global_impacts)
-    ? data.global_impacts.map(text).filter((v): v is string => Boolean(v))
-    : [];
-  if (globalImpacts.length) {
-    shell.append(element("h3", "mechanic-subheading", t("全局影响", "Global Impacts")));
-    const ul = element("ul", "mechanic-list");
-    for (const item of globalImpacts) ul.append(element("li", undefined, item));
-    shell.append(ul);
-  }
-
-  const related = records(data.related_entities);
-  if (related.length) {
-    shell.append(element("h3", "mechanic-subheading", t("相关词条", "Related Entries")));
-    const ul = element("ul", "mechanic-related-list");
-    for (const item of related) {
-      const entityId = text(item.entity_id);
-      if (!entityId) continue;
-      const names = displayEntryNames(text(item.name_zh), text(item.name_en));
-      const li = element("li");
-      const link = textLink(entryHash(entityId), names.primary || entityId);
-      li.append(link);
-      const role = text(item.role);
-      if (role) li.append(element("span", "muted", isEn() ? ` (${role})` : `（${role}）`));
-      ul.append(li);
+    const grades = columns.length === 2 && columns[0] === "label" && columns[1] === "range_display"
+      && thresholds.every(row => /^(?:[A-Z][+-]*|-)$/.test(label(row)));
+    const titles: Record<string, string> = {
+      label: grades ? t("补正等级", "Scaling grade") : t("项目", "Item"),
+      range_display: grades ? t("补正区间", "Scaling range") : t("条件", "Condition"),
+      value_display: t("效果", "Effect"),
+      note: t("说明", "Note"),
+    };
+    function table(rows: typeof thresholds) {
+      const view = element("table", "mechanic-threshold-table");
+      const head = view.createTHead().insertRow();
+      for (const key of columns) {
+        const th = element("th", undefined, titles[key]);
+        th.scope = "col";
+        head.append(th);
+      }
+      const body = view.createTBody();
+      for (const row of rows) {
+        const tr = body.insertRow();
+        for (const key of columns) {
+          const value = key === "label" ? label(row) : text(row[key]) ?? "";
+          const cell = element(key === "label" ? "th" : "td", undefined,
+            grades && key === "range_display" ? value.replace(/^>=/, "≥") : value);
+          if (key === "label") cell.scope = "row";
+          else if (columns.length > 2) cell.dataset.heading = titles[key];
+          tr.append(cell);
+        }
+      }
+      return view;
     }
-    if (ul.childElementCount) shell.append(ul);
+    if (grades) {
+      const group = element("div", "mechanic-grades");
+      const cut = thresholds.length > 10 ? Math.ceil(thresholds.length / 2) : thresholds.length;
+      group.append(table(thresholds.slice(0, cut)));
+      if (cut < thresholds.length) group.append(table(thresholds.slice(cut)));
+      shell.append(group);
+    } else shell.append(table(thresholds));
   }
 
+  const notes = element("dl", "mechanic-notes");
+  function note(title: string, values: string[]) {
+    if (!values.length) return;
+    notes.append(element("dt", undefined, title));
+    const body = element("dd");
+    for (const value of values) body.append(element("p", undefined, value));
+    notes.append(body);
+  }
+  note(t("限制与例外", "Limitations & Exceptions"), lines(data.limitations));
+  note(t("原版对比", "Comparison vs. Base Game"), lines([data.vanilla_comparison]));
+  note(t("影响范围", "Global Impacts"), lines(data.global_impacts));
+  const links = element("dd", "mechanic-related-list");
+  for (const item of records(data.related_entities)) {
+    const id = text(item.entity_id);
+    const zh = text(item.name_zh), en = text(item.name_en);
+    if (!id || (!zh && !en)) continue;
+    const name = displayEntryNames(zh, en).primary;
+    const line = element("p");
+    line.append(textLink(entryHash(id), name));
+    const role = text(item.role);
+    if (role && role !== name) line.append(" · ", role);
+    links.append(line);
+  }
+  if (links.childElementCount) notes.append(element("dt", undefined, t("相关词条", "Related Entries")), links);
+  if (notes.childElementCount) shell.append(notes);
   return shell;
 }
 
@@ -1998,6 +1991,7 @@ export function renderDetailSection(
     const name = questLocalized(data?.name_zh, data?.name_en);
     if (name) summary.textContent = t("支线 · ", "Quest · ") + (!isEn() && data?.quest_id ? questGuideName(data.quest_id, name) : name);
     if (!isEn() && data?.name_en) summary.title = data.name_en;
+    if (content.querySelector(".questline-stage")) summary.dataset.start = t("阅读支线", "Read quest");
   }
   disclosure.append(summary);
   content.querySelector("h2")?.remove();
@@ -2015,6 +2009,7 @@ export function hasDetailContent(
 ): boolean {
   if (["no_data", "not_applicable", "empty"].includes(section.availability)) return false;
   if (!readableSection(section)) return true;
+  if (section.kind === "generic") return false;
   // The relation and crafting widgets supply the actual links and their own empty states.
   if (section.kind === "relationship_summary" || section.kind === "crafting") return false;
   const data = section.data;

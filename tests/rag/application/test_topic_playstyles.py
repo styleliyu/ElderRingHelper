@@ -100,9 +100,9 @@ def _entries(topic: Collection) -> tuple[str, ...]:
 def test_playstyles_have_stable_groups_and_bilingual_reading_paths():
     assert paths.PLAYSTYLES == tuple(topic for group, _ in _GROUPS for topic in group)
     assert len(paths.PLAYSTYLES) == len({topic.slug for topic in paths.PLAYSTYLES}) == 81
-    assert sum(len(topic.chapters) for topic in paths.PLAYSTYLES) == 1659
+    assert sum(len(topic.chapters) for topic in paths.PLAYSTYLES) == 1658
     articles = [key for topic in paths.PLAYSTYLES for key in _entries(topic)]
-    assert (len(articles), len(set(articles))) == (8678, 2534)
+    assert (len(articles), len(set(articles))) == (8675, 2534)
     assert len({topic.title for topic in paths.PLAYSTYLES}) == len(paths.PLAYSTYLES)
     assert len({topic.title_en for topic in paths.PLAYSTYLES}) == len(paths.PLAYSTYLES)
     for group, slugs in _GROUPS:

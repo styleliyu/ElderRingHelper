@@ -61,8 +61,8 @@ function attackTable(names: [string, string], config: string, fields: Attribute[
   }
   const note = table.createTFoot().insertRow().insertCell();
   note.colSpan = 3;
-  note.textContent = "每次只加 1 点，+0 表示取整后不变。"
-    + (a || b ? "仅单列固定涂抹效果，不计敌方防御。" : "未计附魔和敌方防御。");
+  note.textContent = "每项单独加 1 点，+0 表示取整后不变。"
+    + (a || b ? "只列固定油脂效果，不计敌方防御。" : "未计附魔和敌方防御。");
   return table;
 }
 

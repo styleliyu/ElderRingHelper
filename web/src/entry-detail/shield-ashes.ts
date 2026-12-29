@@ -110,26 +110,37 @@ export function mountShieldAshes(panel: HTMLElement, options: Options) {
   let pending: AbortController | undefined;
   const live = () => !signal.aborted && api.datasetId === "eldenring" && panel.isConnected;
   const read = () => ready && live() ? { ...ready } : undefined;
-  const clear = () => {
+  const pause = () => {
     pending?.abort();
+    const task = pending = new AbortController();
     ready = undefined;
-    area.remove();
+    area.inert = true;
+    area.setAttribute("aria-busy", "true");
+    if (live()) options.onPlan?.();
+    return task;
+  };
+  const reset = () => {
+    area.inert = false;
+    area.removeAttribute("aria-busy");
     area.replaceChildren();
     if (summary) summary.textContent = "";
-    if (live()) options.onPlan?.();
   };
   async function update(next: EntryDetailResponse, restore?: WorkshopPlan): Promise<void> {
-    clear();
+    if (!live()) return;
+    const task = pause();
     latest = next;
     const hand = selection(next, detail);
-    if (!hand || !live()) return;
+    if (!hand) {
+      reset();
+      area.remove();
+      return;
+    }
     const { config } = hand;
     if (restore) {
       invalid = restore.id !== config.id || restore.level !== config.level
         || restore.affinity !== config.affinity || !!restore.coating;
       ash = restore.ash;
     }
-    const task = pending = new AbortController();
     const active = () => live() && !task.signal.aborted;
     const apply = (choice?: { id: string; title: string }) => {
       if (!active()) return;
@@ -144,9 +155,11 @@ export function mountShieldAshes(panel: HTMLElement, options: Options) {
     const result = allowed && replaceable && !invalid
       ? await choices(api, detail, next, task.signal).catch(() => undefined) : undefined;
     if (!active()) return;
+    const expanded = area.querySelector(".ash-picker[open]");
+    reset();
     if (invalid || (ash && !result?.list.some(item => item.id === ash))) {
       const notice = element("div", "shield-ashes__notice", result && !invalid
-        ? "这档无法使用所选战灰。" : "无法确认原来的盾牌配置。");
+        ? "当前配置无法使用此战灰。" : "无法确认原来的盾牌配置。");
       notice.role = "status";
       notice.append(button("使用自带战技", () => {
         if (!active()) return;
@@ -160,20 +173,25 @@ export function mountShieldAshes(panel: HTMLElement, options: Options) {
       area.append(notice);
     } else if (result?.list.length) {
       workshopPicker(area, "ash", "战灰", "自带 · " + result.name, result.list, ash, apply);
+      if (expanded) area.querySelector("details")!.open = true;
     } else {
       apply();
       if (allowed && replaceable && !result) {
-        area.append(button("重新读取盾牌战灰", () => { if (active()) void update(next); }, "text-link"));
+        area.append(button("重试", () => { if (active()) void update(next); }, "text-link"));
       }
     }
-    if (active() && area.childElementCount) toolbar.append(area);
+    if (!area.childElementCount) area.remove();
+    else if (active() && !area.isConnected) toolbar.append(area);
   }
   function suspend() {
-    clear();
-    const pause = pending = new AbortController();
-    return () => { if (live() && !pause.signal.aborted) void update(latest); };
+    const task = pause();
+    return () => { if (!task.signal.aborted) void update(latest); };
   }
-  signal.addEventListener("abort", clear, { once: true });
+  signal.addEventListener("abort", () => {
+    pending?.abort();
+    reset();
+    area.remove();
+  }, { once: true });
   void update(detail);
   return { read, update, suspend, share() {
     const plan = read();

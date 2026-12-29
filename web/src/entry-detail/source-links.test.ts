@@ -137,7 +137,7 @@ it.each(["zh", "en"] as const)("marks indistinguishable local revisions without 
     appendGuideSources(root, [one, two, one]);
     expect(root.querySelectorAll("a")).toHaveLength(1);
     expect(root.textContent?.split(label)).toHaveLength(2);
-    expect(root.textContent).toMatch(locale === "en" ? /multiple distinct .*revisions.*hidden/i : /多个不同.*修订.*已隐藏/);
+    expect(root.textContent).toMatch(locale === "en" ? /multiple distinct .*revisions.*hidden/i : /多个版本.*版本信息已隐藏/);
     expect(root.outerHTML).not.toMatch(/parameters|EquipParam|\.csv|atlas|identity|icon only|#\d|修订 [12]|revision [12]/i);
   } finally { setLocale("zh", false); }
 });

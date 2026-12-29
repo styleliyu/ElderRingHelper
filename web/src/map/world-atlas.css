@@ -71,7 +71,7 @@
   block-size: var(--world-height);
   user-select: none;
   touch-action: pan-y;
-  background: radial-gradient(ellipse, #3c3c32, #161d1b 76%);
+  background: radial-gradient(ellipse, #38362e, #191915 76%);
 }
 .world-full .world-viewport, .world-viewport.world-can-pan { cursor: grab; touch-action: none; }
 .world-viewport.world-drag { cursor: grabbing; }

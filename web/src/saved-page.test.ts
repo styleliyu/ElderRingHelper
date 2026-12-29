@@ -417,6 +417,8 @@ it.each(["restore", "wheel", "scroll", "focus", "blur", "edit", "dispose"])("han
   vi.spyOn(link(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 610, 100, 24));
   await Promise.resolve();
   expect(link().closest("li")!.hidden).toBe(true);
+  expect(host.querySelector(".saved-empty")?.textContent).not.toContain("没有匹配的收藏");
+  expect(host.querySelector(".saved-empty button")).toBeNull();
   // A queued scroll from leaving the entry need not have moved this page.
   if (action === "scroll") vi.stubGlobal("scrollY", 150);
   window.dispatchEvent(new Event("scroll"));
@@ -431,10 +433,34 @@ it.each(["restore", "wheel", "scroll", "focus", "blur", "edit", "dispose"])("han
   expect(field("find").value).toBe(action === "edit" ? "sword" : "Guarded");
   expect(field("type").value).toBe("shield");
   if (action === "restore") {
+    expect(field("empty").hidden).toBe(true);
     expect(document.activeElement).toBe(link());
     expect(scroll).toHaveBeenCalledWith({ top: 400, behavior: "instant" });
   } else {
     expect(document.activeElement).not.toBe(link());
     expect(scroll).not.toHaveBeenCalled();
   }
+});
+
+it.each(["missing", "failed", "unavailable"])("settles a restored name filter when its source is %s", async state => {
+  mount();
+  change("source", mod);
+  change("find", "短剑");
+  open();
+  library.set(mod, { ...item, label: "武器" }, true);
+  const read = vi.fn().mockResolvedValue({ items: new Map(), missingIds: [item.id] });
+  if (state === "failed") read.mockRejectedValueOnce(new Error("offline"));
+  dispose?.();
+  dispose = renderSavedPage(host, library, base, undefined, {
+    forDataset: owner => owner === mod ? { entrySummariesWithMissing: read } : {
+      entrySummaries: () => new Promise<Map<string, EntrySummaryItem>>(() => {}),
+    },
+  }, {
+    selected: ids, datasets: Promise.resolve([{ id: base, available: true }, { id: mod, available: state !== "unavailable" }]),
+  });
+  expect(host.querySelector(".saved-empty h2")).toBeNull();
+  await vi.waitFor(() => expect(host.querySelector(".saved-empty h2")?.textContent).toBe("没有匹配的收藏"));
+  expect(read).toHaveBeenCalledTimes(state === "unavailable" ? 0 : 1);
+  if (state === "failed") expect(host.querySelector(".saved-failure button")).not.toBeNull();
+  else expect(link().hasAttribute("href")).toBe(false);
 });

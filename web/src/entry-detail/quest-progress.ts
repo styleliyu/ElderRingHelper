@@ -107,6 +107,8 @@ export function mountQuestProgress(
     return { id, stage, label, check, pin };
   });
   const resume = textLink("", "", "text-link quest-resume");
+  const summary = reading.closest("details[data-section-kind=questline]")?.querySelector<HTMLElement>(":scope > summary[data-start]");
+  const start = summary?.dataset.start;
   const notice = element("small", "muted", t("进度仅本页有效", "Progress is only available on this page"));
   notice.setAttribute("role", "status");
 
@@ -169,6 +171,11 @@ export function mountQuestProgress(
     }
     const plan = paintRoutes(choices);
     const [target] = questTargets(visible, done, bookmark?.[0], plan);
+    if (summary && start !== undefined) {
+      summary.dataset.start = target
+        ? t(`续读位置 · 第 ${target.step.order} 步`, `Reading position · Step ${target.step.order}`)
+        : start;
+    }
     if (!target) {
       resume.remove();
       return;

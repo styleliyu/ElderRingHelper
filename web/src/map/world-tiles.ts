@@ -48,7 +48,7 @@ interface Tile extends Cell { image: HTMLImageElement; ready: boolean; timeout?:
 const levelSize = (pixels: number, span: number) => Math.ceil(pixels * SIZE / span);
 const spacing = (pixels: number, span: number) => pixels * SIZE / levelSize(pixels, span);
 
-function geometry(sheet: TileSheet, view: View) {
+function geometry(sheet: TileSheet, view: View, overviewOnly: boolean) {
   const { width, height } = view;
   const scale = view.scale / sheet.scale;
   const left = width / 2 - (view.x - sheet.origin_x) * view.scale;
@@ -56,7 +56,7 @@ function geometry(sheet: TileSheet, view: View) {
   if (![width, height, scale, left, top].every(Number.isFinite) || width <= 0 || height <= 0 || scale <= 0) return;
   const density = Math.max(1, window.devicePixelRatio || 1);
   const desired = sheet.max_level + Math.ceil(Math.log2(scale * density));
-  let level = Math.min(sheet.max_level, Math.max(0, desired));
+  let level = overviewOnly ? 0 : Math.min(sheet.max_level, Math.max(0, desired));
   for (;;) {
     const span = SIZE * 2 ** (sheet.max_level - level);
     const dx = spacing(sheet.width, span) * scale;
@@ -67,7 +67,7 @@ function geometry(sheet: TileSheet, view: View) {
     const y1 = Math.min(Math.ceil(sheet.height / span), Math.ceil((height - top) / dy));
     if (x1 <= x0 || y1 <= y0 || left + sheet.width * scale <= 0 || top + sheet.height * scale <= 0) return;
     if (!level || (x1 - x0) * (y1 - y0) <= 256) {
-      return { sheet, scale, left, top, width, height, level, span, dx, dy, x0, y0, x1, y1,
+      return { sheet, overviewOnly, scale, left, top, width, height, level, span, dx, dy, x0, y0, x1, y1,
         key: [sheet.id, level, x0, y0, x1, y1].join("/") };
     }
     level--;
@@ -136,6 +136,7 @@ export function tileRenderer(host: HTMLElement, map: Basemap, failed: () => void
       image.alt = "";
       image.draggable = false;
       image.decoding = "async";
+      if (!cell.level) image.fetchPriority = "high";
       image.style.cssText = "position:absolute;pointer-events:none;max-width:none;max-height:none;visibility:hidden";
       position(tile, frame);
       const finish = (ok: boolean) => {
@@ -212,16 +213,16 @@ export function tileRenderer(host: HTMLElement, map: Basemap, failed: () => void
       };
       void until.then(release, release);
     },
-    draw(layer: WorldLayer, view: View) {
+    draw(layer: WorldLayer, view: View, overviewOnly = false) {
       if (disposed) return;
       const sheet = map.layers.find(item => item.id === layer);
-      const next = sheet && geometry(sheet, view);
+      const next = sheet && geometry(sheet, view, overviewOnly);
       if (!next || frame?.sheet !== sheet) clear();
       if (!next) return;
       const previous = frame;
       frame = next;
       for (const tile of tiles.values()) position(tile, next);
-      if (!previous) refresh();
+      if (!previous || (previous.overviewOnly && !overviewOnly && timer === undefined)) refresh();
       else if ((next.key !== previous.key || reported) && timer === undefined) {
         // Move existing pixels immediately; coalesce rapid pans into one request set.
         const thumbnail = tiles.get("0/0/0");

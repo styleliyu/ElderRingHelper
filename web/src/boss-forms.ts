@@ -33,13 +33,13 @@ function measurements(stat: EnemyStat) {
     const value = status ? enemyThreshold(stat, key, evidence) : stat.damage_negation[key];
     if (status && enemyStatusDisabled(stat, key) && value !== "immune") {
       const threshold = typeof value === "number" && Number.isFinite(value) ? value : null;
-      values.set(key, { order: 1, value: threshold, text: threshold == null ? "停用" : threshold + " 点 · 停用", disabled: true });
+      values.set(key, { order: 1, value: threshold, text: threshold == null ? "—" : String(threshold), disabled: true });
     } else if (typeof value === "number" && Number.isFinite(value)) {
       values.set(key, { order: 0, value, text: status ? value + " 点" : (value > 0 ? "+" : "") + value + "%" });
     } else if (value === "immune" || value === "unverified") {
       values.set(key, { order: value === "immune" ? 1 : 2, value: null, text: value === "immune" ? "免疫" : "免疫待核实" });
     } else {
-      values.set(key, { order: 3, value: null, text: "暂无数据" });
+      values.set(key, { order: 3, value: null, text: status ? "—" : "暂无数据" });
     }
   }
   return values;
@@ -202,12 +202,7 @@ export function formScopeNotes(forms: BossForm[]) {
   if (forms.some(row => row.member.instance_count && row.member.instance_count > 1)) {
     notes.push("共用记录无法区分具体场次。");
   }
-  if (forms.some(row => STATUS_TYPES.some(key => row.values.get(key)?.disabled))) {
-    notes.push("停用项保留初始阈值，不计作弱点，也不能据此认定实战免疫。");
-  }
   notes.push("周目、联机、重复触发与战斗修正未核实。");
-  const high = forms.some(row => STATUS_TYPES.some(key => row.values.get(key)!.value === 999 && !row.values.get(key)!.disabled));
-  if (high) notes.push("999 点仍是阈值，免疫需单独核实。");
   return notes.join("");
 }
 

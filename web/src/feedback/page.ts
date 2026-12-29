@@ -10,18 +10,18 @@ export function mountFeedbackPage(
   let disposed = false;
   let disposeForm: (() => void) | undefined;
   const status = document.createElement("p"); status.setAttribute("role", "status");
-  status.textContent = t("正在检查反馈入口…", "Checking feedback availability…"); root.append(status);
+  status.textContent = t("正在加载反馈表单…", "Checking feedback availability…"); root.append(status);
   void (diagnosticsRequest ?? api.diagnostics(controller.signal)).then(diagnostics => {
     if (disposed) return;
     if (diagnostics.capabilities.site_feedback !== true) {
-      status.textContent = t("反馈入口暂未开放，请稍后再试。", "Feedback is currently unavailable."); return;
+      status.textContent = t("暂不接受反馈，请稍后再试。", "Feedback is currently unavailable."); return;
     }
     status.remove();
     const context = document.createElement("p"); context.className = "muted";
     const dsLabel = datasetDisplayLabel(api.datasetId);
     context.textContent = isEn()
-      ? `Active dataset: ${dsLabel}. Include an entry link if reporting a specific entry.`
-      : `当前资料库：${dsLabel}。如涉及具体词条，可附上词条链接。`;
+      ? `Library: ${dsLabel}. Do not include your name, email or other personal information.`
+      : `${dsLabel} · 请勿填写姓名、邮箱等个人信息。`;
     root.append(context);
     disposeForm = mountFeedbackForm(root, {
       site: true,
@@ -29,6 +29,6 @@ export function mountFeedbackPage(
       makePayload: (content, reference_urls, category) => ({ schema_version: 1 as const, feedback_type: "site" as const, category, content, reference_urls }),
       submit: (body, key, signal) => api.siteFeedback(body, key, signal),
     });
-  }).catch(() => { if (!disposed) status.textContent = t("暂时无法读取反馈入口，请稍后重试。", "Unable to load feedback form. Please try again later."); });
+  }).catch(() => { if (!disposed) status.textContent = t("反馈表单加载失败，请稍后重试。", "Unable to load feedback form. Please try again later."); });
   return () => { disposed = true; controller.abort(); disposeForm?.(); root.replaceChildren(); };
 }

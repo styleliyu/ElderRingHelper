@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiClient } from "./api/client";
 import type { DatasetChoice } from "./api/types";
 import { createApp } from "./app";
+import "./entry-detail/page"; // Keep first-time route compilation outside the diagnostics and navigation assertions.
 import { changeSearchScope } from "./atlas-navigation";
 import { guideQuery } from "./datasets";
 import { CATALOG_FILTER_KEYS, parseSearchState, toSearchRequest } from "./search/state";

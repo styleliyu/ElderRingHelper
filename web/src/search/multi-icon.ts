@@ -4,7 +4,7 @@ import type { MultiSearchOptions } from "./multi";
 import { displayedIcon, entryIconSource } from "./multi-icon-source";
 import { parseSearchState, type SearchState } from "./state";
 
-export type MultiIconOptions = Pick<MultiSearchOptions, "api" | "choices" | "entryHref" | "resultActions">
+export type MultiIconOptions = Pick<MultiSearchOptions, "api" | "choices" | "entryHref" | "resultActions" | "iconChoices">
   & Partial<Pick<MultiSearchOptions, "library">>;
 
 export function multiIconButton(

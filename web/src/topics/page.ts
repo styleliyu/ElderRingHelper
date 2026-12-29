@@ -5,12 +5,12 @@ import { button } from "../dom";
 import { mountEntryFeedback } from "../entry-detail/feedback";
 import { mountReader } from "../entry-detail/reader";
 import { topicTitle } from "../home/topics";
-import { t } from "../i18n";
+import { isEn, t } from "../i18n";
 import { resolveRoute, topicHash, type TopicKey } from "../router";
 import { renderCollections } from "./collections";
 import { control, icon, node, paintIcons, showGroup } from "./details";
 import { filterGroups, kindName, scopeName, topicGroups, type Topic } from "./index";
-import { markCurrent, plainClick, topicActive, topicPosition } from "./position";
+import { markCurrent, plainClick, revealStart, topicActive, topicPosition } from "./position";
 import { mountQuestItems } from "./quest-items";
 import { readDirectory, type QuestDirectory } from "../api/quest-directory";
 import { directoryGroups, questTabs } from "./quest-directory";
@@ -47,7 +47,7 @@ export interface TopicOptions {
 }
 
 function navigation(copy: string, label: string) {
-  const arrow = button(copy, undefined, "button button--secondary");
+  const arrow = button(copy, undefined, "button button--quiet");
   arrow.ariaLabel = label;
   return arrow;
 }
@@ -61,8 +61,9 @@ function renderTopic(root: HTMLElement, data: Topic | QuestDirectory, options: T
   const search = node("input", "topic-search");
   search.type = "search";
   search.maxLength = 128;
-  search.ariaLabel = search.placeholder = directory ? "查人物、步骤或提醒" : exchanges ? t("搜索追忆或奖励", "Find a Remembrance or reward")
-    : t("搜索人物、任务或分支", "Find a character, quest or branch");
+  search.placeholder = directory ? "人物或步骤" : exchanges ? t("追忆或奖励", "Find a Remembrance or reward")
+    : t("人物、任务或分支", "Find a character, quest or branch");
+  search.ariaLabel = directory ? "查人物、步骤或提醒" : search.placeholder;
   search.value = (query.get("q") ?? "").slice(0, search.maxLength);
   const scope = control("topic-scope", t("全部范围", "All regions"), groups.map(group => group.scope), scopeName, query.get("scope"));
   const kind = directory ? control("topic-kind", "全部步骤", ["warning", "exclusive", "failure"],
@@ -107,8 +108,9 @@ function renderTopic(root: HTMLElement, data: Topic | QuestDirectory, options: T
     count.textContent = `${position + 1} / ${rows.length}`;
     picker.selectedIndex = position;
     if (!row) {
-      detail.replaceChildren(node("h2", "", t("没有符合条件的记录", "No matching records")),
-        node("p", "topic-note", t("换个关键词或重置筛选。", "Try another name or reset the filters.")));
+      const message = exchanges ? "没有匹配的追忆或奖励" : "没有匹配的支线";
+      detail.replaceChildren(node("h2", "", t(message, "No matching records")));
+      if (isEn()) detail.append(node("p", "topic-note", "Try another name or reset the filters."));
       empty.append(detail);
     } else {
       if (empty.firstChild) content.append(detail);
@@ -122,6 +124,7 @@ function renderTopic(root: HTMLElement, data: Topic | QuestDirectory, options: T
       if (!directory) disposeFeedback = mountEntryFeedback(detail, api, row.group.article, data.build_id, [], options.feedback);
     }
     detail.querySelector("h2")!.id = "topic-selection";
+    if (save && row) revealStart(content);
     save?.();
   }
 
@@ -179,6 +182,8 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
   const controller = new AbortController();
   const { signal } = controller;
   const root = node("div", "topic-page");
+  const article = topic === "collections" && !!options.query.get("set");
+  if (article) root.classList.add("topic-collection");
   const back = node("a", "text-link topic-home", t("← 首页", "← Home"));
   back.href = options.homeHref ?? "#/home";
   if (options.homeHref) back.onclick = event => {
@@ -207,7 +212,7 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
     }
   }
   const header = node("header", "topic-title");
-  const title = node("h1", "", topicTitle(topic));
+  const title = node("h1", "", article ? "" : topicTitle(topic));
   const status = node("p", "topic-note");
   status.role = "status";
   header.append(title, status);
@@ -225,6 +230,7 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
   const current = () => topicActive(api, signal);
   async function load() {
     if (!current()) return;
+    root.setAttribute("aria-busy", "true");
     status.textContent = t("正在读取专题…", "Loading topic…");
     try {
       if (topic === "collections") {
@@ -238,7 +244,7 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
       if (!current()) return;
       const row = index.items.find(item => item.id === topic);
       if (index.dataset_id !== api.datasetId || !row || row.availability !== "available" || !row.total) {
-        status.textContent = t("当前版本暂无可查记录。", "No records available in this edition.");
+        status.textContent = t("当前版本暂无相关内容。", "No records available in this edition.");
         return;
       }
       const local = topic === "quest-choices" && options.questDirectory && !options.readingOnly && api.localReader?.();
@@ -265,10 +271,14 @@ export function mountTopic(host: HTMLElement, options: TopicOptions): () => void
       mountReader(host, root, api, data, signal, rememberOrigin);
     } catch {
       if (!current()) return;
+      root.querySelector(".collection-lead")?.remove();
       if (!status.parentElement) header.append(status);
-      status.textContent = t("暂时无法读取当前版本的专题。", "This edition of the topic could not be loaded.");
+      status.textContent = t("专题暂时无法打开。", "This edition of the topic could not be loaded.");
       const again = button(t("重试", "Retry"), () => { again.remove(); void load(); }, "button button--secondary");
       root.append(again);
+    } finally {
+      if (current() && !title.textContent) title.textContent = t("专题", "Topic");
+      root.removeAttribute("aria-busy");
     }
   }
   void load();

@@ -132,14 +132,14 @@
 
 ## 作者清单与版本口径
 
-下表按 2026-12-28 的工作树稿件静态统计。[版本清单](../../../config/rag/catalog-release.json)中 `player-v5.eldenring` 的检索库为 `p1-d2fe4baf7e0b5b1e`，详情库为 `p5-41657e2e69d7897f`。实际可见范围仍以当前版次的权限检查为准。
+下表按 2026-12-29 的工作树稿件静态统计。[版本清单](../../../config/rag/catalog-release.json)中 `player-v5.eldenring` 的检索库为 `p1-d2fe4baf7e0b5b1e`，详情库为 `p5-41657e2e69d7897f`。实际可见范围仍以当前版次的权限检查为准。
 
 | 作者清单 | 篇数 | 章节 | 引用次数 | 不同主条编号 |
 | --- | ---: | ---: | ---: | ---: |
-| [玩法导航](../../../src/elden_rag/application/topic_playstyles.py) | 81 | 1,659 | 8,678 | 2,534 |
+| [玩法导航](../../../src/elden_rag/application/topic_playstyles.py) | 81 | 1,658 | 8,675 | 2,534 |
 | [主题阅读](../../../src/elden_rag/application/topic_motifs.py) | 10 | 238 | 1,548 | 1,159 |
 | [收集一览](../../../src/elden_rag/application/topic_legendaries.py) | 4 | 13 | 30 | 30 |
-| 合计（主条跨篇去重） | 95 | 1,910 | 10,256 | 2,814 |
+| 合计（主条跨篇去重） | 95 | 1,909 | 10,253 | 2,814 |
 
 每个 `chapters[].entries` 成员计一次引用，中英文共用同一组编号。同篇不重复，跨篇可复用。例如流纹盾同时出现在盾牌进攻、流纹投掷、弹反、防御反击和锻造石等篇目。玩法与主题的 `target=0` 表示按题选读，不承诺穷尽。传说名单的 `target` 必须等于该篇主条数。本篇与 DLC 以同版词条摘要的 `is_dlc` 为准，不从编号推断。
 
@@ -147,7 +147,7 @@
 
 从[模拟公开版专题目录](http://127.0.0.1:8957/ui/?dataset=eldenring#/topic/collections)进入提供目录导读的原版词条，可在导读下方按章节顺序继续阅读。例如[希德的骨灰](http://127.0.0.1:8957/ui/?dataset=eldenring#/entry/er%3Agoods%3A2203000)在火焰骑士篇与昆兰的骨灰、两种覆眼膜同节，[王室卷轴](http://127.0.0.1:8957/ui/?dataset=eldenring#/entry/er%3Agoods%3A8851)在卡利亚篇与卡利亚迅剑、卡利亚大剑和卡利亚贯刺同节。同节只表示导读关联。例如王室卷轴收录辉剑圆阵与卡利亚迅剑，同节的卡利亚大剑和卡利亚贯刺另有来源。掉落、兑换和装备关系也要另查依据。
 
-按来源与目标主条编号组成的有序对去重并排除自身，95 篇稿件可组成 31,186 对同节关系。实际链接仍须通过同版可见性和摘要检查。[交互页](../../../web/src/entry-detail/topic-links.ts)直接展示前两篇入口，从第三篇起收进「更多相关专题」。公开阅读中，带 `catalog_navigation` 的词条才附章节导读与同节链接。若同节摘要缺失，收起该组链接，保留导读。核对名称、类别与顺序时可参考[静态页回归](../../../tests/rag/interfaces/test_seo_entry_reading.py)和[交互页回归](../../../web/src/entry-detail/topic-links.test.ts)。
+按来源与目标主条编号组成的有序对去重并排除自身，95 篇稿件可组成 31,182 对同节关系。实际链接仍须通过同版可见性和摘要检查。[交互页](../../../web/src/entry-detail/topic-links.ts)直接展示前两篇入口，从第三篇起收进「更多相关专题」。公开阅读中，带 `catalog_navigation` 的词条才附章节导读与同节链接。若同节摘要缺失，收起该组链接，保留导读。核对名称、类别与顺序时可参考[静态页回归](../../../tests/rag/interfaces/test_seo_entry_reading.py)和[交互页回归](../../../web/src/entry-detail/topic-links.test.ts)。
 
 ## 历史基线
 

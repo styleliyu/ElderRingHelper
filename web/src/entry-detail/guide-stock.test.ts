@@ -99,6 +99,7 @@ it("does not claim a discount or pledge eligibility without the matching sources
   missing.mod_item!.sources.pop();
   const partial = guideStock(missing, id)!;
   expect(partial.keys.has("不限量商品")).toBe(false);
+  expect(partial.element.textContent).toContain("仅列已确认的库存，其他商品见原文。");
   expect(partial.element.querySelectorAll("input")).toHaveLength(4);
   const wrong = shop();
   const pledge = wrong.mod_item!.facts[1]!;

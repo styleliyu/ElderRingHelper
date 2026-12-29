@@ -210,7 +210,7 @@ function renderMarket(host: HTMLElement, data: Index, ctx: MarketContext, close:
   label.append(quantity);
   controls.append(query, product, label);
   const guide = node("p", "market-help", t(
-    "按尚未购买、各店原价计算。附带条件的货源和誓约折扣仅供参考。点商人名看完整库存，点同店商品可继续比价。",
+    "按未购买时的原价计算，条件商品和誓约折扣仅供参考。",
     "Assumes no prior purchases. Conditional stock and pledge discounts are for reference only. Open a merchant for full stock or pick another item below to compare prices.",
   ));
   const offers = node("div", "market-results");

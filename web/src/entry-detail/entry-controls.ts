@@ -39,7 +39,7 @@ export function entryAliases(entry: EntryIdentity, guide: boolean): HTMLElement 
     return line;
   }
   const list = element("details", "entry-aliases");
-  const summary = element("summary", undefined, t("检索别名", "Search aliases"));
+  const summary = element("summary", undefined, t("其他称呼", "Search aliases"));
   list.append(summary, names);
   return list;
 }

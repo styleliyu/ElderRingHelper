@@ -154,7 +154,7 @@ export function modTable(host: HTMLElement, data: ModEquipmentData, scope: strin
       const picked = active?.alternatives.find(item => item.ash.entity_id === choices.value);
       view.replaceChildren();
       preview = picked ? { member, affinity: row.affinity, ash: picked.ash.entity_id } : undefined;
-      if (picked) view.append(link(picked.ash), " → ", link(picked.skill), " · 保留质变的条件须另查");
+      if (picked) view.append(link(picked.ash), " → ", link(picked.skill), " · 能否保留质变需另查");
     }
     if (preview) choices.value = preview.ash;
     choices.onchange = reveal;
@@ -179,7 +179,7 @@ export function modTable(host: HTMLElement, data: ModEquipmentData, scope: strin
     const heading = table.createTHead().insertRow();
     const baseline = metric.read(selected);
     const headingLabels = [affinity ? "质变" : "强化", metric.label, "变化"];
-    if (score?.entered) headingLabels.push("属性");
+    if (score?.entered) headingLabels.push("装备需求");
     if (varyingSkill) headingLabels.push("自带战技");
     for (const text of headingLabels) {
       const th = element("th", undefined, text);
@@ -222,7 +222,7 @@ export function modTable(host: HTMLElement, data: ModEquipmentData, scope: strin
       }
     }
     scroll.append(table);
-    notice.textContent = "与 " + label(selected) + " 相比 · 保留原始小数，不计角色加成";
+    notice.textContent = "与 " + label(selected) + " 相比 · 不含角色加成";
   }
 
   axis.onchange = target.onchange = () => { render(); scroll.scrollTop = 0; };

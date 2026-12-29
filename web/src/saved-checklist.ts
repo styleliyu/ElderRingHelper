@@ -70,7 +70,8 @@ export function download(text: string, kind: "checklist" | "routes" = "checklist
 export function mountChecklist(
   panel: HTMLDetailsElement, rows: readonly SavedRow[], datasets: () => SavedDatasets | undefined, signal: AbortSignal,
 ) {
-  panel.querySelector("summary")?.append(t(" · 清单", " · Checklist"));
+  const caption = element("span", "", t(" · 清单", " · Checklist"));
+  panel.querySelector("summary")?.append(caption);
   const section = element("section", "saved-checklist");
   const title = element("h2", "saved-checklist__title", t("导出当前清单", "Export current checklist"));
   const scope = element("span", "muted saved-checklist__scope");
@@ -78,7 +79,7 @@ export function mountChecklist(
   const consent = element("input", "saved-checklist__include-notes");
   consent.type = "checkbox";
   consent.autocomplete = "off";
-  notes.append(consent, t("仅本次清单包含笔记", "Include notes in this checklist"));
+  notes.append(consent, t("本次清单含笔记", "Include notes in this checklist"));
   const save = element("button", "button button--secondary saved-checklist__export", t("下载清单", "Download checklist"));
   save.type = "button";
   const status = element("p", "saved-checklist__status");
@@ -86,7 +87,7 @@ export function mountChecklist(
   section.append(title, scope, notes, save, status);
   panel.append(section);
 
-  const empty = t("当前没有匹配的词条，请调整筛选或先收藏词条。", "No matching entries. Adjust your filters or save an entry first.");
+  const empty = t("没有匹配的词条，请更换筛选或先收藏词条。", "No matching entries. Adjust your filters or save an entry first.");
   const reset = () => { consent.checked = false; status.textContent = ""; };
   panel.addEventListener("toggle", () => { if (!panel.open) reset(); }, { signal });
   save.addEventListener("click", () => {
@@ -105,8 +106,9 @@ export function mountChecklist(
   }, { signal });
   return (count: number) => {
     reset();
+    section.hidden = caption.hidden = !rows.length;
     save.disabled = consent.disabled = !count;
-    scope.textContent = count ? t(`筛选后 ${count} 个词条 · 不含已保存的筛选`,
+    scope.textContent = count ? t(`${count} 个词条 · 不含已保存的筛选`,
       `${count} matching ${count === 1 ? "entry" : "entries"} · Saved filters excluded`) : empty;
   };
 }

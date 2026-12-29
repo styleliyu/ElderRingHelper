@@ -74,7 +74,7 @@ interface ReadingPosition {
   enemyMetric?: { key: string; offset: number };
   enemySources?: string[];
   comparing?: boolean;
-  acquisition?: { method: string; expanded: boolean };
+  acquisition?: { method: string; expanded: boolean; targetTop?: number };
   focus?: string;
   lookup?: "entry" | "picker";
   peer?: string;
@@ -266,6 +266,7 @@ export function rememberReading(
     const picker = old.lookup === "picker";
     const scope = picker ? content.closest<HTMLElement>(".app-shell") ?? content : content;
     let restoredFocus: HTMLElement | undefined;
+    const targetTop = translating && !pendingFocus ? old.acquisition?.targetTop : undefined;
     const topic = isTopicLink(old.focus, old.passage);
     const mention = old.guideMention ? "inline"
       : old.mention ?? (old.focusSection === "section-mentions" ? "source" : undefined);
@@ -316,14 +317,24 @@ export function rememberReading(
           } else restoredFocus = undefined;
         }
       }
+      // A map source can move by many rows when the language changes.
+      if (targetTop !== undefined && !restoredFocus && document.activeElement === document.body) {
+        const card = content.querySelector<HTMLElement>(".acquisition-card--target");
+        if (card && card.getBoundingClientRect().height) {
+          restoredFocus = card;
+          card.tabIndex = -1;
+          card.focus({ preventScroll: true });
+        }
+      }
       const bounds = (metric ?? anchor)?.getBoundingClientRect();
       const offset = metric ? old.enemyMetric?.offset : old.offset;
       // Translated links and links beside a preview can wrap onto more lines on return.
       const control = restoredFocus?.isConnected && restoredFocus.getBoundingClientRect();
       let y = old.y;
-      if (control && control.height && old.focusOffset !== undefined && Number.isFinite(old.focusOffset)) {
+      const controlTop = targetTop ?? old.focusOffset;
+      if (control && control.height && controlTop !== undefined && Number.isFinite(controlTop)) {
         const inset = readingInset(content);
-        const top = Math.max(inset, Math.min(old.focusOffset, innerHeight - control.height));
+        const top = Math.max(inset, Math.min(controlTop, innerHeight - control.height));
         y = window.scrollY + control.top - top;
       } else if (old.y > 0 && bounds?.height && offset !== undefined && Number.isFinite(offset)) {
         y = window.scrollY + bounds.top - offset;
@@ -426,6 +437,8 @@ export function rememberReading(
     const passage = passageOf(link);
     const parent = link?.closest<HTMLElement>(sectionSelector);
     const focusRow = readingRow(link);
+    const target = initialAnchor === "section-acquisition"
+      ? content.querySelector(".acquisition-card--target")?.getBoundingClientRect() : undefined;
     const reading: ReadingPosition = {
       owner, entity, build, y: window.scrollY,
       section: anchor?.id, offset: anchor?.getBoundingClientRect().top,
@@ -440,6 +453,7 @@ export function rememberReading(
       acquisition: {
         method: content.querySelector<HTMLSelectElement>(".acquisition-filter select")?.value ?? "",
         expanded: content.querySelector(".acquisition-more-toggle")?.getAttribute("aria-expanded") === "true",
+        targetTop: target && target.height && target.bottom > line && target.top < innerHeight ? target.top : undefined,
       },
       focus, peer, preview, passage, focusSection: parent?.id, focusRow,
       ...(owner.endsWith("-guide") && mention === "inline" ? { guideMention: true } : { mention }),

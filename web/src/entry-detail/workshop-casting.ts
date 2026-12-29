@@ -177,8 +177,8 @@ function spellList(spells: Spell[], data: CastingData, points: PlayerStats | nul
   const limited = spells.some(({ bonus }) => bonus.attribute
     && (data.fields.length !== 1 || data.fields[0] !== bonus.attribute));
   details.append(element("summary", undefined, "给右手武器附魔 · " + spells.length),
-    element("small", "muted", limited ? "需持可附魔的武器。元素增量仅估算与法术相符的单属性触媒。"
-      : "需持可附魔的武器。仅估算攻击力增量和基础异常累积。"));
+    element("small", "muted", limited ? "右手武器须可附魔。仅估算补正属性与法术相符的单属性触媒。"
+      : "右手武器须可附魔。仅估算攻击力增量和基础异常累积。"));
   const list = element("ul");
   for (const record of spells) {
     const { spell, cost } = record;
@@ -231,7 +231,7 @@ export function castingPanel(
   } else {
     const missing = attributes.filter(key => (data.needs[key] || data.fields.includes(key)) && !validScore(points?.[key]));
     summary.append(element("span", "muted", missing.length
-      ? "在「我的属性」填写" + missing.map(key => mechanicLabel(key)).join("、") : "需满足触媒的单手属性需求"));
+      ? "请填写" + missing.map(key => mechanicLabel(key)).join("、") : "需满足触媒的单手属性需求"));
   }
   panel.append(summary);
   const spells = knownSpells(row);
@@ -251,7 +251,7 @@ export function comparisonCasting(left: Catalyst, right: Catalyst) {
     fields,
     render(scores: PlayerStats, names: [string, string]): HTMLElement {
       const first = singleHandCasting(a, scores), second = singleHandCasting(b, scores);
-      if (!first || !second) return element("small", "muted", "填好属性并满足两侧的单手需求后，可对比施法补正。");
+      if (!first || !second) return element("small", "muted", "属性满足两件触媒的单手需求后可比较补正。");
       const table = element("table", "compare-attack compare-casting");
       table.createCaption().textContent = "单手施法补正估算";
       const head = table.createTHead().insertRow();
@@ -275,7 +275,7 @@ export function comparisonCasting(left: Catalyst, right: Catalyst) {
       }
       const note = table.createTFoot().insertRow().insertCell();
       note.colSpan = 3;
-      note.textContent = "仅比较触媒补正，实际伤害随法术而变。— 表示该属性不参与补正。";
+      note.textContent = "实际伤害随法术而变。「—」表示该属性不参与补正。";
       return table;
     },
   };

@@ -3,6 +3,7 @@ import type { ApiClient } from "../api/client";
 import type { DatasetChoice, EntrySuggestions } from "../api/types";
 import type { TopicCollections } from "../api/wiki-topics";
 import { entryThumbnail } from "../components/entry-image";
+import { entrySigil } from "../components/sigil";
 import { datasetFullName, datasetReferenceLabel, datasetShortName, datasetVersion } from "../dataset-selection";
 import { entryTypeLabel } from "../entry-detail/entry-controls";
 import { topicAccess, topicLookup } from "../home/topic-suggestions";
@@ -135,7 +136,7 @@ export function attachSuggestions(
       const hint = playerText(isEn() ? item.hint_en : item.hint) || secondary;
       const detail = [entryTypeLabel(item.type), hint].filter(Boolean).join(" · ");
       const icon = entryThumbnail(item.image, primary, "compact", item.dataset);
-      append(href, primary, detail, item.dataset, registry.get(item.dataset), icon);
+      append(href, primary, detail, item.dataset, registry.get(item.dataset), icon ?? (destination ? null : entrySigil(item.type)));
       if (links.length === limit) break;
     }
     // A late directory can append options without moving a selected entry or resetting the scroll position.

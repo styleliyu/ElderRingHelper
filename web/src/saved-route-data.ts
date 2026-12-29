@@ -146,22 +146,22 @@ export async function routeDocument(
     }
     const name = field(title) || t("未命名词条", "Unnamed entry");
     const identity = validId(id) ? "`" + id + "`" : "";
-    const link = data ? entryLink(owner, owners, id, t("查看原库词条", "Open original entry")) : "";
+    const link = data ? entryLink(owner, owners, id, t("查看词条", "Open original entry")) : "";
     lines.push((completed ? "- [x] " : "- [ ] ") + [name, identity, link].filter(Boolean).join(" · "));
     if (!data) {
       unavailable++;
-      lines.push("  - " + t("原库词条暂不可用，未核对路线。", "Original entry unavailable. Route not verified."));
+      lines.push("  - " + t("词条暂不可用，无法确认路线。", "Original entry unavailable. Route not verified."));
       continue;
     }
     if (data.routes.length) {
       verified++;
       for (const line of data.routes) lines.push("  - " + line);
     } else lines.push("  - " + t("暂未确认获取方式。", "Acquisition not confirmed."));
-    const source = data.sources.join(" / ") || t("本地词条，未列公开出处", "Local entry, no public citation listed");
+    const source = data.sources.join(" / ") || t("本地词条，暂无公开出处", "Local entry, no public citation listed");
     lines.push("  - " + t("来源 · ", "Source · ") + source);
   }
   const title = "# " + t("收藏获取路线", "Saved acquisition routes");
-  const help = t("站内链接从 /ui/ 开始，在本机资料站中打开。", "Open links beginning with /ui/ on your local catalog site.");
+  const help = t("请在本机资料站中打开词条链接。", "Open links beginning with /ui/ on your local catalog site.");
   const text = [title, help, ...[...groups.values()].map(lines => lines.join("\n"))].join("\n\n") + "\n";
   return { text, verified, unavailable };
 }

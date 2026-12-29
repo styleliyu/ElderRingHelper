@@ -104,6 +104,70 @@ describe("catalog sort and layout", () => {
 });
 
 describe("catalog data and keyboard interaction", () => {
+  it.each([
+    ["", true],
+    ["&scope=base", false],
+    ["&type=weapon", false],
+    ["&effects=bleed", false],
+    ["&theme=moon", false],
+    ["other-dataset", false],
+    ["variant", false],
+    ["no-access", false],
+  ] as const)("offers only unambiguous matching facets for a single exact local result (%s)", async (mode, visible) => {
+    const search = vi.fn(async body => {
+      const data = fixtureSearchResponse(body);
+      const row = { ...data.groups[0]!.results[0]!, hit_channels: ["exact"], article_entity_id: mode === "variant" ? "other" : null };
+      return {
+        ...data, total: 1, groups: [{ name: "装备", total: 1, results: [row] }], weak_results: [], next_cursor: null,
+        facet_scope: "strong_matches" as const,
+        facets: {
+          types: [{ value: "weapon", count: 1 }],
+          weapon_types: [{ value: "13", count: 1 }],
+          effects: [{ value: "bleed", count: 2 }],
+          acquisition_types: [{ value: "merchant", count: 1 }, { value: "quest_reward", count: 1 }],
+          regions: [{ value: "Caelid", count: 1 }],
+        },
+      };
+    });
+    const { root } = mount("q=暗月大剑" + (mode.startsWith("&") ? mode : ""), {
+      api: { search },
+      workshopSource: async () => mode === "no-access" ? undefined : {
+        build: "fixture-local-full",
+        api: { datasetId: mode === "other-dataset" ? mode : "eldenring", elementalWeapons: vi.fn() },
+        book: { id: "eldenring", label: "原版", available: true, capabilities: { weapon_matrix: true } },
+      },
+    });
+    await vi.waitFor(() => expect(root.querySelector(".result-groups .result-link")).not.toBeNull());
+    const links = [...root.querySelectorAll<HTMLAnchorElement>(".related-filters a")];
+    expect(links.map(a => a.hash)).toEqual(visible ? ["#/search?type=weapon&weapon_types=13", "#/search?type=weapon&regions=Caelid"] : []);
+  });
+
+  it("moves current filters into the open sheet and keeps keyboard focus after each removal", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width") }));
+    try {
+      const { root } = mount("category=weapons&scope=base");
+      const chips = () => root.querySelectorAll<HTMLButtonElement>(".selected-filters button");
+      await vi.waitFor(() => expect(root.querySelector(".catalog-sort")).not.toBeNull());
+      expect(root.querySelectorAll(".search-primary .filter-chip")).toHaveLength(2);
+      chips()[0]!.focus();
+      chips()[0]!.click();
+      expect(chips()).toHaveLength(1);
+      expect(document.activeElement).toBe(chips()[0]);
+      const toggle = root.querySelector<HTMLButtonElement>(".filter-orb")!;
+      toggle.click();
+      expect(root.querySelector(".search-filters .filter-chip")).toBe(chips()[0]);
+      chips()[0]!.focus();
+      chips()[0]!.click();
+      expect(chips()).toHaveLength(0);
+      expect(document.activeElement).toBe(root.querySelector(".filter-close"));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(document.activeElement).toBe(toggle);
+      expect(root.querySelector(".search-primary .selected-filters")).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["zh", "en"] as const)("keeps the illustrated filter across search, catalog, saved links and reset (%s)", lang => {
     setLocale(lang, false);
     const state = parseSearchState(new URLSearchParams("illustrated=1&category=weapons"));

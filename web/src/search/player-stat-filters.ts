@@ -79,9 +79,9 @@ export function playerStatFilters(form: HTMLFormElement, rows: HTMLElement, gran
     const current = localRows();
     const pending = current.filter(row => row.dataset.playerStat === "draft");
     action.textContent = pending.length ? "应用属性上限" : current.length ? "补充本机属性" : "载入本机属性";
-    note.textContent = pending.some(row => applied.has(row)) ? "修改待应用，当前筛选仍使用上次确认的条件。"
-      : pending.length ? "可逐条修改或删除。应用后仅在本页筛选，不写入链接或收藏。"
-      : current.length ? "已应用本机条件，仅在本页有效。" : "";
+    note.textContent = pending.some(row => applied.has(row)) ? "修改尚未应用，仍按原条件筛选。"
+      : pending.length ? "应用后仅在本页生效，不写入链接或收藏。"
+      : current.length ? "属性上限已应用，仅在本页有效。" : "";
     return fields;
   }
 

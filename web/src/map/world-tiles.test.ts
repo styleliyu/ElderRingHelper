@@ -82,6 +82,20 @@ it("refuses unsafe dimensions, unbounded coordinates and levels that do not matc
   }
 });
 
+it("starts with just the overview, retaining it until the sharp tiles arrive", () => {
+  const view = at(512, 256);
+  renderer.draw("M00", view, true);
+  const thumbnail = get("0/0/0");
+  expect(images()).toEqual([thumbnail]);
+  event(thumbnail);
+  renderer.draw("M00", view);
+  expect(pending()).toHaveLength(2);
+  expect(thumbnail.hidden).toBe(false);
+  settle();
+  expect(thumbnail.hidden).toBe(true);
+  expect(get("0/0/0")).toBe(thumbnail);
+});
+
 it("uses the layer's L0 origin and scale, and requests no neighbor at a shared tile edge", () => {
   renderer.draw("M00", { x: 128, y: 484, width: 512, height: 512, scale: 2 });
   expect(images().map(image => image.getAttribute("src"))).toEqual([base + "M00/0/0/0.webp", base + "M00/2/1/1.webp"]);

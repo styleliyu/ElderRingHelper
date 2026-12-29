@@ -8,7 +8,7 @@ async function setup(enabled = true) {
   vi.spyOn(api, "diagnostics").mockResolvedValue({ capabilities: { site_feedback: enabled } } as never);
   const root = document.createElement("div"); document.body.append(root);
   const dispose = mountFeedbackPage(root, api);
-  await vi.waitFor(() => expect(root.textContent).not.toContain("正在检查"));
+  await vi.waitFor(() => expect(root.textContent).not.toContain("正在加载反馈表单"));
   return { api, root, dispose };
 }
 function send(root: HTMLElement) { root.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); }
@@ -32,6 +32,7 @@ describe("site feedback", () => {
     const { root, api, dispose } = await setup();
     const request = vi.spyOn(api, "siteFeedback").mockRejectedValueOnce(new ApiClientError("network", "network"))
       .mockResolvedValue({ receipt_id: "receipt", status: "submitted" });
+    expect(root.textContent).toContain("请勿填写姓名、邮箱等个人信息");
     const text = root.querySelector<HTMLTextAreaElement>('[name="feedback-content"]')!;
     const category = root.querySelector<HTMLSelectElement>('[name="feedback-category"]')!;
     text.value = "希望改进筛选"; category.value = "suggestion"; send(root);
@@ -46,8 +47,15 @@ describe("site feedback", () => {
     const disabled = await setup(false); expect(disabled.root.querySelector("form")).toBeNull(); disabled.dispose();
     const { root, api, dispose } = await setup(); const request = vi.spyOn(api, "siteFeedback");
     root.querySelector<HTMLTextAreaElement>('[name="feedback-content"]')!.value = "资料问题";
-    root.querySelector<HTMLTextAreaElement>('[name="feedback-urls"]')!.value = "javascript:alert(1)";
-    send(root); expect(request).not.toHaveBeenCalled(); dispose();
+    const urls = root.querySelector<HTMLTextAreaElement>('[name="feedback-urls"]')!;
+    urls.value = "javascript:alert(1)";
+    send(root);
+    expect(request).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(urls);
+    expect(urls.getAttribute("aria-invalid")).toBe("true");
+    urls.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(urls.hasAttribute("aria-invalid")).toBe(false);
+    dispose();
   });
   it("posts to the selected dataset inbox with an idempotency key", async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ receipt_id: "receipt", status: "submitted" }), { status: 201 }));

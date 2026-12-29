@@ -33,8 +33,8 @@ export function recipeListButton(
       ? t("更新制作清单", "Update crafting list") : t("加入制作清单", "Add to crafting list");
     view.hidden = !list?.products.length;
     status.textContent = !list ? t("本机清单不可用。", "Local list unavailable.")
-      : stale ? t("配方已变化，请在清单中确认更新。", "Review the changed recipe in your list.")
-      : changeStock && !invalid ? t("保存时会同步本库共用的已有数量。", "Saving updates the shared stock for this library.") : "";
+      : stale ? t("配方有变，请到清单确认。", "Review the changed recipe in your list.")
+      : changeStock && !invalid ? t("保存后，本库其他配方也会使用这些材料数量。", "Saving updates the shared stock for this library.") : "";
   };
   add.onclick = () => {
     if (!list || add.disabled) return;

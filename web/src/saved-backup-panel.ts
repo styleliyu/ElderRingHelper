@@ -26,7 +26,7 @@ function errorText(error: unknown): string {
   if (error instanceof BackupError) {
     if (error.code === "version") return t("此备份版本暂不支持。请更新应用后重试。", "This backup version is unsupported. Update the app and try again.");
     if (error.code === "count" || error.code === "size") {
-      return t(`单个备份上限约为 2 MB，最多 ${RECORD_LIMIT} 条记录。`, `Backups are limited to about 2 MB and ${RECORD_LIMIT} records.`);
+      return t(`每份备份上限约 2 MB，最多 ${RECORD_LIMIT} 条记录。`, `Backups are limited to about 2 MB and ${RECORD_LIMIT} records.`);
     }
   }
   return t("无法读取此文件。请选择从收藏页导出的备份。", "Could not read this file. Choose a backup exported from Saved.");
@@ -64,15 +64,15 @@ function previewPresets(plan: NonNullable<SavedPlan["presets"]>, registry?: Save
     `Presets · ${additions.length} new · ${duplicates} duplicate · ${conflicts} name conflicts · ${skipped} skipped`,
   )));
   if (plan.blocked) info.append(element("p", "muted", t(
-    "本机组合暂不可写或数据不完整，本次仅导入收藏。", "Local presets are unavailable or damaged. Only saved items can be imported.",
+    "无法完整读取或保存本机组合，本次只导入收藏。", "Local presets are unavailable or damaged. Only saved items can be imported.",
   )));
   if (conflicts) info.append(element("p", "muted", t(
-    "同名但成员或顺序不同的组合保留本机版本。", "Existing presets win if the same name has a different list or order.",
+    "同名组合的资料库或顺序不同时，保留本机版本。", "Existing presets win if the same name has a different list or order.",
   )));
   if (!additions.length) return info;
   const details = element("details", "saved-backup__other-sources");
   details.append(element("summary", "", t(
-    "查看新增组合和库顺序，首项为首选库", "View new presets in order, preferred library first",
+    "查看新增组合，首项为首选资料库", "View new presets in order, preferred library first",
   )));
   details.ontoggle = () => {
     if (!details.open || details.childElementCount > 1) return;
@@ -95,7 +95,7 @@ export function backupPanel(
   const summary = element("summary", "saved-backup__summary", t("备份与导入", "Backup & import"));
   const body = element("div", "saved-backup__body");
   const help = element("p", "muted", t(
-    "本机备份所有库的收藏、进度和已保存筛选。文件含搜索词，默认不含笔记和常用组合。",
+    "备份含所有资料库的收藏、进度、筛选和搜索词。笔记与常用组合需另选。",
     "Back up saves, progress and filters from all libraries locally. Search terms are included. Notes and presets are optional.",
   ));
   const controls = element("div", "saved-backup__controls");
@@ -103,12 +103,12 @@ export function backupPanel(
   const includeNotes = element("input", "saved-backup__include-notes");
   includeNotes.type = "checkbox";
   includeNotes.autocomplete = "off";
-  notes.append(includeNotes, t("本次导出包含笔记", "Include notes this time"));
+  notes.append(includeNotes, t("本次导出笔记", "Include notes this time"));
   const presets = element("label", "saved-backup__notes saved-backup__presets");
   const includePresets = element("input", "saved-backup__include-presets");
   includePresets.type = "checkbox";
   includePresets.autocomplete = "off";
-  presets.append(includePresets, t("本次包含常用组合及名称", "Include presets and names this time"));
+  presets.append(includePresets, t("本次导出常用组合及名称", "Include presets and names this time"));
   panel.addEventListener("toggle", () => {
     if (!panel.open) includePresets.checked = includeNotes.checked = false;
   }, { signal });
@@ -119,7 +119,7 @@ export function backupPanel(
   pick.hidden = true;
   const upload = action("button--quiet saved-backup__import", t("选择备份文件", "Choose backup"));
   const limit = element("small", "muted", t(
-    `兼容旧版备份 · 文件大小上限约 2 MB，最多 ${RECORD_LIMIT} 条记录`,
+    `支持旧版备份 · 上限约 2 MB，最多 ${RECORD_LIMIT} 条记录`,
     `Older backups supported · About 2 MB and up to ${RECORD_LIMIT} records per file`,
   ));
   controls.append(notes, presets, save, upload, pick, limit);
@@ -155,7 +155,7 @@ export function backupPanel(
         ` ${omittedNotes} notes with links, paths or restricted content were omitted.`));
       if (omittedPresets) status.append(t(`跳过 ${omittedPresets} 个无效、重复或含受限内容的组合。`,
         ` Skipped ${omittedPresets} invalid, duplicate or restricted presets.`));
-      if (presetsLimited) status.append(t("组合存储异常，仅导出当前可读的组合。",
+      if (presetsLimited) status.append(t("部分组合无法读取，只导出可用的组合。",
         " Preset storage is unavailable or damaged. Only readable presets were included."));
     } catch (error) {
       status.textContent = error instanceof BackupError ? errorText(error)
@@ -170,7 +170,7 @@ export function backupPanel(
     const result = confirmBackup(plan, library);
     if (!result.added) {
       status.textContent = result.failed
-        ? t("浏览器无法写入收藏或组合，原记录已保留。请检查可用空间或存储权限。",
+        ? t("无法保存收藏或组合，原记录已保留。请检查剩余空间和存储权限。",
           "Could not save the import. Your original items are intact. Check storage space and permissions.")
         : t("没有新增记录，本机收藏与组合已保留。", "Nothing added. Local saves and presets were kept.");
       upload.focus();
@@ -179,7 +179,7 @@ export function backupPanel(
     changed();
     const undo = action("button--quiet saved-backup__undo", t("撤销本次导入", "Undo import"));
     const report = element("span", "", result.failed
-      ? t(`写入中断，仍有 ${result.added} 条新增可撤销。原收藏已保留。`,
+      ? t(`导入中断。原收藏已保留，仍可撤销新增的 ${result.added} 条。`,
           `Import stopped with ${result.added} additions. Undo to remove them. Original saves were kept.`)
       : t(`已合并 ${result.added} 条。离开收藏页或再次导入前，可撤销本次新增。`,
           `Added ${result.added} items. You can undo before leaving Saved or importing again.`));
@@ -198,7 +198,7 @@ export function backupPanel(
           `Could not undo ${remaining} additions. Check storage permissions and retry.`);
       } else {
         receipt.textContent = t(`已撤销 ${removed} 条新增。`, `Undid ${removed} additions.`)
-          + (edited ? t(`另有 ${edited} 条已发生变化，未作处理。`, ` Left ${edited} changed items untouched.`) : "");
+          + (edited ? t(`另有 ${edited} 条已更改，未撤销。`, ` Left ${edited} changed items untouched.`) : "");
         upload.focus();
       }
     };
@@ -217,7 +217,7 @@ export function backupPanel(
     if (!total) return;
     const list = previewSources(additions, datasets());
     const note = element("p", "muted", t(
-      "只添加新记录，保留本机已有收藏、进度、笔记和组合。", "Only new items are added. Current saves, progress, notes and presets are kept.",
+      "只添加新记录，保留已有收藏、进度、笔记和组合。", "Only new items are added. Current saves, progress, notes and presets are kept.",
     ));
     const notesCount = additions.filter(({ item }) => item.note).length;
     if (notesCount) note.append(t(`其中 ${notesCount} 条含笔记。`, ` Includes ${notesCount} notes.`));

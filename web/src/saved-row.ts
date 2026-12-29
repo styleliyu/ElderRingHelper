@@ -31,6 +31,7 @@ export function savedRow(
   link.dataset.saved = [owner, item.kind, item.id].join();
   const meta = element("div", "saved-item__meta");
   const source = element("span", "saved-item__source");
+  source.hidden = selected.length === 1 && sources.length === 1 && sources[0] === owner;
   meta.append(source);
   text.append(link, meta);
   if (caption) text.append(element("p", "saved-item__excerpt", caption));
@@ -98,7 +99,7 @@ export function savedRow(
     if (details.every(choice => !choice.available)) {
       unavailable(t("资料库暂不可用", "Library unavailable"));
     } else if (details.some(choice => !choice.available)) {
-      meta.append(element("span", "saved-item__status", t("部分库暂不可用", "Some libraries unavailable")));
+      meta.append(element("span", "saved-item__status", t("部分资料库暂不可用", "Some libraries unavailable")));
     }
     updateControls();
     indexText();

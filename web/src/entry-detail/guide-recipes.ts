@@ -110,7 +110,7 @@ export function recipeCalculator(checked: CheckedRecipe): HTMLElement {
       amount.setAttribute("aria-invalid", String(count === null));
       if (count === null) {
         invalid = true;
-        remaining.textContent = t("请输入非负整数。", "Enter zero or a positive whole number.");
+        remaining.textContent = t("请输入 0 或正整数。", "Enter zero or a positive whole number.");
       } else if (count) {
         remaining.textContent = t(`尚缺 ×${count}`, `Need ×${count}`);
         needed.push(name + " ×" + count);
@@ -121,7 +121,7 @@ export function recipeCalculator(checked: CheckedRecipe): HTMLElement {
     checklist = "";
     if (!plan) {
       status.textContent = Number(input.value) > 0 && /^\d+$/.test(input.value)
-        ? t("目标过大，请调小数量。", "Target too large. Enter a smaller quantity.")
+        ? t("请调低目标数量。", "Target too large. Enter a smaller quantity.")
         : t("请输入大于零的整数。", "Enter a positive whole number.");
       return;
     }
@@ -161,7 +161,8 @@ export function recipeCalculator(checked: CheckedRecipe): HTMLElement {
     }
   };
   update();
-  recipe.append(toolbar, status, subtract, table, footer, list.host);
+  footer.append(list.host);
+  recipe.append(toolbar, status, subtract, table, footer);
   return recipe;
 }
 
@@ -228,7 +229,7 @@ function reverseRecipes(entry: EntryIdentity, links: GuideLink[], title: string,
       row.hidden = !found || (!expanded && matched > limit);
     }
     count.hidden = !!matched;
-    count.textContent = matched ? "" : t("没有匹配的成品。", "No matching items.");
+    count.textContent = matched ? "" : t("未找到相关成品。", "No matching items.");
     more.hidden = matched <= limit;
     more.setAttribute("aria-expanded", String(expanded));
     more.textContent = more.hidden ? "" : expanded ? t("收起列表", "Show fewer")
@@ -262,7 +263,7 @@ export function guideRecipes(
     if (checked) content.append(recipeCalculator(checked));
     else {
       content.append(node("p", "guide-recipes__incomplete", t(
-        "材料或数量尚未核实，暂不计算用量。", "Ingredients or quantities are unconfirmed. Totals are unavailable.",
+        "材料或数量待确认，暂不估算。", "Ingredients or quantities are unconfirmed. Totals are unavailable.",
       )));
       for (const edges of uniqueTargets(ingredients)) content.append(target(edges[0]!));
     }

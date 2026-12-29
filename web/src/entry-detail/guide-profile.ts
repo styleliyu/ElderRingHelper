@@ -3,7 +3,7 @@ import type { EntryDetailResponse, GuideLink, ModItemFact } from "../api/types";
 import { isEn, t } from "../i18n";
 import { entryHash } from "../router";
 import { GUIDE_EXCERPT_ANCHOR } from "./guide-links";
-import { verifiedGuideLinks } from "./guide-link-data";
+import { checkedGuideRecipe, verifiedGuideLinks } from "./guide-link-data";
 import { guideUpgrades } from "./guide-upgrades";
 import { guideSmithing } from "./guide-smithing";
 import { guideOutfit } from "./guide-outfit";
@@ -22,7 +22,7 @@ function clean(value: unknown): string {
 
 const ROUTE = new Set([
   "获取", "获取方式", "获取途径", "获取位置", "获取地点", "位置", "所在位置", "路线", "地点", "初阶路线", "宝箱路线",
-  "商人", "商人位置", "兑换地点", "开局", "开局出身", "开局获取", "开局途径", "开局装备", "已有角色", "其他途径",
+  "商人", "商人位置", "兑换地点", "兑换方式", "所需追忆", "伊吉已经离开", "开局", "开局出身", "开局获取", "开局途径", "开局装备", "已有角色", "其他途径",
   "商店", "首发商店", "售价", "单件售价", "追忆来源", "交谈获取", "武器获取", "掉落", "敌人掉落", "宝箱", "出没地点",
   "支线途径", "起点", "接近路线", "战斗奖励", "奖励", "替换位置", "原版位置", "就近拾取", "交付地点", "出售价格", "地点依据",
 ]);
@@ -38,11 +38,12 @@ const REQUIREMENT = new Set(["能力需求", "需求", "要求", "使用条件",
 const FP_COST = new Set(["战技消耗 FP", "消耗 FP", "召唤消耗 FP", "激怒消耗 FP"]);
 const COST = new Set([...FP_COST, "消耗专注值", "起手专注值", "消耗"]);
 const VERSION = new Set(["适用版本", "版本", "适配范围", "核对版本", "版本记录", "版本变动", "版本区别", "资料版本",
-  "旧攻略辨认", "旧攻略分类", "旧版区别", "单体刀鞘", "旧单体左手", "资料差异",
+  "旧攻略辨认", "旧攻略分类", "早期日志称呼", "交易修复", "旧攻略地点", "强化沿革", "旧版区别", "单体刀鞘", "旧单体左手", "资料差异",
   "整包改动", "整包沿革", "重铸改动", "名称说明", "加入版本", "同版参数表"]);
 const EQUIPMENT = new Set(["武器类型", "装备部位", "部位", "防具部位", "法术流派", "招式类型", "形态", "对应武器", "装备位置"]);
 const GROUPS = ["route", "use", "attack", "defense", "affinity", "steps", "version"] as const;
 type FactGroup = typeof GROUPS[number];
+type SectionGroup = FactGroup | "gear" | "moves";
 type EntryType = EntryDetailResponse["entry"]["entity_type"];
 interface FactRow {
   label: string;
@@ -55,13 +56,14 @@ interface FactRow {
 }
 
 // Both locales share the reviewed label_zh. An unknown label keeps its author's relative order.
-function classify(key: string): FactGroup {
+function classify(key: string, value: string): FactGroup {
   if (VERSION.has(key)) return "version";
   if (ROUTE.has(key)) return "route";
   if (ROUTE_DETAILS.has(key)) return "steps";
   if (/^宿命(?:补正|属性|效果|异常|质变范围)$/.test(key)) return "affinity";
   if (/减伤率|防御强度|强韧度|抗性与免疫|免疫力、/.test(key)) return "defense";
   if (/攻击力|^基础(?:物理|魔力|火|雷|圣)|^能力补正|^(?:强化|强化材料|强化记录|二阶数值出处|物理属性|攻击属性|能力加成|魔法加成|祷告加成|致命一击|射程)$/.test(key)) return "attack";
+  if (/^\d+\.\d+(?:\.\d+)?\s*已修复/.test(value)) return "version";
   return "use";
 }
 
@@ -97,9 +99,11 @@ function upgradeLevel(key: string): number {
   return Number(key.match(/[+＋]\s*(\d+)/)?.[1] ?? 0);
 }
 
-function groupTitle(group: FactGroup, kind: EntryType): string {
+function groupTitle(group: SectionGroup, kind: EntryType): string {
   switch (group) {
     case "route": return t("获取与位置", "How to obtain");
+    case "gear": return t("基础属性", "Equipment basics");
+    case "moves": return t("招式与操作", "Moves & controls");
     case "use":
       if (kind === "weapon" || kind === "shield") return t("装备与招式", "Equipment & skills");
       if (kind === "armor" || kind === "talisman") return t("装备与效果", "Equipment & effects");
@@ -156,7 +160,7 @@ function collectRows(
     seen.add(pair);
     const seller = sellers?.get(fact);
     const sale = sellers && /^商店货源(?: [1-9]\d*)?$/.test(key);
-    const group = sale ? "route" : classify(key);
+    const group = sale ? "route" : classify(key, clean(fact.value_zh));
     const candidates = new Set(links
       .filter(link => link.name_zh === fact.value_zh && link.name_en === fact.value_en)
       .map(link => link.entity_id));
@@ -227,7 +231,7 @@ function renderList(rows: FactRow[]): HTMLDListElement {
 function reforgedCostNote(links: GuideLink[], allowExternal = true): HTMLElement {
   const note = makeElement("p", "mod-fact__fp-note");
   note.textContent = t(
-    "重铸的 FP 刻度扩大十倍，原版的 50 FP 对应 500 FP。实际消耗另有调整，也会受强化等级等因素影响。",
+    "重铸中，原版 50 FP 对应 500 FP。实际消耗另有调整，也受强化等级影响。",
     "Reforged uses a tenfold FP scale (50 FP in the base game corresponds to 500 FP here). Costs are rebalanced and can vary with upgrade level.",
   );
   const reference = makeElement("a", "text-link mod-fact__target");
@@ -254,14 +258,27 @@ function factList(
   const sellers = dataset === "reforged-guide" ? sellerLinks(detail, dataset, links) : undefined;
   const rows = collectRows(facts, links, summary, sellers);
   if (!rows.length) return null;
-  const groups = GROUPS.map(group => ({
-    group, members: rows.filter(row => row.group === group).sort((a, b) => a.order - b.order),
-  })).filter(part => part.members.length);
+  const groups: { group: SectionGroup; members: FactRow[] }[] = [];
+  for (const group of GROUPS) {
+    const members = rows.filter(row => row.group === group).sort((a, b) => a.order - b.order);
+    if (!members.length) continue;
+    // A moveset starts after requirements, equipment type, weight, skill and costs.
+    const split = group === "use" && kind === "weapon" && members.some(row => row.key === "招式类型")
+      ? members.findIndex(row => row.order > 4) : -1;
+    if (split >= 2 && members.length - split >= 4) {
+      groups.push({ group: "gear", members: members.slice(0, split) }, { group: "moves", members: members.slice(split) });
+    } else {
+      groups.push({ group, members });
+    }
+  }
   const grouped = rows.length >= 7 && groups.filter(part => part.members.length > 1).length > 1;
   const upgrades = guideUpgrades(facts, kind, dataset);
   const parts = grouped ? groups : [{ group: null, members: groups.flatMap(part => part.members) }];
   const panel = makeElement("div", "mod-fact-book");
   panel.lang = isEn() ? "en" : "zh-CN";
+  const lineLength = isEn() ? 56 : 28;
+  let previous: { section: HTMLElement; size: number } | undefined;
+  let total = 0;
   for (const { group, members } of parts) {
     const section = makeElement("div", "mod-fact-group");
     if (group) {
@@ -285,8 +302,19 @@ function factList(
       section.append(renderList(members.slice(0, lastCost + 1)), reforgedCostNote(links));
       if (lastCost + 1 < members.length) section.append(renderList(members.slice(lastCost + 1)));
     }
+    // Only pair neighboring sections of similar length. Full rows can flow between columns.
+    const size = members.reduce((sum, row) => sum + Math.ceil(row.value.length / lineLength), 0);
+    total += size;
+    if (group === "moves" || lastCost >= 0) previous = undefined;
+    else if (previous && Math.abs(size - previous.size) <= 2
+      && Math.max(size, previous.size) <= 2 * Math.min(size, previous.size)) {
+      previous.section.classList.add("mod-fact-pair");
+      section.classList.add("mod-fact-pair");
+      previous = undefined;
+    } else previous = { section, size };
     panel.append(section);
   }
+  if (total >= 7) panel.classList.add("mod-fact-book--wide");
   return panel;
 }
 
@@ -376,7 +404,10 @@ export function guideProfile(detail: EntryDetailResponse, dataset: string, iconS
     shown.add("单件售价");
     if (detail.guide_outfit?.starting_class_zh) shown.add("开局出身");
   }
-  const visibleFacts = shown.size ? item?.facts.filter(row => !shown.has(clean(row.label_zh))) : item?.facts;
+  const recipe = checkedGuideRecipe(detail, dataset, links)?.rows[0]?.link;
+  const visibleFacts = Array.isArray(item?.facts) ? item.facts.filter(row => !shown.has(clean(row?.label_zh))
+    && !(recipe && row?.label_zh === "制作配方"
+      && row.value_zh === recipe.evidence_zh && row.value_en === recipe.evidence_en)) : undefined;
   const facts = factList(visibleFacts, links, summary, detail, dataset);
   const fp = guideFp(detail, dataset);
   if (fp) facts?.querySelector(".mod-fact__fp-note")?.after(fp);

@@ -6,7 +6,7 @@
   width: fit-content;
   color: var(--color-accent-strong);
   cursor: pointer;
-  padding-block: .5rem;
+  padding-block: .65rem;
 }
 .loadout-catalog__filters {
   display: grid;
@@ -48,7 +48,7 @@
 }
 .loadout-catalog__results {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   margin-block-start: .4rem;
   column-gap: .8rem;
 }
@@ -57,7 +57,8 @@
   align-items: center;
   min-width: 0;
   min-height: 2.75rem;
-  padding: .4rem .2rem;
+  padding-block: .55rem;
+  gap: .65rem;
   border: 0;
   border-block-end: 1px solid var(--color-line);
   color: var(--color-ink);
@@ -72,7 +73,6 @@
   color: var(--color-accent-strong);
   background: var(--color-accent-soft);
 }
-.loadout-catalog__item .entry-thumbnail { width: 2rem; height: 2rem; flex-basis: 2rem; }
 .loadout-catalog__item > span { min-width: 0; }
 .loadout-catalog__item small { display: block; font-size: .8rem; }
 .loadout-catalog__trait { margin-block-start: .14rem; color: var(--color-accent-strong); }
@@ -83,17 +83,14 @@
   align-items: center;
   justify-content: center;
   gap: 1rem;
-  min-height: 2.5rem;
+  padding-block: .6rem;
   font-size: .85rem;
 }
-.loadout-catalog__footer .text-link { padding-block: .55rem; }
+.loadout-catalog__footer .text-link { min-height: 2.75rem; }
 .saved-loadout .loadout-catalog__footer select { width: auto; max-width: 55%; font-variant-numeric: tabular-nums; }
 .loadout-catalog__footer .muted:empty { display: none; }
 .loadout-catalog__results[inert] { opacity: .55; }
 .loadout-catalog [hidden] { display: none; }
-@container saved (max-width: 55rem) {
-  .loadout-catalog__results { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 @container saved (max-width: 34rem) {
   .loadout-catalog__filters { grid-template-columns: minmax(0, 7.75rem) minmax(0, 1fr); }
   .loadout-catalog__filters:has(.loadout-catalog__effect:not([hidden])),
@@ -104,10 +101,13 @@
   .saved-loadout .loadout-catalog__weight { flex: 1 1 10rem; }
   .loadout-catalog__wearables .text-link { margin-inline-start: auto; }
 }
-@container saved (max-width: 26rem) {
-  .loadout-catalog__results { grid-template-columns: minmax(0, 1fr); }
+@container saved (max-width: 25rem) {
+  .loadout-catalog__item .entry-thumbnail { width: 2.5rem; height: 2.5rem; flex-basis: 2.5rem; }
+  .loadout-catalog__results { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .loadout-catalog__item { gap: .35rem; }
 }
 @container saved (max-width: 19rem) {
   .loadout-catalog__filters > *, .loadout-catalog__wearables > * { grid-column: 1 / -1; }
+  .loadout-catalog__results { grid-template-columns: 1fr; }
   .loadout-catalog__footer { column-gap: .5rem; }
 }

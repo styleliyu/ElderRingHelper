@@ -1,6 +1,6 @@
 import type { ApiClient } from "./api/client";
 import { attributes, type Attribute } from "./api/weapon-matrix";
-import { readPlayerStats, type PlayerStats } from "./player-stats";
+import { readPlayerStats } from "./player-stats";
 import { fields, text } from "./api/wiki-validation";
 import { button, element, textLink } from "./dom";
 import { describeRequirement, meetsRequirements, type ElementalRequirement } from "./elemental-requirements";
@@ -25,7 +25,6 @@ export interface ElementalWeaponsOptions {
   level?: Level;
   affinity?: string;
   search?: { rules: ElementalRequirement[]; fixedLevel: boolean; weaponType?: number; manualTypes: number[] };
-  readPoints?: () => PlayerStats | null | undefined;
   selected?: string[];
 }
 
@@ -119,7 +118,7 @@ function requirementLabel(row: AttackRow, rules: ElementalRequirement[]) {
 }
 
 export function elementalWeaponsPanel({
-  api, build, version, signal, field, standardOnly, level = 0, affinity, search, readPoints, selected: ids = ["eldenring"],
+  api, build, version, signal, field, standardOnly, level = 0, affinity, search, selected: ids = ["eldenring"],
 }: ElementalWeaponsOptions) {
   if (signal.aborted || api.datasetId !== "eldenring" || typeof api.elementalWeapons !== "function"
     || version !== "1.17.1" || !build || !/^[A-Za-z0-9._-]{1,96}$/.test(build)
@@ -170,7 +169,7 @@ export function elementalWeaponsPanel({
   const filter = element("label", "elemental-weapons__fit");
   const fit = element("input");
   fit.type = "checkbox";
-  filter.append(fit, readPoints ? "仅看当前属性达标" : "仅看本机属性达标");
+  filter.append(fit, "仅看本机属性达标");
   filter.hidden = true;
   filters.append(name, scope, tier, filter);
   const guide = element("p", "elemental-weapons__note");
@@ -224,7 +223,7 @@ export function elementalWeaponsPanel({
     const term = nameKey(name.value);
     const selectedAffinity = selectedScope();
     describe();
-    const points = readPoints ? readPoints() : readPlayerStats();
+    const points = readPlayerStats();
     const valid = points && attributes.some(attr => (points[attr] ?? 0) > 0);
     filter.hidden = !valid && !fit.checked;
     const note = search && fit.checked ? "同时按本机点数核对全部需求。"
@@ -323,5 +322,5 @@ export function elementalWeaponsPanel({
   name.oninput = scope.onchange = fit.onchange = () => render(0);
   if (disclosure) disclosure.ontoggle = () => disclosure.open ? void load() : reset();
   signal.addEventListener("abort", () => reset(), { once: true });
-  return Object.assign(panel, { load, refreshPoints: () => render(0) });
+  return Object.assign(panel, { load });
 }

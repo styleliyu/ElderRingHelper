@@ -78,6 +78,9 @@ def allowed(url: str, method: str, port: int) -> bool:
         return False
     if unquote(address.path).rstrip("/").endswith(("/entry-feedback", "/site-feedback")):
         return False
+    # Following an equipment marker loads a vanilla-only batch of passive effects.
+    if method == "POST" and address.path == "/v1/wearable-effects":
+        return not address.query
     return method == "GET" or (method == "POST" and QUERY_POST.fullmatch(address.path) is not None)
 
 
@@ -188,6 +191,39 @@ class Probe:
         path = ("" if owner == "eldenring" else "/datasets/" + owner) + f"/v1/entries/{requested or entity_id}/detail"
         self.check(self.requests[path] > 0, "detail_not_loaded")
         self.viewport()
+
+
+def header_alignment(p: Probe) -> None:
+    """A wider workspace or narrower reading column must not move the navigation."""
+    page = p.page
+    p.step = "header_alignment.search"
+    p.open("#/search")
+    page.locator(".catalog-results .result-link").first.wait_for()
+    page.locator(".site-nav .nav-places").wait_for()
+    header = page.locator(".site-header")
+
+    def positions() -> list[list[int]]:
+        return header.evaluate("""bar => [bar, ...bar.querySelectorAll(
+            '.brand,.nav-link,.dataset-picker__trigger,.lang-toggle,.theme-toggle,.header-menu > summary'
+        )].filter(el => el.offsetWidth).map(el => {
+            const {left, top, width, height} = el.getBoundingClientRect();
+            return [left, top, width, height].map(Math.round);
+        })""")
+
+    expected = positions()
+    for route, ready in (
+        ("map", ".wiki-map"), ("saved", ".saved-empty"), ("integrations", ".chat-local"),
+        ("compare", ".compare-workbench"), ("search", ".catalog-results .result-link"),
+    ):
+        p.step = f"header_alignment.{route}"
+        link = page.locator(f'.site-nav a[href^="#/{route}"]')
+        if route == "integrations" and not link.count():
+            continue
+        link.click()
+        page.locator(ready).first.wait_for()
+        page.locator("html:not(.previous-page)").wait_for()
+        p.check(positions() == expected, "header_moved")
+        p.viewport()
 
 
 def home_and_switch(p: Probe) -> None:
@@ -686,6 +722,7 @@ def icon_library_selection(p: Probe) -> None:
     p.open("?dataset=eldenring&datasets=eldenring%2Cconvergence#/search?scope=dlc&type=weapon")
     page.locator("#multi-icon-trigger").click()
     dialog = page.locator(".multi-icon-dialog")
+    p.expand(".multi-icon-dialog .icon-libraries")
     apply = dialog.locator(".multi-icon-apply input")
     mod = dialog.locator(".multi-icon-choice input[value=convergence]")
     expect(mod).to_be_disabled()
@@ -3976,6 +4013,7 @@ def boss_pin(p: Probe) -> None:
 
 
 SCENARIOS = {
+    "header_alignment": header_alignment,
     "reading_flow": reading_flow, "compare_reading": compare_reading,
     "switch": home_and_switch, "reader": reader, "matrix": matrix, "limits": limits,
     "places": places, "acquisition": acquisition, "star": star, "quest": quest, "boss": boss,

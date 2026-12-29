@@ -1,5 +1,8 @@
 // Outline symbols for navigation and type labels, never a substitute game asset.
 const paths: Record<string, string> = {
+  edit: "M13 5H4v15h15v-9M9 15l1-4L19 2l3 3-9 9zM16 5l3 3",
+  image: "M3 4h18v16H3zM3 16l5-5 4 4 3-3 6 6M15 8a1 1 0 1 0 2 0 1 1 0 1 0-2 0",
+  lookup: "M9 15l6-6M6 11l-1 1a5 5 0 0 0 7 7l2-2m-4-10 2-2a5 5 0 0 1 7 7l-1 1",
   light: "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0Z",
   dark: "M20.7 14A9 9 0 0 1 10 3.3 9 9 0 1 0 20.7 14ZM17 3v6m-3-3h6",
   more: "M5 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm8 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm8 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",

@@ -62,6 +62,26 @@ function setup(query: string, overrides: Partial<TopicOptions> = {}) {
 const titles = () => Array.from(document.querySelectorAll("h2"), node => node.textContent);
 const ready = () => vi.waitFor(() => expect(document.querySelector(".collection-content")).toBeTruthy());
 
+it("uses the article width immediately and shows its title and lead before the route lookup finishes", async () => {
+  const { start, routes } = setup("set=legendary-armaments");
+  let finish!: (data: CollectionAcquisitions) => void;
+  routes.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  start();
+  const page = document.querySelector(".topic-collection")!;
+  expect(page.getAttribute("aria-busy")).toBe("true");
+  expect(page.querySelector("h1")?.textContent).not.toContain("专题目录");
+  await vi.waitFor(() => expect(routes).toHaveBeenCalledOnce());
+  expect(page.querySelector("h1")?.textContent).toBe(series.title);
+  const lead = page.querySelector(".collection-lead");
+  expect(lead?.textContent).toBe(series.lead);
+  expect(page.querySelector(".collection-item")).toBeNull();
+  finish(clues);
+  await ready();
+  expect(page.hasAttribute("aria-busy")).toBe(false);
+  expect(page.querySelector(".collection-lead")).toBe(lead);
+  expect(page.querySelectorAll(".collection-item")).toHaveLength(2);
+});
+
 it("uses the preceding home page for the return arrow and keeps independent links navigable", async () => {
   const from = "#/home";
   const state = history.state;
@@ -118,11 +138,18 @@ it("narrows visible topics in both languages and restores the same card on retur
   const tab = (id: string) => document.querySelector<HTMLButtonElement>(`.collection-filter button[value="${id}"]`)!;
   expect(titles()).toEqual(["近战兵器", "战技与身法", "主题阅读", "收集一览", "支线查阅"]);
   expect(document.querySelector('button[value="ranged"]')).toBeNull();
+  const picker = document.querySelector<HTMLSelectElement>(".collection-filter select")!;
+  picker.value = "arts";
+  picker.dispatchEvent(new Event("change"));
+  expect(links()).toEqual(["风暴"]);
+  expect(tab("arts").ariaPressed).toBe("true");
+  tab("").click();
+  expect(picker.value).toBe("");
   search("STORM Stomp");
   expect(links()).toEqual(["风暴"]);
   tab("melee").click();
   expect(links()).toEqual([]);
-  expect(document.querySelector(".collection-content [role=status]")?.textContent).toContain("没有匹配");
+  expect(document.querySelector(".collection-content [role=status]")?.textContent).toBe("没有匹配的专题。");
   tab("").click();
   expect(term().value).toBe("");
   tab("melee").click();
@@ -165,7 +192,7 @@ it.each([true, false])("continues to a sibling playstyle, keeping acquisition ro
   expect(document.querySelectorAll(".collection-group a")).toHaveLength(1);
   expect(document.querySelectorAll("[data-acquisition-id]")).toHaveLength(readingOnly ? 0 : 1);
   expect(routes).toHaveBeenCalledTimes(readingOnly ? 0 : 1);
-  expect(document.body.textContent).not.toMatch(/本篇|获取方式待补/);
+  expect(document.body.textContent).not.toMatch(/本篇|获取方式待补|获取方式未知/);
   const link = document.querySelector<HTMLAnchorElement>(".collection-group a")!;
   expect(link.hash).toBe("#/topic/collections?set=whip-tricks");
   link.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -217,7 +244,7 @@ it.each(["zh", "en"] as const)("keeps chapter, item and DLC filters on return an
   scope().dispatchEvent(new Event("change"));
   expect(chapters()).toHaveLength(0);
   expect(document.querySelector(".collection-content > [role=status]")?.textContent).toBe(
-    locale === "zh" ? "没有匹配的词条，请更换关键词或筛选条件。" : "No matches. Try another term or filter.",
+    locale === "zh" ? "没有匹配的词条。" : "No matches. Try another term or filter.",
   );
   find().value = "Chapel";
   find().dispatchEvent(new Event("input"));
@@ -522,7 +549,7 @@ it.each(["zh", "en"] as const)("keeps the first acquisition and its return link 
   expect(document.querySelector("[aria-current]")?.textContent).toContain(en ? "Blade" : "刀");
   const [a, b] = document.querySelectorAll(".collection-item");
   expect(a?.querySelector(".topic-note")?.textContent).toBe(en ? "Altus · Boss Reward" : "亚坛高原 · 首领奖励");
-  expect(b?.textContent).toContain(en ? "Acquisition unknown" : "获取方式待补");
+  expect(b?.textContent).toContain(en ? "Acquisition unknown" : "获取方式未知");
   expect(b?.querySelector("a.text-link")).toBeNull();
   const anchor = a!.querySelector<HTMLAnchorElement>("a.text-link")!;
   expect(new URLSearchParams(anchor.hash.split("?")[1]).get("record")).toBe(acquisition_id);
@@ -619,7 +646,7 @@ it("keeps the list readable when only the acquisition projection is unavailable"
   await ready();
   expect(document.querySelectorAll(".collection-item")).toHaveLength(2);
   expect(document.querySelector("[data-acquisition-id]")).toBeNull();
-  expect(document.body.textContent).not.toContain("获取方式待补");
+  expect(document.body.textContent).not.toMatch(/获取方式待补|获取方式未知/);
 });
 
 it("does not render incomplete card sets as a complete collection", async () => {
@@ -628,7 +655,7 @@ it("does not render incomplete card sets as a complete collection", async () => 
   start();
   await vi.waitFor(() => expect(document.querySelector(".topic-page button")?.textContent).toBe("重试"));
   expect(document.querySelector(".collection-item")).toBeNull();
-  expect(document.querySelector(".topic-title [role=status]")?.textContent).toContain("暂时无法读取");
+  expect(document.querySelector(".topic-title [role=status]")?.textContent).toBe("专题暂时无法打开。");
   expect(document.body.textContent).not.toContain("全 2 件");
 });
 

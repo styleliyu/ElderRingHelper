@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import { fixtureEntryDetail, fixtureSearchResponse } from "../api/fixtures";
 import { createApp } from "../app";
@@ -7,6 +7,7 @@ import { mountSearchPage } from "./page";
 import { renderVisualResults, type VisualResponse } from "./visual";
 
 const thumb = "/media/entry-images/ei-0ba187785621cc83/thumb/11210.webp";
+beforeAll(async () => { await import("../entry-detail/page"); });
 afterEach(() => setLocale("zh", false));
 const response = {
   dataset_id: "eldenring", build_id: "detail",

@@ -42,7 +42,7 @@ export function comparisonPlanPanel(options: PlanOptions) {
   const toggle = button("comparison-plans", t("本机方案", "Local plans"), () => open(Boolean(panel.hidden)));
   toggle.setAttribute("aria-controls", panel.id);
   toggle.setAttribute("aria-expanded", "false");
-  const help = node("p", "muted", t("仅保存在此浏览器。打开时读取当前版本的资料。",
+  const help = node("p", "muted", t("方案只保存在此浏览器，打开时使用当前版本。",
     "Saved in this browser only. Plans open with the current dataset versions."));
   const warning = node("p", "compare-plan-warning");
   const status = node("p", "compare-plan-status");
@@ -158,10 +158,10 @@ export function comparisonPlanPanel(options: PlanOptions) {
     options.apply(result.plan, result.details);
     const lostSetup = plan.slots.some((slot, side) => slot.setup && !result.plan.slots[side]?.setup);
     announce(lostSetup
-      ? t("已按当前资料载入。未能核实的工坊设置已移除。",
+      ? t("已按当前版本载入，无法确认的工坊设置已移除。",
         "Loaded current data. Workshop settings that could not be verified were removed.")
       : result.changed
-      ? t("资料版本已变化，显示的是当前数据。", "The data changed. Showing the current version.")
+      ? t("资料已更新，显示当前版本。", "The data changed. Showing the current version.")
       : t("已载入 · ", "Loaded · ") + plan.name);
   }
 
@@ -257,7 +257,7 @@ export function comparisonPlanPanel(options: PlanOptions) {
     state = readComparisonPlans();
     if (panel.hidden) return;
     warning.textContent = state.blocked
-      ? t("无法读取本机存储。请检查浏览器权限，或复制对比链接。", "Browser storage is blocked. Check permissions or copy the comparison link.")
+      ? t("无法读取本机存储。请检查权限，或复制对比链接。", "Browser storage is blocked. Check permissions or copy the comparison link.")
       : state.invalid
         ? t("已跳过 " + state.invalid + " 条无效记录，原记录未覆盖。", "Skipped " + state.invalid + " invalid records without overwriting them.")
         : "";

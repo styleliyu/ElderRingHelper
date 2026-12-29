@@ -117,7 +117,7 @@ export function guideFp(detail: EntryDetailResponse, dataset: string): HTMLEleme
   note.id = input.id + "-note";
   input.setAttribute("aria-describedby", note.id);
   note.textContent = t(
-    "仅按重铸标示消耗计算，未计入低强化减免、回蓝、精力或冷却。",
+    "按重铸所列消耗估算，不计低强化减免、回蓝、精力或冷却。",
     "Uses the listed Reforged cost. Excludes low-upgrade discounts, FP recovery, stamina and cooldowns.",
   );
 

@@ -2,6 +2,7 @@ import { element, button as makeButton } from "../dom";
 import { createSearchForm, stateFromForm, withPlayerFilters } from "./filters";
 import { renderVisualResults, type VisualResponse } from "./visual";
 import { iconSearchButton } from "./icon-dialog";
+import { multiIconButton, type MultiIconOptions } from "./multi-icon";
 import { canLookupInLibrary, objectLookupButton } from "./icon-lookup";
 import { ApiClientError, type ApiClient } from "../api/client";
 import { MARKET_OWNER, merchantButton } from "../components/merchant-button";
@@ -16,7 +17,7 @@ import { intentLink } from "./intent-links";
 import { playerName, playerText } from "./player-display";
 import { SearchCache, type SearchPosition } from "./cache";
 import { bindingLabel, originalQueryButton, prepareSearchPresentation, renderQuestionNotice, type SearchPresentation } from "./question";
-import { renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse, type ResultActions } from "./catalog";
+import { catalogFacets, filterLabel, renderCatalogItem, renderCatalogResults, toCatalogRequest, type CatalogResponse, type ResultActions } from "./catalog";
 import { catalogSortSelect, catalogTextKey, catalogViewSwitch } from "./catalog-view";
 import { mountFilterPanel } from "./filter-panel";
 import { takeWorkshopStats } from "../player-stats";
@@ -49,6 +50,7 @@ interface SearchPageOptions {
   visualAvailable?: Promise<boolean>;
   guide?: boolean;
   iconAvailable?: Promise<boolean>;
+  iconLibraries?: () => MultiIconOptions;
   query: URLSearchParams;
   navigate: (hash: string) => void;
   replaceNavigate?: (hash: string) => void;
@@ -70,6 +72,35 @@ function articleId(result: PlayerSearchResult): string {
 
 function usesCatalog(state: SearchState): boolean {
   return !state.query || Boolean(state.nameOnly && !state.visual);
+}
+
+// Manual filters can broaden facet counts to include other matches.
+function relatedFilters(host: HTMLElement, response: PlayerSearchResponse, state: SearchState) {
+  const hit = response.groups[0]?.results[0];
+  if (state.entityTypes.length || state.catalogFilters || Object.keys(state.filters).length || state.contentScope !== "all" || state.cursor
+    || response.status !== "ok" || response.degraded_reason || response.facet_scope !== "strong_matches" || response.total !== 1
+    || response.groups.length !== 1 || response.groups[0]!.total !== 1 || response.groups[0]!.results.length !== 1 || response.next_cursor
+    || !hit || hit.hit_channels?.length !== 1 || hit.hit_channels[0] !== "exact"
+    || articleId(hit) !== hit.entity_id || hit.place_variants?.length || hit.matching_configurations?.length || !response.facets) return;
+  const { facets } = response;
+  if (facets.types?.length !== 1 || facets.types[0]?.count !== 1 || facets.types[0].value !== hit.entity_type) return;
+  const nav = element("nav", "related-filters");
+  const title = t("按相同条件浏览", "Browse by the same filters");
+  nav.setAttribute("aria-label", title);
+  nav.append(element("h3", "", title));
+  for (const [key, title] of catalogFacets()) {
+    const choices = facets[key];
+    if (choices?.length !== 1 || choices[0]?.count !== 1 || nav.childElementCount > 4) continue;
+    const option = choices[0];
+    const text = filterLabel(key, option);
+    if (!text || !option.value || (text === option.value && (!isEn() || key !== "regions"))) continue;
+    const link = element("a", "text-link", text);
+    link.prepend(element("span", "", title));
+    link.href = "#/search?" + new URLSearchParams({ type: hit.entity_type, [key]: option.value });
+    link.id = "browse-" + key;
+    nav.append(link);
+  }
+  if (nav.childElementCount > 1) host.append(nav);
 }
 
 export function renderSearchResult(
@@ -183,7 +214,7 @@ function renderResponse(
     target.append(statusNotice(
       "ambiguous",
       t("找到多个可能的词条", "Multiple possible entries found"),
-      t("可以从结果中选择，或按类型和地点缩小范围。", "Pick from the matches below or narrow by category and filters."),
+      t("可按类型或地点缩小范围。", "Pick from the matches below or narrow by category and filters."),
     ));
   }
   if (response.degraded_reason) {
@@ -198,11 +229,11 @@ function renderResponse(
     target.append(createStatePanel(presentation.prompt));
   } else if (!main.length && !samePlaces && !blocked) {
     const emptyMsg = corrections
-      ? t("可以试试下方的相近名称。", "Try one of the similar names below.")
+      ? t("", "Try one of the similar names below.")
       : searchedQuery
         ? (isEn()
           ? `No entries matched "${searchedQuery}" in the current scope. Try another keyword, clear filters, or switch datasets.`
-          : `当前范围下没有与「${searchedQuery}」匹配的词条。可以换个关键词、减少筛选条件，或切换资料库。`)
+          : "试试换个关键词、减少筛选条件或切换资料库。")
         : t("试试换个关键词，或减少筛选条件。", "Try a different keyword or fewer filters.");
     target.append(createStatePanel({
       kind: "empty",
@@ -315,8 +346,9 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
 
   const workspace = element("div", "search-workspace");
   const lifetime = new AbortController();
+  const original = options.workshopSource?.().catch(() => undefined);
   const form = createSearchForm(state, dataset, options.guide, false, undefined, {
-    access: options.workshopSource?.().then(local => ({ weapon_matrix: local?.book.capabilities?.weapon_matrix === true })),
+    access: original?.then(local => ({ weapon_matrix: local?.book.capabilities?.weapon_matrix === true })),
     signal: lifetime.signal,
     workshop: dataset === "eldenring" && !options.guide && state.category === "weapons"
       && state.entityTypes.length === 1 && state.entityTypes[0] === "weapon" ? takeWorkshopStats(options.api) : undefined,
@@ -324,8 +356,11 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
   });
   void options.iconAvailable?.then(available => {
     if (!available || disposed || !options.api.iconSearch) return;
-    const button = iconSearchButton(options.api.iconSearch.bind(options.api), dataset,
-      () => toCatalogRequest({ ...stateFromForm(form), nameOnly: false, offset: 0 }), false, lifetime.signal, { api: options.api, library: options.library });
+    const libraries = options.iconLibraries?.();
+    const button = libraries?.choices.length && (libraries.iconChoices?.().length ?? 0) > 1
+      ? multiIconButton(libraries, () => stateFromForm(form), lifetime.signal)
+      : iconSearchButton(options.api.iconSearch.bind(options.api), dataset,
+        () => toCatalogRequest({ ...stateFromForm(form), nameOnly: false, offset: 0 }), false, lifetime.signal, { api: options.api, library: options.library });
     button.disabled = form.dataset.numericComplete === "false";
     form.querySelector(".search-bar")?.append(button);
   });
@@ -631,7 +666,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
       kind: "empty",
       title: t("未找到匹配的名称", "No matching names"),
       message: t(
-        `当前范围内没有名称匹配「${submitted.query}」的词条。试试更短的名称，或切换到综合搜索查找描述。`,
+        `试试缩短「${submitted.query}」，或用综合搜索查找描述。`,
         `No names match “${submitted.query}” in the current scope. Try a shorter name or switch to text search to include descriptions.`,
       ),
     });
@@ -695,7 +730,7 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
     results.querySelector<HTMLButtonElement>(".pagination button")?.setAttribute("disabled", "");
     // The filter sheet owns inert on the result container. Only retire the outgoing rows and controls.
     if (!append) for (const child of results.children) child.setAttribute("inert", "");
-    if (!results.childElementCount) results.replaceChildren(createStatePanel({ kind: "loading", title: t("正在检索", "Loading"), message: t("正在查询词条资料。", "Fetching entries…") }));
+    if (!results.childElementCount) results.replaceChildren(createStatePanel({ kind: "loading", title: t("正在检索", "Loading"), message: t("", "Fetching entries…") }));
     try {
       if (nextState.visual) {
         const enabled = await visualReady;
@@ -842,6 +877,12 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         else viewCache?.clearView(viewKey);
         displayed = response;
         const { conditions, notice, prompt } = renderResponse(results, response, nextPage, actions, nextState.query, dataset);
+        const matches = results.querySelector<HTMLElement>(".result-groups");
+        if (matches && dataset === "eldenring") void original?.then(local => {
+          if (controller.signal.aborted || !local?.book.capabilities?.weapon_matrix || local.book.id !== dataset || local.api.datasetId !== dataset) return;
+          relatedFilters(matches, response, effective);
+          if (restored?.focus?.startsWith("browse-")) restorePosition();
+        });
         const retryOriginal = () => originalQueryButton(baseState, next => {
           navigate(next);
           void run(next, true);
@@ -921,7 +962,8 @@ export function mountSearchPage(container: HTMLElement, options: SearchPageOptio
         if (automatic.childElementCount) results.prepend(automatic);
       }
       results.querySelector("[data-action=refresh-search]")?.remove();
-      const refreshButton = element("button", "button button--quiet results-refresh", t("重新搜索", "Refresh"));
+      const refreshButton = element("button", "button button--quiet results-refresh", t("刷新", "Refresh"));
+      refreshButton.title = t("刷新当前搜索结果", "Refresh search results");
       refreshButton.dataset.action = "refresh-search";
       refreshButton.type = "button";
       refreshButton.addEventListener("click", () => void run(baseState, true));

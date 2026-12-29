@@ -148,12 +148,12 @@ export function loadoutAttributes(changed: () => void, active: () => boolean) {
       gain.classList.toggle("is-loss", !!bonus && bonus < 0);
     }
     caption.textContent = source === "trial" ? "基础属性 · 来自试装"
-      : hasStored && source === "workshop" ? "基础属性 · 已读入工坊点数" : "基础属性 · 仅本页试填";
+      : hasStored && source === "workshop" ? "基础属性 · 来自工坊" : "基础属性 · 仅本页试填";
     reset.hidden = source === "workshop";
     reset.textContent = hasStored ? "恢复工坊点数" : "清空试填";
     warning.textContent = invalid ? "请填写 1 至 99 的整数，留空表示未知。"
-      : effects?.partial ? "仅列已知加成，暂不判断是否达标。"
-      : capped ? "手槽需求最高按 99 点核对。" : "";
+      : effects?.partial ? "部分加成未知，暂不判断是否达标。"
+      : capped ? "各项属性最高按 99 点计算。" : "";
     warning.hidden = !warning.textContent;
   }
   return { editor, read, reload, update, previewStats, dispose, get fromTrial() { return source === "trial"; } };

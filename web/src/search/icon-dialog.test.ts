@@ -507,6 +507,39 @@ describe("upload dialog lifetime", () => {
     } finally { view.remove(); }
   });
 
+  it("keeps the crop anchored during a drag and repeated odd-pixel resizes", async () => {
+    const view = await setup();
+    try {
+      const bitmap = image(512);
+      view.decode.mockResolvedValue(bitmap);
+      const { dialog, canvas, send } = view.open();
+      drop(dialog);
+      await vi.waitFor(() => expect(send.disabled).toBe(false));
+      const preview = dialog.querySelector<HTMLCanvasElement>(".icon-preview")!;
+      expect(preview.hidden).toBe(true);
+      canvas.getBoundingClientRect = () => new DOMRect(0, 0, 512, 512);
+      canvas.setPointerCapture = vi.fn();
+      canvas.hasPointerCapture = () => true;
+      canvas.onpointerdown!({ button: 0, clientX: 240, clientY: 240 } as PointerEvent);
+      canvas.onpointermove!({ clientX: 245, clientY: 245 } as PointerEvent);
+      expect(send.disabled).toBe(true);
+      canvas.getBoundingClientRect = () => new DOMRect(0, 32, 512, 512);
+      canvas.onpointermove!({ clientX: 340, clientY: 340 } as PointerEvent);
+      canvas.onpointerup!({} as PointerEvent);
+      for (let i = 0; i < 12; i++) {
+        for (const key of ["-", "+"]) canvas.dispatchEvent(new KeyboardEvent("keydown", { key }));
+      }
+      expect(preview.hidden).toBe(false);
+      expect(view.drawImage).toHaveBeenLastCalledWith(bitmap, 240, 240, 100, 100, 0, 0, 224, 224);
+      expect(view.search).not.toHaveBeenCalled();
+      send.click();
+      expect(view.drawImage).toHaveBeenNthCalledWith(view.drawImage.mock.calls.length - 1,
+        bitmap, 240, 240, 100, 100, 0, 0, 100, 100);
+      dialog.dispatchEvent(new Event("cancel"));
+      expect(preview.width).toBe(0);
+    } finally { view.remove(); }
+  });
+
   it("resizes around the centre, moves inside a wide image and restores it without sending", async () => {
     const view = await setup();
     try {

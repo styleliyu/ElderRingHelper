@@ -206,7 +206,7 @@ describe("cross-dataset comparison", () => {
     await vi.waitFor(() => expect(root.querySelectorAll(".version-pair")).toHaveLength(2));
     const pair = root.querySelector(".version-pair")!;
     const input = pair.querySelector<HTMLInputElement>('input[type="search"]')!;
-    expect(input.getAttribute("aria-label")).toContain("月华剑 · 搜索字段或档位");
+    expect(input.getAttribute("aria-label")).toContain("月华剑 · 搜索对照项目或强化等级");
     const controls = [...pair.querySelectorAll<HTMLButtonElement>("button")];
     const changed = controls.find(control => control.textContent === "只看改动")!;
     const pending = controls.find(control => control.textContent === "只看未比对")!;
@@ -235,6 +235,12 @@ describe("cross-dataset comparison", () => {
     expect(reset.hidden).toBe(true);
     expect(pair.querySelector('[role="status"]')?.textContent).toBe("");
     expect(pair.querySelector('[aria-pressed="true"]')).toBeNull();
+    expect(visibleFields(pair)).toHaveLength(fullFields.length);
+    changed.click();
+    filter(input, "重量");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("");
     expect(visibleFields(pair)).toHaveLength(fullFields.length);
     expect(pair.querySelector<HTMLAnchorElement>(".version-pair__link")!.href).toBe(link);
     expect(load).toHaveBeenCalledTimes(1);
@@ -362,7 +368,7 @@ describe("cross-dataset comparison", () => {
   it("keeps entry links when no fields are reviewed without implying equality", async () => {
     const { root, load } = start();
     load.mockResolvedValue({ ...payload, items: [{ original, target, status: "matched", fields: [] }] });
-    await vi.waitFor(() => expect(root.textContent).toContain("暂无可对照的字段"));
+    await vi.waitFor(() => expect(root.textContent).toContain("暂无可对照的项目"));
     expect(root.querySelectorAll("thead a")).toHaveLength(2);
     expect(root.textContent).not.toContain("相同");
   });

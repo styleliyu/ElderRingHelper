@@ -424,6 +424,42 @@ const cave: Landmark = {
   entity_type: "location", layer: "M00", x: 5000, y: 5000, region: null, route_total: 0,
 };
 
+it("skips pin projection at region scale and clears the pin list when zooming back out", () => {
+  const onView = vi.fn();
+  const readX = vi.fn(() => cave.x);
+  const point = { ...cave, get x() { return readX(); } };
+  start({ points: [point], onView, searchVisible: vi.fn() });
+  expect(readX).not.toHaveBeenCalled();
+  expect(onView).toHaveBeenLastCalledWith([], false, "all");
+  key(viewport(), "+");
+  key(viewport(), "+");
+  expect(onView).toHaveBeenLastCalledWith([point], true, "all");
+  expect(first(".world-show-pins").hidden).toBe(false);
+  key(viewport(), "-");
+  expect(onView).toHaveBeenLastCalledWith([], false, "all");
+  expect(first(".world-show-pins").hidden).toBe(true);
+});
+
+it("keeps the first labels on an unchanged observer notification and redraws a resized viewport", () => {
+  let notify!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { notify = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  const onView = vi.fn();
+  start({ onView });
+  const label = first(".world-label");
+  resize(800, 600);
+  notify();
+  expect(onView).toHaveBeenCalledTimes(1);
+  expect(first(".world-label")).toBe(label);
+  resize(390, 600);
+  notify();
+  expect(onView).toHaveBeenCalledTimes(2);
+  expect(first(".world-label")).not.toBe(label);
+});
+
 it("keeps a moving pin and its keyboard focus alive while the group membership is unchanged", () => {
   start({ points: [cave, { ...cave, entity_id: "er:place:13", x: 5030 }],
     initial: { layer: "lands_between", x: 5000, y: 5000, zoom: 5 } });

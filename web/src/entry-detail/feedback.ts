@@ -1,3 +1,4 @@
+import { entrySigil } from "../components/sigil";
 import { button as makeButton, element } from "../dom";
 import type { ApiClient } from "../api/client";
 import { isEn, t } from "../i18n";
@@ -37,7 +38,11 @@ export function mountEntryFeedback(
         if (field && !field.value) field.value = isEn() ? `[${title}]: ` : `「${title}」：`;
         field?.focus();
       };
-      section.append(shortcut);
+      shortcut.title = shortcut.textContent!;
+      shortcut.prepend(entrySigil("edit"));
+      const toggle = section.querySelector(":scope > .detail-section__header .section-collapse-toggle");
+      if (toggle) toggle.before(shortcut);
+      else section.append(shortcut);
       shortcuts.push(shortcut);
     }
   };

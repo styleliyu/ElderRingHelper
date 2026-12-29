@@ -50,7 +50,7 @@ export function enableGroupNavigation(tabs: HTMLElement, panels: HTMLElement): v
       event.preventDefault();
       if (source.getAttribute("aria-pressed") !== "true") source.click();
       const first = [...panels.querySelectorAll<HTMLElement>(".result-link, .multi-group__notice button, .multi-misses button")]
-        .find(item => !item.closest("[hidden], details:not([open])"));
+        .find(item => !item.closest("[hidden], [inert], details:not([open])"));
       focus(first ?? panels.querySelector<HTMLElement>(".multi-group:not([hidden]) h3")
         ?? panels.parentElement?.querySelector<HTMLElement>("#multi-include-text"));
     } else if (Object.hasOwn(next, event.key)) {
@@ -209,7 +209,7 @@ function renderMatches(
     target.append(nav);
   }
   if (conditions?.retention_unavailable) {
-    target.append(node("p", "muted", t("其余结果未保留，请缩小检索范围。", "Narrow the search to see more matches.")));
+    target.append(node("p", "muted", t("请缩小范围重新搜索。", "Narrow the search to see more matches.")));
   }
   return prompt || (issues?.length && !data.total) ? undefined : data.total;
 }
@@ -239,7 +239,7 @@ export function renderGroupPage(group: GroupElements, page: GroupPage, controls:
     }
     case "visual":
       renderVisualResults(fragment, page.data, actions);
-      fragment.querySelector("h2")?.remove();
+      fragment.querySelector(".visual-heading, h2")?.remove();
       total = fragment.querySelector(".visual-grid")?.childElementCount ?? 0;
       if (!total && page.data.cards.length) {
         throw new ApiClientError(t("无法确认候选图标所属资料库", "Unverified icon ownership"), "invalid-response");

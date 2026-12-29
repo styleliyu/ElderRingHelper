@@ -44,16 +44,11 @@ export async function prepareTopicGroups(
     const group = element("details", "topic-related");
     group.dataset.passage = item.slug;
     const heading = t(chapter.label, chapter.label_en);
-    const label = t("同节阅读", "In this section");
-    const summary = element("summary", undefined, heading === t(item.title, item.title_en) ? label : label + " · " + heading);
-    summary.append(element("small", "muted", t("（" + fresh.length + " 条）", " (" + fresh.length + ")")));
-    const note = element("p", "muted", t(
-      "同节收录仅供延伸阅读，装备适配和制作配方请查词条。",
-      "Grouped for reading. Check individual entries for compatibility and recipes.",
-    ));
+    const summary = element("summary", undefined, t("同节词条", "In section") + " · " + fresh.length);
+    summary.setAttribute("aria-label", heading + " · " + summary.textContent);
     const list = element("div", "topic-siblings");
     list.append(...fresh.map(({ row }) => row));
-    group.append(summary, note, list);
+    group.append(summary, element("p", "muted", heading), list);
     groups.set(item.slug, group);
   }
   const rank = ({ item }: Passage) => featured.has(item.slug) ? 0 : groups.has(item.slug) ? 1 : 2;

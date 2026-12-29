@@ -65,6 +65,8 @@ export function mountCraftingList(
   const keys = new Set(selected.map(id => CRAFTING_PREFIX + id));
   const route = resolveRoute(location.hash).route;
   let jump = route.kind === "saved" && route.query.get("section") === "crafting";
+  const panel = element("details", "crafting-list-panel");
+  panel.open = jump || !!host.parentElement?.querySelector(".saved-empty--initial");
   let controller: AbortController | undefined;
   const refresh = () => {
     controller?.abort();
@@ -74,9 +76,9 @@ export function mountCraftingList(
     host.replaceChildren();
     host.hidden = !lists.length;
     if (host.hidden) return;
-    const title = element("h2", "crafting-list__title", t("制作清单", "Crafting list"));
-    title.tabIndex = -1;
-    host.append(title, element("p", "crafting-list__hint", t(
+    const title = element("summary", "crafting-list__title", t("制作清单", "Crafting list"));
+    host.append(panel);
+    panel.replaceChildren(title, element("p", "crafting-list__hint", t(
       "仅保存在本机。各资料库分别合计材料，同一种库存只扣一次。",
       "Saved on this device. Ingredients are totaled per library before subtracting stock once.",
     )));
@@ -88,7 +90,7 @@ export function mountCraftingList(
       const loading = element("p", "crafting-list__hint", t("正在核对配方…", "Checking recipes…"));
       loading.setAttribute("role", "status");
       group.append(element("h3", "", label), loading);
-      host.append(group);
+      panel.append(group);
       void loadRecipes(api, list, signal, vanillaBuild).then(({ recipes, conflict, client }) => {
         if (signal.aborted) return;
         const idsForSale = choice?.mod_collection?.shop_ingredients;

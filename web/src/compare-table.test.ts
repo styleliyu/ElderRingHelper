@@ -79,6 +79,28 @@ it.each([
   expect(visible()[0]).toEqual(["血量", "101", "100", "-1"]);
 });
 
+it("shows raw disabled status thresholds without comparing them as active values or inferring immunity", () => {
+  const boss = bossDetail([["impaler", "“穿刺者”梅瑟莫"], ["base_serpent", "“恶之蛇”梅瑟莫"]]);
+  const [left, right] = enemyStats(boss);
+  left!.disabled_statuses = ["madness", "death_blight", "bleed"];
+  left!.resistances = {
+    madness: { state: "known", threshold: 999 }, death_blight: { state: "immune", threshold: null },
+    bleed: { state: "known", threshold: 0 }, frost: { state: "known", threshold: 25 },
+  };
+  right!.resistances = {
+    madness: { state: "known", threshold: 50 }, death_blight: { state: "known", threshold: 100 },
+    bleed: { state: "known", threshold: 0 }, frost: { state: "known", threshold: 35 },
+  };
+  renderComparisonData(host, [boss, boss], [{ ...slots[0], phase: 0 }, { ...slots[0], phase: 1 }],
+    ["甲", "乙"], "enemy", false);
+  const values = (label: string) => visible().find(([name]) => name?.startsWith(label))?.slice(1);
+  expect(values("发狂")).toEqual(["999", "50", "不同"]);
+  expect(values("死亡咒死")).toEqual(["—", "100", "—"]);
+  expect(values("出血")).toEqual(["0", "0", "一致"]);
+  expect(values("冻伤")).toEqual(["25", "35", "+10"]);
+  expect(host.textContent).not.toMatch(/停用|免疫/);
+});
+
 it("does not infer a title from an unchecked key, stale version or a different member", () => {
   const boss = bossDetail([["starscourge", "“碎星”拉塔恩"]]);
   const section = boss.sections[0]!;

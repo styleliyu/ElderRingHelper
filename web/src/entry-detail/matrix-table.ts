@@ -147,7 +147,7 @@ export function matrixTable({ current, view, cells, choose, pin, shield }: Table
       name.textContent = label;
       const unavailable = tr.insertCell();
       unavailable.colSpan = fields.length;
-      unavailable.textContent = row?.applicability === "ambiguous" ? t("成员待核对", "Ambiguous variant")
+      unavailable.textContent = row?.applicability === "ambiguous" ? t("无法确定对应装备", "Ambiguous variant")
         : row ? t("暂无可用数据", "Data unavailable") : t("未收录此组合", "Not recorded");
       continue;
     }

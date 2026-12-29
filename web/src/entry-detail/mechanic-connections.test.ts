@@ -199,7 +199,9 @@ describe("same-edition mechanic links", () => {
     expect(to.links()).toEqual([entryHash(article.entry.entity_id) + "?anchor=section-mechanic&from_entry="
       + encodeURIComponent(detail.entry.entity_id) + "&from_build=build"]);
     expect(to.root.querySelector(".mechanic-links--inline a")?.textContent).toBe(article.entry.name_en);
-    expect(back.root.querySelector(".mechanic-links--related h3")?.textContent).toBe("Related examples");
+    const tools = back.root.querySelector<HTMLDetailsElement>("details.mechanic-links--related:last-child")!;
+    expect(tools.open).toBe(false);
+    expect(tools.querySelector("summary")?.textContent).toBe(key === exchanges ? "Remembrances and materials" : "Related examples");
     expect(back.root.querySelector(".mechanic-links__example .mechanic-links__reason")?.textContent)
       .toBe(to.root.querySelector(".mechanic-links--inline .mechanic-links__reason")?.textContent);
   });
@@ -264,6 +266,8 @@ describe("same-edition mechanic links", () => {
     const weight = mount(load, [detail]);
     await settle();
     expect(view.links()).toHaveLength(2);
+    expect(view.root.querySelectorAll(".mechanic-guides")).toHaveLength(1);
+    expect(view.root.querySelector(".mechanic-links__reason")).toBeNull();
     expect(guard.links()).toContain(entryHash(detail.entry.entity_id) + "?anchor=section-weapon");
     expect(guard.links()).toContain("#/search?type=shield");
     expect(weight.root.querySelectorAll("select option")).toHaveLength(3);

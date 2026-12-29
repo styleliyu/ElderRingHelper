@@ -3,6 +3,7 @@ import { ApiClient } from "../api/client";
 import { fixtureEntryDetail } from "../api/fixtures";
 import type { DatasetChoice, EntrySummaryItem } from "../api/types";
 import { createApp } from "../app";
+import { libraryTools } from "../atlas-header";
 import { setLocale } from "../i18n";
 import { entryHash, selectionHref } from "../router";
 import { mountHome } from "./page";
@@ -44,6 +45,7 @@ it("routes a bare visit through the Wiki home, then mounts search on submit", as
   expect(document.querySelector('.wiki-home a[href*="category=armor"]')).toBeNull();
   const input = document.querySelector<HTMLInputElement>(".wiki-home input")!;
   expect(input.form?.getAttribute("role")).toBe("search");
+  expect(input.placeholder).toBe("词条名称或描述");
   expect(input.getAttribute("aria-keyshortcuts")).toBe("/");
   expect(input.form?.querySelector("kbd")?.getAttribute("aria-hidden")).toBe("true");
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
@@ -53,6 +55,36 @@ it("routes a bare visit through the Wiki home, then mounts search on submit", as
   expect(location.hash).toBe("#/search?q=Moon+%2B12");
   expect(document.querySelector(".wiki-home")).toBeNull();
   await vi.waitFor(() => expect(document.querySelector(".result-link")).not.toBeNull());
+});
+
+it("keeps the index at one link per category and moves dataset tools out of the search area", async () => {
+  const base = { ...choice, capabilities: { catalog: true, detail: true, entry_links: true }, catalog_summary: {
+    ...choice.catalog_summary!, category_counts: { weapons: 4, spells: 2, items: 3 },
+    type_counts: { weapon: 2, shield: 1, ammo: 1, sorcery: 1, incantation: 1, material: 2, consumable: 1 },
+  } };
+  const api = new ApiClient({ mode: "fixture" });
+  vi.spyOn(api, "datasets").mockResolvedValue({ default: base.id, datasets: [base] });
+  history.replaceState(null, "", "/ui/#/home");
+  dispose = createApp(document.body, { api });
+  await vi.waitFor(() => expect(document.querySelector('.header-menu a[href="#/boss-resistances"]')).not.toBeNull());
+  expect(document.querySelector(".wiki-home__tools a")).toBeNull();
+  const rows = [...document.querySelectorAll(".wiki-directory li")];
+  expect(rows.length).toBeGreaterThanOrEqual(3);
+  for (const row of rows) expect(row.querySelectorAll("a")).toHaveLength(1);
+});
+
+it("only offers replacements for a selected, readable Onimusha library", () => {
+  const capabilities = { catalog: true, detail: true, mod_replacements: true };
+  const mod: DatasetChoice = { ...choice, id: "onimusha-guide", scope: "excerpt", capabilities,
+    release: { game: "eldenring", dataset: "onimusha-guide", release: "1" } };
+  const registry = [{ ...choice, capabilities }, mod];
+  const links = (ids: string[], local = true) => libraryTools(registry, ids, local).map(a => a.hash);
+  expect(links([choice.id])).toEqual([]);
+  expect(links([mod.id])).toEqual(["#/mod-replacements"]);
+  expect(links([mod.id, choice.id])).toEqual(["#/mod-replacements"]);
+  expect(links([mod.id], false)).toEqual([]);
+  mod.available = false;
+  expect(links([mod.id])).toEqual([]);
 });
 
 function follow(source: Element, options: MouseEventInit = {}) {
@@ -101,6 +133,7 @@ it("shows the selected library names without adding their catalog sizes or reser
   dispose = mountHome(document.body, api, [{ ...choice, available: false }], [choice.id], vi.fn());
   expect(document.querySelector(".wiki-home__intro h1")?.textContent).toBe("交界地手记");
   expect(document.querySelector(".wiki-home__edition")).toBeNull();
+  expect(document.querySelector(".wiki-home--split")).toBeNull();
 });
 
 it("restores the original home link even when a dialog offers the same destination first", async () => {
@@ -291,6 +324,50 @@ function topicHome() {
   ] });
   return { api, enabled };
 }
+
+it.each([false, true])("reserves the topic column before the first paint (multiple libraries: %s)", async multiple => {
+  const { api, enabled } = topicHome();
+  const books = multiple ? [enabled, { id: "convergence", label: "法魂", available: true }] : [enabled];
+  dispose = mountHome(document.body, api, books, books.map(book => book.id), vi.fn());
+  const directory = document.querySelector(".wiki-home--split .wiki-directory")!;
+  expect(directory).not.toBeNull();
+  expect(document.querySelector(".wiki-home__topics[hidden]")?.childElementCount).toBe(0);
+  await vi.waitFor(() => expect(document.querySelector(".wiki-home__topics:not([hidden]) .home-topic")).not.toBeNull());
+  expect(document.querySelector(".wiki-home--split .wiki-directory")).toBe(directory);
+});
+
+it.each(["empty", "failed"])("reclaims the topic column after an %s response without moving a held link", async state => {
+  const { api, enabled } = topicHome();
+  if (state === "empty") vi.mocked(api.wikiTopics).mockResolvedValue({ dataset_id: "eldenring", build_id: "base", items: [] });
+  else vi.mocked(api.wikiTopics).mockRejectedValue(new Error("unavailable"));
+  dispose = mountHome(document.body, api, [enabled], [enabled.id], vi.fn());
+  const link = document.querySelector(".wiki-home--split .wiki-directory a")!;
+  link.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 7 }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(document.querySelector(".wiki-home--split .wiki-directory a")).toBe(link);
+  window.dispatchEvent(new Event("pointercancel"));
+  expect(document.querySelector(".wiki-home--split")).toBeNull();
+  expect(document.querySelector(".wiki-home__topics[hidden]")?.childElementCount).toBe(0);
+});
+
+it("reserves a column for a Mod index only when mechanics can be available", async () => {
+  const book = { id: "convergence", label: "法魂", available: true };
+  const api = new ApiClient({ datasetId: book.id, mode: "fixture" });
+  const id = "er:mechanic:conv-start";
+  const catalog = vi.spyOn(api, "catalog").mockResolvedValue({
+    build_id: "mod", total: 1, offset: 0, items: [{ type: "mechanic", id, name: "职业与开局" }],
+  });
+  vi.spyOn(api, "entrySummaries").mockResolvedValue(new Map([[id, { entity_id: id, entity_type: "mechanic" }]]));
+  const empty = { ...book, catalog_summary: { ...choice.catalog_summary!, type_counts: { mechanic: 0 } } };
+  dispose = mountHome(document.body, api, [empty], [book.id], vi.fn());
+  expect(document.querySelector(".wiki-home--split")).toBeNull();
+  dispose();
+  document.body.replaceChildren();
+  dispose = mountHome(document.body, api, [book], [book.id], vi.fn());
+  expect(document.querySelector(".wiki-home--split")).not.toBeNull();
+  await vi.waitFor(() => expect(document.querySelector(".wiki-home--split .mod-mechanics__link")?.textContent).toBe("职业与开局"));
+  expect(catalog).toHaveBeenCalledOnce();
+});
 
 it("keeps a playstyle page and its focused tile on return only in the same edition", async () => {
   history.replaceState({ p10Navigation: 7 }, "", "/ui/#/home");
@@ -523,6 +600,7 @@ it("loads only public collections and binds their covers to the reading edition"
   const covers = vi.spyOn(api, "entrySummaries").mockResolvedValue(new Map());
   const reading = { ...choice, capabilities: { reading_collections: true } };
   dispose = mountHome(document.body, api, [reading], [choice.id], vi.fn());
+  expect(document.querySelector(".wiki-home--split")).not.toBeNull();
   await vi.waitFor(() => expect(covers).toHaveBeenCalledWith([id], expect.any(AbortSignal), "detail-1"));
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/v1/reading/collections"]);
   expect([...document.querySelectorAll<HTMLAnchorElement>(".wiki-home__topics a")].map(a => a.hash))
@@ -545,6 +623,7 @@ it("does not fall back to private indexes when the public edition is empty", asy
   await expect(library.mock.results[0]?.value).rejects.toMatchObject({ kind: "invalid-response" });
   expect(library).toHaveBeenCalledWith(expect.any(AbortSignal), undefined, true);
   expect(index).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(document.querySelector(".wiki-home--split")).toBeNull());
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/v1/reading/collections"]);
   expect(document.querySelector<HTMLElement>(".wiki-home__topics")!.hidden).toBe(true);
 });

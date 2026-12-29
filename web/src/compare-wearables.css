@@ -1,9 +1,7 @@
-.compare-workbench .comparison-wearables-note {
+.comparison-wearables-note {
   display: inline-block;
-  margin-inline-start: .9rem;
-  font-size: .87rem;
-  font-weight: 500;
-  line-height: 1.6;
+  margin-inline-start: .75rem;
+  font: 500 .875rem/1.5 var(--font-body);
   color: var(--color-error);
 }
 .comparison-wearable-actions {
@@ -11,42 +9,11 @@
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: .2rem .7rem;
-  margin-block-start: .4rem;
+  gap: 0 .5rem;
 }
-.compare-workbench .comparison-wearable-actions .comparison-baseline { margin: 0; }
-.compare-workbench .comparison-wearables thead th { vertical-align: bottom; }
-.comparison-wearable-actions .comparison-trial {
-  display: inline-flex;
-  align-items: center;
-  min-height: 2rem;
-  font-size: .88rem;
-}
-.compare-workbench .comparison-wearables tbody .cell-text { line-height: 1.7; }
-.comparison-wearables .cell-text .text-link { display: block; }
-.comparison-wearables .cell-text .text-link + .text-link { margin-block-start: .25rem; }
-.compare-workbench details.compare-text-panel > summary {
-  color: var(--color-accent-strong);
-  cursor: pointer;
-  width: fit-content;
-  padding-block: .35rem;
-}
-.compare-workbench details.compare-text-panel[open] > summary { margin-block-end: .65rem; }
-
-@media (min-width: 43.01rem) {
-  .compare-workbench .comparison-wearables thead th:first-child { width: 19%; }
-  .compare-workbench .comparison-wearables[data-delta="true"] thead th:last-child { width: 16%; }
-}
+.comparison-wearable-actions .comparison-trial { font-size: .875rem; padding-inline: .5rem; }
+.comparison-wearables .cell-text .text-link { display: flex; justify-content: center; }
 @media (max-width: 43rem) {
-  .compare-workbench .comparison-wearables[data-delta="true"] tr {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(4.2rem, .6fr);
-  }
-  .compare-workbench .comparison-wearables .comparison-wearables-note {
-    display: block;
-    margin: .25rem 0 0;
-  }
-  .compare-workbench .comparison-wearables thead th { align-content: end; }
-  .compare-workbench .comparison-wearables tbody .cell-text { text-align: start; }
-  .comparison-wearable-actions { flex-direction: column; gap: 0; }
-  .comparison-wearable-actions .comparison-trial { min-height: 2.25rem; padding-inline: .5rem; }
+  .comparison-wearables-note { display: block; margin: .25rem 0 0; }
+  .comparison-wearable-actions { gap: 0; }
 }

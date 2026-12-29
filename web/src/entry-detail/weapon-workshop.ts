@@ -75,11 +75,25 @@ export function weaponWorkshop(section: HTMLElement, options: Options) {
   const summary = element("summary");
   const current = element("strong");
   const enchant = element("span", "workshop-coating");
-  const adjust = element("span", "text-link", t("调整", "Edit"));
+  const adjust = element("span", "text-link");
+  current.setAttribute("aria-live", "polite");
   summary.append(current, element("span", "workshop-ash"), enchant, adjust);
   panel.open = options.views?.read("workshop") === true;
+  const updateLabel = () => {
+    adjust.textContent = panel.open ? t("完成", "Done") : t("调整配置", "Edit setup");
+  };
+  updateLabel();
+  summary.onclick = () => {
+    if (panel.open) return;
+    requestAnimationFrame(() => {
+      const result = section.querySelector(".mechanic-group");
+      if (panel.open && result && result.getBoundingClientRect().bottom > window.innerHeight) {
+        panel.scrollIntoView({ block: "start" });
+      }
+    });
+  };
   panel.ontoggle = () => {
-    adjust.textContent = panel.open ? t("完成", "Done") : t("调整", "Edit");
+    updateLabel();
     options.views?.write("workshop", panel.open);
   };
   const confirm = (affinity: string, level: number | undefined, stat: DetailStat | undefined) => {
@@ -94,8 +108,9 @@ export function weaponWorkshop(section: HTMLElement, options: Options) {
     const field = element("div", "stat-toolbar__field " + cls);
     field.append(element("span", "stat-toolbar__label", label), control);
     toolbar.append(field);
+    return field;
   }
-  if (upgradeSelect) row(t("强化", "Upgrade"), upgradeSelect.element, "weapon-upgrade-selector");
+  const upgrade = upgradeSelect && row(t("强化", "Upgrade"), upgradeSelect.element, "weapon-upgrade-selector");
   if (affinitySelect) row(t("质变", "Affinity"), affinitySelect.element);
   if (variant) {
     variant.setAttribute("aria-label", t("武器质变", "Weapon Affinity"));
@@ -105,7 +120,7 @@ export function weaponWorkshop(section: HTMLElement, options: Options) {
   if ((toolbar.childElementCount || options.fixed) && header) {
     panel.hidden = !toolbar.childElementCount;
     panel.append(summary, toolbar);
-    if (reference) panel.append(reference.toggle);
+    if (reference) (upgrade ?? panel).append(reference.toggle);
     header.after(panel, refreshStatus);
     if (reference) refreshStatus.after(reference.note);
   }

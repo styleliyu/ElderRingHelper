@@ -42,6 +42,12 @@ export async function attachTopicLinks(
         } catch { /* Keep the verified topic links if summaries are unavailable. */ }
         if (!current()) return;
       }
+      const reading = topics.length && local && intro.matches('[data-section-kind="biography"]')
+        ? element("aside", "biography-topics") : intro;
+      if (reading !== intro) {
+        reading.setAttribute("aria-label", t("相关专题", "Related topics"));
+        intro.append(reading);
+      }
       let lead: HTMLElement | undefined;
       let extra: HTMLDetailsElement | undefined;
       let linked = 0;
@@ -55,7 +61,7 @@ export async function attachTopicLinks(
         if (++linked === 3) {
           extra = element("details", "more-topics");
           extra.append(element("summary", undefined, t("更多相关专题", "More related topics")));
-          (lead ?? intro).append(extra);
+          (lead ?? reading).append(extra);
         }
         if (readingOnly && detail.catalog_navigation) {
           if (!lead) {
@@ -68,7 +74,7 @@ export async function attachTopicLinks(
           const ids = chapter.entries.filter(id => id !== article);
           if (ids.length) passages.push({ text, slug: item.slug, ids });
         } else {
-          const host = extra ?? intro;
+          const host = extra ?? reading;
           host.append(link);
           if (local) {
             link.dataset.passage = item.slug;

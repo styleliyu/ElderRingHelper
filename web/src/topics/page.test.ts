@@ -144,14 +144,15 @@ it("keeps both rewards available but matches type and name on the same reward", 
   expect(document.querySelectorAll(".topic-option")).toHaveLength(2);
   expect(get(".topic-option.is-match").textContent).toContain("2,000");
   expect(get(".topic-option.is-match .topic-costs").textContent).toContain("× 1");
+  expect(get(".topic-option.is-match .topic-acquisition").textContent).toBe("兑换方式");
   expect(get<HTMLAnchorElement>(".topic-reward a").hash).toBe("#/entry/er%3Aweapon%3A3");
   filter(".topic-kind", "sorcery");
-  expect(get(".topic-detail").textContent).toContain("没有符合条件");
+  expect(get(".topic-detail").textContent).toBe("没有匹配的追忆或奖励");
   expect(document.querySelector(".topic-option")).toBeNull();
   get(".topic-filters button").click();
   expect(document.querySelectorAll(".topic-row")).toHaveLength(2);
   filter(".topic-scope", "dlc");
-  expect(get(".topic-caution").textContent).toContain("定制组合未列入上面的奖励");
+  expect(get(".topic-caution").textContent).toBe("未核实的定制组合未列入兑换表。");
   expect(get(".topic-caution").textContent).not.toMatch(/\d/);
   expect(document.querySelectorAll(".topic-acquisition")).toHaveLength(1);
   expect(document.querySelector(".entry-feedback")).toBeNull();
@@ -228,7 +229,7 @@ it("keeps the desktop row, narrow picker and history in sync as filters change t
 });
 
 it.each([
-  ["zh", exchange, "没有符合条件的记录"],
+  ["zh", exchange, "没有匹配的追忆或奖励"],
   ["en", choices, "No matching records"],
 ] as const)("announces an empty filter once without repeating the article on reset (%s)", async (locale, data, message) => {
   setLocale(locale, false);
@@ -395,7 +396,7 @@ it.each(["different build", "wrong totals", "wrong topic"] as const)("rejects st
     ...(mode === "wrong totals" ? { relation_total: 7 } : { build_id: "other" }),
   });
   mount();
-  await vi.waitFor(() => expect(get(".topic-title").textContent).toContain("暂时无法读取"));
+  await vi.waitFor(() => expect(get(".topic-title").textContent).toContain("专题暂时无法打开。"));
   expect(document.querySelector(".topic-detail")).toBeNull();
   get(".topic-page button").click();
   await ready();
@@ -418,7 +419,7 @@ it("does not fetch withdrawn topics or resume loading after disposal", async () 
   const { mount, list, read } = setup();
   list.mockResolvedValueOnce({ dataset_id: "eldenring", build_id: base.build_id, items: [] });
   mount();
-  await vi.waitFor(() => expect(get(".topic-title").textContent).toContain("暂无可查记录"));
+  await vi.waitFor(() => expect(get(".topic-title").textContent).toContain("当前版本暂无相关内容。"));
   stop?.();
   mount();
   stop?.();

@@ -368,7 +368,8 @@ describe("Catalog UX Repair V3 Phase 2", () => {
     expect(appRoot.querySelector(".site-header .mod-credit")).toBeNull();
     expect(appRoot.querySelector(".mod-credit")).not.toBeNull();
     const headerMenu = appRoot.querySelector<HTMLDetailsElement>(".header-menu")!;
-    expect(headerMenu.textContent).toContain("词条对比");
+    expect(appRoot.querySelector('.site-nav a[href^="#/compare"]')?.textContent).toContain("对比");
+    expect(headerMenu.querySelector('a[href^="#/compare"]')).toBeNull();
     expect(headerMenu.textContent).toContain("关于与数据说明");
     headerMenu.open = true;
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));

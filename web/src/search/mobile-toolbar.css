@@ -48,8 +48,12 @@
     line-height: 1.28;
   }
   .app-shell--search .search-options .search-all-terms span { text-wrap: balance; }
-  @container search-input (max-width: 20rem) {
+  @container search-input (18rem < width <= 20rem) {
     .app-shell--search .search-options:not(:has(.merchant-button)) .search-all-terms { flex-basis: 0; }
+  }
+  @container search-input (max-width: 18rem) {
+    .app-shell--search .search-primary .search-options .search-all-terms { flex-basis: 100%; }
+    .app-shell--search .search-options .search-actions { margin-inline: 0 auto; }
   }
   @media (23rem < width <= 28rem) {
     .app-shell--search .search-options:has(.merchant-button) .search-actions .button { padding-inline: .2rem; }

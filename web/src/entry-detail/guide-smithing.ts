@@ -172,7 +172,7 @@ function build(holder: HTMLElement, data: GuideSmithing, tracks: Record<Track, T
   source.href = data.source_url;
   source.target = "_blank";
   source.rel = "noopener noreferrer";
-  const prices = node("p", "note", t("按修古的单价估算，不含其他商人的定价、折扣或额外费用。", "Hewg’s prices only. Other vendors, discounts and fees are excluded. "));
+  const prices = node("p", "note", t("仅按修古原价估算，不含折扣或额外费用。", "Hewg’s prices only. Other vendors, discounts and fees are excluded. "));
   prices.append(source);
   holder.append(controls, bar, session, table, note, prices);
 
@@ -231,7 +231,7 @@ function build(holder: HTMLElement, data: GuideSmithing, tracks: Record<Track, T
       }
       clear.disabled = !invalid && !tracks[track].some(tier => owned.has(tier.entity_id));
       totals.classList.toggle("is-invalid", invalid);
-      if (invalid) totals.textContent = t("已有数量请填非负整数。", "Enter whole numbers of zero or more.");
+      if (invalid) totals.textContent = t("已有数量请填 0 或正整数。", "Enter whole numbers of zero or more.");
       else if (!need) totals.textContent = t("已达到目标等级，无需材料。", "Target reached. No stones needed.");
       else {
         const price = format.format(runes);

@@ -116,9 +116,9 @@ export function handSummary(hands: EquippedHand[], player: PlayerStats | null, e
 
 function detailsTable(rows: ReturnType<typeof threshold>[]) {
   const table = element("table");
-  table.setAttribute("aria-label", "手槽属性门槛与装备后的差额");
+  table.setAttribute("aria-label", "武器与盾牌所需属性和当前差额");
   const header = table.createTHead().insertRow();
-  for (const label of ["属性", "门槛", "现值", "差额", "最高需求装备"]) {
+  for (const label of ["属性", "所需", "当前", "尚缺", "需求最高的装备"]) {
     const cell = element("th", undefined, label);
     cell.scope = "col";
     header.append(cell);
@@ -149,7 +149,7 @@ function detailsTable(rows: ReturnType<typeof threshold>[]) {
 export function loadoutRequirements(signal: AbortSignal, permitted: () => boolean, changed?: () => void) {
   const panel = element("details", "saved-loadout__requirements");
   const summary = element("summary");
-  const heading = "角色属性与手槽门槛";
+  const heading = "角色属性与装备需求";
   const title = document.createTextNode(heading);
   const status = element("span");
   status.setAttribute("role", "status");
@@ -227,26 +227,25 @@ export function loadoutRequirements(signal: AbortSignal, permitted: () => boolea
     }
     const editions = new Set(hands.flatMap(item => item.hand && item.edition ? [item.edition] : []));
     if (editions.size > 1) {
-      status.textContent = "装备版本不同，暂不合并";
-      if (panel.open) results.append(element("p", "muted", "请刷新后重新核对装备。"));
+      status.textContent = "装备版本不同，请刷新后重试";
       return;
     }
     if (!hands.some(item => item.hand && Object.keys(item.hand.needs).length)) {
-      status.textContent = "缺少可核对的门槛";
+      status.textContent = "无法核对装备需求";
       return;
     }
     const { rows: allRows, incomplete, unfilled, uncertain, gap } = handSummary(hands, fields.read(), effects);
     const rows = allRows.filter(row => row.partial || row.need);
     const verdict = uncertain ? "部分加成待核" : gap ? (incomplete || unfilled ? "至少还差 " : "还差 ") + gap + " 点"
-      : incomplete ? "部分门槛未知" : unfilled ? "基础属性待填" : rows.length ? "已达到门槛" : "无属性门槛";
+      : incomplete ? "部分需求未知" : unfilled ? "基础属性待填" : rows.length ? "已满足需求" : "无属性要求";
     const limits = rows.flatMap(row => row.need ? [row.label + (row.partial ? " ≥" : " ") + row.need] : []);
     status.textContent = panel.open ? verdict : [...limits, verdict].join(" · ");
     if (!panel.open) return;
     if (rows.length) results.append(detailsTable(rows));
     const missing = hands.filter(item => attributes.some(key => item.hand?.needs[key] == null));
-    const note = missing.length ? missing.map(item => item.slot).join("、") + " 资料不全，≥ 只表示已知下限。" : "";
+    const note = missing.length ? missing.map(item => item.slot).join("、") + "资料不全，「≥」表示已知下限。" : "";
     if (rows.length) results.append(element("p", "muted loadout-attributes__note",
-      note + "按单手需求计算，只计常驻属性加成。"));
+      note + "按单手需求试算，仅计常驻属性加成。"));
   }
   signal.addEventListener("abort", discard, { once: true });
   panel.addEventListener("toggle", render, { signal });

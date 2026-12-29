@@ -21,7 +21,7 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
   const origin = weaponBossReturn(query, data.build_id);
   const creatures = query.getAll("member_type").length === 1 && query.get("member_type") === "creature";
   const rows = bossRows(data, creatures ? "creature" : "boss");
-  const heading = element("div", "boss-resistances__heading");
+  const heading = element("header");
   const scopes = element("nav", "boss-resistances__scope");
   scopes.setAttribute("aria-label", "抗性记录范围");
   const target = new URLSearchParams();
@@ -32,8 +32,8 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
   const scopeHref = () => "#/boss-resistances" + (target.size ? "?" + target : "");
   const other = textLink(scopeHref(), creatures ? "首领" : "其他敌人");
   scopes.append(...(creatures ? [other, current] : [current, other]));
-  heading.append(element("h1", "page-title", creatures ? "敌人抗性" : "首领抗性"), scopes);
-  view.append(origin?.link ?? textLink("#/home", "返回首页"), heading);
+  heading.append(element("h1", "page-title", "抗性速查"), origin?.link ?? textLink("#/home", "返回首页"));
+  view.append(heading, scopes);
   host.replaceChildren(view);
   if (!rows.length) {
     view.append(element("p", "muted", "暂无可核对的抗性记录。"));
@@ -74,24 +74,27 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
   const header = table.createTHead().insertRow();
   const names = element("th", undefined, creatures ? "敌人与记录" : "首领与形态");
   const field = element("th");
-  names.scope = field.scope = "col";
+  const lowest = element("th", "boss-low");
+  names.scope = field.scope = lowest.scope = "col";
   const order = element("button", "text-link");
   order.type = "button";
   order.onclick = () => { descending = !descending; render(); };
   field.append(order);
-  header.append(names, field);
+  header.append(names, lowest, field);
   const body = table.createTBody();
   const empty = element("p", "muted");
   empty.setAttribute("role", "status");
   const matchup = bossMatchup(rows, data.build_id, query, remember);
   if (matchup) {
-    const heading = element("th", "boss-matchup__cell", "对照");
-    heading.scope = "col";
-    header.append(heading);
+    const action = element("th", "boss-matchup__cell", "对照");
+    action.scope = "col";
+    header.append(action);
     view.append(matchup.panel);
   }
   if (missingTarget) view.append(missingTarget);
-  view.append(filters, note, table, empty);
+  const results = element("div", "boss-results");
+  results.append(filters, note, table, empty);
+  view.append(results);
   let close: (() => void) | undefined;
   signal?.addEventListener("abort", () => close?.(), { once: true });
 
@@ -130,20 +133,14 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
       .map(row => ({ row, result: row.values.get(key)! }))
       .sort((a, b) => a.result.order - b.result.order
         || ((a.result.value ?? 0) - (b.result.value ?? 0)) * (descending ? -1 : 1));
+    lowest.textContent = status ? "最低阈值类型" : "最低减免类型";
     field.setAttribute("aria-sort", descending ? "descending" : "ascending");
     order.textContent = metric.selectedOptions[0]!.text + (descending ? " ↓" : " ↑");
     if (!matches.some(({ row }) => row === expanded)) expanded = undefined;
     matchup?.filter(matches.map(item => item.row));
     remember();
-    if (status) {
-      const inactive = matches.some(({ result }) => result.disabled);
-      const high = matches.some(({ result }) => result.value === 999 && !result.disabled);
-      note.textContent = "仅列初始阈值，重复触发与周目未核实。"
-        + (inactive ? "停用项只保留原值，不视为弱点或实战免疫。" : "")
-        + (high ? "999 点仍是阈值，免疫需另有依据。" : "");
-    } else {
-      note.textContent = "基础减免越低，所受伤害越高。周目与战斗修正未核实。";
-    }
+    note.textContent = status ? "仅列初始阈值，重复触发与周目影响未核实。"
+      : "基础减免越低，受到的伤害越高。周目与战斗修正未核实。";
     if (mode.value) {
       const group = status ? "初始异常阈值" : "伤害减免";
       const scope = mode.value === "common" ? "同词条各已确认形态" : "单条记录";
@@ -151,7 +148,7 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
     }
     if (creatures) note.textContent = "仅列有血条记录的其他敌人。" + note.textContent;
     names.textContent = (creatures ? "敌人与记录" : "首领与形态") + " · " + matches.length;
-    empty.textContent = eligible.length ? "没有匹配的记录。" : "该指标暂无符合条件的记录，请换一项抗性或查看全部记录。";
+    empty.textContent = eligible.length ? "没有找到匹配的记录，请换个名称或清空搜索。" : "该指标暂无符合条件的记录，请换一项抗性或查看全部记录。";
     table.hidden = !matches.length;
     note.hidden = !matches.length && !mode.value;
     empty.hidden = !!matches.length;
@@ -174,10 +171,10 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
       th.append(label);
       const value = element("td", "boss-resistances__value", result.text);
       if (result.order) value.classList.add("muted");
-      if (result.disabled && result.value != null) {
-        value.replaceChildren(result.value + " 点", element("small", undefined, "停用"));
-      }
-      tr.append(th, value);
+      const low = status ? row.status : row.damage;
+      const types = row.baseOnly || !low.complete ? "—"
+        : low.keys.map(key => MECHANIC_LABELS_ZH[key]).join("、") || low.text;
+      tr.append(th, element("td", "boss-low", types), value);
       if (matchup) {
         const action = tr.insertCell();
         action.className = "boss-matchup__cell";
@@ -186,7 +183,7 @@ export function mountBossResistances(host: HTMLElement, data: BossResistanceResp
       const detail = body.insertRow();
       detail.id = "boss-forms-" + detail.sectionRowIndex;
       const cell = detail.insertCell();
-      cell.colSpan = matchup ? 3 : 2;
+      cell.colSpan = header.cells.length;
       toggle.setAttribute("aria-controls", detail.id);
       function show(open: boolean) {
         toggle.setAttribute("aria-expanded", String(open));

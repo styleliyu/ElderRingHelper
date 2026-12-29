@@ -90,7 +90,7 @@ export function weaponReference(section: HTMLElement, stats: DetailStat[]) {
     const attack = base.attack !== undefined && current.attack !== undefined ? current.attack - base.attack : undefined;
     note.textContent = prefix + (attack !== undefined
       ? "攻击力合计 " + (attack > 0 ? "+" : "") + attack
-      : (base.attack !== undefined) !== (current.attack !== undefined) ? "仅对照同口径数据，攻击力缺一侧补正。" : compared
+      : (base.attack !== undefined) !== (current.attack !== undefined) ? "仅一组计入属性补正，无法比较攻击力。" : compared
       ? t(`已对照 ${compared} 项，${changed} 项变化。`, `${changed} of ${compared} compared values changed.`)
       : t("没有可对照的数值。", "No matching values to compare."));
   };

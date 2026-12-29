@@ -14,7 +14,7 @@ const ROLES = [
   ["craftable", "制作配方", "Recipes"], ["recipe_book", "制作笔记", "Cookbooks"],
   ["ingredient", "制作材料", "Ingredients"], ["needs_book", "需解锁笔记", "Cookbook required"],
   ["fixed_art", "固定战技装备", "Fixed-skill gear"], ["default_art", "自带战技装备", "Default-skill gear"],
-  ["custom_art", "有兼容战灰的装备", "Gear with compatible Ashes"], ["bound_art", "有对应装备的战技与战灰", "Skills & Ashes linked to gear"],
+  ["custom_art", "可装战灰的装备", "Gear with compatible Ashes"], ["bound_art", "关联装备的战技与战灰", "Skills & Ashes linked to gear"],
 ] as const;
 
 const node = componentElement("dataset-coverage");
@@ -51,7 +51,7 @@ function datasetRow(choice: DatasetChoice, owner: string, ids: string[], expande
     ? t("可搜图", "Icon search") : t("可用", "Available"));
   if (!choice.available) {
     status.classList.add("is-offline");
-    status.title = t("请稍后重试，或在资料库选择中取消勾选。", "Try again later or deselect this library.");
+    status.title = t("请稍后重试，或取消勾选此资料库。", "Try again later or deselect this library.");
   }
   heading.append(entrySigil(choice.id), node("h3", "name", datasetTitle(choice)),
     node("span", "edition", choice.available ? `${version} · ${scope}` : version), status);
@@ -74,7 +74,7 @@ function datasetRow(choice: DatasetChoice, owner: string, ids: string[], expande
   const routes = node("div", "routes");
   if (!restricted) {
     if (positive(summary.illustrated) && summary.illustrated <= summary.total) {
-      actions.append(shortcut(t("浏览带图", "Browse with icons"), "illustrated=1"));
+      actions.append(shortcut(t("带图词条", "Browse with icons"), "illustrated=1"));
     }
     const { methods, anyMethod } = acquisitionOptions(summary, choice.mod_collection);
     if (anyMethod.size) actions.append(shortcut(t("含获取说明", "Acquisition notes"), anyMethod.toString()));

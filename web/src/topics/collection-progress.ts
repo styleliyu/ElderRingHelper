@@ -60,7 +60,10 @@ export function collectionProgress(
   const summary = element("summary", "", t("清单进度", "Checklist"));
   const count = element("span", "collection-progress__count");
   count.role = "status";
-  summary.append(count);
+  const progress = element("progress");
+  progress.max = rows.size;
+  progress.ariaHidden = "true";
+  summary.append(count, progress);
   const tools = element("div", "collection-progress__tools");
   const filter = element("label", "collection-progress__filter");
   filter.append(only, t("只看未勾", "Unchecked only"));
@@ -72,6 +75,7 @@ export function collectionProgress(
 
   function describe() {
     const complete = marked.size === rows.size;
+    progress.value = marked.size;
     count.textContent = (complete ? t("已全部勾选 ", "All checked ") : t("已勾 ", "Checked "))
       + marked.size + " / " + rows.size;
     const message = persistent

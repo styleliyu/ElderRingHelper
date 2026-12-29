@@ -129,7 +129,7 @@ function fieldFilters(tools: HTMLElement, rows: ReturnType<typeof fieldRow>[], l
       if (!row.hidden) found = true;
     }
     reset.hidden = !active && !search.value;
-    notice.textContent = found ? "" : t("没有匹配的字段", "No matching fields");
+    notice.textContent = found ? "" : t("没有匹配的对照项目", "No matching fields");
   }
   const reset = button(t("清除筛选", "Clear filters"), () => {
     search.value = "";
@@ -138,9 +138,15 @@ function fieldFilters(tools: HTMLElement, rows: ReturnType<typeof fieldRow>[], l
   });
   if (long) {
     search.type = "search";
-    search.placeholder = t("搜索字段或档位", "Search fields or settings");
+    search.placeholder = t("搜索对照项目或强化等级", "Search fields or settings");
     search.setAttribute("aria-label", label + " · " + search.placeholder);
     search.oninput = () => apply();
+    search.onkeydown = event => {
+      if (event.key !== "Escape" || event.isComposing || reset.hidden) return;
+      event.preventDefault();
+      event.stopPropagation();
+      reset.click();
+    };
     tools.append(search);
   }
   if (states.size > 1) {
@@ -181,7 +187,7 @@ export function renderComparison(item: DatasetComparisonItem, datasets: Map<stri
     note.colSpan = 3;
     note.textContent = item.status === "removed"
       ? t("经核验，该 Mod 在此版本中移除了该词条。", "This entry was confirmed removed in this mod release.")
-      : t("已核验对应关系，暂无可对照的字段。", "The match is verified. No fields are available for comparison.");
+      : t("已确认是同一词条，暂无可对照的项目。", "The match is verified. No fields are available for comparison.");
   } else {
     body.append(...rows.map(field => field.row));
   }

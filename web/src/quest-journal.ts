@@ -140,7 +140,7 @@ export function mountQuestJournal(
       const confirm = button(t("确认清除", "Confirm"), () => {
         if (!active()) return;
         if (!currentProgress(key, progress)) {
-          actions.replaceChildren(element("span", "muted", "进度有变化，请重新打开收藏"));
+          actions.replaceChildren(element("span", "muted", "进度已更新，请重开收藏页。"));
           return;
         }
         try { localStorage.removeItem(key); }

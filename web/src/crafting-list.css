@@ -1,13 +1,13 @@
 .crafting-list-host[hidden], .crafting-list__manual[hidden] { display: none; }
 
-.crafting-list-host {
-  min-width: 0;
-  grid-column: 1 / -1;
-}
-
+.crafting-list-panel { border-bottom: 1px solid var(--color-line); }
 .crafting-list__title {
-  margin: 0;
-  font: 600 1.4rem var(--font-display);
+  width: fit-content;
+  min-height: 2.75rem;
+  padding-block: .65rem;
+  cursor: pointer;
+  color: var(--color-accent-strong);
+  font-size: .9rem;
   scroll-margin-top: calc(var(--atlas-header-height, 4rem) + 1rem);
 }
 
@@ -26,13 +26,15 @@
   overflow-wrap: anywhere;
 }
 .crafting-list .button {
-  min-height: 2.5rem;
+  min-height: 2.75rem;
   padding-inline: 0.7rem;
   font-size: 0.86rem;
   white-space: normal;
 }
 .crafting-list input[type="number"] {
   min-width: 0;
+  width: 100%;
+  min-height: 2.75rem;
   max-width: 7rem;
   padding-inline: 0.45rem;
   text-align: center;
@@ -128,6 +130,7 @@
 .crafting-list .crafting-list__manual { margin-top: 0.75rem; }
 .crafting-list .crafting-list__copy:enabled { color: var(--color-accent-strong); border-color: currentColor; }
 .crafting-list__manual { min-height: 6rem; }
+.crafting-list__actions .crafting-list__status { margin: 0 auto 0 0; }
 
 .crafting-order {
   margin-block-start: .65rem;
@@ -159,21 +162,14 @@
 .crafting-order__missing { color: var(--color-accent-strong); }
 .crafting-order .button { scroll-margin-block-start: calc(var(--atlas-header-height, 4rem) + 1rem); }
 
-@container (min-width: 98rem) {
-  .crafting-list__grid:has(.crafting-product:nth-child(2)) {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  }
-}
-
 @container (max-width: 48rem) {
   .crafting-list__grid { grid-template-columns: minmax(0, 1fr); }
-  .crafting-list :is(.button, input[type="number"]) { min-height: 2.75rem; }
 }
 
 @container (max-width: 27rem) {
   .crafting-order__line { grid-template-columns: auto auto; justify-content: start; }
   .crafting-order__line > div { grid-column: 1 / -1; }
-  .crafting-list__heading h3 { flex-basis: 100%; }
+  .crafting-list .button { padding-inline: .45rem; }
   .crafting-product { grid-template-columns: minmax(0, 1fr) 5.5rem; }
   .crafting-product__summary { grid-column: 1 / -1; }
   .crafting-product__label {

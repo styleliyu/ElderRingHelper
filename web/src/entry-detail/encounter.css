@@ -1,8 +1,10 @@
 .enemy-controls {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
-  gap: .7rem 1rem;
-  margin-block-end: .9rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr));
+  align-items: end;
+  gap: .65rem var(--page-gap);
+  padding-block-end: .75rem;
+  border-bottom: 1px solid var(--color-line);
 }
 .enemy-controls .enemy-control {
   display: grid;
@@ -70,8 +72,9 @@
   background: transparent;
   border: 0;
   border-radius: 0;
+  border-block-start: 1px solid var(--color-line);
 }
-.enemy-card .enemy-values .detail-stat:nth-child(odd) { background: var(--color-accent-soft); }
+.enemy-card .enemy-values .enemy-lowest { background: var(--color-accent-soft); }
 .enemy-card .enemy-values dt { font-size: .89rem; }
 .enemy-card .enemy-lowest small { margin-inline-start: .6em; font-size: .77rem; }
 .enemy-card .enemy-values .enemy-lowest :is(small, dd) { color: var(--color-accent-strong); }
@@ -199,8 +202,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: .5rem .75rem;
-  border-block: 1px solid var(--color-line);
-  padding-block: .6rem;
+  min-width: 0;
 }
 .enemy-pin-bar .enemy-pin-state {
   flex: 1 1 14rem;

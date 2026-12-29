@@ -110,7 +110,19 @@ it("lets the browser hit-test immediately while holding only the old image throu
   expect(held()).toBe(false);
 });
 
-it.each([true, false])("commits the reader's next choice without capturing a partially faded page (waiting=%s)", async waiting => {
+it("releases a topic on its final busy state change without needing another DOM insertion", async () => {
+  const { present, updates, cancel } = install();
+  const host = root.querySelector("main")!;
+  present("topic", () => { host.innerHTML = '<article class="topic-page" aria-busy="true">Chapter</article>'; });
+  updates[0]!();
+  expect(document.documentElement.classList.contains("page-waiting")).toBe(true);
+  host.firstElementChild!.removeAttribute("aria-busy");
+  await Promise.resolve();
+  expect(document.documentElement.classList.contains("page-waiting")).toBe(false);
+  cancel();
+});
+
+it.each([true, false])("commits the reader's next choice without capturing an intermediate page (waiting=%s)", async waiting => {
   const { present, updates, start, skipTransition } = install();
   const host = root.querySelector("main")!;
   present("saved", () => {

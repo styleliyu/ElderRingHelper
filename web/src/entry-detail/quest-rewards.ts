@@ -86,7 +86,7 @@ function rewardStep(item: Step, center: string): HTMLElement {
   }
   appendChecks(card, item);
   if (item.has_warning) card.append(node("p", "quest-rewards__warning", t(
-    "请先看这一步的注意事项。",
+    "请先查看本步提醒。",
     "This step has a warning. Check the quest instructions first.",
   )));
   for (const branch of item.branches) {

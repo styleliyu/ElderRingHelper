@@ -44,7 +44,7 @@ export function createResultIndex(
       if (!ready || selected === id) folded.delete(id);
       const closed = folded.has(id);
       if (closed && group.body.contains(document.activeElement)) toggle.focus({ preventScroll: true });
-      group.body.hidden = closed;
+      if (!group.body.hasAttribute("inert")) group.body.hidden = closed;
       if (ready && !selected) {
         if (!group.title.contains(toggle)) group.title.replaceChildren(toggle);
         const action = closed ? t("展开", "Expand") : t("收起", "Collapse");

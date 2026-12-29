@@ -7,7 +7,6 @@
   overflow-wrap: anywhere;
 }
 
-[data-section-kind=weapon][aria-busy=true] .workshop-casting { visibility: hidden; }
 .casting-summary {
   display: flex;
   align-items: baseline;

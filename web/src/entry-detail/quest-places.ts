@@ -52,7 +52,7 @@ function stepCard(row: QuestPlaceStep | QuestItemMention, commonBasis = ""): HTM
     const count = counts.get(name)!;
     const position = (seen.get(name) ?? 0) + 1;
     seen.set(name, position);
-    const label = count > 1 ? t(`${name}（同名条目 ${position}/${count}）`, `${name} (same name ${position}/${count})`) : name;
+    const label = count > 1 ? t(`${name}（同名 ${position}/${count}）`, `${name} (same name ${position}/${count})`) : name;
     const only = names.length === 1;
     const link = node("a", "text-link quest-places__step", only ? `${order} · ${title} →` : `${label} →`);
     link.href = entryHash(actor.member_id) + "?anchor=" + encodeURIComponent(questStageAnchor(row.stage_id));
@@ -69,7 +69,7 @@ export function questItemMentions(items: QuestItemMention[]): HTMLElement {
   const area = node("section", "detail-section quest-places quest-item-mentions");
   area.dataset.sectionKind = "quest_item_mentions";
   area.append(node("h2", undefined, t("提到此物品的支线", "Quests mentioning this item")),
-    node("p", "muted quest-places__note", t("攻略提到这件物品，不一定能在这一步拿到。",
+    node("p", "muted quest-places__note", t("这一步未必能拿到该物品。",
       "These steps mention the item. Check the step for how it is used or obtained.")));
   const body = node("div", "quest-places__body");
   body.append(...items.map(item => stepCard(item)));
@@ -89,12 +89,12 @@ function groups(items: QuestPlaceStep[]) {
     const note = relation === "stage_location"
       ? t("人物未必会在这里出现。",
         "The location record alone cannot confirm whether a character appears here.")
-      : t("攻略只提到地名，无法确定人物位置。", "Text references only. These mentions cannot locate a character.");
+      : t("仅凭地名无法确定人物位置。", "Text references only. These mentions cannot locate a character.");
     const common = rows.length > 1 && rows.every(row => basis(row) === basis(rows[0]!)) ? basis(rows[0]!) : "";
     if (rows.length !== items.length || relation === "text_mention") block.append(node("h3", undefined, title));
     const summary = !isEn() && relation === "stage_location" && common && rows[0]?.evidence_level !== "guide"
         && rows[0]?.script_verification_status === "unverified"
-      ? "攻略只给出大致区域，人物出现的条件还不确定。"
+      ? "攻略只标出大致区域，人物出现条件不明。"
       : common ? `${common} · ${note}` : note;
     block.append(node("p", "quest-places__note", summary), ...rows.map(row => stepCard(row, common)));
     sections.append(block);

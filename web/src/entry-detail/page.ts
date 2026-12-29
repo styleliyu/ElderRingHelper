@@ -61,9 +61,8 @@ import { smithingPlanner } from "./smithing";
 import { workshopAttributes } from "./workshop-attributes";
 import { sendWorkshopStats, takeWorkshopStats, type PlayerStats } from "../player-stats";
 import { startTrial, takeTrial } from "../trial-return";
-import { elementalWeaponsPanel } from "../elemental-weapons";
 import { workshopAffinities } from "./workshop-affinities";
-import { planQuery, requestedPlan, workshopPlans, type SavedPlan, type WorkshopPlan } from "./workshop-plans";
+import { planQuery, requestedPlan, type WorkshopPlan } from "./workshop-plans";
 import { currentConfig } from "./mechanic-configuration";
 import type { PanelHistory } from "../entry-reading";
 import { mountWeaponMatrix } from "./weapon-matrix";
@@ -172,6 +171,15 @@ interface DetailWidgetRoots {
   directory: ReturnType<typeof entryDirectory>;
   sectionsContainer: HTMLElement;
   contentRoot: HTMLElement;
+}
+
+function groupWorkshopTools(panel: HTMLDetailsElement) {
+  const tools = panel.querySelectorAll<HTMLDetailsElement>(":scope > details.workshop-extra, :scope > details.weapon-matrix");
+  if (tools.length < 2) return;
+  const more = element("details", "workshop-more");
+  more.append(element("summary", "", t("试算与对照", "Estimates and comparisons")), ...tools);
+  more.open = [...tools].some(tool => tool.open);
+  panel.append(more);
 }
 
 function publicChapter(options: EntryDetailPageOptions) {
@@ -323,7 +331,6 @@ function renderResponse(
   const replacements = replacementLinks(
     response, datasetId, actions.selectedDatasets ?? [datasetId], edition, settings, actions.allDatasets,
   );
-  if (replacements) titleBlock.append(replacements);
   if (profile?.intro) titleBlock.append(profile.intro);
   const aliases = entryAliases(entry, Boolean(profile));
   if (aliases) titleBlock.append(aliases);
@@ -361,6 +368,10 @@ function renderResponse(
     tools.append(actions.compareEntry(entry.entity_id, name, compareType));
   }
   tools.append(copyEntryLink(datasetId, entry.entity_id, actions.currentUrl, shareSetup));
+  if (replacements) {
+    const outsideSelection = datasetId === "eldenring" && !response.replacements?.some(item => item && actions.selectedDatasets?.includes(item.dataset));
+    (outsideSelection ? tools : titleBlock).append(replacements);
+  }
   entryActions.append(more, tools);
   titleBlock.append(entryActions);
   const picture = entryPicture(response.image, name, datasetId);
@@ -509,7 +520,6 @@ function renderResponse(
     jumpLabels.overview = profile?.overview.querySelector("h2")?.textContent || t("玩法要点", "Gameplay");
     jumpLabels.guide_links = sections.querySelector(".guide-links h2")?.textContent || t("相关词条", "Related entries");
   }
-  // Equip every non-<details> detail section with a lightweight collapse/expand header toggle.
   for (const section of sections.children) {
     if (!(section instanceof HTMLElement)) continue;
     if (section instanceof HTMLDetailsElement) continue;
@@ -550,10 +560,7 @@ function renderResponse(
     directory.add(section, section.dataset.sectionKind ?? "relations", label);
   }
   content.append(navBar, hero);
-  if (sectionsNav.childElementCount > 1) {
-    if (profile) navBar.append(sectionsNav);
-    else content.append(sectionsNav);
-  }
+  if (sectionsNav.childElementCount > 1) content.append(sectionsNav);
   content.append(sections);
   container.replaceChildren(content);
   const summary = profile?.intro ?? profile?.overview.querySelector<HTMLElement>(":scope > p.detail-description");
@@ -826,12 +833,11 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         api: options.api, detail: response, signal: controller.signal, linksAvailable: options.linksAvailable, query: pageQuery,
       }) : undefined;
       let reference: ReturnType<typeof weaponReference> = null;
-      let elementList: ReturnType<typeof elementalWeaponsPanel>;
       let reviewAffinities: ReturnType<typeof workshopAffinities> | undefined;
       const navigation = history.state?.p10Navigation;
-      let planReady: ReturnType<typeof workshopPlans> | undefined;
+      let tryOn: HTMLButtonElement | undefined;
       const syncPlan = (plan?: WorkshopPlan) => {
-        planReady?.(plan);
+        if (tryOn) tryOn.disabled = !plan;
         if (!active() || navigation !== history.state?.p10Navigation) return;
         mechanicLinks?.plan(plan);
         if (plan && (plan.ash || plan.coating || pageQuery.has("setup"))) {
@@ -877,8 +883,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
         else sectionsContainer.insertBefore(section, evidence);
         directory.add(section, kind, label);
         if (!directory.nav.isConnected && directory.nav.childElementCount > 1) {
-          if (guideMentions) contentRoot.querySelector(".entry-nav-bar")?.append(directory.nav);
-          else contentRoot.insertBefore(directory.nav, sectionsContainer);
+          contentRoot.insertBefore(directory.nav, sectionsContainer);
         }
         revealLate(section.id);
       };
@@ -1225,15 +1230,18 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
           weaponSectionEl.setAttribute("aria-busy", String(busy));
           weaponSectionEl.classList.toggle("is-updating", busy);
           for (const button of readers) button.disabled = busy;
+          for (const control of weaponSectionEl.querySelectorAll<HTMLElement>(".weapon-boss-links, .workshop-casting")) {
+            control.inert = busy;
+          }
         };
-        const refreshWeaponStatsInPlace = async (restore?: SavedPlan): Promise<void> => {
+        const refreshWeaponStatsInPlace = async (): Promise<void> => {
           if (!active()) return;
           statRefreshController?.abort();
           const resumeEffects = weaponEffects?.suspend() ?? shieldAshes?.suspend();
           const nextAffinity = affinitySelect?.value ?? activeAffinity;
           const nextUpgrade = upgradeSelect ? Number(upgradeSelect.value) : activeStat?.upgrade_level ?? null;
           refreshStatus.textContent = "";
-          if (!restore && (!affinitySelect || nextAffinity === confirmedAffinity) && (!upgradeSelect || nextUpgrade === confirmedUpgrade)) {
+          if ((!affinitySelect || nextAffinity === confirmedAffinity) && (!upgradeSelect || nextUpgrade === confirmedUpgrade)) {
             setUpdating(false);
             resumeEffects?.();
             return;
@@ -1266,15 +1274,15 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             replaceUrlStatParams(nextAffinity, nextUpgrade, nextWeaponSection);
             if (oldBody) oldBody.replaceWith(nextBody);
             else weaponSectionEl.append(nextBody);
-            void weaponEffects?.update(updated, restore);
-            void shieldAshes?.update(updated, restore);
+            void weaponEffects?.update(updated);
+            void shieldAshes?.update(updated);
             modEquipment?.update(updated);
             reference?.update(stats);
             confirmedAffinity = nextAffinity;
             if (nextUpgrade !== null) confirmedUpgrade = nextUpgrade;
             latest = stats[0]!;
             workshop.confirm(confirmedAffinity, confirmedUpgrade, latest);
-            player?.update(latest, restore?.points);
+            player?.update(latest);
             updateSmithing?.(latest);
             mechanicLinks?.update(latest);
             matrix?.update({ affinity: confirmedAffinity, level: confirmedUpgrade ?? 0 }, latest);
@@ -1312,8 +1320,6 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
               && latest.projection_version === "p10-equipment-v1" && latest.requirements && !Array.isArray(latest.requirements)) {
               player = workshopAttributes(workshop.panel, latest, (points, twoHanded) => {
                 weaponEffects?.setPlayer(points, twoHanded);
-                updateSmithing?.setPlayer(points, twoHanded);
-                elementList?.refreshPoints();
               },
                 (options.selectedDatasets?.length ?? 1) === 1 && typeof options.api.catalog === "function"
                   ? points => { if (active()) sendWorkshopStats(options.api, points); } : undefined,
@@ -1345,42 +1351,29 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
             }
             const planSource = weaponEffects ?? shieldAshes;
             if (workshop.panel && planSource) {
-              planReady = workshopPlans(workshop.panel, canonicalId, response.build_id, planSource.read, player && {
-                points: player.base,
-                tryOn: options.api.localReader?.() ? (plan, points) =>
-                  tryEquipment(canonicalId + "?" + planQuery(plan, response.build_id), undefined, { stat: latest, points }) : undefined,
-                apply(plan) {
-                  if (!active()) return;
-                  if ((affinitySelect ? !availableAffinities.includes(plan.affinity) : plan.affinity !== confirmedAffinity)
-                    || (upgradeSelect ? !availableUpgrades.includes(plan.level) : plan.level !== confirmedUpgrade)) {
-                    refreshStatus.textContent = "当前词条没有这组配置";
+              if (restored || (options.query.get("setup") === response.build_id && !views?.read("workshop"))) {
+                workshop.panel.open = true;
+              }
+              if (player && options.api.localReader?.()) {
+                tryOn = makeButton(t("带入配装", "Try in loadout"), () => {
+                  const plan = planSource.read();
+                  const points = player?.base();
+                  if (!plan || weaponSectionEl.getAttribute("aria-busy") === "true") return;
+                  if (points === undefined) {
+                    player?.editor.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus();
                     return;
                   }
-                  if (affinitySelect) affinitySelect.value = plan.affinity;
-                  if (upgradeSelect) upgradeSelect.value = String(plan.level);
-                  void refreshWeaponStatsInPlace(plan);
-                },
-              });
-              if (restored) {
-                workshop.panel.open = true;
-                const plans = workshop.panel.querySelector<HTMLDetailsElement>(".workshop-plans");
-                if (plans) plans.open = true;
-              } else if (options.query.get("setup") === response.build_id && !views?.read("workshop")) workshop.panel.open = true;
-              const panel = workshop.panel;
-              void options.linksAvailable?.then(allowed => {
-                if (!allowed || shield || !active() || !panel.isConnected) return;
-                elementList = elementalWeaponsPanel({
-                  api: options.api, build: response.build_id, version: latest?.game_version,
-                  level: latest?.upgrade_level ?? 0, readPoints: player?.read,
-                  signal: controller.signal, selected: options.selectedDatasets,
-                });
-                if (elementList) panel.append(elementList);
-              }, () => undefined);
+                  tryEquipment(canonicalId + "?" + planQuery(plan, response.build_id), undefined,
+                    { stat: latest, points: points ?? undefined });
+                }, "text-link");
+                tryOn.disabled = !planSource.read();
+                player.editor.querySelector(".workshop-stats__actions")?.append(tryOn);
+              }
             }
-            if (workshop.panel && options.api.datasetId === "eldenring"
+            if (shield && workshop.panel && options.api.datasetId === "eldenring"
                 && latest.game_version === "1.17.1" && availableUpgrades.length > 1) {
               updateSmithing = smithingPlanner(workshop.panel, options.api, canonicalId, response.build_id,
-                availableUpgrades, latest, controller.signal, player?.read, shield);
+                availableUpgrades, latest, controller.signal);
             }
             matrix = mountWeaponMatrix(workshop.panel ?? weaponSectionEl, {
               views, shield,
@@ -1398,6 +1391,7 @@ export function mountEntryDetailPage(container: HTMLElement, options: EntryDetai
                 void refreshWeaponStatsInPlace();
               },
             });
+            if (workshop.panel) groupWorkshopTools(workshop.panel);
           });
         }
 

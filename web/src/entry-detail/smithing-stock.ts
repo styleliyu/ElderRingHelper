@@ -97,7 +97,7 @@ function inputRow(body: HTMLTableSectionElement, name: string, value: string, op
 function fill(host: HTMLElement, data: Smithing, draft: Draft, signal: AbortSignal) {
   const plan = schedule(data);
   if (!plan) {
-    host.append(el("p", "muted", "逐级材料缺失或与合计不符，暂时无法核对库存。"));
+    host.append(el("p", "muted", "逐级用料缺失或与总数不符，无法试算。"));
     return;
   }
   const table = el("table");
@@ -116,13 +116,13 @@ function fill(host: HTMLElement, data: Smithing, draft: Draft, signal: AbortSign
   const status = el("div", "smithing-stock__status");
   status.role = "status";
   status.setAttribute("aria-atomic", "true");
-  host.append(el("p", "muted", "锻造石留空按 0 块算，卢恩留空只看材料。仅计强化费，输入仅本页有效。"), table, status);
-  if (plan.conflict) host.append(el("p", "muted", "逐级费用与合计不符，仅按材料试算。"));
+  host.append(el("p", "muted", "锻造石留空按 0 块算，卢恩留空则不计强化费。输入仅本页有效。"), table, status);
+  if (plan.conflict) host.append(el("p", "muted", "强化费合计不符，仅按材料试算。"));
   else if (plan.unknown != null) {
     host.append(el("p", "muted", `+${plan.unknown} 强化费待确认，计入卢恩时只能核对到前一级。`));
   }
   if (plan.steps.length < plan.end - plan.start) {
-    host.append(el("p", "muted", "逐级用料不全，目标材料缺口仅按合计计算。"));
+    host.append(el("p", "muted", "逐级用料不全，按总数计算缺口。"));
   }
 
   const update = () => {
@@ -138,7 +138,7 @@ function fill(host: HTMLElement, data: Smithing, draft: Draft, signal: AbortSign
     for (const { item, input } of rows) draft.stones.set(item.id, input.value);
     if (!plan.conflict) draft.runes = wallet.input.value;
     if (invalid) {
-      status.textContent = "已有数量和卢恩请填 0 或正整数，也可以留空。";
+      status.textContent = "请填 0 或正整数，也可留空。";
       return;
     }
     for (const { item, input, gap } of rows) {
