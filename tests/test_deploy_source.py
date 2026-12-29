@@ -420,6 +420,19 @@ def test_ci_failure_hides_private_arguments_and_files(monkeypatch):
     assert 'secret' not in str(exc.value)
 
 
+@pytest.mark.parametrize('code', ['startup_exit', 'homepage_timeout', 'healthcheck_failed', 'healthcheck_timeout', None])
+def test_ci_reports_only_controlled_activation_codes(monkeypatch, code):
+    def fail():
+        if code is None:
+            raise RuntimeError('homepage_timeout /private/release/config secret')
+        raise deploy_source._ActivationFailure(code)
+    monkeypatch.setattr(deploy_source, 'main', fail)
+    with pytest.raises(SystemExit) as exc:
+        deploy_source.run()
+    expected = code or 'RuntimeError'
+    assert str(exc.value) == f'Source deployment failed ({expected}). Verify the private deployment state.'
+
+
 def test_source_layer_rejects_runtime_changes_before_build_or_activation(tmp_path, monkeypatch):
     monkeypatch.setattr(deploy_source, 'runtime_signature', lambda image: {'numpy': 'old' if image == 'runtime' else 'new'})
     def unexpected(*args):
@@ -532,9 +545,65 @@ def test_startup_wait_retains_180_second_limit_when_http_never_becomes_ready(mon
     def unavailable(*args, **kwargs):
         raise deploy_source.urllib.error.URLError('connection refused')
     monkeypatch.setattr(deploy_source.urllib.request, 'urlopen', unavailable)
-    with pytest.raises(RuntimeError, match='within 180 seconds'):
+    with pytest.raises(RuntimeError, match='within 180 seconds') as exc:
         deploy_source.wait_for_ui(['docker', 'compose'], 0)
+    assert exc.value.code == 'homepage_timeout'
     assert elapsed[0] == 180
+
+
+def test_startup_wait_stops_on_early_exit(monkeypatch):
+    monkeypatch.setattr(deploy_source, 'current_container', lambda *a: {'State': {'Status': 'exited'}})
+    with pytest.raises(RuntimeError) as exc:
+        deploy_source.wait_for_ui([], 0)
+    assert exc.value.code == 'startup_exit'
+
+
+@pytest.mark.parametrize('next_probe, expected, seconds', [
+    ('healthy', None, 1),
+    ('stale_success', 'healthcheck_failed', 1),
+    ('failed', 'healthcheck_failed', 1),
+    ('no_update', 'healthcheck_timeout', 100),
+    ('missing', 'healthcheck_failed', 0),
+    ('malformed', 'healthcheck_failed', 0),
+    ('fresh', 'healthcheck_failed', 0),
+    ('restarting', 'startup_exit', 0),
+])
+def test_release_waits_only_for_failed_probes_older_than_ui_readiness(
+        deployment, monkeypatch, next_probe, expected, seconds):
+    workdir, root, _, _, container, _, calls = deployment
+    elapsed = [0]
+    monkeypatch.setattr(deploy_source.time, 'time', lambda: 2.0)
+    monkeypatch.setattr(deploy_source.time, 'monotonic', lambda: elapsed[0])
+    previous = '1970-01-01T08:00:01.999999999+08:00'
+    fresh = '1970-01-01T00:00:02Z'
+    health = {'Status': 'unhealthy', 'Log': [{'End': previous}]}
+    container['State'] = {'Status': 'running', 'Health': health}
+    if next_probe == 'missing':
+        del health['Log']
+    elif next_probe == 'malformed':
+        health['Log'][0]['End'] = 'invalid'
+    elif next_probe == 'fresh':
+        health['Log'].append({'End': fresh})
+    elif next_probe == 'restarting':
+        container['State']['Status'] = 'restarting'
+
+    def wait(delay):
+        elapsed[0] += delay
+        if next_probe in {'healthy', 'failed'}:
+            health['Log'].append({'End': fresh})
+        if next_probe in {'healthy', 'stale_success'}:
+            health['Status'] = 'healthy'
+
+    monkeypatch.setattr(deploy_source.time, 'sleep', wait)
+    if expected:
+        with pytest.raises(RuntimeError) as exc:
+            deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+        assert exc.value.code == expected
+        assert ('restore',) in calls and ('accept',) not in calls
+    else:
+        deploy_source.activate(root, workdir, 'sha256:new', 'a' * 40)
+        assert ('accept',) in calls and ('restore',) not in calls
+    assert elapsed[0] == seconds
 
 
 def _guide_icon(dataset):

@@ -162,6 +162,56 @@ def test_thread_connection_closed_on_pragma_failure(monkeypatch, prepared_reposi
         service.close()
 
 
+def test_reviewed_catalog_removes_only_the_stale_hint_on_every_reader(prepared_repository, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    import hashlib
+    import json
+
+    from elden_rag.application import catalog_binding
+
+    repo = prepared_repository
+    path = repo.database_path.with_name("catalog.sqlite3")
+    key = "er:place:6815901"
+    names = "地点\nplace\n别名"
+    with closing(sqlite3.connect(path)) as db, db:
+        payload = json.loads(db.execute("SELECT payload FROM catalog_projection").fetchone()[0])
+        payload["binding"]["rules"] = catalog_binding._WRITER_RULES
+        meta = payload["metadata"]
+        meta["article_disambiguation"][key] = {"zh": "原分区", "en": "Old Region"}
+        meta["member_ids"][key] = [key]
+        meta["article_types"][key] = ["location"]
+        meta["article_names"][key] = "地点"
+        meta["article_names_en"][key] = "Place"
+        db.execute("UPDATE catalog_projection SET payload=?", (json.dumps(payload),))
+        db.execute("INSERT INTO member VALUES(?,?,?,?,?)", (key, key, "location", 0, "地点"))
+        db.execute("INSERT INTO entity VALUES(?,?,?,?,?,?)",
+                   (key, "地点", "location", 0, names + "\n原分区\nold region", 1))
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr(catalog_binding, "_REVIEWED_GAME_CATALOGS", {digest})
+
+    def check(db):
+        assert db.execute("SELECT names FROM entity WHERE id=?", (key,)).fetchone()[0] == names
+        assert db.execute("PRAGMA query_only").fetchone()[0] == 1
+        assert db.execute("SELECT names FROM main.entity WHERE id=?", (key,)).fetchone()[0] != names
+
+    with closing(CatalogService(repo)) as catalog:
+        assert catalog.prepared and key not in catalog.article_disambiguation
+        check(catalog.db)
+        check(catalog._conn_context()[0])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(lambda: check(catalog._conn_context()[0])).result()
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    repo.public_only = True
+    with closing(CatalogService(repo)) as other:
+        assert not other.prepared
+    repo.public_only = False
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE entity SET names='changed' WHERE id='w1'")
+    with closing(CatalogService(repo)) as changed:
+        assert not changed.prepared
+
+
 def test_closed_catalog_cannot_open_another_thread_reader(prepared_repository):
     from concurrent.futures import ThreadPoolExecutor
 

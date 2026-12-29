@@ -26,7 +26,9 @@ from unicodedata import normalize
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from elden_rag.application.catalog_binding import guide_only_locations, matches_catalog_binding
+from elden_rag.application.catalog_binding import (
+    correct_place_hint, guide_only_locations, install_place_view, matches_catalog_binding, reviewed_game_catalog,
+)
 from elden_rag.application.catalog_builder import CatalogBuilder, PROJECTION_FIELDS, REGION_ALIASES
 from elden_rag.application.catalog_conditions import NumericCondition, STAT_FIELDS, numeric_sql
 from elden_rag.application.entry_chapters import public_use_restricted
@@ -189,6 +191,7 @@ class CatalogService:
         self._thread_local = threading.local()
         self._thread_conns: list[sqlite3.Connection] = []
         self._db_uri: str | None = None
+        self._place_name_length: int | None = None
         self.prepared = False
         self._inv_facet: dict[str, dict[str, frozenset[str]]] = {}
         self._inv_acq_region: dict[str, frozenset[str]] = {}
@@ -573,9 +576,11 @@ class CatalogService:
                 conn = sqlite3.connect(self._db_uri, uri=True, check_same_thread=False)
                 try:
                     conn.row_factory = sqlite3.Row
-                    conn.execute('PRAGMA query_only=ON')
                     conn.execute('PRAGMA cache_size=-16384')
                     conn.execute('PRAGMA temp_store=MEMORY')
+                    if self._place_name_length is not None:
+                        install_place_view(conn, self._place_name_length)
+                    conn.execute('PRAGMA query_only=ON')
                 except BaseException:
                     conn.close()
                     raise
@@ -621,10 +626,15 @@ class CatalogService:
                 binding != expected and getattr(self.repository, 'is_mod_guide', False) is True
                 and guide_only_locations(db, metadata, getattr(self.repository, 'guide_dataset_id', None))
             )
+            place_length = None
             if not matches_catalog_binding(binding, expected, guide_places_verified=guide_places_verified):
-                db.close()
-                logging.getLogger(__name__).info('Prepared catalog version changed; rebuilding from the selected repository')
-                return False
+                if not getattr(self.repository, 'is_mod_guide', False) and reviewed_game_catalog(path, binding, expected):
+                    place_length = correct_place_hint(db, metadata)
+                    install_place_view(db, place_length)
+                else:
+                    db.close()
+                    logging.getLogger(__name__).info('Prepared catalog version changed; rebuilding from the selected repository')
+                    return False
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
             if not {'entity', 'facet', 'acquisition', 'numeric_row', 'member'} <= tables:
                 raise ValueError('incomplete catalog projection')
@@ -636,6 +646,7 @@ class CatalogService:
             self.numeric_fields = {key: set(value) for key, value in self.numeric_fields.items()}
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA query_only=ON')
+            self._place_name_length = place_length
             self.db, self.prepared, self._db_uri = db, True, uri
             return True
         except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError):

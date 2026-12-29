@@ -25,6 +25,19 @@ _NAME_ONLY_GUIDES = {
 }
 
 
+class _ActivationFailure(RuntimeError):
+    reasons = {
+        "startup_exit": "New application exited during startup",
+        "homepage_timeout": "New application did not serve its homepage within 180 seconds",
+        "healthcheck_failed": "New application failed its Docker healthcheck",
+        "healthcheck_timeout": "Docker healthcheck timeout",
+    }
+
+    def __init__(self, code):
+        super().__init__(self.reasons[code])
+        self.code = code
+
+
 def request(path, body=None):
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/json"})
@@ -308,11 +321,19 @@ def check_runtime(container, compose, image, revision):
     state.verify_selection(service, container)
 
 
+def _docker_timestamp(stamp):
+    # Docker uses RFC3339 nanoseconds. Python 3.6 accepts microseconds and ±HHMM.
+    stamp = re.sub(r"(\.\d{6})\d+", r"\1", stamp)
+    stamp = re.sub(r"(\+|-)(\d\d):(\d\d)$", r"\1\2\3", stamp.replace("Z", "+0000"))
+    pattern = "%Y-%m-%dT%H:%M:%S.%f%z" if "." in stamp else "%Y-%m-%dT%H:%M:%S%z"
+    return datetime.datetime.strptime(stamp, pattern).timestamp()
+
+
 def wait_for_ui(prefix, started):
     deadline = time.monotonic() + 180
     container = current_container(prefix)
     if container["State"]["Status"] in ("exited", "dead"):
-        raise RuntimeError("New application exited during startup")
+        raise _ActivationFailure("startup_exit")
     # Repeated Docker CLI launches compete with cold model/index reads on
     # the small host. Keep the container identity and poll the actual HTTP
     # endpoint; inspect process state only periodically while it is starting.
@@ -322,9 +343,7 @@ def wait_for_ui(prefix, started):
             with urllib.request.urlopen(BASE + "/ui/", timeout=1) as response:
                 if response.status == 200:
                     first_ui = time.time()
-                    stamp = re.sub(r"(\.\d{6})\d*Z$", r"\1Z", container["State"]["StartedAt"])
-                    pattern = "%Y-%m-%dT%H:%M:%S.%fZ" if "." in stamp else "%Y-%m-%dT%H:%M:%SZ"
-                    process_started = datetime.datetime.strptime(stamp, pattern).replace(tzinfo=datetime.timezone.utc).timestamp()
+                    process_started = _docker_timestamp(container["State"]["StartedAt"])
                     return {"compose_up_to_ui_ms": round((time.monotonic() - started) * 1000, 1),
                             "container_started_to_ui_ms": round((first_ui - process_started) * 1000, 1)}
         except (OSError, urllib.error.URLError):
@@ -332,10 +351,44 @@ def wait_for_ui(prefix, started):
         if time.monotonic() >= next_state_check:
             container = json.loads(state.command("docker", "inspect", container["Id"]))[0]
             if container["State"]["Status"] in ("exited", "dead"):
-                raise RuntimeError("New application exited during startup")
+                raise _ActivationFailure("startup_exit")
             next_state_check = time.monotonic() + 10
         time.sleep(1)
-    raise RuntimeError("New application did not serve its homepage within 180 seconds")
+    raise _ActivationFailure("homepage_timeout")
+
+
+def _last_probe_end(health):
+    log = health.get("Log")
+    if not isinstance(log, list) or not log or not isinstance(log[-1], dict):
+        return None
+    try:
+        return _docker_timestamp(log[-1].get("End", ""))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _wait_for_health(prefix, ready_at):
+    deadline = time.monotonic() + 100
+    waiting_for_probe = False
+    while time.monotonic() < deadline:
+        container = current_container(prefix)
+        if container["State"].get("Status") in ("exited", "dead", "restarting"):
+            raise _ActivationFailure("startup_exit")
+        health = container["State"].get("Health", {})
+        if health.get("Status") == "healthy":
+            if waiting_for_probe:
+                end = _last_probe_end(health)
+                if end is None or end < ready_at:
+                    raise _ActivationFailure("healthcheck_failed")
+            return container
+        if health.get("Status") == "unhealthy":
+            # A cold-start failure may remain visible until Docker's next scheduled probe.
+            end = _last_probe_end(health)
+            if end is None or end >= ready_at:
+                raise _ActivationFailure("healthcheck_failed")
+            waiting_for_probe = True
+        time.sleep(1)
+    raise _ActivationFailure("healthcheck_timeout")
 
 
 def _guide_image(dataset, image):
@@ -634,19 +687,11 @@ def activate(root, workdir, image, revision, source_artifact=None, runtime_base=
         started = time.monotonic()
         state.command(*(prefix + ["up", "-d", "--no-build", "--remove-orphans"]))
         startup = wait_for_ui(prefix, started)
+        ready_at = time.time()
         after = runtime_contract()
         _check_transition(before, after)
         timings = first_requests(after, guide_samples, guide_content)
-        deadline = time.monotonic() + 100
-        while time.monotonic() < deadline:
-            container = current_container(prefix)
-            if container["State"].get("Health", {}).get("Status") == "healthy":
-                break
-            if container["State"].get("Health", {}).get("Status") == "unhealthy":
-                raise RuntimeError("New application failed its Docker healthcheck")
-            time.sleep(1)
-        else:
-            raise RuntimeError("Docker healthcheck timeout")
+        container = _wait_for_health(prefix, ready_at)
         check_runtime(container, compose, image, revision)
         select_compose(workdir / ".env", compose_file)
         state.accept(root, previous, revision, "elden-rag",
@@ -707,8 +752,13 @@ def run():
         main()
     except Exception as exc:
         # CI output is public. Paths, arguments and Compose diagnostics stay private.
-        raise SystemExit("Source deployment failed ({}). Verify the private deployment state.".format(
-            type(exc).__name__)) from None
+        if type(exc) is _ActivationFailure:
+            code = exc.code
+        elif isinstance(exc, RuntimeError):
+            code = "RuntimeError"
+        else:
+            code = type(exc).__name__
+        raise SystemExit("Source deployment failed ({}). Verify the private deployment state.".format(code)) from None
 
 
 if __name__ == "__main__":
